@@ -20,6 +20,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--local-text-only", action="store_true", help="Check only the local Resident channel relation and receipt guards")
+    parser.add_argument("--resident-control-only", action="store_true", help="Check only the common human model-control transaction and guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -73,10 +74,39 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, local_text_phase, invariant)
 
+    def check_resident_control(work):
+        phase = SPEC / "HumanResidentControlPhase.tla"
+        emitter = work / "resident-control-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="human_resident_control_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(phase, "resident_control_phase")
+        safety = SPEC / "HumanResidentControlSafety.tla"
+        check(safety, "resident_control", phase)
+        for name, before, after, invariant in (
+            ("resident_control_wrong_scope", r"/\ caller'=scope /\ priorScope'=scope", r"/\ priorScope'=scope", "ExactScope"),
+            ("resident_control_duplicate_confirm", r"""/\ permit'=0 /\ last'="confirm" """.rstrip(), r"""/\ permit'=permit /\ last'="confirm" """.rstrip(), "OneConfirm"),
+            ("resident_control_stale_recipe", r"""/\ recipe' \in {active,"none"} /\ last'="rebind" """.rstrip(), r"""/\ recipe'=recipe /\ last'="rebind" """.rstrip(), "IdleRecipe"),
+            ("resident_control_early_ordinary", r'/\ state="Idle" /\ ~stopping /\ recipe=active', r'/\ state#"Closed" /\ ~stopping /\ recipe=active', "NoOrdinaryDuringControl"),
+        ):
+            source = safety.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
+
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
         if args.local_text_only:
             check_local_text(work)
+            return 0
+        if args.resident_control_only:
+            check_resident_control(work)
             return 0
         emitter = work / "phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
@@ -492,6 +522,7 @@ def main() -> int:
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [ingress_phase, outbox_phase], invariant)
         check_local_text(work)
+        check_resident_control(work)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

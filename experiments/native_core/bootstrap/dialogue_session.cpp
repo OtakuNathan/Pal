@@ -10,6 +10,8 @@
 #include <thread>
 #define SM_DEF "human_session_phase.inc"
 #include "jacquard/machine.hpp"
+#define SM_DEF "human_resident_control_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::bootstrap {
 namespace m = model;
@@ -282,6 +284,17 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   static_assert(Phase::validate_rulebook());
   using S = Phase::State;
   using E = Phase::Event;
+  struct ResidentPhase final : jacquard::HumanResidentControlPhase::Machine<ResidentPhase> {
+    struct Rules {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, ResidentPhase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(ResidentPhase::validate_rulebook());
+  using RS = ResidentPhase::State;
+  using RE = ResidentPhase::Event;
+  ResidentPhase resident_phase_;
+
   const std::thread::id owner_ = std::this_thread::get_id();
   Phase phase_;
   HumanSessionOptions options_;
@@ -458,7 +471,10 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
       confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms, std::move(successor)});
     }
     if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
-    auto step = joiner.finish(owner, owner.control(std::move(confirmed)));
+    return selection_result(joiner.finish(owner, owner.control(std::move(confirmed))));
+  }
+
+  HumanReply selection_result(std::optional<DialogueStep> step) {
     if(!step) return HumanFailed{HumanError::selection_wait};
     if(auto* report = std::get_if<DialogueHandoffReport>(&*step)) {
       if(report->compact && compact_complete(*report->compact)) identity_->retire_cold();
@@ -502,12 +518,21 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
     if(args.empty()) return catalogue_exchange(owner, joiner, human_catalogue_view(generation_));
     if(args.size() == 1) return catalogue_exchange(owner, joiner, human_target_effort(generation_, std::move(args[0]), std::move(now)));
-    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, args[0], false});
+    auto endpoint = std::move(args[0]);
+    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, endpoint, false});
+    auto work = switch_payload(std::move(endpoint), std::move(args[1]), std::move(exchange), owner.epoch());
+    if(auto* failed = std::get_if<HumanFailed>(&work)) return std::move(*failed);
+    if(auto* refused = std::get_if<HumanRefused>(&work)) return std::move(*refused);
+    return switch_result(control(owner, joiner, std::get<DialogueSwitchRequest>(std::move(work))));
+  }
+
+  using EpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
+  using SwitchPayload = std::variant<DialogueSwitchRequest, HumanRefused, HumanFailed>;
+  SwitchPayload switch_payload(std::string endpoint, std::string level, HumanControlEvidence exchange, EpochResult observed) {
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
-    auto observed = owner.epoch();
     auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
     if(!epoch) return HumanFailed{HumanError::epoch, std::move(exchange)};
-    if(!route || route->code != m::HostCatalogCode::ok || !route->binding || route->binding->endpoint != args[0])
+    if(!route || route->code != m::HostCatalogCode::ok || !route->binding || route->binding->endpoint != endpoint)
       return HumanRefused{HumanRefusal::unknown_endpoint, std::move(exchange)};
     auto target = std::move(*route->binding);
     std::optional<ir::MessageBatch> fixed;
@@ -515,9 +540,10 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
       fixed = fixed_prompt(epoch->epoch, configured_authors(true));
       if(!fixed) return HumanFailed{HumanError::fixed_prompt};
     }
-    exchange = control(owner, joiner,
-                       DialogueSwitchRequest{std::move(target.endpoint), std::move(args[1]), std::move(target.digest), generation_, policy(), surface(true),
-                                             limits(), std::move(fixed)});
+    return DialogueSwitchRequest{
+        std::move(target.endpoint), std::move(level), std::move(target.digest), generation_, policy(), surface(true), limits(), std::move(fixed)};
+  }
+  HumanReply switch_result(HumanControlEvidence exchange) {
     auto* assessed = receipt<m::HostCatalogueSwitchReceipt>(exchange);
     if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->assessment || assessed->assessment->code != m::budget::Code::ok)
       return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
@@ -580,7 +606,7 @@ public:
     mount_ = generation_ = scope_ = 0;
     identity_.reset();
     refresh_source_.reset();
-    return phase_.dispatch<E::Close>();
+    return resident_phase_.dispatch<RE::Close>() && phase_.dispatch<E::Close>();
   }
   ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) override {
     if(!on_owner()) return ConfigurationUnavailable{};
@@ -610,12 +636,11 @@ public:
     DialogueTextRecipe recipe;
     prompt::EpochObservation epoch;
   };
-  std::variant<PreparedText, HumanRefused, HumanFailed> prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
-    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
+  using PreparedTextResult = std::variant<PreparedText, HumanRefused, HumanFailed>;
+  PreparedTextResult text_from_route(HumanControlEvidence exchange, EpochResult observed) {
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
     if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
     if(!route->binding) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
-    auto observed = transient ? owner.side_epoch() : owner.epoch();
     if(auto* failure = std::get_if<DialogueFault>(&observed)) return HumanFailed{HumanError::turn_prepare, std::move(exchange), std::move(*failure)};
     auto epoch = std::get<prompt::EpochObservation>(std::move(observed));
     auto binding = std::move(*route->binding);
@@ -628,6 +653,10 @@ public:
                          options_.request_ms,
                          options_.stream && route->supports_streaming},
                         std::move(epoch)};
+  }
+  PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
+    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
+    return text_from_route(std::move(exchange), transient ? owner.side_epoch() : owner.epoch());
   }
   HumanTextRecipe prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
@@ -655,6 +684,143 @@ public:
        result && result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
       identity_->retire_cold();
     return reply;
+  }
+  HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change = KeepDialogueRecipe{}, std::optional<HumanReply> followup = {},
+                                     std::optional<Fault> transport = {}) {
+    if(resident_phase_.state() != RS::Idle && !resident_phase_.dispatch<RE::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
+    if(!phase_.dispatch<E::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
+    return {std::move(result), std::move(change), std::move(followup), std::move(transport)};
+  }
+  bool retire_resident_advice(std::uint64_t scope) {
+    if(!on_owner() || phase_.state() != S::Ready || !scope) return false;
+    if(discard_all() != control::PendingCode::ok) return false;
+    scope_ = scope;
+    return true;
+  }
+  bool abandon_resident_control() {
+    return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
+  }
+  HumanResidentStep begin_resident_control(HumanLine line) {
+    if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>())
+      return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+    if(!line.scope || line.text.size() > 1024 * 1024 || !ir::valid_utf8(line.text) || line.text.find('\0') != line.text.npos)
+      return resident_finish(HumanFailed{HumanError::invalid_input});
+    if(line.scope != scope_) {
+      if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+      scope_ = line.scope;
+    }
+    auto now = dialogue_timestamp();
+    if(!now) return resident_finish(HumanFailed{HumanError::timestamp});
+    auto command = control::lex_command(std::move(line.text));
+    auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
+    auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
+    if(kind == Command::confirm && command.arguments.empty()) {
+      auto facts = observe(DraftKind::selection);
+      if(facts.code == control::PendingCode::missing) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      if(facts.code != control::PendingCode::ok) return resident_finish(pending_failure(facts.code));
+      DialogueConfirmSelection confirmed{draft_->ticket, std::move(*now)};
+      if(facts.stage == control::PendingStage::confirm) {
+        // Persisted identity needs its own asynchronous read before a
+        // portable compact handoff. Do not block the common owner loop.
+        if(identity_->persisted()) return resident_finish(HumanFailed{HumanError::handoff_prepare});
+        auto id = identifier();
+        if(!id) return resident_finish(HumanFailed{HumanError::handoff_prepare});
+        confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms});
+      }
+      if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+      if(!resident_phase_.dispatch<RE::ConfirmQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      return HumanResidentQuery{std::move(confirmed), HumanSwitchConfirm{}};
+    }
+    if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+    auto& args = command.arguments;
+    std::optional<HumanCatalogueOperation> work;
+    if(kind == Command::model && args.empty()) work = human_catalogue_view(generation_);
+    else if(kind == Command::model && args.size() == 1 && args[0] != "refresh") work = human_target_effort(generation_, std::move(args[0]), std::move(*now));
+    else if(kind == Command::think && args.empty()) work = human_current_effort(generation_, std::move(*now));
+    else if(kind == Command::think && args.size() == 1) work = human_commit_effort(generation_, std::move(args[0]), std::move(*now));
+    else if(kind == Command::model && args.size() == 2) {
+      if(!resident_phase_.dispatch<RE::SwitchQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      auto endpoint = args[0];
+      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false}, HumanSwitchRoute{std::move(endpoint), std::move(args[1])}};
+    }
+    if(work) {
+      if(!resident_phase_.dispatch<RE::CatalogueQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      return HumanResidentQuery{std::move(work->input), std::move(work->expected)};
+    }
+    return resident_finish(HumanRefused{HumanRefusal::unknown_command});
+  }
+  HumanResidentStep resume_resident_control(HumanResidentContinuation continuation, CatalogueControlResult result, DialogueEpochResult observed) {
+    if(!on_owner() || phase_.state() != S::Consuming) return HumanResidentReply{HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
+    auto expected = std::visit(
+        [](auto const& value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr(std::is_same_v<T, HumanCatalogueExpectation>) return RS::Catalogue;
+          else if constexpr(std::is_same_v<T, HumanSwitchRoute>) return RS::TargetRoute;
+          else if constexpr(std::is_same_v<T, HumanSwitchAdvice>) return RS::Advice;
+          else if constexpr(std::is_same_v<T, HumanSwitchConfirm>) return RS::Confirm;
+          else return RS::Rebind;
+        },
+        continuation);
+    if(resident_phase_.state() != expected) return resident_finish(HumanFailed{HumanError::not_ready}, DropDialogueRecipe{});
+    if(auto* fault = std::get_if<Fault>(&result)) {
+      auto selection = std::holds_alternative<HumanSwitchConfirm>(continuation) || std::holds_alternative<HumanSwitchRebind>(continuation);
+      if(auto* rebind = std::get_if<HumanSwitchRebind>(&continuation))
+        return resident_finish(std::move(rebind->selection), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare}, std::move(*fault));
+      return resident_finish(HumanFailed{selection ? HumanError::selection_wait : HumanError::catalogue_view},
+                             selection ? DialogueRecipeChange{DropDialogueRecipe{}} : DialogueRecipeChange{KeepDialogueRecipe{}}, {}, std::move(*fault));
+    }
+    auto step = std::get<DialogueStep>(std::move(result));
+    if(auto* expectation = std::get_if<HumanCatalogueExpectation>(&continuation))
+      return resident_finish(human_catalogue_reply(std::move(*expectation), std::move(step)));
+    if(auto* target = std::get_if<HumanSwitchRoute>(&continuation)) {
+      auto prepared = switch_payload(std::move(target->endpoint), std::move(target->level), evidence(std::move(step)), std::move(observed));
+      if(auto* failed = std::get_if<HumanFailed>(&prepared)) return resident_finish(std::move(*failed));
+      if(auto* refused = std::get_if<HumanRefused>(&prepared)) return resident_finish(std::move(*refused));
+      if(!resident_phase_.dispatch<RE::RouteBound>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      return HumanResidentQuery{std::get<DialogueSwitchRequest>(std::move(prepared)), HumanSwitchAdvice{}};
+    }
+    if(std::holds_alternative<HumanSwitchAdvice>(continuation)) {
+      auto advice = switch_result(evidence(std::move(step)));
+      if(auto* offered = std::get_if<HumanAdvice>(&advice); offered && offered->compact && identity_->persisted()) {
+        // The assessment remains truthful, but do not advertise an
+        // unimplemented common-loop identity/compact confirmation.
+        if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+        offered->compact = false;
+      }
+      return resident_finish(std::move(advice));
+    }
+    if(std::holds_alternative<HumanSwitchConfirm>(continuation)) {
+      auto selected = selection_result(std::move(step));
+      bool committed = std::holds_alternative<m::HostSelectionReceipt>(selected);
+      if(auto* handoff = std::get_if<DialogueHandoffReport>(&selected))
+        committed = handoff->ready && !handoff->failure && handoff->selection && handoff->selection->settings_committed && handoff->selection->published &&
+                    handoff->selection->setting.view;
+      if(committed) {
+        if(!resident_phase_.dispatch<RE::SelectionCommitted>())
+          return resident_finish(std::move(selected), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare});
+        return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, {}, false}, HumanSwitchRebind{std::move(selected)}};
+      }
+      // A real known-not-applied direct selection refusal leaves the old
+      // recipe authoritative. Uncertain or partially published controls
+      // cannot reuse that recipe.
+      auto change = DialogueRecipeChange{DropDialogueRecipe{}};
+      if(auto* failed = std::get_if<HumanFailed>(&selected); failed && failed->control.receipt) {
+        auto* returned = std::get_if<m::HostSelectionReceipt>(&failed->control.receipt->value);
+        if(returned && !returned->settings_committed && !returned->published && returned->setting.storage.extent == m::settings::Extent::not_applied)
+          change = KeepDialogueRecipe{};
+      }
+      return resident_finish(std::move(selected), std::move(change));
+    }
+    auto selection = std::move(std::get<HumanSwitchRebind>(continuation).selection);
+    auto prepared = text_from_route(evidence(std::move(step)), std::move(observed));
+    if(auto* failed = std::get_if<HumanFailed>(&prepared)) return resident_finish(std::move(selection), DropDialogueRecipe{}, std::move(*failed));
+    if(auto* refused = std::get_if<HumanRefused>(&prepared)) return resident_finish(std::move(selection), DropDialogueRecipe{}, std::move(*refused));
+    auto recipe = std::move(std::get<PreparedText>(prepared).recipe);
+    auto* selected = std::get_if<m::HostSelectionReceipt>(&selection);
+    if(!selected) selected = &*std::get<DialogueHandoffReport>(selection).selection;
+    if(!selected->setting.view || selected->setting.view->active != recipe.policy.endpoint)
+      return resident_finish(std::move(selection), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare});
+    return resident_finish(std::move(selection), std::move(recipe));
   }
   bool consuming() const noexcept { return on_owner() && phase_.state() == S::Consuming; }
   HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
@@ -780,5 +946,11 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
   return impl_->consume(owner, joiner, std::move(input), configuration);
 }
 HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
+HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
+HumanResidentStep HumanDialogueSession::resume_resident_control(HumanResidentContinuation next, CatalogueControlResult result, DialogueEpochResult observed) {
+  return impl_->resume_resident_control(std::move(next), std::move(result), std::move(observed));
+}
+bool HumanDialogueSession::abandon_resident_control() { return impl_->abandon_resident_control(); }
+bool HumanDialogueSession::retire_resident_advice(std::uint64_t scope) { return impl_->retire_resident_advice(scope); }
 bool HumanDialogueSession::consuming() const noexcept { return impl_->consuming(); }
 }

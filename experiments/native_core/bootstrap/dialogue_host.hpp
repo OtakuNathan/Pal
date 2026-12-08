@@ -93,6 +93,12 @@ public:
   [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
   [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner&);
   [[nodiscard]] bool join_text_graph(std::uint64_t ticket, DialogueClose);
+  // The retained human controller is reachable only through the exact
+  // owner-loop graph loan; no second command registry is constructed.
+  [[nodiscard]] HumanResidentStep begin_text_control(std::uint64_t ticket, HumanLine);
+  [[nodiscard]] HumanResidentStep resume_text_control(std::uint64_t ticket, HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
+  [[nodiscard]] bool abandon_text_control(std::uint64_t ticket);
+  [[nodiscard]] bool retire_text_advice(std::uint64_t ticket, std::uint64_t scope);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
   [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;

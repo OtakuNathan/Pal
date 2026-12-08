@@ -115,6 +115,29 @@ struct HumanCatalogueOperation {
 [[nodiscard]] HumanCatalogueOperation human_commit_effort(std::uint64_t generation, std::string level, std::string timestamp);
 [[nodiscard]] HumanReply human_catalogue_reply(HumanCatalogueExpectation, std::optional<DialogueStep>);
 
+// Value continuations of one generated HumanSessionPhase Consume/Finish
+// transaction. The only receipt source is the same DialogueOwner lane.
+struct HumanSwitchRoute {
+  std::string endpoint, level;
+};
+struct HumanSwitchAdvice {};
+struct HumanSwitchConfirm {};
+struct HumanSwitchRebind {
+  HumanReply selection;
+};
+using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanSwitchConfirm, HumanSwitchRebind>;
+struct HumanResidentQuery {
+  CatalogueControlInput input;
+  HumanResidentContinuation next;
+};
+struct HumanResidentReply {
+  HumanReply reply;
+  DialogueRecipeChange recipe{KeepDialogueRecipe{}};
+  std::optional<HumanReply> followup;
+  std::optional<Fault> transport;
+};
+using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
+
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;
   std::uint32_t request_ms, compact_ms;
@@ -197,6 +220,10 @@ public:
   // every scoped join, including in-flight ordinary human generation.
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
   [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
+  [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
+  [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
+  [[nodiscard]] bool abandon_resident_control();
+  [[nodiscard]] bool retire_resident_advice(std::uint64_t scope);
   [[nodiscard]] bool consuming() const noexcept;
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

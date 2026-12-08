@@ -51,10 +51,18 @@ public:
 // The common Resident drives each effect on its actual FF/libuv owner.
 // An already restored/configured owner is transferred on that same loop.
 // No Python effect bridge, second reducer, implicit tool route or fallback.
-// Closed native human catalogue surface; not a generic domain effect port.
-using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit>;
+// Closed native human model-control surface, not a general domain port.
+// A single admitted local control may continue across several exact
+// owner receipts (route, advice, confirmation, recipe binding).
+using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
+                                           model::HostCatalogueRouteQuery, DialogueSwitchRequest, DialogueConfirmSelection>;
 using CatalogueControlResult = std::variant<DialogueStep, Fault>;
-using CatalogueControlDone = std::function<void(CatalogueControlResult)>;
+using DialogueEpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
+struct KeepDialogueRecipe {};
+struct DropDialogueRecipe {};
+using DialogueRecipeChange = std::variant<KeepDialogueRecipe, DialogueTextRecipe, DropDialogueRecipe>;
+using CatalogueControlProgress = std::variant<CatalogueControlInput, DialogueRecipeChange>;
+using CatalogueControlDone = std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;
   std::unique_ptr<DialogueTextSink> sink;

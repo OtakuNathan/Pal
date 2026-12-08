@@ -13,7 +13,8 @@ struct LocalResidentChannelReport {
 // Actual private AF_UNIX human transport on the common Resident loop.
 // The socket owns exact reply routing; the model receives only text.
 using LocalCatalogueFrames = std::function<void(std::vector<ir::Json>)>;
-using LocalCataloguePort = std::function<Enqueue(control::CommandLexeme, LocalCatalogueFrames)>;
+using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueFrames)>;
+using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -22,7 +23,7 @@ public:
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
-  [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress, LocalCataloguePort) noexcept;
+  [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress, LocalCataloguePort, LocalHumanBoundary) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;
   void settled(DialogueTextSettlement) noexcept override;

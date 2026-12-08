@@ -1765,11 +1765,22 @@ outboxes and asynchronous physical socket joins before the host
 retires. Provider failures retain safe structured kind, submission
 extent and HTTP status without crossing a DSO pin.
 
-This private ordinary text candidate requires an already selected
-model, exposes status/interrupt/quit only, and does not yet provide
-stream preview, concurrent side questions, configuration socket or
-the other human control transactions. It explicitly refuses
-unsupported commands before model admission. The independent
-`dialogue-socket` diagnostic remains for differential regression
-until these actual capabilities are integrated; this is not a
-production `run` selection or a silent fallback.
+The same graph loan now also authorizes the retained human controller,
+including its actual command registry and scope-bound one-use
+confirmation tokens. Catalogue and think operations, model switch
+advice, and compatible model selection run on the common owner loop.
+The generated HumanResidentControlPhase separates target route,
+advice receipt, confirmation and post-commit recipe rebinding. The
+client receives the committed selection only from actual joined
+receipts; a recipe rebind failure invalidates ordinary admission and
+preserves the selection evidence. Shutdown joins the entire admitted
+control transaction, not merely its first model receipt.
+
+This private candidate still requires an already selected model at
+startup. It supports a portable compact handoff for fixture-authored
+identity, but persisted identity must gain its own nonblocking
+receipt path before that branch can be admitted. The independent
+`dialogue-socket` remains a diagnostic comparison path, including
+the remaining control, stream preview, side question and configuration
+operations. Missing capabilities are explicitly refused, not silently
+redirected to Python. This is not a production `run` selection.

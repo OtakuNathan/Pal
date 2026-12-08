@@ -85,6 +85,7 @@ class LocalResidentTextChannel::Impl {
   };
   std::optional<ControlRoute> control_route_;
   LocalCataloguePort catalogue_;
+  LocalHumanBoundary retire_advice_;
   uv_check_t* check_ = nullptr;
   uv_async_t* wake_ = nullptr;
   LocalResidentChannelReport report_;
@@ -141,6 +142,7 @@ class LocalResidentTextChannel::Impl {
       return;
     }
     if(text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) {
+      (void)retire_advice_(route.scope);
       admission(socket_->deliver(route, std::move(value.request_id), error_reply("Invalid native human text.")));
       return;
     }
@@ -148,16 +150,20 @@ class LocalResidentTextChannel::Impl {
       auto command = control::lex_command(std::move(text));
       std::vector<Json> frames;
       bool quit = false;
-      if(command.arguments.empty() && command.name == "status") frames = status();
-      else if(command.arguments.empty() && command.name == "interrupt") frames = interrupt();
-      else if(command.arguments.empty() && command.name == "quit") {
-        frames = control_reply("Closing native dialogue.");
-        quit = true;
+      if(command.arguments.empty() && (command.name == "status" || command.name == "interrupt" || command.name == "quit")) {
+        if(!retire_advice_(route.scope)) frames = error_reply("Native human control boundary refused.");
+        else if(command.name == "status") frames = status();
+        else if(command.name == "interrupt") frames = interrupt();
+        else {
+          frames = control_reply("Closing native dialogue.");
+          quit = true;
+        }
       } else {
         // One exact local route owns the control until its terminal
         // receipt. Ordinary generation cannot overtake it.
         control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
-        auto admitted = catalogue_(std::move(command), [this, route](std::vector<Json> result) { catalogue_reply(route, std::move(result)); });
+        auto admitted =
+            catalogue_(HumanLine{std::move(command.raw), route.scope}, [this, route](std::vector<Json> result) { catalogue_reply(route, std::move(result)); });
         if(admitted != Enqueue::queued)
           catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                           : "Native catalogue control admission refused."));
@@ -168,6 +174,10 @@ class LocalResidentTextChannel::Impl {
         stop_admission();
         ingress_->stop();
       }
+      return;
+    }
+    if(!retire_advice_(route.scope)) {
+      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native human control boundary refused.")));
       return;
     }
     auto message = identity(route);
@@ -192,6 +202,7 @@ class LocalResidentTextChannel::Impl {
     socket_.reset();
     ingress_.reset();
     catalogue_ = {};
+    retire_advice_ = {};
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -254,9 +265,9 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue) noexcept {
+  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue) {
+       !catalogue || !retire_advice) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -268,6 +279,7 @@ public:
     session_ = std::move(*session);
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
+    retire_advice_ = std::move(retire_advice);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -357,8 +369,9 @@ public:
 };
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue) noexcept {
-  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue));
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
+                                     LocalHumanBoundary retire_advice) noexcept {
+  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }

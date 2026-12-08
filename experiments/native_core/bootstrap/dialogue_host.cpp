@@ -200,6 +200,7 @@ public:
   std::optional<DialogueClose> text_close;
   std::unique_ptr<configuration::Directory> configuration_routes;
   bool admitted() { return on_owner() && owner && human && configuration_routes && configuration_routes->admitted(); }
+  bool text_admitted(std::uint64_t ticket) const noexcept { return on_owner() && human && text_loan == ticket && !owner && !text_close; }
   HumanHostClose close() {
     if(!on_owner()) return {false, {false, DialogueFault{DialogueCode::wrong_owner}}};
     if(text_loan) return {false, {false, DialogueFault{DialogueCode::busy}}};
@@ -263,6 +264,19 @@ bool HumanDialogueHost::join_text_graph(std::uint64_t ticket, DialogueClose valu
   impl_->text_loan.reset();
   impl_->text_close = std::move(value);
   return true;
+}
+HumanResidentStep HumanDialogueHost::begin_text_control(std::uint64_t ticket, HumanLine line) {
+  if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+  return impl_->human->begin_resident_control(std::move(line));
+}
+HumanResidentStep HumanDialogueHost::resume_text_control(std::uint64_t ticket, HumanResidentContinuation next, CatalogueControlResult result,
+                                                         DialogueEpochResult observed) {
+  if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
+  return impl_->human->resume_resident_control(std::move(next), std::move(result), std::move(observed));
+}
+bool HumanDialogueHost::abandon_text_control(std::uint64_t ticket) { return impl_->text_admitted(ticket) && impl_->human->abandon_resident_control(); }
+bool HumanDialogueHost::retire_text_advice(std::uint64_t ticket, std::uint64_t scope) {
+  return impl_->text_admitted(ticket) && impl_->human->retire_resident_advice(scope);
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {

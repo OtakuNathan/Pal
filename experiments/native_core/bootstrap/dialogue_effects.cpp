@@ -105,7 +105,7 @@ class DialogueTextEffects::Impl {
   CatalogueControlDone catalogue_done_;
   std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
-  std::uint64_t last_sequence_ = 0;
+  std::uint64_t last_sequence_ = 0, catalogue_generation_ = 0;
   bool poisoned_ = false;
 
   bool on_owner() const noexcept { return owner_ && owner_thread_ == std::this_thread::get_id(); }
@@ -140,18 +140,31 @@ class DialogueTextEffects::Impl {
         },
         std::move(request));
   }
-  void finish_catalogue(CatalogueControlResult outcome) {
-    auto done = std::exchange(catalogue_done_, {});
-    done(std::move(outcome));
+  void finish_catalogue(DialogueRecipeChange change) {
+    catalogue_done_ = {};
+    if(auto* replacement = std::get_if<DialogueTextRecipe>(&change)) recipe_ = std::move(*replacement);
+    else if(std::holds_alternative<DropDialogueRecipe>(change)) recipe_.reset();
     if(catalogue_join_) {
       auto joined = std::exchange(catalogue_join_, {});
       joined();
     }
   }
+  void control_result(CatalogueControlResult outcome) {
+    bool failed = std::holds_alternative<Fault>(outcome);
+    auto next = catalogue_done_(std::move(outcome), owner_->epoch());
+    if(auto* more = std::get_if<CatalogueControlInput>(&next)) {
+      if(failed) {
+        poisoned_ = true;
+        return finish_catalogue(DropDialogueRecipe{});
+      }
+      return consume(std::visit([this](auto value) { return owner_->control(std::move(value)); }, std::move(*more)));
+    }
+    finish_catalogue(std::get<DialogueRecipeChange>(std::move(next)));
+  }
   void io_fault(int status) {
     poisoned_ = true;
     Fault fault{FaultKind::transport, Extent::uncertain, "native dialogue receipt watch: " + std::to_string(status)};
-    if(catalogue_done_) return finish_catalogue(std::move(fault));
+    if(catalogue_done_) return control_result(std::move(fault));
     fault_pending(std::move(fault));
   }
   void watch(DialogueWait wait) {
@@ -275,7 +288,7 @@ class DialogueTextEffects::Impl {
   }
   void consume(DialogueStep step) {
     if(auto* wait = std::get_if<DialogueWait>(&step)) return watch(std::move(*wait));
-    if(catalogue_done_) return finish_catalogue(std::move(step));
+    if(catalogue_done_) return control_result(std::move(step));
     if(!pending_) return io_fault(UV_EINVAL);
     if(std::holds_alternative<Request<Open>>(*pending_)) {
       if(auto* opened = std::get_if<DialogueOpened>(&step)) {
@@ -349,6 +362,7 @@ class DialogueTextEffects::Impl {
     auto user = request.input.opening;
     auto lease = request.ticket.owner;
     active_.emplace(Active{lease, user.binding, user.message_id, NoRecord{}});
+    if(!recipe_) return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native selected model recipe unavailable"});
     auto now = dialogue_timestamp();
     auto epoch = owner_->epoch();
     if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || !request.input.opening.text || request.input.opening.body ||
@@ -379,15 +393,22 @@ public:
     loop_ = &loop;
     owner_ = std::move(owner);
     sink_ = std::move(sink);
+    catalogue_generation_ = recipe.policy.generation;
     recipe_ = std::move(recipe);
     return true;
   }
   Enqueue catalogue(CatalogueControlInput input, CatalogueControlDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
     if(active_ || pending_ || waiting_ || catalogue_done_) return Enqueue::full;
-    if(!done || std::visit([](auto const& value) { return value.generation; }, input) != recipe_->policy.generation) return Enqueue::invalid;
-    // The current endpoint binding is unchanged by effort-only operations.
-    // The model owner resolves its persisted effort afresh during preflight.
+    if(!done || !std::visit(
+                    [this](auto const& value) {
+                      if constexpr(requires { value.generation; }) return value.generation == catalogue_generation_;
+                      else return true; // the domain checks the exact one-use advice ticket
+                    },
+                    input))
+      return Enqueue::invalid;
+    // The reservation persists through every continuation. A shutdown
+    // waits for the whole admitted transaction, not the first receipt.
     catalogue_done_ = std::move(done);
     consume(std::visit([this](auto value) { return owner_->control(std::move(value)); }, std::move(input)));
     return Enqueue::queued;

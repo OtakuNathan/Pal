@@ -9119,3 +9119,52 @@ still reachable in dependencies per process.
 Still missing on this common socket: model selection/confirmation and
 refresh transactions, compact/reset, configuration and side/preview,
 other production composition gates. No deployment/push or remote CI.
+
+### Model selection and portable handoff on the common Resident
+
+Model list and think now use the retained host HumanDialogueSession's
+actual command registry under the exact graph loan. The same controller
+prepares target advice, publishes a human-scope-bound, one-use permit,
+and interprets the actual selection receipt. Ordinary input or another
+human scope retires the draft. The target route, switch advice, direct
+or portable confirmation, and current route rebinding use the single
+existing DialogueOwner/model lane; no synchronous model join, second
+settings authority or model-visible slash string. The effect adapter
+holds the entire control transaction through all receipt continuations.
+It replaces the ordinary recipe only with a newly observed committed
+binding, preserves known-not-applied failure semantics, and drops the
+recipe on uncertain publication or failed rebind (while preserving
+committed selection evidence).
+
+HumanResidentControlPhase is generated from Jacquard. Its companion
+TLC guards model scope, one-use permit, no stale ordinary recipe,
+shutdown admission and no ordinary turn during a control. Relation
+conformance plus two safe models and four expected mutant
+counterexamples pass. The focused checker now also accepts
+`--resident-control-only`; normal full checking includes these models.
+
+Actual socket tests cover two peers with overlapping external IDs,
+cross-peer and repeated refused confirmation, a compatible direct
+switch from high effort to a different selected endpoint at low
+effort, continued generation/frozen history prefix, and restored
+selection after restart. The existing settings-writer shutdown test
+still holds the real SQLite effort writer and joins its exact receipt.
+A separate real socket fixture uses incompatible service origins,
+obtains compact-required advice, and explicitly confirms a portable
+checkpoint on the old endpoint. Its provider is held at the actual
+HTTP request while a separate peer observes pending maintenance and
+SIGTERM requests shutdown. After release, the compaction, selection,
+and subsequent recipe-binding receipts must join before physical
+close. A successor process restores the selected model and checkpoint
+and generates using the actual compacted history on the new URL.
+
+Eleven focused regressions pass, plus the multi-receipt shutdown
+rerun. The final four actual native process Memchecks report zero
+definite, indirect or possible loss and zero memory access errors
+(2,676 to 3,532 bytes reachable in dependency caches).
+
+Persisted identity portable handoff is not yet admitted on the common
+socket: its asynchronous profile read still needs integration. The
+explicit compact/reset/refresh, unselected startup, configuration
+socket, preview, side question and remaining production gates are
+not claimed complete. No deployment, remote CI or push.
