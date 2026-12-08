@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Idle", "InFlight"}
-Events == {"Claim", "Accept", "Retain"}
+Events == {"Claim", "Accept", "Retain", "Retry"}
 AllowedTerminals == {}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -14,6 +14,7 @@ Next ==
   \/ /\ state = "Idle" /\ state' = "InFlight" /\ event' = "Claim"
   \/ /\ state = "InFlight" /\ state' = "Idle" /\ event' = "Accept"
   \/ /\ state = "InFlight" /\ state' = "Idle" /\ event' = "Retain"
+  \/ /\ state = "InFlight" /\ state' = "Idle" /\ event' = "Retry"
 
 TypeOK == state \in States /\ event \in (Events \cup {"NONE"})
 

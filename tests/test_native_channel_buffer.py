@@ -223,6 +223,9 @@ def test_native_claim_keeps_head_immutable_during_append_and_cancellation(native
     buffer.settle_head(claimed, accepted=False)
     again = buffer.claim_head()
     assert again is not None and again.item == claimed.item
+    assert again.native_claim_ticket != claimed.native_claim_ticket
+    with pytest.raises(EndpointHubInvariantError, match="no exact claim"):
+        buffer.settle_head(claimed, accepted=True)
     buffer.settle_head(again, accepted=True)
     assert not buffer
 
@@ -358,3 +361,49 @@ def test_native_fallback_permanent_refusal_is_settled_without_retry(native_modul
     assert events[0].event_kind == "reply.failed" and events[0].payload["permanent"]
     runtime.flush_outbox()
     assert not runtime.mailbox.drain()
+
+
+def test_native_fallback_retry_retains_exact_payload_without_facade_requeue(native_module, monkeypatch):
+    import pal.channel.runtime as channel_runtime_module
+
+    runtime = ChannelRuntime(native_fallback_module=native_module)
+    binding = TurnDeliveryBinding(EndpointConfig("missing", "demo", "private"), ResponseHandle("missing"), "scope")
+    first = runtime.queue_reply(binding, "first")
+    second = runtime.queue_reply(binding, "second")
+    owner = runtime.outbox._buffer._owner
+    admitted = owner.snapshot()
+    payloads = [row[1] for row in admitted[2]]
+    assert len(payloads) == 2
+
+    def forbidden(_item):
+        pytest.fail("retry must not requeue a reconstructed Python payload")
+
+    monkeypatch.setattr(runtime.outbox, "append", forbidden)
+    clock = [100.0]
+    monkeypatch.setattr(channel_runtime_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    runtime.flush_outbox()
+    assert [(row.reply_id, row.attempts) for row in runtime.outbox] == [(first, 1), (second, 1)]
+    assert [row[1] for row in owner.snapshot()[2]] == payloads
+    assert [row[0] for row in owner.snapshot()[2]] == [3, 4]
+    assert len(runtime.mailbox.drain()) == 2
+    clock[0] = 130.0
+    runtime.flush_outbox()
+    assert not runtime.mailbox.drain()
+    clock[0] = 160.0
+    runtime.flush_outbox()
+    events = runtime.mailbox.drain()
+    assert len(events) == 2 and all(event.payload["attempts"] == 3 for event in events)
+    assert [row[1] for row in owner.snapshot()[2]] == payloads
+    assert runtime._reported_outbox_failures == {}
+
+
+def test_native_failure_report_ledger_exact_reason_expiry_and_retirement(native_module):
+    owner = native_module.ChannelDeliveryBuffer(1, (10, 1024, False))
+    assert owner.observe_failure(("reply", "reason", 100.0, 60.0, False)) == (0, True)
+    assert owner.observe_failure(("reply", "reason", 159.0, 60.0, False)) == (0, False)
+    assert owner.observe_failure(("reply", "reason", 160.0, 60.0, False)) == (0, True)
+    assert owner.observe_failure(("reply", "other", 161.0, 60.0, False)) == (0, True)
+    assert owner.observe_failure(("reply", "other", 0.0, 60.0, True)) == (0, True)
+    assert owner.observe_failure(("reply", "other", 162.0, 60.0, False)) == (0, True)
+    assert owner.forget_failure("reply") == (0, False)
+    assert owner.observe_failure(("reply", "other", 163.0, 60.0, False)) == (0, True)

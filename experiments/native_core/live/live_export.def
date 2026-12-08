@@ -29,6 +29,15 @@ BEGIN_CLASS(pal_live, ChannelDeliveryBuffer)
     BEGIN_MEMBER_CALLABLE_GROUP(claim)
         DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryClaimReceipt, ::pal::native_v1::channel::DeliveryRevision)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retry)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRetry)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_failure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryFailureReceipt, ::pal::native_v1::channel::DeliveryFailureObservation)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(forget_failure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryFailureReceipt, ::pal::native_v1::channel::DeliveryFailureKey)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(settle)
         DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliverySettlement)
     END_MEMBER_CALLABLE_GROUP

@@ -78,6 +78,38 @@ template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryRevi
     return value ? optional<Value>(Value{*value}) : optional<Value>{};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryRetry> {
+  using Value = ::pal::native_v1::channel::DeliveryRetry;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto ticket = channel_buffer_py::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* at = PyTuple_GET_ITEM(raw, 1);
+    if(!ticket || !*ticket || !PyFloat_CheckExact(at)) return {};
+    return Value{*ticket, PyFloat_AS_DOUBLE(at)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryFailureKey> {
+  using Value = ::pal::native_v1::channel::DeliveryFailureKey;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    auto key = converter<std::string>::from(ctx, raw);
+    return key ? optional<Value>(Value{std::move(*key)}) : optional<Value>{};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryFailureObservation> {
+  using Value = ::pal::native_v1::channel::DeliveryFailureObservation;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto at = [raw](int i) { return PyTuple_GET_ITEM(raw, i); };
+    auto id = converter<std::string>::from(ctx, at(0)), reason = converter<std::string>::from(ctx, at(1));
+    if(!id || !reason || !PyFloat_CheckExact(at(2)) || !PyFloat_CheckExact(at(3)) || !PyBool_Check(at(4))) return {};
+    return Value{std::move(*id), std::move(*reason), PyFloat_AS_DOUBLE(at(2)), PyFloat_AS_DOUBLE(at(3)), at(4) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryFailureReceipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::channel::DeliveryFailureReceipt value) {
+    return history_py_detail::checked(Py_BuildValue("(iO)", static_cast<int>(value.code), value.emit ? Py_True : Py_False));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::channel::DeliverySettlement> {
   using Value = ::pal::native_v1::channel::DeliverySettlement;
   static optional<Value> from(context_t&, PyObject* raw) {

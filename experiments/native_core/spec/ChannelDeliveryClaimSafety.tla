@@ -54,6 +54,13 @@ RetainHead ==
   /\ UNCHANGED <<queue,serial,fresh>> /\ ticket'=0 /\ pinned'=0
   /\ last'="retain"
 
+RetryHead ==
+  /\ Next /\ event'="Retry" /\ Len(queue)>0 /\ Head(queue)=pinned /\ fresh<4
+  /\ \E pin \in 1..3:
+       /\ pin=ticket /\ attempted'=pin
+  /\ queue'=Append(Tail(queue),fresh+1) /\ fresh'=fresh+1
+  /\ ticket'=0 /\ pinned'=0 /\ UNCHANGED serial /\ last'="retry"
+
 Stale ==
   /\ state="InFlight"
   /\ \E pin \in 1..3:
@@ -62,7 +69,7 @@ Stale ==
   /\ last'="stale"
 
 SafetyNext ==
-  /\ (Grow \/ Merge \/ Discard \/ ClaimHead \/ AcceptHead \/ RetainHead \/ Stale)
+  /\ (Grow \/ Merge \/ Discard \/ ClaimHead \/ AcceptHead \/ RetainHead \/ RetryHead \/ Stale)
   /\ previousQueue'=queue /\ previousTicket'=ticket /\ previousPinned'=pinned
 
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
@@ -75,6 +82,11 @@ AcceptExact ==
                     /\ Head(previousQueue)=previousPinned /\ queue=Tail(previousQueue)
 RetainExact ==
   last="retain" => /\ attempted=previousTicket /\ attempted#0 /\ queue=previousQueue
+RetryExact ==
+  last="retry" => /\ attempted=previousTicket /\ attempted#0
+                   /\ Head(previousQueue)=previousPinned
+                   /\ queue=Append(Tail(previousQueue),fresh)
+                   /\ Len(queue)=Len(previousQueue)
 StalePreservesClaim ==
   last="stale" => /\ queue=previousQueue /\ ticket=previousTicket /\ pinned=previousPinned
 ====

@@ -10,7 +10,7 @@ from pal.channel.contracts import (
     ChannelStreamUpdate, QueuedAttachment, QueuedReply, QueuedStatus, QueuedStreamUpdate, ResponseHandle,
 )
 from pal.channel.delivery_buffer import (
-    BufferedChannelDelivery, DeliveryItem, DeliveryKind,
+    BufferedChannelDelivery, DeliveryItem, DeliveryKind, FallbackReplyKind, FallbackReplyOutcome,
     ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
 )
 from pal.channel.lifecycle import EndpointHubInvariantError
@@ -32,6 +32,9 @@ class _BufferPort(Protocol):
     def append(self, value: tuple[int, SlotInput, bool, bool]) -> Mutation: ...
     def claim(self, revision: int) -> ClaimReceipt: ...
     def settle(self, value: tuple[int, bool]) -> Mutation: ...
+    def retry(self, value: tuple[int, float]) -> Mutation: ...
+    def observe_failure(self, value: tuple[str, str, float, float, bool]) -> tuple[int, bool]: ...
+    def forget_failure(self, reply_id: str) -> tuple[int, bool]: ...
     def drain(self, revision: int) -> Mutation: ...
     def pop(self, value: tuple[int, int, int]) -> Mutation: ...
     def discard_streams(self, value: tuple[int, tuple[int, ...]]) -> Mutation: ...
@@ -103,7 +106,7 @@ class NativeDeliveryBuffer(Sequence[BufferedChannelDelivery]):
             raise EndpointHubInvariantError("native delivery buffer returned an invalid kind")
         item = self._payload(token)
         if kind == 0 and isinstance(item, QueuedReply) and item.reply_id == item_id:
-            item = replace(item, text=text)
+            item = replace(item, text=text, attempts=attempts)
         elif kind == 1 and isinstance(item, QueuedStreamUpdate) and item.update_id == item_id:
             if merged:
                 update = ChannelStreamUpdate(kind=ChannelStreamUpdateKind.TEXT_DELTA, text=text, reasoning_text=reasoning)
@@ -259,17 +262,37 @@ class NativeDeliveryBuffer(Sequence[BufferedChannelDelivery]):
         self._claim_ticket = ticket
         self._claim_identity = (row[0], row[2])
         try:
-            return self._materialize(row)
+            return replace(self._materialize(row), native_claim_ticket=ticket)
         except BaseException:
             self._faulted = True
             raise
 
     def settle_head(self, expected: BufferedChannelDelivery, *, accepted: bool) -> None:
         self._ensure_live()
-        if not self._claim_ticket or self._claim_identity != (expected.sequence, expected.native_slot_version):
+        if (not self._claim_ticket or expected.native_claim_ticket != self._claim_ticket
+                or self._claim_identity != (expected.sequence, expected.native_slot_version)):
             raise EndpointHubInvariantError("native delivery settlement has no exact claim")
-        self._mutation(lambda: self._owner.settle((self._claim_ticket, accepted)))
+        self._mutation(lambda: self._owner.settle((expected.native_claim_ticket, accepted)))
         self._claim_ticket, self._claim_identity = 0, None
+
+    def retry_head(self, expected: BufferedChannelDelivery) -> None:
+        self._ensure_live()
+        if (not self._claim_ticket or expected.native_claim_ticket != self._claim_ticket
+                or self._claim_identity != (expected.sequence, expected.native_slot_version)):
+            raise EndpointHubInvariantError("native delivery retry has no exact claim")
+        self._mutation(lambda: self._owner.retry((expected.native_claim_ticket, time.monotonic())))
+        self._claim_ticket, self._claim_identity = 0, None
+
+    def observe_failure(self, reply_id: str, reason: str, *, observed_at: float, interval: float, permanent: bool) -> bool:
+        self._ensure_live()
+        code, emit = self._owner.observe_failure((reply_id, reason, observed_at, interval, permanent))
+        _check(code)
+        return emit
+
+    def forget_failure(self, reply_id: str) -> None:
+        self._ensure_live()
+        code, _ = self._owner.forget_failure(reply_id)
+        _check(code)
 
     def mark_unresolved_claim(self) -> None:
         if self._claim_ticket:
@@ -361,21 +384,38 @@ class NativeFallbackQueue(Sequence[T]):
     def mark_unresolved_claim(self) -> None:
         self._buffer.mark_unresolved_claim()
 
-    def deliver_batch(self, effect: Callable[[T], None]) -> None:
+    def observe_failure(self, reply_id: str, reason: str, *, observed_at: float, interval: float, permanent: bool) -> bool:
+        return self._buffer.observe_failure(reply_id, reason, observed_at=observed_at, interval=interval, permanent=permanent)
+
+    def forget_failure(self, reply_id: str) -> None:
+        self._buffer.forget_failure(reply_id)
+
+    def deliver_batch(self, effect: Callable[[T], FallbackReplyOutcome | None],
+                      publish: Callable[[T, FallbackReplyOutcome], None] | None = None) -> None:
         # Only the original admitted extent is eligible in this callback
         # sweep; new and retried rows join the tail for a subsequent sweep.
         for _ in range(len(self)):
             delivery = self.claim_head()
             if delivery is None:
                 return
+            item = cast(T, delivery.item)
             settled = False
             try:
-                effect(cast(T, delivery.item))
-                self.settle_head(delivery, accepted=True)
+                outcome = effect(item)
+                if (outcome is None) != (publish is None):
+                    raise EndpointHubInvariantError("native fallback delivery omitted its outcome contract")
+                if outcome is not None and not isinstance(outcome.kind, FallbackReplyKind):
+                    raise EndpointHubInvariantError("native fallback reply returned an unknown disposition")
+                if outcome is not None and outcome.kind is FallbackReplyKind.RETRY:
+                    self._buffer.retry_head(delivery)
+                else:
+                    self.settle_head(delivery, accepted=True)
                 settled = True
             finally:
                 if not settled:
                     self.mark_unresolved_claim()
+            if outcome is not None and publish is not None:
+                publish(item, outcome)
 
 
 def native_delivery_buffer_factory(module: object) -> Callable[[], NativeDeliveryBuffer]:

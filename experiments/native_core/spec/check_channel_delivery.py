@@ -51,12 +51,18 @@ def main() -> int:
         check(phase, "phase")
         check(safety, "safety", True)
         source = safety.read_text()
+        retry_guard = source[source.index("RetryHead =="):source.index("Stale ==")]
+        stale_retry = retry_guard.replace("/\\ pin=ticket /\\ attempted'=pin", "/\\ attempted'=pin")
+        assert stale_retry != retry_guard
         for name, old, new, invariant in (
             ("merge_claimed", '/\\ (state="Idle" \\/ Len(queue)>1)', "", "ExactClaim"),
             ("discard_claimed", '/\\ (state="Idle" \\/ i>1)', "", "ExactClaim"),
             ("stale_accept", "/\\ pin=ticket /\\ attempted'=pin", "/\\ attempted'=pin", "AcceptExact"),
             ("retain_removes", "UNCHANGED <<queue,serial,fresh>>",
              "queue'=Tail(queue) /\\ UNCHANGED <<serial,fresh>>", "RetainExact"),
+            ("retry_duplicates", "queue'=Append(Tail(queue),fresh+1)",
+             "queue'=Append(queue,fresh+1)", "RetryExact"),
+            ("stale_retry", retry_guard, stale_retry, "RetryExact"),
         ):
             assert old in source
             path = work / name

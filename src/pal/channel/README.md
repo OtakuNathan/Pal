@@ -207,3 +207,8 @@ global fallback reply, attachment, stream and status queues use the same
 owner in FIFO (no coalescing) mode. The existing transport adapters and
 retry/diagnostic policy are retained; a lost receipt is an explicit
 unresolved delivery, never an implicit resend.
+
+The native fallback reply owner also rotates the exact claimed slot on a
+retry disposition, without recreating the Python reply DTO. It advances
+attempts and keeps the original payload ticket. Failure-report cooldown
+and retirement are owned by that same native queue.

@@ -67,3 +67,13 @@ bytes, recovery reroute and refusal behavior against the actual bridge.
 spec/check_channel_delivery.py verifies the generated claim relation and
 actual TLC settlement safety with rejection mutants; the integration
 tests exercise reentrant delivery and explicit retain/accept behavior.
+
+Global FIFO reply retries are exact claim settlements, not a second
+enqueue authored by Python. The native Retry edge rotates the existing
+payload ticket to a fresh tail sequence, advances its attempt count and
+preserves text and opaque provider metadata. Only the explicit existing
+fallback retry disposition may select that edge. Diagnostic publication
+follows the queue settlement, using the actual claimed attempt. The
+native fallback failure ledger owns same-reason cooldown and terminal
+retirement; the provider callback still supplies the existing
+transient/permanent classification and safe diagnostic.

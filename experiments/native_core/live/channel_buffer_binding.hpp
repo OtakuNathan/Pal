@@ -20,6 +20,13 @@ public:
   ::pal::native_v1::channel::DeliveryClaimReceipt claim(::pal::native_v1::channel::DeliveryRevision value) {
     return valid_ ? owner_.claim(value) : ::pal::native_v1::channel::DeliveryClaimReceipt{Code::invalid};
   }
+  Mutation retry(::pal::native_v1::channel::DeliveryRetry value) { return valid_ ? owner_.retry(value) : Mutation{Code::invalid}; }
+  ::pal::native_v1::channel::DeliveryFailureReceipt observe_failure(::pal::native_v1::channel::DeliveryFailureObservation value) {
+    return valid_ ? owner_.observe_failure(std::move(value)) : ::pal::native_v1::channel::DeliveryFailureReceipt{Code::invalid};
+  }
+  ::pal::native_v1::channel::DeliveryFailureReceipt forget_failure(::pal::native_v1::channel::DeliveryFailureKey value) {
+    return valid_ ? owner_.forget_failure(std::move(value)) : ::pal::native_v1::channel::DeliveryFailureReceipt{Code::invalid};
+  }
   Mutation settle(::pal::native_v1::channel::DeliverySettlement value) { return valid_ ? owner_.settle(value) : Mutation{Code::invalid}; }
   Mutation drain(::pal::native_v1::channel::DeliveryRevision value) { return valid_ ? owner_.drain(value) : Mutation{Code::invalid}; }
   Mutation pop(::pal::native_v1::channel::DeliveryPop value) { return valid_ ? owner_.pop(value) : Mutation{Code::invalid}; }

@@ -43,6 +43,7 @@ from pal.channel.native_hub import NativeEndpointHubLifecycle
 from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue
 from pal.channel.delivery_buffer import (
     BufferedChannelDelivery, ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
+    FallbackReplyKind, FallbackReplyOutcome,
 )
 
 if TYPE_CHECKING:
@@ -1853,12 +1854,15 @@ class ChannelRuntime(ChannelRuntimePort):
         if not self.outbox:
             return
         if isinstance(self.outbox, NativeFallbackQueue):
-            self.outbox.deliver_batch(self._flush_fallback_reply)
+            self.outbox.deliver_batch(self._attempt_fallback_reply, self._publish_fallback_outcome)
             return
         pending = list(self.outbox)
         self.outbox.clear()
         for item in pending:
-            self._flush_fallback_reply(item)
+            outcome = self._attempt_fallback_reply(item)
+            if outcome.kind is FallbackReplyKind.RETRY:
+                self.outbox.append(replace(item, attempts=item.attempts + 1))
+            self._publish_fallback_outcome(item, outcome)
 
     def _report_unavailable_attachment(self, item: QueuedAttachment) -> None:
         self.mailbox.put(
@@ -1874,36 +1878,20 @@ class ChannelRuntime(ChannelRuntimePort):
             )
         )
 
-    def _flush_fallback_reply(self, item: QueuedReply) -> None:
+    def _attempt_fallback_reply(self, item: QueuedReply) -> FallbackReplyOutcome:
+        # The provider callback returns only its actual delivery disposition.
+        # Queue mutation and diagnostic publication follow its exact receipt.
         endpoint = self.get_endpoint(item.endpoint.endpoint_id)
         if endpoint is not None:
-            # Replies accepted while an endpoint was between transports
-            # belong to the endpoint queue once it is
-            # available again.  The legacy adapter registry cannot deliver
-            # provider-owned endpoints.
             endpoint.queue_reply(
                 item.message,
                 response_handle=item.response_handle,
                 reply_id=item.reply_id,
             )
-            self._reported_outbox_failures.pop(item.reply_id, None)
-            return
+            return FallbackReplyOutcome(FallbackReplyKind.FORWARDED)
         adapter = self.adapter_registry.get(item.endpoint.channel_kind)
         if adapter is None:
-            reason = "adapter_unavailable"
-            self.outbox.append(
-                QueuedReply(
-                    reply_id=item.reply_id,
-                    response_handle=item.response_handle,
-                    endpoint=item.endpoint,
-                    text=item.text,
-                    tag=item.tag,
-                    payload=dict(item.payload),
-                    attempts=item.attempts + 1,
-                )
-            )
-            self._report_outbox_failure_once(item, reason)
-            return
+            return FallbackReplyOutcome(FallbackReplyKind.RETRY, "adapter_unavailable")
         try:
             adapter.send(item.response_handle, item.text)
         except Exception as exc:
@@ -1911,32 +1899,30 @@ class ChannelRuntime(ChannelRuntimePort):
             permanent = isinstance(exc, ChannelDeliveryError) and bool(
                 getattr(exc, "permanent", False)
             )
-            if not permanent:
-                self.outbox.append(
-                    QueuedReply(
-                        reply_id=item.reply_id,
-                        response_handle=item.response_handle,
-                        endpoint=item.endpoint,
-                        text=item.text,
-                        tag=item.tag,
-                        payload=dict(item.payload),
-                        attempts=item.attempts + 1,
-                    )
-                )
-            self._report_outbox_failure_once(
-                item,
+            return FallbackReplyOutcome(
+                FallbackReplyKind.PERMANENT_FAILURE if permanent else FallbackReplyKind.RETRY,
                 reason,
-                permanent=permanent,
+            )
+        return FallbackReplyOutcome(FallbackReplyKind.DELIVERED)
+
+    def _publish_fallback_outcome(self, item: QueuedReply, outcome: FallbackReplyOutcome) -> None:
+        if outcome.kind in {FallbackReplyKind.PERMANENT_FAILURE, FallbackReplyKind.RETRY}:
+            self._report_outbox_failure_once(
+                item, outcome.reason, permanent=outcome.kind is FallbackReplyKind.PERMANENT_FAILURE,
             )
             return
-        self._reported_outbox_failures.pop(item.reply_id, None)
-        self.mailbox.put(
-            EventEnvelope(
-                event_kind=EventKind.REPLY_DELIVERED,
-                source_kind=SourceKind.CHANNEL,
-                payload={"reply_id": item.reply_id, "endpoint_id": item.endpoint.endpoint_id},
+        if isinstance(self.outbox, NativeFallbackQueue):
+            self.outbox.forget_failure(item.reply_id)
+        else:
+            self._reported_outbox_failures.pop(item.reply_id, None)
+        if outcome.kind is FallbackReplyKind.DELIVERED:
+            self.mailbox.put(
+                EventEnvelope(
+                    event_kind=EventKind.REPLY_DELIVERED,
+                    source_kind=SourceKind.CHANNEL,
+                    payload={"reply_id": item.reply_id, "endpoint_id": item.endpoint.endpoint_id},
+                )
             )
-        )
 
     def _report_outbox_failure_once(
         self,
@@ -1946,7 +1932,15 @@ class ChannelRuntime(ChannelRuntimePort):
         permanent: bool = False,
     ) -> None:
         normalized_reason = str(reason or "delivery_failed")
-        if permanent:
+        if isinstance(self.outbox, NativeFallbackQueue):
+            if not self.outbox.observe_failure(
+                item.reply_id, normalized_reason,
+                observed_at=0.0 if permanent else time.monotonic(),
+                interval=TRANSIENT_REPLY_FAILURE_REPORT_INTERVAL_SECONDS,
+                permanent=permanent,
+            ):
+                return
+        elif permanent:
             self._reported_outbox_failures.pop(item.reply_id, None)
         else:
             now = time.monotonic()

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -77,6 +78,22 @@ struct DeliverySettlement {
   std::uint64_t ticket;
   bool accepted;
 };
+struct DeliveryRetry {
+  std::uint64_t ticket;
+  double queued_at;
+};
+struct DeliveryFailureKey {
+  std::string id;
+};
+struct DeliveryFailureObservation {
+  std::string id, reason;
+  double observed_at, interval;
+  bool permanent;
+};
+struct DeliveryFailureReceipt {
+  BufferCode code = BufferCode::ok;
+  bool emit = false;
+};
 struct DeliveryClaimMachine final : jacquard::ChannelDeliveryClaimPhase::Machine<DeliveryClaimMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, DeliveryClaimMachine&) const noexcept { return true; }
@@ -96,6 +113,11 @@ class DeliveryBuffer final {
     std::uint64_t ticket, sequence, version;
   };
   std::optional<Claim> claim_;
+  struct FailureRecord {
+    std::string reason;
+    double observed_at;
+  };
+  std::map<std::string, FailureRecord, std::less<>> failures_;
 
   static constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
@@ -237,6 +259,50 @@ public:
     claim_.reset();
     entries_.pop_front();
     return changed(stats_.bytes - *count, std::move(retired), false);
+  }
+  [[nodiscard]] DeliveryMutation retry(DeliveryRetry value) {
+    if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};
+    if(!claim_ || phase_.state() != ClaimPhase::State::InFlight || claim_->ticket != value.ticket) return failure(BufferCode::stale);
+    if(limits_.coalesce || entries_.empty() || entries_.front().kind != DeliveryKind::reply || entries_.front().sequence != claim_->sequence ||
+       entries_.front().version != claim_->version || !std::isfinite(value.queued_at) || value.queued_at < 0.)
+      return failure(BufferCode::invalid);
+    if(stats_.revision == maximum || stats_.next_sequence == maximum || entries_.front().attempts == maximum) return failure(BufferCode::overflow);
+    // A fresh tail slot retains the exact original opaque payload and
+    // presentation text. Allocate the candidate before retiring its head.
+    auto candidate = entries_.front();
+    candidate.sequence = stats_.next_sequence;
+    candidate.version = stats_.revision + 1;
+    candidate.queued_at = value.queued_at;
+    ++candidate.attempts;
+    entries_.push_back(std::move(candidate));
+    if(!phase_.dispatch<ClaimPhase::Event::Retry>()) {
+      entries_.pop_back();
+      return failure(BufferCode::invalid);
+    }
+    claim_.reset();
+    entries_.pop_front();
+    return changed(stats_.bytes, {}, true);
+  }
+  [[nodiscard]] DeliveryFailureReceipt forget_failure(DeliveryFailureKey value) {
+    if(!on_owner()) return {BufferCode::foreign_owner};
+    if(limits_.coalesce) return {BufferCode::invalid};
+    failures_.erase(value.id);
+    return {};
+  }
+  [[nodiscard]] DeliveryFailureReceipt observe_failure(DeliveryFailureObservation value) {
+    if(!on_owner()) return {BufferCode::foreign_owner};
+    if(limits_.coalesce || !std::isfinite(value.observed_at) || value.observed_at < 0. || !std::isfinite(value.interval) || value.interval < 0.)
+      return {BufferCode::invalid};
+    if(value.reason.empty()) value.reason = "delivery_failed";
+    if(value.permanent) {
+      failures_.erase(value.id);
+      return {BufferCode::ok, true};
+    }
+    auto prior = failures_.find(value.id);
+    if(prior != failures_.end() && prior->second.reason == value.reason && value.observed_at - prior->second.observed_at < value.interval)
+      return {BufferCode::ok, false};
+    failures_.insert_or_assign(std::move(value.id), FailureRecord{std::move(value.reason), value.observed_at});
+    return {BufferCode::ok, true};
   }
   [[nodiscard]] DeliveryMutation pop(DeliveryPop value) {
     if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};
