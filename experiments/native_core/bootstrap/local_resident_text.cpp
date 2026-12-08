@@ -74,6 +74,8 @@ class LocalResidentTextChannel::Impl {
     std::string external, message, binding;
     bool terminal = false;
     std::optional<DialogueTextDiagnostic> diagnostic;
+    std::string preview_prefix;
+    bool preview_paused = false;
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -87,6 +89,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<ControlRoute> control_route_;
   LocalCataloguePort catalogue_;
   LocalHumanBoundary retire_advice_;
+  LocalStatusPort status_;
   uv_check_t* check_ = nullptr;
   uv_async_t* wake_ = nullptr;
   LocalResidentChannelReport report_;
@@ -100,29 +103,45 @@ class LocalResidentTextChannel::Impl {
     }
   }
   void delivery(LocalDeliveryReceipt receipt) noexcept {
-    if(receipt.code == LocalDeliveryCode::ok) ++report_.delivered;
-    else ++report_.delivery_failed;
+    if(receipt.kind == LocalDeliveryKind::preview || receipt.preview_bytes) {
+      // An appended terminal shares one physical batch with its preview.
+      // Count the preview's actual byte extent, not a second fake receipt.
+      bool joined = receipt.kind == LocalDeliveryKind::preview ? receipt.code == LocalDeliveryCode::ok : receipt.written >= receipt.preview_bytes;
+      if(joined) ++report_.preview_delivered;
+      else ++report_.preview_failed;
+    }
+    if(receipt.kind == LocalDeliveryKind::terminal) {
+      if(receipt.code == LocalDeliveryCode::ok) ++report_.delivered;
+      else ++report_.delivery_failed;
+    }
   }
   void admission(LocalDeliveryAdmission observed) noexcept {
-    if(observed.accepted()) ++report_.outbox_accepted;
+    if(observed.kind == LocalDeliveryKind::preview) {
+      if(observed.accepted()) ++report_.preview_accepted;
+      else ++report_.preview_refused;
+    } else if(observed.accepted()) ++report_.outbox_accepted;
     else ++report_.delivery_failed;
+  }
+  void collect_deliveries() noexcept {
+    constexpr unsigned budget = 16;
+    for(unsigned i = 0; i < budget; ++i) {
+      auto receipt = socket_->take_delivery();
+      if(!receipt) break;
+      delivery(std::move(*receipt));
+      if(i + 1 == budget) wake();
+    }
   }
   std::string identity(HumanReplyRoute route) const { return "local-" + session_ + "-" + std::to_string(route.scope) + "-" + std::to_string(route.request); }
   std::vector<Json> status() {
     auto facts = ingress_->view();
-    auto active = std::holds_alternative<Running>(facts.phase) || std::holds_alternative<Finalizing>(facts.phase);
-    return control_reply(Json{{"event", "status"},
-                              {"activity", active           ? "in_turn (processing a turn)"
-                                           : control_route_ ? "maintenance"
-                                                            : "idle"},
-                              {"active_turns", active ? 1 : 0},
-                              {"queued_messages", socket_->buffered_messages() + facts.pending_users}}
-                             .dump());
+    return status_({std::holds_alternative<Running>(facts.phase), std::holds_alternative<Finalizing>(facts.phase), bool(control_route_),
+                    socket_->buffered_messages() + facts.pending_users});
   }
   std::vector<Json> interrupt() {
     auto current = ingress_->current();
     if(!current || !pending_ || current->turn_id != pending_->message) return control_reply("No active turn.");
     if(ingress_->interrupt(*current) != Enqueue::queued) return error_reply("Native interrupt admission refused.");
+    pending_->preview_paused = true;
     return control_reply("Interrupt requested for the current turn.");
   }
   void immediate(LocalImmediateRequest request) {
@@ -204,6 +223,7 @@ class LocalResidentTextChannel::Impl {
     ingress_.reset();
     catalogue_ = {};
     retire_advice_ = {};
+    status_ = {};
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -225,12 +245,7 @@ class LocalResidentTextChannel::Impl {
     if(!on_owner() || !socket_) return;
     if(phase_.state() == S::Closing) return finish_shutdown(socket_->poll_close());
     constexpr unsigned budget = 16;
-    for(unsigned i = 0; i < budget; ++i) {
-      auto receipt = socket_->take_delivery();
-      if(!receipt) break;
-      delivery(std::move(*receipt));
-      if(i + 1 == budget) wake();
-    }
+    collect_deliveries();
     if(phase_.state() == S::Draining) {
       if(pending_ || control_route_ || socket_->output_pending()) return; // exact route or physical output wakes the loop
       advance<E::Close>();
@@ -266,9 +281,10 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice) noexcept {
+  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
+             LocalStatusPort status) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !retire_advice) {
+       !catalogue || !retire_advice || !status) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -281,6 +297,7 @@ public:
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
     retire_advice_ = std::move(retire_advice);
+    status_ = std::move(status);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -314,10 +331,32 @@ public:
     advance<E::Start>();
     return true;
   }
+  void preview(DialogueTextDelivery value) noexcept {
+    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->preview_paused || pending_->message != value.message ||
+       pending_->binding != value.binding || value.text.empty())
+      return;
+    constexpr std::size_t limit = 16 * 1024 * 1024;
+    if(value.text.size() > limit - pending_->preview_prefix.size()) {
+      pending_->preview_paused = true;
+      ++report_.preview_refused;
+      return;
+    }
+    collect_deliveries();
+    auto admitted = socket_->present_delta(pending_->route, value.text);
+    admission(admitted);
+    if(admitted.accepted()) pending_->preview_prefix += value.text;
+    else pending_->preview_paused = true;
+  }
   Reply::Result enqueue(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding)
       return DeliveryRejected{"native text reply route is stale"};
     pending_->terminal = true;
+    collect_deliveries();
+    if(!value.text.starts_with(pending_->preview_prefix)) {
+      admission(socket_->deliver(pending_->route, std::move(pending_->external), error_reply("Native presentation prefix mismatch.")));
+      return DeliveryRejected{"native presentation prefix mismatch"};
+    }
+    value.text.erase(0, pending_->preview_prefix.size());
     auto observed = socket_->deliver(pending_->route, std::move(pending_->external), answer_reply(std::move(value.text)));
     admission(observed);
     if(!observed.accepted()) return DeliveryRejected{"native local outbox refused reply"};
@@ -329,6 +368,7 @@ public:
   void settled(DialogueTextSettlement value) noexcept {
     if(!on_owner() || !pending_ || value.binding != pending_->binding || value.message != pending_->message) return;
     if(!pending_->terminal) {
+      collect_deliveries();
       auto description = pending_->diagnostic ? failure_text(*pending_->diagnostic)
                          : value.diagnostic   ? value.diagnostic->diagnostic
                                               : "Native human request did not produce a reply.";
@@ -355,8 +395,10 @@ public:
     // The Resident has joined its exact program before this call.
     // A residual route is not a successful reply.
     if(pending_) {
-      if(!pending_->terminal)
+      if(!pending_->terminal) {
+        collect_deliveries();
         admission(socket_->deliver(pending_->route, std::move(pending_->external), error_reply("Native resident stopped with unresolved reply.")));
+      }
       pending_.reset();
     }
     if(control_route_) {
@@ -371,10 +413,11 @@ public:
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
-                                     LocalHumanBoundary retire_advice) noexcept {
-  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice));
+                                     LocalHumanBoundary retire_advice, LocalStatusPort status) noexcept {
+  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
+void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
 void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }

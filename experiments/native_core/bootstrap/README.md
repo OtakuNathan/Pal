@@ -1808,8 +1808,20 @@ channel receives the terminal success only after the effect owner
 applies that publication, and a failed/uncertain catalogue keeps a
 known-ready old recipe or explicitly withdraws it.
 
+The common socket now requests streaming only when the actual
+selected endpoint admits it. Joined model text deltas are optional
+previews on the exact local reply route; the channel records only an
+accepted prefix. Rejected/backpressured previews stop without
+blocking the model lane. The terminal sends only the verified
+canonical suffix (or explicit prefix-mismatch error), never a second
+full answer. Provider failure/interruption does not publish preview
+text to History. Terminal and preview physical receipts remain
+separate, including a terminal appended to an in-flight preview.
+Status uses the actual owner model, effort, usage and activity
+joined with the common admission/queue view.
+
 The independent `dialogue-socket` remains a diagnostic comparison
-path, including remaining stream preview, side question and
-configuration operations. Missing capabilities are explicitly
-refused, not silently redirected to Python. This is not a production
-`run` selection.
+path, including remaining side question and configuration
+operations. Missing capabilities are explicitly refused, not
+silently redirected to Python. This is not a production `run`
+selection.

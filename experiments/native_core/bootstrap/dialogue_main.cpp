@@ -1407,6 +1407,23 @@ class CommonTextService final : public LoopService {
     }
     return socket_frames(std::move(events), shown, {});
   }
+  std::vector<Json> status(LocalStatusFacts facts) {
+    auto observed = effects_.status();
+    if(auto* failure = std::get_if<DialogueFault>(&observed))
+      return {{{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(*failure).dump()}}};
+    auto value = std::get<DialogueStatus>(std::move(observed));
+    // The dialogue observes native model/usage/record state. The common
+    // Resident may already own an admitted turn whose domain Open has
+    // not yet completed, or a file/profile control awaiting its lane.
+    if(value.activity == "idle") {
+      if(facts.finalizing) value.activity = "finalizing (finishing a turn)";
+      else if(facts.running) value.activity = "in_turn (processing a turn)";
+      else if(facts.control) value.activity = "control";
+    }
+    if(facts.running || facts.finalizing) value.active_turns = std::max<std::uint64_t>(value.active_turns, 1);
+    value.queued_messages = facts.queued;
+    return {{{"type", "text_delta"}, {"text", status_json(std::move(value)).dump()}}, {{"type", "done"}, {"finish_reason", "stop"}}};
+  }
   Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
     if(continuation_) return Enqueue::full;
@@ -1465,7 +1482,7 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     Consumer cold;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, false);
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true);
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure));
       return false;
@@ -1496,7 +1513,8 @@ public:
     }
     if(!socket->start(
            loop, root_, std::move(ingress), [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
-           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); })) {
+           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
+           [this](LocalStatusFacts facts) { return status(facts); })) {
       emit({{"event", "error"}, {"stage", "common_socket_start"}});
       return false;
     }
@@ -1579,7 +1597,11 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment)
                {"offered", service.channel_close.offered},
                {"outbox_accepted", service.channel_close.outbox_accepted},
                {"delivered", service.channel_close.delivered},
-               {"delivery_failed", service.channel_close.delivery_failed}})
+               {"delivery_failed", service.channel_close.delivery_failed},
+               {"preview_accepted", service.channel_close.preview_accepted},
+               {"preview_delivered", service.channel_close.preview_delivered},
+               {"preview_failed", service.channel_close.preview_failed},
+               {"preview_refused", service.channel_close.preview_refused}})
              ? 0
              : 1;
 }

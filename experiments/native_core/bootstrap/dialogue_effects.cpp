@@ -375,7 +375,13 @@ class DialogueTextEffects::Impl {
     return fault_pending({FaultKind::closure_pending, Extent::uncertain, "missing native record boundary"});
   }
   void consume(DialogueStep step) {
-    if(auto* wait = std::get_if<DialogueWait>(&step)) return watch(std::move(*wait));
+    if(auto* wait = std::get_if<DialogueWait>(&step)) {
+      if(wait->delta && active_ && pending_ && std::holds_alternative<Request<Generate>>(*pending_)) {
+        sink_->preview({active_->binding, active_->message, std::move(wait->delta->text)});
+        wait->delta.reset();
+      }
+      return watch(std::move(*wait));
+    }
     if(catalogue_done_) return control_result(std::move(step));
     if(!pending_) return io_fault(UV_EINVAL);
     if(std::holds_alternative<Request<Open>>(*pending_)) {
@@ -560,6 +566,13 @@ public:
     run_control(std::move(input));
     return Enqueue::queued;
   }
+  std::variant<DialogueStatus, DialogueFault> status() const {
+    if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
+    auto result = owner_->status();
+    if(auto* value = std::get_if<DialogueStatus>(&result); value && (poisoned_ || unresolved_control_ || (!recipe_ && !selection_absent_)))
+      value->activity = "faulted";
+    return result;
+  }
   bool retire_reset_offer() noexcept {
     return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !owner_->cancel_reset_offer();
   }
@@ -675,6 +688,7 @@ bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner>
 Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
   return impl_->catalogue(std::move(input), std::move(done));
 }
+std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }

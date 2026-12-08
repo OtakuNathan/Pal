@@ -44,6 +44,7 @@ struct DialogueTextSettlement {
 class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
+  virtual void preview(DialogueTextDelivery) noexcept {}
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}
   virtual void quiesce() noexcept {}
@@ -125,6 +126,7 @@ public:
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
+  [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
   void quiesce(std::function<void()> joined) noexcept;

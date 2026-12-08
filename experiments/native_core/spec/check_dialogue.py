@@ -73,6 +73,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, local_text_phase, invariant)
+        preview = SPEC / "LocalResidentPreviewSafety.tla"
+        check(preview, "local_text_preview", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_preview_wrong_route", r"observed=route /\ claimed'=observed", r"claimed'=observed", "ExactRoute"),
+            ("local_preview_after_pause", r'/\ ~paused /\ batch="none" /\ Len(prefix)<2', r'/\ batch="none" /\ Len(prefix)<2', "NoPreviewAfterPause"),
+            ("local_preview_counts_terminal", r'/\ UNCHANGED <<state,event,route,next,paused,terminal,attempts,canonical,presented,joined>>',
+             r"/\ attempts'=[attempts EXCEPT ![route]=@+1] /\ UNCHANGED <<state,event,route,next,paused,terminal,canonical,presented,joined>>", "PreviewNotTerminal"),
+            ("local_preview_prefix_mismatch", r"/\ PrefixOf(prefix,canonical')", r"/\ TRUE", "CanonicalExactlyOnce"),
+            ("local_preview_close_before_join", r'/\ route=0 /\ batch="none" /\ Next', r'/\ route=0 /\ Next', "DrainBeforeClose"),
+        ):
+            source = preview.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / preview.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
 
     def check_resident_control(work):
         phase = SPEC / "HumanResidentControlPhase.tla"

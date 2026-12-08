@@ -9317,3 +9317,48 @@ Remaining common-loop work includes full status/control presentation,
 side question, stream preview and configuration socket. Production
 composition and full acceptance gates remain open. No deployment
 or remote CI/push.
+
+### Ordinary streaming and actual status on the common Resident
+
+The common socket now enables the selected endpoint's declared
+streaming capability during native recipe binding. The actual
+DialogueWait text deltas are detached to the local reply owner while
+the common Generate effect remains pending. Only an accepted
+preview contributes to its exact route's prefix. Oversize/busy
+optional preview refusal pauses previews, without blocking provider
+progress or affecting the canonical response. At actual Reply, the
+channel verifies the entire accepted prefix against canonical text
+and emits only the suffix and one terminal; mismatches are explicit
+delivery errors. Provider failure or interruption terminates the
+preview route without publishing its unaccepted text to History.
+Separate preview and terminal physical credits handle either
+independent receipt or a terminal appended to a pending preview.
+
+Status now projects the actual DialogueOwner's current model,
+effort and joined usage snapshot, and combines native activity with
+common Resident admission/finalization and socket queue facts.
+A source/profile control awaiting its receipt is not falsely idle,
+and a withdrawn or unresolved recipe is visibly faulted.
+
+The existing generated LocalResidentTextPhase and SocketOutboxPhase
+remain authoritative. LocalResidentPreviewSafety adds exact route,
+no preview after pause, no preview as terminal, canonical suffix
+equality, one terminal and physical preview drain guards.
+Focused generated relation conformance and TLC: three safe models
+and twelve expected mutant counterexamples.
+
+Real private SSE acceptance holds the actual provider response until
+the peer has received the first preview. Another peer observes
+actual in-flight model/effort/usage status. The tested complete,
+malformed SSE, interrupted-after-preview and oversized-preview
+paths preserve canonical output and exclude failed/interrupted
+preview bodies from subsequent provider history. A non-streaming
+selected endpoint still uses real non-streamed generation. Thirteen
+focused regressions passed, plus the final three-fixture
+streaming/nonstream/faulted-status rerun. The actual streaming process
+Memcheck reports zero definite, indirect or possible loss and zero
+errors (2,676 bytes reachable in dependencies).
+
+Remaining private common-loop work: concurrent side question,
+control catalogue and the configuration socket. Wider production
+owner composition and full gates remain open. No deployment/push.
