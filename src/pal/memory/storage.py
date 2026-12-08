@@ -195,6 +195,9 @@ class MemoryStorage:
         return handle
 
     def recover_abandoned_fence(self):
+        if self.catalogue_initializer is not None:
+            self.catalogue_initializer.recovery.recover(self.root.parent)
+            return
         with self.connection() as connection:
             row = connection.execute("SELECT value FROM memory_settings WHERE key='frozen_generation'").fetchone()
         generation = str(row[0]) if row else self.current()
@@ -391,6 +394,16 @@ class MemoryStorage:
 
     @staticmethod
     def seal(repo: MemoryDurableRepository) -> None:
+        if repo.catalog is not None and repo.catalog.catalogue_initializer is not None:
+            catalog = repo.catalog
+            identity = catalog.native_repository_identity(repo)
+            if repo.owns_write_fence:
+                raise RuntimeError("cannot seal an owned write fence")
+            # A fresh native connection holds exclusive candidate reader
+            # and writer leases through the verification/durability receipt.
+            repo.close()
+            catalog.catalogue_initializer.lifecycle.seal(catalog.root.parent, identity)
+            return
         if repo.catalog is not None:
             with repo.catalog.connection() as connection:
                 head = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()

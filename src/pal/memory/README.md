@@ -324,8 +324,22 @@ writer or invalid persisted profile refuses instead of falling back to
 Python. The legacy storage and provider-specific
 repository retain their independent implementations.
 
-On Native startup and built-in SQLite L3 attachment, abandoned generation
-fence recovery uses the same admitted C++/Portal operation. It takes the
+During Native maintenance the repository retains one unique C++ writer
+fence token, with the existing reader/writer file lease and generated
+Jacquard token lifecycle. Its methods run under the repository's existing
+exclusive facade boundary and may be called sequentially by different
+worker threads. The token outlives a closed old repository during a
+provider rebind. Native acquisition commits the actual guard closure
+before publishing the exact catalogue marker. A definitely rolled-back
+marker transaction can compensate the guard only while the writer lease
+and source head are still admitted. Uncertain commits leave recovery
+evidence, not an implicit thaw. Native release reobserves the exact
+marker and retired status; it restores only a non-retired guard before
+clearing the marker. Failed release reports both durable extents and
+abandons the physical lease, allowing explicit recovery. Destroying an
+unreleased token closes leases without changing durable state.
+On Native startup, built-in SQLite L3 attachment and maintenance recovery,
+abandoned generation fence recovery uses the same admitted C++/Portal operation. It takes the
 existing nonblocking writer lock, revalidates the generation under the
 catalogue write transaction, restores a non-retired generation's guard
 before clearing its marker, and publishes separate guard/catalogue
@@ -359,8 +373,11 @@ Private Dreaming workspace recapture and offline source export use the
 same backup owner with an explicit source.sqlite3 destination, preserving
 the replacement behavior of that private workspace without overwriting a
 registered generation or an alias of the source. The provider still
-performs embedding/lexical work and candidate sealing. The portable
-store retains its independent oracle. No invocation or external provider authority is added.
+performs embedding/lexical work; Native sealing uses the same locked
+guard/integrity/embedding-space validation, WAL checkpoint and fsync
+implementation as first publication. It clears change-log rows only for
+a private generation and rolls them back if verification fails. The
+portable store retains its independent oracle. No invocation or external provider authority is added.
  Provider identities are qualified by the L3 domain and validated before
 module publication. Plugin cleanup preserves the committed selection. Dreaming and
 backend migration share `GenerationMaintenance`, the production generation reducer,

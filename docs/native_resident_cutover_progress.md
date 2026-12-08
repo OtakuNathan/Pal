@@ -8252,3 +8252,57 @@ catalogue, generation, L3, Dreaming and architecture cases passed, with
 the nine existing croniter deprecation warnings. Strict binding and
 contract mypy passed. No new lifecycle topology. No deployment or remote CI.
 The complete independent resident and release remain open.
+
+
+### Native generation seal and active writer fence lifecycle
+
+The retained native catalogue now admits the generation lifecycle
+surface. The initial publisher and subsequent candidate sealer use
+one native seal implementation: exact candidate exclusion, guard
+observation, transactional private change-log clear, integrity and
+embedding-space verification, WAL checkpoint and fsync of the file and
+generation directories. A failed integrity/space check rolls back the
+private change-log clear. The current generation's change log is
+preserved. The Python adapter closes its repository handle before
+transferring the cold seal operation; it no longer executes a second
+SQLite seal transaction.
+
+Maintenance now retains a unique native writer-fence token. It owns
+the real reader/writer flock descriptors independently of the old
+provider repository, allowing the existing rebind to close that
+repository without releasing the source fence. Acquisition reobserves
+the registered current head, closes the writable guard and commits,
+then publishes the catalogue marker. A definitely rolled-back marker
+failure can compensate under the still-held exact writer lease and
+head. Unknown commits never receive implicit guard restoration. The
+release operation verifies the exact marker/retired state, restores
+a non-retired guard only, clears the marker, and settles the real
+writer lease. On a failure the durable guard/catalogue/compensation
+extents remain separate and the token abandons the physical lease.
+The existing native recovery operation is retained from the same
+catalogue admission and is used for startup, plugin attachment and
+maintenance recovery. Python has no native-path guard/catalogue SQL
+or writer-fence acquisition. The provider's existing exclusive
+facade boundary still serializes its synchronous calls; normal
+repository writer operations and the provider schema/index facet
+remain later work. No change to tool or external access authority.
+
+The actual exception-disabled driver and Portal extension rebuilt.
+The 99 focused lifecycle/data/swap/first-generation/recovery cases
+passed; the actual native repository test poisons Python catalogue
+mutation and checks that the writer remains held after repository
+close. Driver fault injection checks definite marker refusal with
+successful compensation, release clear failure with retained recovery
+marker, busy writer, abandoned token, verified seal, invalid
+embedding-space rollback and busy candidate reader. Eight Memcheck
+scenarios had zero definite/indirect/possible loss and zero memory
+errors. The actual generated GenerationFencePhase relation and
+bounded guard/marker safety model passed TLC, including expected
+marker-first, early-release and retired-writable mutant failures.
+The local model describes the ordered effect contract, not a proof of
+SQLite internals. A second 248-case focused startup/catalogue/provider,
+swap, Dreaming and architecture run passed (including the actual
+native-path Python seal/freeze refusal sentinels and nine existing
+croniter warnings). Strict binding and domain mypy passed.
+Full independent resident, remaining provider lifecycle/archive
+and release gates remain open. No deployment or remote CI.

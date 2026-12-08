@@ -66,7 +66,7 @@ class _Module(Protocol):
     def publish_memory_generation(self, root: str, generation: str, stamp: str, legacy: str) -> _Wire: ...
 
 
-def _require(raw: _Wire, generation: str, catalogue: GenerationExtent) -> GenerationReceipt:
+def require_receipt(raw: _Wire, generation: str, catalogue: GenerationExtent) -> GenerationReceipt:
     stage, system, sqlite, cleanup, candidate, published, actual, table = raw
     receipt = GenerationReceipt(GenerationStage(stage), system, sqlite, cleanup, GenerationExtent(candidate),
                                 GenerationExtent(published), actual, table)
@@ -87,9 +87,9 @@ class NativeMemoryGeneration:
             lambda: ((declared.MEMORY_GENERATION_IMPORT_ENABLED,), declared.publish_memory_generation), (1,), diagnostic)
 
     def import_legacy(self, root: Path, legacy: Path) -> GenerationReceipt:
-        return _require(self._import(str(root.resolve()), str(legacy.resolve()), utc_now()),
+        return require_receipt(self._import(str(root.resolve()), str(legacy.resolve()), utc_now()),
                         "migrated", GenerationExtent.NOT_APPLIED)
 
     def publish_initial(self, root: Path, generation: str, legacy: Path | None = None) -> str:
-        return _require(self._publish(str(root.resolve()), generation, utc_now(), str(legacy) if legacy is not None else ""),
+        return require_receipt(self._publish(str(root.resolve()), generation, utc_now(), str(legacy) if legacy is not None else ""),
                         generation, GenerationExtent.COMMITTED).generation

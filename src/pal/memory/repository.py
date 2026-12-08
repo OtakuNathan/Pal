@@ -24,6 +24,7 @@ from pal.memory.models import (
 )
 from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
 from pal.memory.embedding_space import read_space, require_vector
+from pal.memory.native_generation_lifecycle import NativeGenerationFenceToken
 
 from pal.memory.contracts import L3BatchReceipt, L3ProviderPort, L3ProviderResolver
 from pal.memory.swap_state import binding_ready
@@ -71,6 +72,7 @@ class MemoryDurableRepository:
         self.write_lock = threading.RLock()
         self._frozen = False
         self._frozen_writer = None
+        self._native_fence: NativeGenerationFenceToken | None = None
         self.connection_lease: BinaryIO | None = None
 
     @property
@@ -103,6 +105,11 @@ class MemoryDurableRepository:
         with self.write_lock:
             if self._frozen:
                 return
+            if self.catalog is not None and self.catalog.catalogue_initializer is not None:
+                identity = self.catalog.native_repository_identity(self)
+                self._native_fence = self.catalog.catalogue_initializer.lifecycle.acquire(self.catalog.root.parent, identity)
+                self._frozen = True
+                return
             if self.catalog is not None:
                 self._frozen_writer = self.catalog.writer_lock(self.generation_id)
                 try:
@@ -121,6 +128,16 @@ class MemoryDurableRepository:
 
     def thaw(self) -> None:
         with self.write_lock:
+            if self.catalog is not None and self.catalog.catalogue_initializer is not None:
+                token = self._native_fence
+                if token is None:
+                    raise RuntimeError("native memory thaw requires its exact writer lease")
+                try:
+                    token.release()
+                finally:
+                    self._native_fence = None
+                    self._frozen = False
+                return
             try:
                 if self.catalog is not None:
                     if not self.catalog.is_retired(self.generation_id):
@@ -135,7 +152,7 @@ class MemoryDurableRepository:
 
     @property
     def owns_write_fence(self) -> bool:
-        return self._frozen and self._frozen_writer is not None
+        return self._frozen and (self._native_fence is not None or self._frozen_writer is not None)
 
     def close(self) -> None:
         self.database.close_all()

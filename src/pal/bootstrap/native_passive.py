@@ -77,8 +77,8 @@ class NativePassiveOwners:
         hubs = NativeHubDirectory(module)
         buffer_factory = native_delivery_buffer_factory(module)
         memory_metadata = NativeMemoryMetadataState(module)
-        memory_fence = NativeMemoryFenceRecovery(module)
         memory_catalogue = NativeMemoryCatalogueInitialization(module)
+        memory_fence = memory_catalogue.recovery
         memory_generation = NativeMemoryGeneration(module)
         memory_candidates = NativeMemoryCandidateNormalizer(module)
         memory_providers = NativeL3PluginRegistry(module)

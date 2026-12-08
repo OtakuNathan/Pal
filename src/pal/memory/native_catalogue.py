@@ -10,6 +10,8 @@ from typing import Protocol, cast
 from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.native_swap_store import NativeMemorySwapStore
 from pal.memory.native_generation_data import NativeGenerationData
+from pal.memory.native_generation_lifecycle import NativeGenerationLifecycle
+from pal.memory.native_fence import NativeMemoryFenceRecovery
 
 
 class CatalogueStage(IntEnum):
@@ -132,6 +134,8 @@ class NativeMemoryCatalogueInitialization:
             (1,), metadata_diagnostic)
         self.swap_store = NativeMemorySwapStore(module)
         self.data_owner = NativeGenerationData(module)
+        self.lifecycle = NativeGenerationLifecycle(module)
+        self.recovery = NativeMemoryFenceRecovery(module)
 
     def initialize(self, root: Path) -> CatalogueReceipt:
         stage, system, sqlite, cleanup, extent, wal, head = self._initialize(str(root.resolve()))

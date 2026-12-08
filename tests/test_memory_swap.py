@@ -37,6 +37,9 @@ def swap_runtime(tmp_path, request, monkeypatch):
             pytest.fail("native generation data returned to portable row copy/digest")
         for operation in ("snapshot", "replay", "cursor", "content_digest"):
             monkeypatch.setattr(change_capture, operation, unexpected)
+        import pal.memory.storage as storage_module
+        monkeypatch.setattr(MemoryStorage, "set_frozen", unexpected)
+        monkeypatch.setattr(storage_module, "verify_space", unexpected)
     else:
         storage = MemoryStorage(tmp_path)
     storage.create_initial()

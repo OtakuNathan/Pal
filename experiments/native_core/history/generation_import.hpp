@@ -366,6 +366,41 @@ inline int integrity(sqlite3* db) {
   code = sqlite3_step(raw);
   return code == SQLITE_DONE ? SQLITE_OK : SQLITE_CORRUPT;
 }
+inline Receipt seal_locked(Candidate& candidate, bool clear_log) {
+  Receipt result;
+  sqlite::Database db;
+  auto finish = [&](Stage stage, int system = 0, int code = 0, bool committing = false) -> Receipt {
+    result.stage = stage;
+    result.system = system;
+    result.sqlite = code;
+    if(stage != Stage::complete) rollback(db.get(), result.candidate, result, committing);
+    if(auto error = close(db); error && !result.cleanup) result.cleanup = error;
+    if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
+    return std::move(result);
+  };
+  int code = SQLITE_OK;
+  auto target = open(candidate.path, false);
+  if(auto* error = std::get_if<int>(&target)) return finish(Stage::candidate, 0, *error);
+  db = std::get<sqlite::Database>(std::move(target));
+  if((code = exec(db.get(), "BEGIN IMMEDIATE")) != SQLITE_OK) return finish(Stage::seal, 0, code);
+  auto guard = memory::fence::detail::guard_state(db.get());
+  if(auto* error = std::get_if<int>(&guard)) return finish(Stage::seal, 0, *error);
+  if(std::get<std::optional<bool>>(guard) != true) return finish(Stage::seal, 0, SQLITE_CORRUPT);
+  if(clear_log && (code = exec(db.get(), "DELETE FROM memory_change_log")) != SQLITE_OK) return finish(Stage::seal, 0, code);
+  if((code = integrity(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
+  if((code = verify_space(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
+  if((code = exec(db.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::seal, 0, code, true);
+  result.candidate = Extent::committed;
+  int log = -1, checkpoint = -1;
+  code = sqlite3_wal_checkpoint_v2(db.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log, &checkpoint);
+  if(code != SQLITE_OK || log != checkpoint) return finish(Stage::checkpoint, 0, code == SQLITE_OK ? SQLITE_BUSY : code);
+  if((code = close(db)) != SQLITE_OK) return finish(Stage::checkpoint, 0, code);
+  Descriptor file(::openat(candidate.directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  if(!file.valid() || ::fsync(file.get()) || ::fsync(candidate.directory.get()) || ::fsync(candidate.generations.get()))
+    return finish(Stage::durability, errno);
+  if(auto error = file.close()) return finish(Stage::durability, error);
+  return finish(Stage::complete);
+}
 }
 inline Receipt import_legacy(Import request) {
   using namespace detail;
@@ -440,17 +475,13 @@ inline Receipt publish_initial(Publish request) {
   Receipt result;
   result.generation = request.generation;
   Candidate candidate;
-  sqlite::Database catalog, db;
+  sqlite::Database catalog;
   auto finish = [&](Stage stage, int system = 0, int code = 0, bool committing = false) -> Receipt {
     result.stage = stage;
     result.system = system;
     result.sqlite = code;
-    if(stage != Stage::complete) {
-      rollback(catalog.get(), result.catalogue, result, stage == Stage::publish_commit && committing);
-      rollback(db.get(), result.candidate, result, stage == Stage::seal && committing);
-    }
-    for(auto* item : {&db, &catalog})
-      if(auto error = close(*item); error && !result.cleanup) result.cleanup = error;
+    if(stage != Stage::complete) { rollback(catalog.get(), result.catalogue, result, stage == Stage::publish_commit && committing); }
+    if(auto error = close(catalog); error && !result.cleanup) result.cleanup = error;
     if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
     if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
     return std::move(result);
@@ -468,26 +499,10 @@ inline Receipt publish_initial(Publish request) {
   auto head = memory::catalogue::detail::observed_head(catalog.get());
   if(auto* error = std::get_if<int>(&head)) return finish(Stage::catalogue, 0, *error);
   if(std::get<std::optional<std::string>>(head)) return finish(Stage::catalogue, 0, SQLITE_BUSY);
-  auto target = open(candidate.path, false);
-  if(auto* error = std::get_if<int>(&target)) return finish(Stage::candidate, 0, *error);
-  db = std::get<sqlite::Database>(std::move(target));
-  if((code = exec(db.get(), "BEGIN IMMEDIATE")) != SQLITE_OK) return finish(Stage::seal, 0, code);
-  auto guard = memory::fence::detail::guard_state(db.get());
-  if(auto* error = std::get_if<int>(&guard)) return finish(Stage::seal, 0, *error);
-  if(std::get<std::optional<bool>>(guard) != true) return finish(Stage::seal, 0, SQLITE_CORRUPT);
-  if((code = exec(db.get(), "DELETE FROM memory_change_log")) != SQLITE_OK) return finish(Stage::seal, 0, code);
-  if((code = integrity(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
-  if((code = verify_space(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
-  if((code = exec(db.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::seal, 0, code, true);
-  result.candidate = Extent::committed;
-  int log = -1, checkpoint = -1;
-  code = sqlite3_wal_checkpoint_v2(db.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log, &checkpoint);
-  if(code != SQLITE_OK || log != checkpoint) return finish(Stage::checkpoint, 0, code == SQLITE_OK ? SQLITE_BUSY : code);
-  if((code = close(db)) != SQLITE_OK) return finish(Stage::checkpoint, 0, code);
-  Descriptor file(::openat(candidate.directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-  if(!file.valid() || ::fsync(file.get()) || ::fsync(candidate.directory.get()) || ::fsync(candidate.generations.get()))
-    return finish(Stage::durability, errno);
-  if(auto error = file.close()) return finish(Stage::durability, error);
+  auto sealed = seal_locked(candidate, true);
+  result.candidate = sealed.candidate;
+  result.cleanup = sealed.cleanup;
+  if(sealed.stage != Stage::complete) return finish(sealed.stage, sealed.system, sealed.sqlite);
   auto before = sqlite3_total_changes(catalog.get());
   for(auto sql : {"INSERT INTO generations VALUES(?1,?2,?2,NULL,0)", "INSERT INTO memory_head VALUES(1,?1)",
                   "INSERT INTO generation_bindings VALUES(?1,'sqlite_vec_l3','{}')"}) {
