@@ -5957,3 +5957,45 @@ This completes the native registered-generation work-accounting
 boundary, not callback orchestration, other plugin lifecycle
 publication/cleanup or the complete resident composition. External
 authorization, tool behavior, and live runtime remain unchanged.
+
+### Native administrative module-publication owner
+
+The actual native root composition now uses NativeModulePublications.
+C++ owns the ordered committed publication/observer inventories,
+exact handle/admission identities, pending compensation steps, and
+the in-flight transaction. It issues detached callback plans with
+exact batch/step identities and validates the attempted prefix and
+completed effects before settling. The language adapter retains only
+the opaque bindings, runs the original synchronous observers and
+reports receipts/exceptions. Native owns retry, restoration and
+selective observer retirement; a failed refresh cannot replace the
+committed publication, and completed compensation is not repeated
+when restoration fails. Missing or malformed receipts leave explicit
+ownership evidence and do not automatically repeat callbacks.
+Reentrant mutation receives a busy refusal; committed read views
+remain available. The old Python owner is the independent comparator.
+
+Both generated Jacquard relations conform and actual TLC passed
+four positive models and five expected mutants (stale commit,
+failed commit, lost pending cleanup, repeated withdrawal and wrong
+restoration-discard target). The standalone exception-disabled
+driver passed CTest and Memcheck with zero bytes in use at exit
+and zero memory errors. Seven existing failure/cleanup cases run
+against both independent implementations, plus 500 randomized
+publication/subscription/withdrawal operations with exact observable
+callback order and pending-name parity. Tests also cover malformed,
+stale and missing receipts, reentrant refusal and the actual
+Bootstrap's failed observer replay retaining its registered owner
+until compensation succeeds. Final focused suite 196 passed,
+including ordinary real-local-HTTP dialogue/restore. Focused
+mypy passed for both publication sources.
+
+No callback business operation, external permission, remote worker
+or tool invocation changed. The latest read-only original-plan
+source gate still refuses 21 known construction/call sites and the
+independent binary still exposes check-checkpoint, check-config,
+check-restore, dialogue, dialogue-socket and identity rather than
+the full production run entry. The native publication owner is a
+real retired Python authority within mixed composition, not
+completion of PluginHost, Turn Owner or the entire release goal.
+No live activation or remote CI.

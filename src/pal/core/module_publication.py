@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Mapping, Protocol
 
 if TYPE_CHECKING:
     from pal.core.module_registry import ModuleHandle
@@ -12,6 +12,17 @@ if TYPE_CHECKING:
 class ModulePublicationObserver(Protocol):
     def published(self, handle: ModuleHandle) -> None: ...
     def withdrawn(self, handle: ModuleHandle) -> None: ...
+
+
+class ModulePublicationsPort(Protocol):
+    @property
+    def handles(self) -> Mapping[str, ModuleHandle]: ...
+    @property
+    def observers(self) -> Mapping[str, tuple[ModuleHandle, ModulePublicationObserver]]: ...
+    def publish(self, handle: ModuleHandle) -> None: ...
+    def withdraw(self, handle: ModuleHandle) -> None: ...
+    def subscribe(self, owner: ModuleHandle, observer: ModulePublicationObserver) -> None: ...
+    def unsubscribe(self, owner: ModuleHandle) -> None: ...
 
 
 @dataclass(eq=False)

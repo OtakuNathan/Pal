@@ -7,10 +7,19 @@ import pytest
 
 from pal.core.module_publication import ModulePublications
 from pal.core.module_registry import ModuleHandle
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 def handle(name):
     return ModuleHandle(name, "test")
+
+
+@pytest.fixture(params=["legacy", "native"])
+def publications(request):
+    if request.param == "legacy":
+        return ModulePublications()
+    from pal.core.native_module_publication import NativeModulePublications
+    return NativeModulePublications(request.getfixturevalue("native_module"))
 
 
 class Projection:
@@ -36,8 +45,7 @@ class Projection:
         return sum(kind == operation and value is owner for kind, value in self.calls)
 
 
-def test_failed_publication_retries_cleanup_without_repeating_successful_compensation():
-    publications = ModulePublications()
+def test_failed_publication_retries_cleanup_without_repeating_successful_compensation(publications):
     first, failing = Projection(), Projection()
     publications.subscribe(handle("first"), first)
     publications.subscribe(handle("failing"), failing)
@@ -70,8 +78,7 @@ def test_failed_publication_retries_cleanup_without_repeating_successful_compens
     assert publications.handles["candidate"] is successor
 
 
-def test_failed_previous_projection_restoration_retains_its_completed_withdrawal():
-    publications = ModulePublications()
+def test_failed_previous_projection_restoration_retains_its_completed_withdrawal(publications):
     observer = Projection()
     publications.subscribe(handle("observer"), observer)
     previous, candidate, successor = (handle("module") for _ in range(3))
@@ -99,10 +106,9 @@ def test_failed_previous_projection_restoration_retains_its_completed_withdrawal
     assert observer.visible["module"] is successor
 
 
-def test_withdraw_failed_refresh_discards_restoration_and_retries_real_cleanup():
+def test_withdraw_failed_refresh_discards_restoration_and_retries_real_cleanup(publications):
     from pal.shared.capability_forest import MountedSubtreeHandle
 
-    publications = ModulePublications()
     observer = Projection()
     publications.subscribe(handle("observer"), observer)
     current = handle("module")
@@ -132,8 +138,7 @@ def test_withdraw_failed_refresh_discards_restoration_and_retries_real_cleanup()
     assert observer.visible["module"] is successor
 
 
-def test_retiring_observer_cleans_partial_restoration_independently():
-    publications = ModulePublications()
+def test_retiring_observer_cleans_partial_restoration_independently(publications):
     remaining, retiring = Projection(), Projection()
     owner = handle("retiring")
     publications.subscribe(handle("remaining"), remaining)
@@ -165,8 +170,7 @@ def test_retiring_observer_cleans_partial_restoration_independently():
     assert remaining.visible["module"] is previous
 
 
-def test_observer_resources_remain_owned_while_publication_cleanup_needs_them():
-    publications = ModulePublications()
+def test_observer_resources_remain_owned_while_publication_cleanup_needs_them(publications):
     owner, candidate = handle("observer"), handle("module")
     observer = Projection()
     publications.subscribe(owner, observer)
@@ -187,8 +191,7 @@ def test_observer_resources_remain_owned_while_publication_cleanup_needs_them():
     assert observer.calls == calls
 
 
-def test_failed_subscription_replay_keeps_cleanup_and_rejects_a_successor():
-    publications = ModulePublications()
+def test_failed_subscription_replay_keeps_cleanup_and_rejects_a_successor(publications):
     first, second = handle("first"), handle("second")
     publications.publish(first)
     publications.publish(second)
@@ -219,8 +222,7 @@ def test_failed_subscription_replay_keeps_cleanup_and_rejects_a_successor():
     assert replacement.visible == {"first": first, "second": second}
 
 
-def test_cancelled_compensation_remains_retryable_without_skipping_other_observers():
-    publications = ModulePublications()
+def test_cancelled_compensation_remains_retryable_without_skipping_other_observers(publications):
     first, failing = Projection(), Projection()
     publications.subscribe(handle("first"), first)
     publications.subscribe(handle("failing"), failing)

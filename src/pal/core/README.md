@@ -298,3 +298,30 @@ model in `experiments/native_core/spec/check_module_background.py`
 check retired admission, busy retirement/withdrawal and stale closes.
 They do not specify what background callbacks do. The existing
 callback behavior and authorization are unchanged.
+
+### Native module publication and compensation
+
+Root Native bootstrap selects `NativeModulePublications`. The
+C++ publication owner retains ordered committed module and observer
+identities, exact admission-token identity, pending compensation
+steps and the active transaction. It offers detached, ordered
+callback plans through Portal; the Python boundary binds only the
+existing handle and observer objects and acknowledges the exact
+attempted prefix/phase. A failed publication cannot replace the
+committed projection. A successful compensating withdrawal is not
+repeated merely because restoration failed; a retiring observer or
+module discards restoration through the explicit native transition
+and retains unfinished cleanup. Original callback errors (including
+cancellation) remain visible. A missing batch receipt retains the
+active plan without automatic replay.
+
+Reentrant mutations while a callback plan is in flight receive an
+explicit busy refusal; committed read views remain available. This
+makes the transaction boundary explicit instead of relying on nested
+mutation under a recursive lock. The serialized Python adapter lock
+only covers its opaque bindings and synchronous callbacks; the
+standalone owner is thread-affine. The Jacquard publication and
+compensation relations and their bounded safety models are verified
+by `experiments/native_core/spec/check_module_publication.py`.
+Neither the observer business operations nor external authorization
+are changed.
