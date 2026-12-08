@@ -9,7 +9,7 @@ from typing import Any, Callable, Mapping, Protocol, TypeVar, cast, TYPE_CHECKIN
 from pathlib import Path
 from pal.execution.contracts import CapabilityResult
 if TYPE_CHECKING:
-    from pal.execution.native_file_text import Request as TextRequest, Reply as TextReply
+    from pal.execution.file_edit_contracts import Request as TextRequest, Reply as TextReply
     from pal.execution.native_file_mutation import Mutation
 
 from pal.execution.session_state import (
@@ -157,7 +157,7 @@ class NativeLogicalState:
 
     def file_text_plan(self, request: TextRequest) -> tuple[int, TextReply | None]:
         from pal.execution.file_state import native_file_observation_port
-        from pal.execution.native_file_text import NativeTextBinding
+        from pal.execution.file_edit_contracts import NativeTextBinding
         def invoke() -> tuple[int, TextReply | None]:
             return cast(NativeTextBinding, self._binding).file_registry_text(request)
         return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
@@ -181,7 +181,7 @@ class NativeLogicalState:
             action, args, store=self._store, cache_visible=cache_visible, display_visible=display_visible, defer=defer)
         # FF owns cancellation and its physical outcome. A Python waiter cannot
         # replace an already applied result with an unqualified cancellation.
-        return await pending.result(capability=True)
+        return cast(CapabilityResult, await pending.result(capability=True))
 
     def close(self) -> None:
         if self._owned:

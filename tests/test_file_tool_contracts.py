@@ -4,9 +4,9 @@ from __future__ import annotations
 import pytest
 
 from pal.execution import (
-    file_edit, file_edit_contracts, file_read, file_registry, file_tool_contracts, file_write,
+    file_edit, file_edit_contracts, file_read, file_registry, file_state, file_tool_contracts, file_write,
     native_file_async, native_file_commit, native_file_io, native_file_mutation, native_file_operations,
-    native_file_read, native_file_registry, native_logical_state,
+    native_file_read, native_file_registry, native_file_text, native_logical_state,
 )
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, ToolExecutionError
 from pal.shared import RuntimeStatus
@@ -26,6 +26,19 @@ def test_native_adapters_use_one_passive_receipt_contract():
     assert file_write._err is native_file_mutation._err is contract.file_write_error_result
     assert file_edit._applied_failure is native_file_mutation._applied_failure is file_edit_contracts.annotate_applied_edit_failure
     assert file_edit._batch_error is file_edit_contracts.edit_batch_error
+    assert native_file_registry._policy is native_file_async._policy is contract._policy
+    assert native_file_registry._delivery is native_file_async._delivery is contract._delivery
+    assert native_file_registry.retained_failure is native_file_async.retained_failure is contract.retained_failure
+    assert file_read._requested_blocks is native_file_async._requested_blocks is contract._requested_blocks
+    assert file_read.FileReadTool._validate_requested_blocks is contract.validate_read_blocks
+    assert file_write._ok is native_file_async.present_write is contract.present_write
+    assert file_edit._prepare_edit is file_edit_contracts.prepare_edit_input
+    assert file_edit.FileEditTool._present is file_edit_contracts.present_edit
+    assert native_file_mutation.Plan is native_file_text.Plan is file_edit_contracts.Plan
+    assert native_file_operations.NativeTextBinding is native_file_text.NativeTextBinding is file_edit_contracts.NativeTextBinding
+    assert file_state.line_range_for_offsets is contract.line_range_for_offsets
+    assert file_state.line_number_at_offset is contract.line_number_at_offset
+    assert file_state.text_line_starts is contract.text_line_starts
 
 
 def test_receipt_bounds_and_status_rejection_preserve_types():
@@ -95,3 +108,57 @@ print(json.dumps([view(refusal),view(uncertain),view(batch),file_registry._finge
                   for result in (refusal, uncertain, batch)]
         values.append(contract._fingerprint({"b":1,"a":2}))
         assert json.loads(json.dumps(values)) == json.loads(oracle.stdout)
+
+
+def test_shared_read_write_input_contracts_use_only_the_existing_resolver():
+    from pathlib import Path
+    from pal.execution.contracts import CapabilityResult
+
+    calls = []
+
+    def resolve(text: str) -> Path:
+        calls.append(text)
+        return Path("/detached-fixture") / text
+
+    contract = file_tool_contracts
+    assert isinstance(contract.prepare_read_input({"file_path": "example", "offset": 0}, resolve), CapabilityResult)
+    assert isinstance(contract.prepare_read_input({"file_path": "example", "ranges": [{"offset": -1}]}, resolve), CapabilityResult)
+    assert isinstance(contract.prepare_write_input({"file_path": "example"}, resolve), CapabilityResult)
+    assert isinstance(contract.prepare_write_input({"file_path": "example", "content": "\x00"}, resolve), CapabilityResult)
+    assert not calls
+
+    assert contract.prepare_read_input({"file_path": " example ", "offset": "2", "limit": 4}, resolve) == (Path("/detached-fixture/example"), 2, 4)
+    assert contract.prepare_write_input({"file_path": "example", "content": "pure text"}, resolve) == (Path("/detached-fixture/example"), "pure text")
+    assert calls == ["example", "example"]
+
+
+def test_detached_plan_and_presentation_do_not_require_file_owner(monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    text = "new\n"
+    before = "old\n"
+    plan = file_edit_contracts.decode_plan((
+        0, 0, text.encode(), b"fixture patch", hashlib.sha256(before.encode()).hexdigest(),
+        hashlib.sha256(text.encode()).hexdigest(), 1, 1, (0,), ((0, 0, (), (), ()),),
+        ((1, 1),), (), 0,
+    ))
+    state = file_state.FileState(before, 0, authority_result_ids=("prior",))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("detached native plan was recomputed by the passive presenter")
+
+    for name in ("_unified_diff", "_post_edit_authority", "content_digest", "count_text_lines"):
+        monkeypatch.setattr(file_edit_contracts, name, forbidden)
+    for name in ("content_digest", "count_text_lines"):
+        monkeypatch.setattr(file_tool_contracts, name, forbidden)
+
+    result = file_edit_contracts.present_edit("example", Path("/detached-fixture/example"),
+        [{"old_string": "old", "new_string": "new"}], {}, state, before, text, [0], plan)
+    assert result.structured["patch"] == "fixture patch"
+    assert result.structured["applied_edit_indices"] == [0]
+    assert result.context_delivery["parent_result_ids"] == ["prior"]
+    write = file_tool_contracts.present_write(Path("/detached-fixture/example"), text, old_content=before,
+        created=False, parent_result_ids=("prior",), plan=plan)
+    assert write.structured["patch"] == "fixture patch"
+    assert write.context_delivery["parent_result_ids"] == ["prior"]

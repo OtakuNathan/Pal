@@ -1151,15 +1151,15 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:getattr(item, 'limit', None)": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:getattr(item, 'limit', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:getattr(item, 'offset', None)": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:getattr(item, 'offset', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:hasattr(item, 'offset')": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:hasattr(item, 'offset')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -1167,11 +1167,11 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:_requested_blocks:getattr(item, 'limit', None)": {
+  "src/pal/execution/file_tool_contracts.py:_requested_blocks:getattr(item, 'limit', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:_requested_blocks:getattr(item, 'offset', None)": {
+  "src/pal/execution/file_tool_contracts.py:_requested_blocks:getattr(item, 'offset', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },

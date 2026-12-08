@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import difflib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
@@ -21,12 +20,6 @@ from pal.execution.file_state import (
     file_is_file,
     make_file_parents,
     resolve_file_path,
-)
-from pal.execution.session_state import (
-    FileDeliveryManifest,
-    FileDeliverySpan,
-    content_digest,
-    count_text_lines,
 )
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_reason
@@ -47,12 +40,8 @@ from pal.execution.file_tool_contracts import (
     ERR_READ_FAILED as ERR_READ_FAILED,
     ERR_FILE_CANCELLED as ERR_FILE_CANCELLED,
     FILE_WRITE_ERROR_MESSAGES as _ERROR_LLMS, file_write_error_result as _err,
+    validate_write_content as _validate_content, present_write as _ok, prepare_write_input,
 )
-
-
-if TYPE_CHECKING:
-    from pal.execution.native_file_text import Plan
-
 
 
 @dataclass
@@ -194,105 +183,10 @@ class FileWriteTool:
         return cached_state
 
 
-def _validate_content(content: str) -> CapabilityResult | None:
-    if "\x00" in content:
-        return _err(RuntimeStatus.INVALID, ERR_BINARY_CONTENT)
-    content_bytes = len(content.encode("utf-8"))
-    if content_bytes > MAX_CONTENT_BYTES:
-        return _err(
-            RuntimeStatus.INVALID,
-            ERR_CONTENT_TOO_LARGE,
-            content_bytes=content_bytes,
-            max_bytes=MAX_CONTENT_BYTES,
-        )
-    return None
-
-
 def _parent_creation_receipt(parent: Path, attempted: bool) -> EffectReceipt | None:
     return (EffectReceipt(outcome=EffectOutcome.UNKNOWN, receipt={"parent_creation_attempted": str(parent)})
             if attempted else None)
 
 
-def _ok(
-    resolved: Path,
-    content: str,
-    *,
-    old_content: str,
-    created: bool,
-    parent_result_ids: tuple[str, ...],
-    plan: Plan | None = None,
-) -> CapabilityResult:
-    bytes_written = len(content.encode("utf-8"))
-    operation = "create" if created else "update"
-    action = "Created" if created else "Updated"
-    patch = plan.patch if plan is not None else "".join(
-        difflib.unified_diff(
-            old_content.splitlines(keepends=True),
-            content.splitlines(keepends=True),
-            fromfile=str(resolved),
-            tofile=str(resolved),
-            n=3,
-        )
-    )
-    text = f"{action} {resolved} ({bytes_written} bytes)"
-    total_lines = plan.total_lines if plan is not None else count_text_lines(content)
-    proof_length = max(1, len(text))
-    manifest = FileDeliveryManifest(
-        file_key=str(resolved),
-        digest=plan.digest if plan is not None else content_digest(content),
-        total_lines=total_lines,
-        spans=(
-            (
-                FileDeliverySpan(
-                    start_offset=0,
-                    end_offset=proof_length,
-                    start_line=1,
-                    end_line=total_lines,
-                    visible_start_in_line=0,
-                    visible_end_in_line=proof_length,
-                    line_length=proof_length,
-                ),
-            )
-            if total_lines > 0
-            else ()
-        ),
-        empty_file=(content == ""),
-        operation="write",
-        before_digest=("" if created else plan.before_digest if plan is not None else content_digest(old_content)),
-        parent_result_ids=parent_result_ids,
-        complete_file=True,
-    )
-    return CapabilityResult(
-        status=RuntimeStatus.OK,
-        text=text,
-        llm_text=text,
-        structured={
-            "file_path": str(resolved),
-            "bytes_written": bytes_written,
-            "created": created,
-            "encoding": "utf-8",
-            "operation": operation,
-            "patch": patch,
-        },
-        context_delivery=manifest.to_dict(),
-    )
-
-
 def _prepare_write(args: dict[str, Any]) -> tuple[Path, str] | CapabilityResult:
-    file_path = str(args.get("file_path") or "").strip()
-    content = args.get("content")
-
-    if not file_path:
-        return _err(RuntimeStatus.INVALID, ERR_MISSING_FILE_PATH)
-    if not isinstance(content, str):
-        return _err(RuntimeStatus.INVALID, ERR_MISSING_CONTENT, file_path=file_path)
-
-    content_err = _validate_content(content)
-    if content_err is not None:
-        return content_err
-
-    try:
-        resolved = resolve_file_path(file_path)
-    except (OSError, ValueError) as exc:
-        return _err(RuntimeStatus.INVALID, ERR_WRITE_FAILED, file_path=file_path, details=exception_reason(exc))
-    return resolved, content
+    return prepare_write_input(args, resolve_file_path)

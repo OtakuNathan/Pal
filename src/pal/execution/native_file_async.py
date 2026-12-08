@@ -11,17 +11,26 @@ import asyncio
 import os
 from pathlib import Path
 import socket
-from typing import Any, Protocol, TypeAlias
+from typing import Any, Protocol, TypeAlias, TYPE_CHECKING
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_tool_contracts import FileRegistryError, _capability_payload, _execution_error
-from pal.execution.file_state import file_commit_port
-from pal.execution.native_file_registry import NativeFileRegistry, BeginValue, SyncValue, retained_failure, _delivery, _policy, _scope
+from pal.execution.file_state import FileState, file_commit_port, resolve_file_path
+from pal.execution.file_edit_contracts import present_edit, edit_batch_error, prepare_edit_input, edit_error_result
+from pal.execution.file_tool_contracts import (
+    BeginValue, SyncValue, retained_failure, _delivery, _policy, _scope,
+    prepare_read_input, _requested_blocks, _used_explicit_ranges, prepare_write_input, present_write,
+)
+
 from pal.execution.native_file_read import ReadRequest, read_request, present_read
 from pal.execution.native_file_mutation import (MutationRequest, HelperPrepared,
     mutation_request, present_mutation, invoke_helper, finish_helper_reply, _before_effect)
 from pal.execution.file_tool_contracts import DeliveryValue, LogicalCode, NativeLogicalError, _status, _turn
 from pal.execution.tool_facade import ToolExecutionError
+from pal.shared import RuntimeStatus
+
+if TYPE_CHECKING:
+    from pal.execution.native_file_registry import NativeFileRegistry
 
 Ticket: TypeAlias = tuple[int, int]
 Request: TypeAlias = tuple[int, BeginValue, ReadRequest | None, MutationRequest | None, SyncValue | None, bool, int]
@@ -174,17 +183,14 @@ class NativeFilePending:
         if isinstance(result, CapabilityResult):
             return result
         if self.begin[3] == 'write':
-            from pal.execution.file_write import _ok
-            return _ok(self.path, result.plan.content, old_content='', created=result.created,
+            return present_write(self.path, result.plan.content, old_content='', created=result.created,
                 parent_result_ids=result.parents, plan=result.plan)
-        from pal.execution.file_edit import FileEditTool, _batch_error
-        from pal.execution.file_state import FileState
         failures = dict(self.failures or {})
         failures.update(result.plan.errors(result.covered))
         if not result.plan.match_count:
-            return _batch_error(self.file_path, failures)
+            return edit_batch_error(self.file_path, failures)
         state = FileState(content='', mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)
-        return FileEditTool._present(self.file_path, self.path, self.edits or [], failures,
+        return present_edit(self.file_path, self.path, self.edits or [], failures,
             state, '', result.plan.content, list(result.plan.applied), result.plan)
 
     async def _failure(self, error: Exception) -> dict[str, Any]:
@@ -283,8 +289,7 @@ def submit_execution(registry: NativeFileRegistry | None, binding: AsyncFileBind
             args = {**args, 'edits': [dict(item) if isinstance(item, dict) else item for item in args['edits']]}
         try:
             if action == 'read':
-                from pal.execution.file_read import _prepare_read, _requested_blocks, _used_explicit_ranges
-                read_input = _prepare_read(args)
+                read_input = prepare_read_input(args, resolve_file_path)
                 if isinstance(read_input, CapabilityResult):
                     early = read_input
                 else:
@@ -292,18 +297,14 @@ def submit_execution(registry: NativeFileRegistry | None, binding: AsyncFileBind
                     read = read_request(store, path, session=scope, offset=offset, blocks=_requested_blocks(args, offset, limit),
                         multi=_used_explicit_ranges(args), defer=defer, cache_visible=cache_visible, display_visible=display_visible)
             elif action == 'write':
-                from pal.execution.file_write import _prepare_write
-                write_input = _prepare_write(args)
+                write_input = prepare_write_input(args, resolve_file_path)
                 if isinstance(write_input, CapabilityResult):
                     early = write_input
                 else:
                     path, content = write_input
                     mutation = mutation_request(store, path, session=scope, content=content, edits=None, visible=cache_visible)
             elif action == 'edit':
-                from pal.execution.file_edit import _prepare_edit, _err
-                from pal.execution.file_state import resolve_file_path
-                from pal.shared import RuntimeStatus
-                edit_input = _prepare_edit(args)
+                edit_input = prepare_edit_input(args)
                 if isinstance(edit_input, CapabilityResult):
                     early = edit_input
                 else:
@@ -311,7 +312,7 @@ def submit_execution(registry: NativeFileRegistry | None, binding: AsyncFileBind
                     try:
                         path = resolve_file_path(file_path)
                     except (OSError, ValueError) as exc:
-                        early = _err(RuntimeStatus.ERROR, str(exc), error_code='READ_FAILED', file_path=file_path)
+                        early = edit_error_result(RuntimeStatus.ERROR, str(exc), error_code='READ_FAILED', file_path=file_path)
                     else:
                         mutation = mutation_request(store, path, session=scope, content='', edits=edits, visible=cache_visible)
         except Exception as exc:

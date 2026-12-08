@@ -7475,3 +7475,46 @@ native-profile composition, not the entire Python ChannelRuntime
 or its provider/transport lifecycle orchestration. The independent
 production graph and remaining source gate are not complete. No
 live activation or remote CI.
+
+### Retire the pre-existing File value-import cycle
+
+The source architecture check on predecessor c175a70b identified a
+nine-module strongly connected File/LogicalState component. The
+remaining shared wire types, policy/result codecs, detached native
+plan DTO/decoder, input validation and result presenters now live in
+the two existing passive file contract modules. The async presentation
+adapter consumes those values directly rather than importing the
+higher-level FileRead/Write/EditTool or native registry implementation;
+type-only links remain explicitly TYPE_CHECKING. The existing path
+resolver is still supplied by the same adapter at the same point.
+Logical state and physical operation paths, provider/helper
+authorization, cancellation and effect settlement are unchanged.
+The legacy value/function import names are aliases. Line-offset
+helpers have one passive implementation. No new native owner or
+native state-machine topology was introduced.
+
+The real whole-repository AST import-cycle test and fresh-interpreter
+passive-value import check now pass. Forty detached value inputs
+(input refusals/acceptance, Unicode line offsets, plan presentation,
+registry receipt encoding) compared exactly against an isolated
+archive of predecessor c175a70b. Final focused portable File,
+passive contract, architecture boundary, native channel and actual
+private runtime app suite: 209 passed. Actual native pure text
+shape/diff corpus: 11 passed, 15 deselected for the partial build.
+All 120 source files in mypy-contracts.ini now pass.
+
+The broader native text suite was attempted: the 15 registry mutation
+cases refuse at the existing rich-overlay capability gate for
+file_registry_helper_prepare, before any file operation. An exact
+predecessor archive with the same built extension reproduced this
+refusal. This partial build intentionally lacks the full File helper/
+async binding; it is not certification of their integration. The
+existing exporter worktree change was not overwritten or staged.
+
+The old dynamic-access allowlist remains incomplete: predecessor had
+129 unreviewed occurrences; current has 128. The five relocated
+already-reviewed range grammar entries retain their existing reasons,
+and the new HubDirectory constructor no longer probes its required
+symbol through getattr. No new unreviewed dynamic accesses. The
+whole dynamic-access gate is not yet green and must not be refreshed
+by blanket acceptance. No live activation or remote CI.

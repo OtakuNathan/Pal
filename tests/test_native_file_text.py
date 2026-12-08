@@ -144,7 +144,7 @@ def test_seeded_edit_authority_and_failures(binding, tmp_path):
 
 
 def test_modern_mutations_do_not_call_reference_algorithms(binding, tmp_path, monkeypatch):
-    from pal.execution import file_edit, file_write
+    from pal.execution import file_edit, file_edit_contracts, file_tool_contracts
     path = tmp_path/'source'
     registry = FileRegistry(native_registry=NativeFileRegistry(binding, capacity=64))
     def forbidden(*args, **kwargs):
@@ -156,9 +156,11 @@ def test_modern_mutations_do_not_call_reference_algorithms(binding, tmp_path, mo
         registry.sync('scope', 1, {'read-result': {'operation_id':'read','manifest':read['context_delivery']}})
         for name in ('_plan_exact_edit', '_match_offsets', '_post_edit_authority', '_unified_diff', 'content_digest', 'count_text_lines'):
             monkeypatch.setattr(file_edit, name, forbidden)
+        for name in ('_match_offsets', '_post_edit_authority', '_unified_diff', 'content_digest', 'count_text_lines'):
+            monkeypatch.setattr(file_edit_contracts, name, forbidden)
         for name in ('content_digest', 'count_text_lines'):
-            monkeypatch.setattr(file_write, name, forbidden)
-        monkeypatch.setattr(file_write, 'difflib', SimpleNamespace(unified_diff=forbidden))
+            monkeypatch.setattr(file_tool_contracts, name, forbidden)
+        monkeypatch.setattr(file_tool_contracts, 'difflib', SimpleNamespace(unified_diff=forbidden))
         edited = registry.execute('scope', 1, 'edit', 'edit', {'file_path':str(path), 'edits':[
             {'old_string':'two','new_string':'中😀\nnew'}, {'old_string':'absent','new_string':'x'}]})
         assert edited['status'] == 'ok' and edited['structured']['applied_edit_indices'] == [0]

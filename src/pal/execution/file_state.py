@@ -21,7 +21,10 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from pal.execution.contracts import CapabilityResult
-from pal.execution.file_tool_contracts import MUTATION_LOCK_BUCKET_COUNT
+from pal.execution.file_tool_contracts import (
+    MUTATION_LOCK_BUCKET_COUNT, text_line_starts as text_line_starts,
+    line_number_at_offset as line_number_at_offset, line_range_for_offsets as line_range_for_offsets,
+)
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.execution.session_state import (
     LogicalExecutionContext,
@@ -292,63 +295,6 @@ def file_cache_key(file_path: str | Path) -> str:
             return str(Path(file_path).expanduser().absolute())
         except (OSError, RuntimeError, ValueError):
             return str(file_path)
-
-
-def text_line_starts(content: str) -> tuple[int, ...]:
-    """Return character offsets for the logical lines used by file_read."""
-
-    starts: list[int] = []
-    cursor = 0
-    for line in content.splitlines(keepends=True):
-        starts.append(cursor)
-        cursor += len(line)
-    return tuple(starts)
-
-
-def line_number_at_offset(content: str, offset: int) -> int:
-    """Return the 1-based logical line containing an insertion point."""
-
-    lines = content.splitlines(keepends=True)
-    if not lines:
-        return 1
-    position = min(max(0, int(offset)), len(content))
-    cursor = 0
-    for index, line in enumerate(lines, start=1):
-        end = cursor + len(line)
-        if position < end:
-            return index
-        cursor = end
-    return len(lines)
-
-
-def line_range_for_offsets(
-    content: str,
-    start_offset: int,
-    end_offset: int,
-) -> tuple[int, int]:
-    """Map an exact character interval to every logical line it can affect."""
-
-    lines = content.splitlines(keepends=True)
-    if not lines:
-        return (1, 1)
-    start = min(max(0, int(start_offset)), len(content))
-    end = min(max(start, int(end_offset)), len(content))
-    start_line = line_number_at_offset(content, start)
-    if end == start:
-        return (start_line, start_line)
-    end_line = line_number_at_offset(content, end - 1)
-
-    # Consuming a line terminator can join or restructure the following line.
-    # splitlines(keepends=True) recognizes LF, CRLF, CR and the other Unicode
-    # line boundaries, unlike counting only ``\n``.
-    cursor = 0
-    for index, line in enumerate(lines, start=1):
-        cursor += len(line)
-        if end == cursor and index < len(lines):
-            if line.endswith(("\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")):
-                end_line = index + 1
-            break
-    return (start_line, max(start_line, end_line))
 
 
 @dataclass(frozen=True)

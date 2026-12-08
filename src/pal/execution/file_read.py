@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 from threading import RLock
-from typing import Any, cast, Mapping
+from typing import Any, cast
 from uuid import uuid4
 
 from pal.execution.contracts import CapabilityResult
@@ -33,7 +33,9 @@ from pal.execution.file_tool_contracts import (
     DEFAULT_FILE_READ_LIMIT, ERR_FILE_NOT_FOUND as ERR_FILE_NOT_FOUND,
     ERR_UNSUPPORTED_TEXT_ENCODING as ERR_UNSUPPORTED_TEXT_ENCODING,
     ERR_INVALID_ARGUMENT as ERR_INVALID_ARGUMENT, FILE_READ_ERROR_MESSAGES as _ERROR_LLMS,
-    file_read_result as _result,
+    file_read_result as _result, validate_read_blocks, prepare_read_input,
+    _positive_int as _positive_int, _used_explicit_ranges as _used_explicit_ranges,
+    _requested_blocks as _requested_blocks,
 )
 from pal.execution.session_state import (
     FileDeliveryManifest,
@@ -505,68 +507,7 @@ class FileReadTool:
                 or self.visibility_cache.context.execution_lifetime_id != self.cache.context.execution_lifetime_id):
             raise RuntimeError('native file read requires matching scoped visibility')
 
-    @staticmethod
-    def _validate_requested_blocks(args: dict[str, Any]) -> str | None:
-        """Return an error message when the ranges argument is malformed."""
-
-        ranges = args.get("ranges")
-        if ranges in (None, ""):
-            return None
-        if not isinstance(ranges, (list, tuple)) or not ranges:
-            return "ranges must be a non-empty list of {offset, limit} blocks."
-        for item in ranges:
-            if not isinstance(item, Mapping) and not hasattr(item, "offset"):
-                return "each ranges entry must be an object with offset and limit."
-            block_offset = item.get("offset") if isinstance(item, Mapping) else getattr(item, "offset", None)
-            block_limit = item.get("limit") if isinstance(item, Mapping) else getattr(item, "limit", None)
-            if _positive_int(block_offset, default=1) is None or _positive_int(block_limit, default=DEFAULT_LIMIT) is None:
-                return "each ranges entry needs positive integer offset and limit."
-        return None
-
-
-def _positive_int(value: Any, *, default: int) -> int | None:
-    if value is None or value == "":
-        return default
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return None
-    if parsed < 1:
-        return None
-    return parsed
-
-
-def _used_explicit_ranges(args: dict[str, Any]) -> bool:
-    ranges = args.get("ranges")
-    return bool(ranges) and isinstance(ranges, (list, tuple))
-
-
-def _requested_blocks(
-    args: dict[str, Any],
-    default_offset: int,
-    default_limit: int,
-) -> tuple[tuple[int, int], ...]:
-    """Resolve requested (offset, limit) blocks; ranges wins over offset/limit."""
-
-    ranges = args.get("ranges")
-    if not _used_explicit_ranges(args):
-        _ = ranges
-        return ((default_offset, default_limit),)
-    assert isinstance(ranges, (list, tuple))
-    blocks: list[tuple[int, int]] = []
-    for item in ranges:
-        if isinstance(item, Mapping):
-            block_offset = _positive_int(item.get("offset"), default=1)
-            block_limit = _positive_int(item.get("limit"), default=DEFAULT_LIMIT)
-        else:
-            block_offset = _positive_int(getattr(item, "offset", None), default=1)
-            block_limit = _positive_int(getattr(item, "limit", None), default=DEFAULT_LIMIT)
-        if block_offset is None or block_limit is None:
-            continue
-        blocks.append((block_offset, block_limit))
-    return tuple(blocks) or ((default_offset, default_limit),)
+    _validate_requested_blocks = staticmethod(validate_read_blocks)
 
 
 def _blocks_cover_full_file(
@@ -589,28 +530,4 @@ def _blocks_cover_full_file(
 
 
 def _prepare_read(args: dict[str, Any]) -> tuple[Path, int, int] | CapabilityResult:
-    file_path = str(args.get("file_path") or args.get("path") or "").strip()
-    blocks_error = FileReadTool._validate_requested_blocks(args)
-    offset = _positive_int(args.get("offset"), default=1)
-    limit = _positive_int(args.get("limit"), default=DEFAULT_LIMIT)
-    if offset is None or limit is None:
-        msg = _ERROR_LLMS[ERR_INVALID_ARGUMENT]
-        return _result(
-            RuntimeStatus.INVALID,
-            msg,
-            error_code=ERR_INVALID_ARGUMENT,
-            offset=args.get("offset"),
-            limit=args.get("limit"),
-        )
-    if blocks_error is not None:
-        return _result(
-            RuntimeStatus.INVALID,
-            blocks_error,
-            error_code=ERR_INVALID_ARGUMENT,
-        )
-
-    if not file_path:
-        return _result(RuntimeStatus.INVALID, "file_path is required.", error_code="MISSING_FILE_PATH")
-
-    resolved = resolve_file_path(file_path)
-    return resolved, offset, limit
+    return prepare_read_input(args, resolve_file_path)

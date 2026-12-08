@@ -8,7 +8,7 @@ from pal.execution.file_state import native_file_commit_port, native_file_observ
 from pal.execution.native_file_commit import NativeCommitBinding, NativeFileCommit
 from pal.execution.native_file_io import NativeFileIo, NativeIoBinding
 from pal.execution.native_file_read import NativeReadBinding
-from pal.execution.native_file_text import NativeTextBinding
+from pal.execution.file_edit_contracts import NativeTextBinding
 from pal.execution.native_file_mutation import NativeMutationBinding
 from pal.execution.file_tool_contracts import _status
 

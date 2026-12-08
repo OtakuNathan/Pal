@@ -107,3 +107,16 @@ def test_low_level_import_does_not_construct_runtime():
         "assert 'pal.plugins.host' not in sys.modules; "
         "assert 'pal.execution.runtime' not in sys.modules"],
         check=True, capture_output=True, text=True, timeout=30)
+
+
+def test_passive_file_values_do_not_import_file_service_owners():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-c", """import sys
+import pal.execution.file_tool_contracts
+import pal.execution.file_edit_contracts
+for name in ('file_state', 'file_read', 'file_write', 'file_edit', 'native_logical_state',
+             'native_file_async', 'native_file_registry', 'native_file_mutation'):
+    assert 'pal.execution.' + name not in sys.modules, name
+"""], check=True, capture_output=True, text=True, timeout=30)

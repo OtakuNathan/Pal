@@ -170,9 +170,11 @@ def _decode_row(row: HubRow) -> NativeHubRow:
 
 class NativeHubDirectory:
     def __init__(self, module: object) -> None:
-        if not callable(getattr(module, "ChannelHubDirectory", None)):
-            raise RuntimeError("native endpoint hub directory contract unavailable")
-        self._owner = cast(_DirectoryModule, module).ChannelHubDirectory(1)
+        try:
+            factory = cast(_DirectoryModule, module).ChannelHubDirectory
+        except AttributeError as exc:
+            raise RuntimeError("native endpoint hub directory contract unavailable") from exc
+        self._owner = factory(1)
 
     @classmethod
     def _unpack(cls, receipt: DirectoryReceipt) -> tuple[NativeHubRow | None, bool]:

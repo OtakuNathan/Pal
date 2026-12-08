@@ -10,7 +10,7 @@ from typing import Any, Protocol, TypeAlias
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import file_commit_port, FileContentChangedError, _mutation_lock_bucket, file_cache_key
 from pal.execution.native_file_commit import NativeFileCommit, CommitRequest, CommitResult
-from pal.execution.native_file_text import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges
+from pal.execution.file_edit_contracts import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges
 from pal.execution.native_file_io import IoRequest
 from pal.execution.file_tool_contracts import NativeLogicalError, _status, file_write_error_result as _err
 from pal.execution.file_edit_contracts import (
