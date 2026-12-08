@@ -7,6 +7,7 @@ from typing import Callable, Protocol
 from dataclasses import dataclass, field, replace
 
 from pal.control.contracts import (
+    CommandRegistryStatus,
     ControlAction,
     ControlCommandInvocation,
     ControlCommandSpec,
@@ -82,6 +83,10 @@ class ControlCommandRegistry:
         if canonical is None:
             return None
         return self.commands.get(canonical)
+
+    def configuration_status(self) -> CommandRegistryStatus:
+        with self.lock:
+            return CommandRegistryStatus(tuple(sorted(self.commands)), len(self.aliases))
 
     def list_panel_commands(self) -> list[ControlCommandSpec]:
         with self.lock:

@@ -19,6 +19,15 @@ parsers in `control_interactions`. `ControlCommandSpec.handler` and
 path. Only generic `control.command.run` and `control.action.dispatch` button
 protocols live in the router.
 
+In Native Bootstrap, the committed RouteRegistry owns command membership,
+order and alias relations. The configuration status contract (v2) derives
+the sorted names and alias count from one exact generation without
+materializing Python handler payloads. The language edge only converts
+these detached facts to the existing `control.inspect` response.
+Independent Native Host uses the same status projection for the existing
+`pal control status` CLI. The portable registry retains its corresponding
+snapshot under the original lock as the differential oracle.
+
 `ModuleHandle.control_action_handlers` maps action kinds to `ControlActionSpec`.
 Its async handler executes the owning module's business operation and returns
 `None`. It uses the `CORE_CONTROL` port (`core:control`) for queries, replies,

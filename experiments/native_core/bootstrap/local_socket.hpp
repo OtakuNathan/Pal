@@ -59,21 +59,21 @@ public:
 };
 // The separate local configuration protocol has no human-message or
 // arbitrary method route. It reuses only the framed socket machinery.
-struct LocalIdentityMessage {
+struct LocalConfigurationMessage {
   HumanReplyRoute route;
   std::string request_id;
-  IdentityQuery query;
+  ConfigurationQuery query;
 };
-using LocalIdentityInput = std::variant<LocalIdentityMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
-class LocalIdentitySocket final {
+using LocalConfigurationInput = std::variant<LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
+class LocalConfigurationSocket final {
   std::unique_ptr<LocalFramedSocket> impl_;
 
 public:
-  explicit LocalIdentitySocket(uv_loop_t*);
-  ~LocalIdentitySocket();
-  LocalIdentitySocket(LocalIdentitySocket const&) = delete;
+  explicit LocalConfigurationSocket(uv_loop_t*);
+  ~LocalConfigurationSocket();
+  LocalConfigurationSocket(LocalConfigurationSocket const&) = delete;
   [[nodiscard]] bool start(std::string root);
-  [[nodiscard]] LocalIdentityInput take();
+  [[nodiscard]] LocalConfigurationInput take();
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, ir::Json response);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();

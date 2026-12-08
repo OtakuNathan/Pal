@@ -1,5 +1,7 @@
 #pragma once
 #include "../execution/registry_authority.hpp"
+#include "route_status.hpp"
+#include <algorithm>
 #include <map>
 #include <limits>
 #include <set>
@@ -165,6 +167,18 @@ public:
       }
     }
     return snapshot;
+  }
+  [[nodiscard]] RegistryStatus status() const {
+    auto catalogue = command_catalogue();
+    RegistryStatus result{catalogue.code, catalogue.generation, 0, {}};
+    if(catalogue.code != Code::ok) return result;
+    result.commands.reserve(catalogue.rows.size());
+    for(auto& row : catalogue.rows) {
+      result.alias_count += row.aliases.size();
+      result.commands.push_back(std::move(row.name));
+    }
+    std::sort(result.commands.begin(), result.commands.end());
+    return result;
   }
 };
 }

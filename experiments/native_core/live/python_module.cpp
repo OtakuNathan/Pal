@@ -1551,7 +1551,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int model_noexcept = 0;
 #endif
     if(PyModule_AddIntConstant(object, "OWNER_EVENT_REFS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_SELECTION_COMMIT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||

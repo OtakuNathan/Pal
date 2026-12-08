@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogue.hpp"
 #include "../identity/service.hpp"
+#include "../control/route_status.hpp"
 
 namespace pal::native_v1::bootstrap {
 // The trusted human ingress adapter supplies this value. No model output,
@@ -95,13 +96,15 @@ struct HumanSessionOptions {
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape
 // into the input buffer or be retained by a dialogue controller.
-// The only configuration operations in this independent composition.
-// Their result is detached from the frozen History epoch.
-enum class IdentityQuery { inspect, refresh };
-class IdentityControlPort {
+// Closed set of human configuration operations in this composition.
+// Each command reaches its owning domain, not a model or tool route.
+enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect };
+struct ConfigurationUnavailable {};
+using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, control::RegistryStatus>;
+class ConfigurationPort {
 public:
-  virtual ~IdentityControlPort() = default;
-  [[nodiscard]] virtual identity::ServiceReply configuration(IdentityQuery) = 0;
+  virtual ~ConfigurationPort() = default;
+  [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery) = 0;
 };
 class DialogueJoiner {
 public:
@@ -109,7 +112,7 @@ public:
   [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner&, DialogueStep) = 0;
   // Both borrows remain on the owner thread for this synchronous receipt
   // join. No adapter may retain them, including in its uv callbacks.
-  [[nodiscard]] virtual std::optional<DialogueStep> finish_with_identity(DialogueOwner& owner, DialogueStep step, IdentityControlPort&) {
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort&) {
     return finish(owner, std::move(step));
   }
 };
@@ -127,7 +130,7 @@ public:
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] bool close();
-  [[nodiscard]] identity::ServiceReply configuration(IdentityQuery);
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery);
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

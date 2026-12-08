@@ -60,7 +60,7 @@ struct HumanHostReady {
   model::HostCatalogueSettingsReceipt selection;
 };
 using HumanHostStartup = std::variant<HumanHostReady, HumanStartupFailure>;
-class HumanDialogueHost final : public IdentityControlPort {
+class HumanDialogueHost final : public ConfigurationPort {
   class Impl;
   std::unique_ptr<Impl> impl_;
   HumanDialogueHost();
@@ -74,6 +74,6 @@ public:
   [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&, bool stream = false);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   [[nodiscard]] HumanHostClose close();
-  [[nodiscard]] identity::ServiceReply configuration(IdentityQuery) override;
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery) override;
 };
 }

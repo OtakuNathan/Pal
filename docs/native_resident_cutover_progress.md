@@ -6495,3 +6495,47 @@ This is the actual independent host's first existing configuration
 CLI operation family, not a Python-only accelerated slice. The other
 configuration operations, complete plugin graph, native run entry and
 remaining Python ownership gates are still open.
+
+
+### One native control registry status projection for both compositions
+
+The read-only RouteRegistry::status receipt now derives sorted canonical
+names and the alias count from one exact committed catalogue generation.
+The value contract is independent of the registry implementation and
+its generated mount relation. The actual mixed Native Bootstrap uses
+Portal contract v2 and no longer materializes or traverses Python
+callback specs to implement the existing control.inspect operation.
+The portable registry snapshot remains the independent behavioral
+oracle. Native refuses a stale facade generation.
+
+The actual independent host's existing local configuration listener now
+accepts the additional closed typed control.inspect operation with no
+arguments. The operation observes the same native human control registry
+that backs /control; it neither invokes a callback nor advances the
+dialogue or changes the published registry. The shared owner-affine
+ConfigurationPort admits only identity inspect/refresh and control
+inspect; no arbitrary method route is installed. The actual private
+roster is returned, not the still-unmigrated production plugin roster.
+The scoped join supports the read during a held model receipt. Foreign
+thread and closed-host access is refused before reading owner state.
+
+Actual pinned independent legacy CLI pal control status now consumes
+the Native host's response, including during generation. Existing
+identity and wrong-protocol/refusal coverage remains. The rich native
+fixture traps Python callback materialization and checks exact command
+and alias count before/after module withdrawal. 400 deterministic
+registry publication/withdrawal comparisons match the portable snapshot.
+Final rich focused regression: 141 passed (including both private local
+HTTP dialogue/restore cases). Independent private host regression:
+8 passed; 2 real process Memcheck cases passed with zero
+definite/indirect/possible byte loss and zero access errors. Generated
+registry conformance and actual focused TLC passed 8 positive models
+and 9 expected counterexamples; no phase topology changed. The
+changed typed route modules pass mypy. No remote CI or live activation.
+
+Reran the original-plan source admission gate against the actual
+independent binary: still 20 known old construction/call sites and
+no advertised production run entry. The private host now supports
+the original identity and control status CLI operations, but neither
+this projection nor that integration clears the remaining full-resident
+ownership and release gates.

@@ -18,8 +18,9 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 def test_native_control_route_contribution_atomicity_and_exact_withdrawal(native_module):
-    owner = native_module.HumanControlRoutes(1)
+    owner = native_module.HumanControlRoutes(2)
     assert owner.command_catalogue() == (0, 0, ())
+    assert owner.status() == (0, 0, 0, ())
     assert native_module.HumanControlRoutes(999).command_catalogue() == (1, 0, ())
     declarations = ((0, "hello", 1), (0, "hi", 1), (1, "hello", 2), (2, "hello", 3))
     code, revision, first = owner.install(("a", declarations))
@@ -30,12 +31,15 @@ def test_native_control_route_contribution_atomicity_and_exact_withdrawal(native
     assert owner.matches((0, "hello", first, 1))
     first_catalogue = (0, 1, (("hello", ("hi",), first, 1),))
     assert owner.command_catalogue() == first_catalogue
+    assert owner.status() == (0, 1, 1, ("hello",))
     assert owner.install(("b", ((0, "new", 1), (2, "hello", 2)))) == (10, 1, 0)
     assert owner.resolve((0, "new")) == (9, 0, 0)
     assert owner.install(("b", ((1, "control.command.run", 1),))) == (1, 1, 0)
     assert owner.command_catalogue() == first_catalogue
+    assert owner.status() == (0, 1, 1, ("hello",))
     assert owner.withdraw(first) == (0, 2, first)
     assert owner.command_catalogue() == (0, 2, ())
+    assert owner.status() == (0, 2, 0, ())
     code, revision, second = owner.install(("a", declarations))
     assert (code, revision) == (0, 3) and second != first
     assert owner.withdraw(first) == (9, 3, 0)
@@ -61,6 +65,8 @@ def test_native_command_catalogue_uses_only_published_routes(native_module):
     assert first is not None and second is not None
     assert tuple(registry.commands) == ("zeta", "hidden", "alpha")
     assert registry.aliases == {"z": "zeta", "zee": "zeta", "a": "alpha"}
+    assert registry.configuration_status().as_configuration() == {
+        "command_count": 3, "alias_count": 3, "commands": ["alpha", "hidden", "zeta"], "source": "resident_control_registry"}
     assert [spec.name for spec in registry.list_panel_commands()] == ["zeta", "alpha"]
     assert registry.commands["zeta"].usage == "/zeta"
     with pytest.raises(ValueError):
@@ -76,6 +82,8 @@ def test_native_command_catalogue_uses_only_published_routes(native_module):
         ("alpha", "Alpha"), ("zeta", "Replacement"),
     ]
     assert registry.aliases == {"a": "alpha"}
+    assert registry.configuration_status().commands == ("alpha", "zeta")
+    assert registry.configuration_status().alias_count == 1
     owner.withdraw(replacement)
     owner.withdraw(second)
     assert not registry.commands and not registry.aliases
@@ -91,6 +99,8 @@ def test_native_catalogue_refuses_facade_generation_divergence(native_module):
     assert owner._owner.withdraw(mount) == (0, 2, mount)
     with pytest.raises(RuntimeError, match="catalogue unavailable"):
         owner.commands()
+    with pytest.raises(RuntimeError, match="catalogue unavailable"):
+        owner.configuration_status()
 
 
 def test_native_control_action_cannot_enter_replacement_after_parser_queued(native_module):
@@ -215,7 +225,7 @@ def test_actual_native_bootstrap_uses_native_panel_projection(native_module, tmp
             plane = handle.core.context.require_port("control:control")
             assert isinstance(plane.registry, NativeCommandRegistry)
             spec = ControlCommandSpec("fixture_panel", lambda _: pytest.fail("display invoked parser"),
-                                      description="Entry [native]", show_in_panel=True)
+                                      aliases=("fp",), description="Entry [native]", show_in_panel=True)
             candidate = ModuleHandle("fixture-panel", "fixture", control_commands=(spec,))
             handle.core.context.register_module(candidate)
             # If the Python presentation implementation is accidentally used,
@@ -225,10 +235,58 @@ def test_actual_native_bootstrap_uses_native_panel_projection(native_module, tmp
                                 lambda _: pytest.fail("native panel used legacy rendering"))
             assert "**/fixture\\_panel** — Entry &#91;native&#93;" in plane.render_panel_text()
             assert {"command": "fixture_panel", "description": "Entry [native]"} in plane.catalog_payload()["commands"]
+            expected = {"command_count": len(plane.registry.commands), "alias_count": len(plane.registry.aliases),
+                        "commands": sorted(plane.registry.commands), "source": "resident_control_registry"}
+            owner_id, inspect = handle.core.context.configuration_operations["control.inspect"]
+            assert owner_id == "control"
+            with monkeypatch.context() as scoped:
+                scoped.setattr(plane.registry.native_routes, "commands",
+                               lambda: pytest.fail("control inspection materialized callback payloads"))
+                assert await inspect({}) == {"status": "ok", "activation": "live", "state": expected}
+                with pytest.raises(ValueError, match="takes no arguments"):
+                    await inspect({"name": "fixture_panel"})
             assert handle.core.context.unregister_module(candidate)
             assert "fixture\\_panel" not in plane.render_panel_text()
             assert not any(row["command"] == "fixture_panel" for row in plane.catalog_payload()["commands"])
+            after = (await inspect({}))["state"]
+            assert "fixture_panel" not in after["commands"]
+            assert after["command_count"] == expected["command_count"] - 1
+            assert after["alias_count"] == expected["alias_count"] - 1
         finally:
             await handle.stop_async()
 
     asyncio.run(run())
+
+
+def test_native_registry_status_matches_portable_generation_sequence(native_module):
+    import random
+    from pal.control.service import ControlCommandRegistry
+
+    rng = random.Random(20261208)
+    portable = ControlCommandRegistry()
+    native = NativeControlRoutes(native_module)
+    active = []
+    def no_dispatch(_):
+        pytest.fail("read-only configuration snapshot invoked a handler")
+    for index in range(400):
+        if active and rng.randrange(3) == 0:
+            mount, names = active.pop(rng.randrange(len(active)))
+            native.withdraw(mount)
+            for name in names:
+                portable.unregister(name)
+        else:
+            specs = tuple(ControlCommandSpec(
+                f"cmd_{index}_{item}", no_dispatch,
+                aliases=tuple(f"alias_{index}_{item}_{alias}" for alias in range(rng.randrange(4))),
+            ) for item in range(rng.randrange(1, 5)))
+            mount = native.install(f"owner-{index}", specs, (), {})
+            assert mount is not None
+            for spec in specs:
+                portable.register(spec)
+            active.append((mount, tuple(spec.name for spec in specs)))
+        assert native.configuration_status() == portable.configuration_status()
+    for mount, names in active:
+        native.withdraw(mount)
+        for name in names:
+            portable.unregister(name)
+    assert native.configuration_status() == portable.configuration_status()

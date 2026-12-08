@@ -9,7 +9,7 @@ class HumanControlRoutes {
   const bool valid_;
 
 public:
-  explicit HumanControlRoutes(unsigned version) : valid_(version == 1) {}
+  explicit HumanControlRoutes(unsigned version) : valid_(version == 2) {}
   ::pal::native_v1::control::Published install(::pal::native_v1::control::Contribution value) {
     if(!valid_) return {Code::invalid};
     return registry_.install(std::move(value));
@@ -26,6 +26,7 @@ public:
   ::pal::native_v1::control::PanelProjection project_panel(::pal::native_v1::control::PanelRows value) const {
     return ::pal::native_v1::control::project_panel(std::move(value));
   }
+  ::pal::native_v1::control::RegistryStatus status() const { return valid_ ? registry_.status() : ::pal::native_v1::control::RegistryStatus{}; }
   ::pal::native_v1::control::CommandCatalogue command_catalogue() const {
     return valid_ ? registry_.command_catalogue() : ::pal::native_v1::control::CommandCatalogue{};
   }

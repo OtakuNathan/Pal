@@ -1004,13 +1004,15 @@ the typed receipt. Displaying the catalogue does not submit a model request,
 change selection or add a message to History. Production plugin command
 catalogue composition remains a separate integration requirement.
 
-### Existing local identity configuration protocol
+### Existing local resident configuration protocol
 
 The independent `dialogue-socket` host now publishes the existing
 `data/control/config.sock` protocol inside the private owner-only
-runtime directory. The retained `pal identity show/refresh` CLI
-selects this endpoint through the shared runtime lease. Only the two
-exact, argument-free identity methods are admitted. They use the same
+runtime directory. The retained `pal identity show/refresh` and
+`pal control status` CLIs select this endpoint through the shared
+runtime lease. The closed typed method set admits only the three exact,
+argument-free operations: identity.inspect, identity.refresh and
+control.inspect. They use the same
 MessagePack length framing, physical peer/outbox join and generated
 ingress/outbox phase relations as the local TTY adapter, but a distinct
 listener, parser, typed request and reply correlation field. A
@@ -1018,7 +1020,15 @@ configuration frame cannot become a human turn; no arbitrary method
 routing, tool callback or TCP fallback is installed. An unexpected
 existing socket path is refused and preserved.
 
-The request is delivered on the owner thread to the same persisted
+Control inspection consumes one committed native RouteRegistry snapshot.
+It reports the sorted command names, canonical command count and alias
+count from its actual published roster, with no callback materialization
+or dispatch. The private human composition reports only its own mounted
+commands, not an invented production plugin graph. Its owner-affine
+inspection is available during the same scoped receipt join; a foreign
+thread or closed session cannot observe the registry through this port.
+
+Identity requests are delivered on the owner thread to the same persisted
 IdentitySource used by the dialogue and Compact paths. Inspect reads
 its current projection; explicit Refresh publishes a new projection
 from the coherent read-only repository. A contended database read

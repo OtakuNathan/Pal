@@ -28,7 +28,7 @@ bool configure_socket(int fd) noexcept {
 // MessagePack/length framing is owned by this adapter, not the
 // dialogue owner. The terminal batch is bounded before admission.
 using WireBatch = std::vector<std::uint8_t>;
-enum class SocketProfile { human, identity };
+enum class SocketProfile { human, configuration };
 std::variant<WireBatch, LocalDeliveryCode> encode_batch(SocketProfile profile, std::string request_id, std::vector<Json> frames) {
   constexpr std::size_t limit = max_wire + 64 * 1024;
   WireBatch wire;
@@ -217,9 +217,9 @@ public:
 struct Request {
   std::string id, text;
 };
-struct IdentityRequest {
+struct ConfigurationRequest {
   std::string id;
-  IdentityQuery query;
+  ConfigurationQuery query;
 };
 struct SessionReady {};
 struct Refusal {
@@ -227,7 +227,7 @@ struct Refusal {
   std::string message{};
 };
 struct Malformed {};
-using Parsed = std::variant<Request, IdentityRequest, SessionReady, Refusal, Malformed>;
+using Parsed = std::variant<Request, ConfigurationRequest, SessionReady, Refusal, Malformed>;
 Parsed parse_human_frame(std::string bytes) {
   auto value = persistence::decode_value(persistence::Bytes(bytes.begin(), bytes.end()));
   if(!value.failure.ok() || !value.value.is_object()) return Malformed{};
@@ -252,7 +252,7 @@ Parsed parse_human_frame(std::string bytes) {
   line = line.substr(start, size);
   return Request{std::move(request), std::move(line)};
 }
-Parsed parse_identity_frame(std::string bytes) {
+Parsed parse_configuration_frame(std::string bytes) {
   auto value = persistence::decode_value(persistence::Bytes(bytes.begin(), bytes.end()));
   if(!value.failure.ok() || !value.value.is_object()) return Malformed{};
   auto& object = value.value;
@@ -265,11 +265,16 @@ Parsed parse_identity_frame(std::string bytes) {
      !params->is_object())
     return Refusal{std::move(request), "Invalid configuration request"};
   auto name = method->get<std::string>();
-  if(name != "identity.inspect" && name != "identity.refresh") return Refusal{std::move(request), "Unknown configuration operation"};
-  if(!params->empty()) return Refusal{std::move(request), name == "identity.inspect" ? "inspect takes no arguments" : "refresh takes no arguments"};
-  return IdentityRequest{std::move(request), name == "identity.inspect" ? IdentityQuery::inspect : IdentityQuery::refresh};
+  ConfigurationQuery query;
+  if(name == "identity.inspect") query = ConfigurationQuery::identity_inspect;
+  else if(name == "identity.refresh") query = ConfigurationQuery::identity_refresh;
+  else if(name == "control.inspect") query = ConfigurationQuery::control_inspect;
+  else return Refusal{std::move(request), "Unknown configuration operation"};
+  if(!params->empty())
+    return Refusal{std::move(request), query == ConfigurationQuery::identity_refresh ? "refresh takes no arguments" : "inspect takes no arguments"};
+  return ConfigurationRequest{std::move(request), query};
 }
-using SocketInput = std::variant<LocalSocketMessage, LocalIdentityMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
+using SocketInput = std::variant<LocalSocketMessage, LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 struct Peer {
   int fd;
   std::uint64_t scope;
@@ -374,7 +379,9 @@ class LocalFramedSocket {
       slot = std::move(peer);
     }
   }
-  Parsed parse(std::string bytes) { return profile_ == SocketProfile::human ? parse_human_frame(std::move(bytes)) : parse_identity_frame(std::move(bytes)); }
+  Parsed parse(std::string bytes) {
+    return profile_ == SocketProfile::human ? parse_human_frame(std::move(bytes)) : parse_configuration_frame(std::move(bytes));
+  }
   void retire(std::size_t index) noexcept {
     if(peers_[index] && !peers_[index]->close()) {
       cleanup_ok_ = false;
@@ -399,7 +406,7 @@ public:
       fail();
       return false;
     }
-    if(profile_ == SocketProfile::identity) {
+    if(profile_ == SocketProfile::configuration) {
       persistence::Descriptor base(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
       if(!base.valid()) {
         fail();
@@ -597,7 +604,7 @@ public:
           }
           HumanReplyRoute route{peer->scope, request_};
           std::vector<Json> frames;
-          if(profile_ == SocketProfile::identity)
+          if(profile_ == SocketProfile::configuration)
             frames.push_back({{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(refused->message)}}}});
           else frames.push_back({{"type", "error"}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}});
           auto admitted = enqueue(*peer, route, std::move(refused->id), std::move(frames));
@@ -607,16 +614,16 @@ public:
           }
           break;
         }
-        if(auto* identity = std::get_if<IdentityRequest>(&parsed)) {
+        if(auto* configuration = std::get_if<ConfigurationRequest>(&parsed)) {
           if(++request_ == 0) {
             fail();
             return LocalSocketError::listener_failed;
           }
           HumanReplyRoute route{peer->scope, request_};
           outstanding_ = route;
-          external_id_ = identity->id;
+          external_id_ = configuration->id;
           cursor_ = (index + 1) % max_peers;
-          return LocalIdentityMessage{route, std::move(identity->id), identity->query};
+          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {
@@ -689,7 +696,7 @@ bool LocalHumanSocket::ready() const noexcept { return impl_->ready(); }
 LocalSocketInput LocalHumanSocket::take() {
   return std::visit(
       [](auto value) -> LocalSocketInput {
-        if constexpr(std::is_same_v<decltype(value), LocalIdentityMessage>) return LocalSocketError::listener_failed;
+        if constexpr(std::is_same_v<decltype(value), LocalConfigurationMessage>) return LocalSocketError::listener_failed;
         else return value;
       },
       impl_->take());
@@ -706,22 +713,22 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
 bool LocalHumanSocket::output_pending() const noexcept { return impl_->output_pending(); }
 bool LocalHumanSocket::close() noexcept { return impl_->close(); }
-LocalIdentitySocket::LocalIdentitySocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::identity)) {}
-LocalIdentitySocket::~LocalIdentitySocket() = default;
-bool LocalIdentitySocket::start(std::string root) { return impl_->start(std::move(root)); }
-bool LocalIdentitySocket::ready() const noexcept { return impl_->ready(); }
-LocalIdentityInput LocalIdentitySocket::take() {
+LocalConfigurationSocket::LocalConfigurationSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::configuration)) {}
+LocalConfigurationSocket::~LocalConfigurationSocket() = default;
+bool LocalConfigurationSocket::start(std::string root) { return impl_->start(std::move(root)); }
+bool LocalConfigurationSocket::ready() const noexcept { return impl_->ready(); }
+LocalConfigurationInput LocalConfigurationSocket::take() {
   return std::visit(
-      [](auto value) -> LocalIdentityInput {
+      [](auto value) -> LocalConfigurationInput {
         if constexpr(std::is_same_v<decltype(value), LocalSocketMessage>) return LocalSocketError::listener_failed;
         else return value;
       },
       impl_->take());
 }
-LocalDeliveryAdmission LocalIdentitySocket::deliver(HumanReplyRoute route, std::string id, ir::Json response) {
+LocalDeliveryAdmission LocalConfigurationSocket::deliver(HumanReplyRoute route, std::string id, ir::Json response) {
   return impl_->deliver(route, std::move(id), {std::move(response)});
 }
-std::optional<LocalDeliveryReceipt> LocalIdentitySocket::take_delivery() { return impl_->take_delivery(); }
-bool LocalIdentitySocket::output_pending() const noexcept { return impl_->output_pending(); }
-bool LocalIdentitySocket::close() noexcept { return impl_->close(); }
+std::optional<LocalDeliveryReceipt> LocalConfigurationSocket::take_delivery() { return impl_->take_delivery(); }
+bool LocalConfigurationSocket::output_pending() const noexcept { return impl_->output_pending(); }
+bool LocalConfigurationSocket::close() noexcept { return impl_->close(); }
 }

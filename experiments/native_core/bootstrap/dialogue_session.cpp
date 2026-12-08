@@ -20,7 +20,7 @@ bool compact_complete(DialogueCompactReport const& value) noexcept {
 namespace {
 // Cold/control-only profile reads use the actual Identity repository and
 // projection. L1, not this detached snapshot, owns the committed preamble.
-class IdentitySource final : public IdentityControlPort {
+class IdentitySource final {
   std::optional<identity::ResidentIdentityOwner> owner_;
   identity::PromptText current_;
 
@@ -54,9 +54,9 @@ public:
       return {};
     return std::move(projected.prompt);
   }
-  identity::ServiceReply configuration(IdentityQuery query) override {
+  identity::ServiceReply configuration(bool refresh) {
     if(!owner_) return {{identity::StorageCode::unavailable}};
-    if(query == IdentityQuery::refresh) return owner_->apply(identity::RefreshIdentity{});
+    if(refresh) return owner_->apply(identity::RefreshIdentity{});
     return owner_->apply(identity::ReadProjection{});
   }
   void install_reset(identity::PromptText value) { current_ = std::move(value); }
@@ -77,14 +77,14 @@ public:
   }
   [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
 };
-class IdentityJoiner final : public DialogueJoiner {
+class ConfigurationJoiner final : public DialogueJoiner {
   DialogueJoiner& target_;
-  IdentityControlPort& identity_;
+  ConfigurationPort& configuration_;
 
 public:
-  IdentityJoiner(DialogueJoiner& target, IdentityControlPort& owner) : target_(target), identity_(owner) {}
+  ConfigurationJoiner(DialogueJoiner& target, ConfigurationPort& owner) : target_(target), configuration_(owner) {}
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
-    return target_.finish_with_identity(owner, std::move(step), identity_);
+    return target_.finish_with_configuration(owner, std::move(step), configuration_);
   }
 };
 std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
@@ -140,7 +140,7 @@ std::optional<HumanImmediateControl> human_immediate_candidate(std::string text)
   return {};
 }
 
-class HumanDialogueSession::Impl {
+class HumanDialogueSession::Impl final : public ConfigurationPort {
   struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
     struct Rules {
       template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
@@ -393,13 +393,23 @@ public:
     refresh_source_.reset();
     return phase_.dispatch<E::Close>();
   }
-  identity::ServiceReply configuration(IdentityQuery query) {
-    if(!on_owner() || phase_.state() != S::Ready || !identity_) return {{identity::StorageCode::unavailable}};
-    return identity_->configuration(query);
+  ConfigurationReply configuration(ConfigurationQuery query) override {
+    if(!on_owner()) return ConfigurationUnavailable{};
+    auto phase = phase_.state();
+    if((phase != S::Ready && phase != S::Consuming) || !generation_ || !mount_ || !identity_) return ConfigurationUnavailable{};
+    switch(query) {
+    case ConfigurationQuery::identity_inspect:
+      return identity_->configuration(false);
+    case ConfigurationQuery::identity_refresh:
+      return identity_->configuration(true);
+    case ConfigurationQuery::control_inspect:
+      return routes_.status();
+    }
+    return ConfigurationUnavailable{};
   }
   HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};
-    IdentityJoiner scoped(joiner, *identity_);
+    ConfigurationJoiner scoped(joiner, *this);
     auto result = dispatch(owner, scoped, std::move(input));
     if(!phase_.dispatch<E::Finish>()) std::terminate();
     return result;
@@ -529,7 +539,7 @@ bool HumanDialogueSession::initialize_identity(bool cold) { return impl_->initia
 bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(std::move(source)); }
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
 bool HumanDialogueSession::close() { return impl_->close(); }
-identity::ServiceReply HumanDialogueSession::configuration(IdentityQuery query) { return impl_->configuration(query); }
+ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query) { return impl_->configuration(query); }
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
   return impl_->consume(owner, joiner, std::move(input));
 }

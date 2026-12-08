@@ -366,14 +366,14 @@ def test_native_dialogue_owner(mode, tmp_path):
                             config_path = configuration_endpoint(tmp_path).socket_path
                             assert config_path.stat().st_mode & 0o777 == 0o600
                             config = SidecarRpcClient(configuration_endpoint(tmp_path), request_timeout_seconds=10, unix_only=True)
-                            async def legacy_command(operation):
+                            async def legacy_command(operation, group="identity"):
                                 # Actual existing CLI, preferably the fixed independent legacy tree.
                                 legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
                                 cli_env = dict(os.environ)
                                 if legacy:
                                     cli_env["PYTHONPATH"] = str(Path(legacy) / "src")
                                 child = await asyncio.create_subprocess_exec(
-                                    sys.executable, "-m", "pal.main", "identity", operation, "--runtime-root", str(tmp_path), "--json",
+                                    sys.executable, "-m", "pal.main", group, operation, "--runtime-root", str(tmp_path), "--json",
                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=cli_env)
                                 out, err = await asyncio.wait_for(child.communicate(), 15)
                                 assert child.returncode == 0, (out, err)
@@ -382,6 +382,13 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert before["activation"] == "live" and before["state"]["persona"]["display_name"] == "Original Pal"
                             assert before["prompt_activation"] == "next_committed_compact_epoch"
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
+                            control_state = await legacy_command("status", "control")
+                            expected_commands = sorted(["control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit"])
+                            assert control_state == {"status": "ok", "activation": "live", "state": {
+                                "command_count": len(expected_commands), "alias_count": 0,
+                                "commands": expected_commands, "source": "resident_control_registry"}}
+                            with pytest.raises(SidecarRpcError, match="inspect takes no arguments"):
+                                await config.request("control.inspect", {"name": "model"})
                             # Closing one peer can deliver data for the other
                             # listener inside libuv. Exercise repeated fresh
                             # peers and mixed concurrent human/config requests.
@@ -420,6 +427,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             # The exact same live projection is reachable during
                             # a held model stream; inspect never reads new data.
                             assert await config.request("identity.inspect", {}) == before
+                            assert await config.request("control.inspect", {}) == control_state
                             refreshed = await legacy_command("refresh")
                             assert refreshed["state"]["persona"]["display_name"] == "Updated Pal"
                             assert refreshed["state"]["preferences"]["style_preference"] == "detailed"
