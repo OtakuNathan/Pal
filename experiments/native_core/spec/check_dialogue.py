@@ -288,10 +288,12 @@ def main() -> int:
         check(socket, "local_human_socket", ingress_phase)
         source = socket.read_text()
         for name, before, after, invariant in (
-            ("socket_wrong_delivery", "delivered'=pending", "delivered'=NoRoute", "ExactDelivery"),
+            ("socket_wrong_delivery", "delivered'=r", "delivered'=NoRoute", "ExactDelivery"),
             ("socket_reused_scope", "peers'=peers \\cup {scope'}", "peers'=peers \\cup {1}", "ScopeNeverReused"),
-            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ Next",
-             r"/\ pending=NoRoute /\ Next", "ClosedPhysically"),
+            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ outbox={} /\ Next",
+             r"/\ pending=NoRoute /\ outbox={} /\ Next", "ClosedPhysically"),
+            ("socket_overlapping_peer", r"/\ ~HasBatch(p)" + "\n      " + r"/\ request'=request+1",
+             r"/\ request'=request+1", "NoOverlappingPeerOutput"),
         ):
             assert source.count(before) == 1
             mutant = work / name
@@ -301,6 +303,36 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, ingress_phase, invariant)
+        outbox_phase = SPEC / "SocketOutboxPhase.tla"
+        outbox_emitter = work / "socket-outbox-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="socket_outbox_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", outbox_emitter)
+        run(sys.executable, tool, "generate", "--emitter", outbox_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(outbox_phase, "socket_outbox_phase")
+        outbox = SPEC / "SocketOutboxSafety.tla"
+        check(outbox, "socket_outbox_safety", outbox_phase)
+        source = outbox.read_text()
+        for name, before, after, invariant in (
+            ("outbox_partial_delivered", r'/\ written=total /\ Next /\ event' + "'=\"Deliver\"",
+             r'/\ Next /\ event' + "'=\"Deliver\"", "DeliveredAllBytes"),
+            ("outbox_discard_receipt", r"/\ taken'=taken+1 /\ receipt'=FALSE" + "\n  " +
+             r"/\ UNCHANGED <<accepted,terminal,total,written,handles>>",
+             r"/\ taken'=taken /\ receipt'=FALSE" + "\n  " +
+             r"/\ UNCHANGED <<accepted,terminal,total,written,handles>>", "ExactCompletion"),
+            ("outbox_unjoined_close", r'/\ handles=0 /\ Next /\ event' + "'=\"Joined\"",
+             r'/\ Next /\ event' + "'=\"Joined\"", "ClosedPhysically"),
+            ("outbox_drop_accepted", r'/\ state#"Writing" /\ ~receipt /\ Next /\ event' + "'=\"Close\"",
+             r'/\ Next /\ event' + "'=\"Close\"", "ClosedReceipts"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / outbox.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, outbox_phase, invariant)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

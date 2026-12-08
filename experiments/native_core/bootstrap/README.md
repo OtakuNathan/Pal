@@ -811,18 +811,31 @@ at human operation boundaries. The legacy socket request ID is adapter
 state; only normalized text and the admitted scope enter HumanDialogueHost.
 The same typed receipt presentation drives stdin and the socket terminal
 frames. Local model/reset offers cannot be consumed by another connection.
-A physically undeliverable reply reports its route without resubmitting
-the generation or redirecting its reply to a replacement peer.
+Each accepted reply owns one bounded terminal frame batch (at most
+16 MiB + 64 KiB of wire bytes) in its exact peer's outbox. Admission is
+separate from physical delivery: a per-peer libuv poll/timer advances
+nonblocking writes in bounded slices on the same resident loop, with
+the original five-second physical delivery deadline. A peer with an
+occupied outbox cannot admit its next request; other peers continue.
+Actual failure diagnostics distinguish refused admission from accepted
+physical failure and retain exact route, bytes written/total and
+system/cleanup codes. They never resubmit the generation or redirect
+a reply to a replacement peer. Normal shutdown drains or explicitly
+settles every accepted batch, then physically joins the handles.
 
-The listener reuses the generated DialogueIngressPhase; its bounded peer,
-scope, accepted-route and physical close abstraction is checked by
-LocalHumanSocketSafety (including wrong-delivery, reused-scope and
-unjoined-close mutants). Physical frame validation, backpressure, actual
-model/Memory receipt and OS handle lifecycle are integration obligations.
+The listener reuses the generated DialogueIngressPhase; its bounded
+peer, scope, business route, multiple peer outboxes and physical close
+abstraction is checked by LocalHumanSocketSafety. Each outbox uses the
+generated SocketOutboxPhase and SocketOutboxSafety, including partial
+write success, lost-receipt and premature-close mutants. Physical
+frame validation, slow-peer isolation, timeouts, actual model/Memory
+receipt and OS handle lifecycle are integration obligations.
 The adapter supports ordinary text and built-in human controls, not
-attachments, active sends, delivery acknowledgement/recovery, generic
-plugin controls, or a production Channel Hub/outbox. Replies are emitted
-after the native operation completes, not provider-streamed deltas.
+attachments, active sends, application-level delivery acknowledgement/
+recovery, generic plugin controls, or the full production Channel Hub.
+The physical receipt describes local socket writes, not user receipt.
+Replies are emitted after the native operation completes, not
+provider-streamed deltas.
 
 
 ### Native human catalogue refresh

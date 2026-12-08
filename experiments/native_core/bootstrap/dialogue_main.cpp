@@ -17,6 +17,25 @@ bool emit(Json value) {
   auto text = value.dump(-1, ' ', false, Json::error_handler_t::replace);
   return std::fputs(text.c_str(), stdout) >= 0 && std::fputc('\n', stdout) != EOF && std::fflush(stdout) == 0;
 }
+bool delivery_diagnostic(LocalDeliveryAdmission admission) {
+  return admission.accepted() || emit({{"event", "delivery_failed"},
+                                       {"accepted", false},
+                                       {"code", static_cast<int>(admission.code)},
+                                       {"scope", admission.route.scope},
+                                       {"request", admission.route.request},
+                                       {"total", admission.total}});
+}
+bool delivery_diagnostic(LocalDeliveryReceipt receipt) {
+  return receipt.code == LocalDeliveryCode::ok || emit({{"event", "delivery_failed"},
+                                                        {"accepted", true},
+                                                        {"code", static_cast<int>(receipt.code)},
+                                                        {"scope", receipt.route.scope},
+                                                        {"request", receipt.route.request},
+                                                        {"written", receipt.written},
+                                                        {"total", receipt.total},
+                                                        {"system", receipt.system},
+                                                        {"cleanup", receipt.cleanup}});
+}
 int error(std::string stage) {
   emit({{"event", "error"}, {"stage", std::move(stage)}});
   return 1;
@@ -160,7 +179,12 @@ public:
       auto next = socket_->take();
       auto* status = std::get_if<LocalSocketError>(&next);
       if(!status || *status == LocalSocketError::listener_failed) return next;
-      if(*status == LocalSocketError::again) continue;
+      if(*status == LocalSocketError::again) {
+        // Buffered administrative frames must not starve physical
+        // outbox or stop callbacks while the adapter has more work.
+        uv_run(&loop_, UV_RUN_NOWAIT);
+        continue;
+      }
       // The listener callback can pause the last active watcher. Retry
       // the owner-side accept before interpreting loop idleness.
       if(!uv_run(&loop_, UV_RUN_ONCE) && !uv_loop_alive(&loop_)) {
@@ -171,8 +195,23 @@ public:
       }
     }
   }
-  bool deliver(HumanReplyRoute route, std::string request, std::vector<Json> frames) {
-    return socket_ && socket_->deliver(route, std::move(request), std::move(frames));
+  LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, std::vector<Json> frames) {
+    return socket_ ? socket_->deliver(route, std::move(request), std::move(frames)) : LocalDeliveryAdmission{LocalDeliveryCode::wrong_route, route};
+  }
+  bool drain_socket() {
+    if(!socket_) return true;
+    bool ok = true;
+    // No more business admission. The existing bounded output timers
+    // guarantee physical completion/refusal before the loop is destroyed.
+    for(;;) {
+      while(auto receipt = socket_->take_delivery()) ok = delivery_diagnostic(std::move(*receipt)) && ok;
+      if(!socket_->output_pending()) return ok;
+      if(!uv_run(&loop_, UV_RUN_ONCE) && socket_->output_pending()) {
+        auto receipt = socket_->take_delivery();
+        if(!receipt) return false;
+        ok = delivery_diagnostic(std::move(*receipt)) && ok;
+      }
+    }
   }
   InputLine next_input() {
     if(!ingress_) return InputEnd::invalid;
@@ -581,6 +620,14 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
     if(socket) {
       for(;;) {
         auto input = consumer.next_socket();
+        if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&input)) {
+          if(!delivery_diagnostic(std::move(*receipt))) return 1;
+          continue;
+        }
+        if(auto* admission = std::get_if<LocalDeliveryAdmission>(&input)) {
+          if(!delivery_diagnostic(std::move(*admission))) return 1;
+          continue;
+        }
         auto* message = std::get_if<LocalSocketMessage>(&input);
         if(!message) return std::get<LocalSocketError>(input) == LocalSocketError::stopped ? 0 : error("socket_receive");
         auto delivery = ready.host->consume(consumer, std::move(message->envelope));
@@ -591,8 +638,8 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
               return true;
             },
             std::move(delivery.reply));
-        auto delivered = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown));
-        if(!delivered && !emit({{"event", "delivery_failed"}, {"scope", delivery.route.scope}, {"request", delivery.route.request}})) return 1;
+        auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown));
+        if(!delivery_diagnostic(std::move(admitted))) return 1;
         if(shown == DisplayResult::failed) return 1;
         if(shown == DisplayResult::quit) return 0;
       }
@@ -619,6 +666,7 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
     }
     return 0;
   }();
+  auto output_drained = consumer.drain_socket();
   auto input_closed = consumer.close_input();
   auto closed = ready.host->close();
   if(!closed.controls_closed) return error("control_close");
@@ -627,6 +675,7 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
     return 1;
   }
   if(!input_closed) return error(socket ? "socket_close" : "stdin_close");
+  if(!output_drained) return error("socket_output_join");
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;
 }

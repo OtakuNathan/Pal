@@ -10,7 +10,20 @@ struct LocalSocketMessage {
   std::string request_id;
 };
 enum class LocalSocketError { pending, again, stopped, listener_failed };
-using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError>;
+enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
+struct LocalDeliveryAdmission {
+  LocalDeliveryCode code;
+  HumanReplyRoute route;
+  std::size_t total{};
+  [[nodiscard]] bool accepted() const noexcept { return code == LocalDeliveryCode::ok; }
+};
+struct LocalDeliveryReceipt {
+  LocalDeliveryCode code;
+  HumanReplyRoute route;
+  std::size_t written{}, total{};
+  int system{}, cleanup{};
+};
+using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 class LocalHumanSocket final {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -21,9 +34,11 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] bool start(std::string root);
   [[nodiscard]] LocalSocketInput take();
-  // The caller supplies the exact accepted route/id and presentation.
-  // A physical delivery failure is separate from the business outcome.
-  [[nodiscard]] bool deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  // Admission transfers one bounded batch into the exact peer outbox.
+  // Physical send/completion is independent; no provider operation retries.
+  [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
+  [[nodiscard]] bool output_pending() const noexcept;
   [[nodiscard]] bool close() noexcept;
 };
 }

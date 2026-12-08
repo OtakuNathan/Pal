@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#define SM_DEF "socket_outbox_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::bootstrap {
 namespace {
@@ -22,78 +24,177 @@ bool configure_socket(int fd) noexcept {
 #endif
   return true;
 }
-// One owner-local physical poll/timer join on backpressure; callbacks
-// never invoke the dialogue owner. No blocking send or retry of a turn.
-bool write_bytes(uv_loop_t* loop, int fd, std::vector<std::uint8_t> bytes) noexcept {
-  std::size_t offset = 0;
-  struct Wait {
-    int status = 0;
-    bool writable = false, timed_out = false;
-    unsigned joined = 0;
-  } wait;
-  uv_poll_t poll{};
-  uv_timer_t timer{};
-  bool poll_init = false, timer_init = false;
-  auto finish = [&] {
-    bool ok = true;
-    if(poll_init) {
-      if(uv_poll_stop(&poll)) ok = false;
-      uv_close(reinterpret_cast<uv_handle_t*>(&poll), [](uv_handle_t* h) { ++static_cast<Wait*>(h->data)->joined; });
-    }
-    if(timer_init) {
-      if(uv_timer_stop(&timer)) ok = false;
-      uv_close(reinterpret_cast<uv_handle_t*>(&timer), [](uv_handle_t* h) { ++static_cast<Wait*>(h->data)->joined; });
-    }
-    while(wait.joined != unsigned(poll_init) + unsigned(timer_init))
-      if(!uv_run(loop, UV_RUN_ONCE) && wait.joined != unsigned(poll_init) + unsigned(timer_init)) std::terminate();
-    return ok && offset == bytes.size();
-  };
-  while(offset < bytes.size()) {
-#ifdef MSG_NOSIGNAL
-    auto count = ::send(fd, bytes.data() + offset, bytes.size() - offset, MSG_NOSIGNAL);
-#else
-    auto count = ::send(fd, bytes.data() + offset, bytes.size() - offset, 0);
-#endif
-    if(count > 0) {
-      offset += static_cast<std::size_t>(count);
-      continue;
-    }
-    if(count < 0 && errno == EINTR) continue;
-    if(count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) break;
-    if(!poll_init) {
-      if(uv_poll_init(loop, &poll, fd)) break;
-      poll_init = true;
-      poll.data = &wait;
-      if(uv_timer_init(loop, &timer)) break;
-      timer_init = true;
-      timer.data = &wait;
-      if(uv_timer_start(&timer, [](uv_timer_t* h) { static_cast<Wait*>(h->data)->timed_out = true; }, write_timeout_ms, 0)) break;
-    }
-    wait.writable = false;
-    if(uv_poll_start(&poll, UV_WRITABLE, [](uv_poll_t* h, int status, int) {
-         auto* w = static_cast<Wait*>(h->data);
-         w->status = status;
-         w->writable = true;
-         auto stopped = uv_poll_stop(h);
-         if(stopped && !w->status) w->status = stopped;
-       }))
-      break;
-    while(!wait.writable && !wait.timed_out)
-      if(!uv_run(loop, UV_RUN_ONCE) && !wait.writable && !wait.timed_out) break;
-    if(!wait.writable || wait.status || wait.timed_out) break;
+// MessagePack/length framing is owned by this adapter, not the
+// dialogue owner. The terminal batch is bounded before admission.
+using WireBatch = std::vector<std::uint8_t>;
+std::variant<WireBatch, LocalDeliveryCode> encode_batch(std::string request_id, std::vector<Json> frames) {
+  constexpr std::size_t limit = max_wire + 64 * 1024;
+  WireBatch wire;
+  if(frames.empty()) return LocalDeliveryCode::invalid_frame;
+  for(auto& frame : frames) {
+    if(!frame.is_object()) return LocalDeliveryCode::invalid_frame;
+    frame["request_id"] = request_id;
+    auto packed = Json::to_msgpack(frame);
+    auto count = packed.size();
+    if(!count || count > max_wire || wire.size() > limit - (count + 4)) return LocalDeliveryCode::frame_limit;
+    for(int shift = 24; shift >= 0; shift -= 8) wire.push_back(static_cast<std::uint8_t>(count >> shift));
+    wire.insert(wire.end(), packed.begin(), packed.end());
   }
-  return finish();
+  return wire;
 }
-bool write_frame(uv_loop_t* loop, int fd, Json value) {
-  auto packed = Json::to_msgpack(value);
-  if(packed.empty() || packed.size() > max_wire) return false;
-  auto count = packed.size();
-  std::vector<std::uint8_t> wire;
-  wire.reserve(count + 4);
-  for(int shift = 24; shift >= 0; shift -= 8) wire.push_back(static_cast<std::uint8_t>(count >> shift));
-  wire.insert(wire.end(), packed.begin(), packed.end());
-  return write_bytes(loop, fd, std::move(wire));
-}
+// Stable owner-local handles. Only byte progress and a typed delivery
+// receipt cross the uv callbacks; they cannot invoke the business owner.
+class SocketReplyOutbox {
+  struct Phase final : jacquard::SocketOutboxPhase::Machine<Phase> {
+    struct Rules {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(Phase::validate_rulebook());
+  using S = Phase::State;
+  using E = Phase::Event;
+  Phase phase_;
+  uv_loop_t* loop_;
+  int fd_;
+  uv_poll_t poll_{};
+  uv_timer_t timer_{};
+  bool poll_init_ = false, timer_init_ = false, polling_ = false, timing_ = false;
+  unsigned joined_ = 0;
+  WireBatch bytes_;
+  std::size_t offset_ = 0;
+  HumanReplyRoute route_{};
+  std::optional<LocalDeliveryReceipt> receipt_;
+
+  template <E event> void move() noexcept {
+    if(!phase_.dispatch<event>()) std::terminate();
+  }
+  int disarm() noexcept {
+    int result = 0;
+    if(polling_) {
+      result = uv_poll_stop(&poll_);
+      polling_ = false;
+    }
+    if(timing_) {
+      auto code = uv_timer_stop(&timer_);
+      if(!result) result = code;
+      timing_ = false;
+    }
+    return result;
+  }
+  void finish(LocalDeliveryCode code, int system = 0) noexcept {
+    if(phase_.state() != S::Writing) std::terminate();
+    auto cleanup = disarm();
+    if(code == LocalDeliveryCode::ok && cleanup) code = LocalDeliveryCode::cleanup;
+    receipt_.emplace(LocalDeliveryReceipt{code, route_, offset_, bytes_.size(), system, cleanup});
+    if(code == LocalDeliveryCode::ok) move<E::Deliver>();
+    else move<E::Fail>();
+  }
+  void arm() noexcept {
+    if(polling_ || phase_.state() != S::Writing) return;
+    auto result = uv_poll_start(&poll_, UV_WRITABLE, [](uv_poll_t* handle, int status, int) {
+      auto* self = static_cast<SocketReplyOutbox*>(handle->data);
+      if(status < 0) self->finish(LocalDeliveryCode::io, status);
+      else self->pump();
+    });
+    if(result) {
+      finish(LocalDeliveryCode::setup, result);
+      return;
+    }
+    polling_ = true;
+  }
+  void pump() noexcept {
+    constexpr std::size_t slice = 64 * 1024;
+    if(phase_.state() != S::Writing) std::terminate();
+    // Bound syscall/byte work per callback; let the same loop service
+    // other peers, input and FF receipts between write completions.
+    for(unsigned budget = 0; budget < 4 && offset_ < bytes_.size(); ++budget) {
+      auto size = std::min(slice, bytes_.size() - offset_);
+#ifdef MSG_NOSIGNAL
+      auto count = ::send(fd_, bytes_.data() + offset_, size, MSG_NOSIGNAL);
+#else
+      auto count = ::send(fd_, bytes_.data() + offset_, size, 0);
+#endif
+      if(count > 0) {
+        offset_ += static_cast<std::size_t>(count);
+        continue;
+      }
+      if(count < 0 && errno == EINTR) continue;
+      if(count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+      finish(LocalDeliveryCode::io, count < 0 ? errno : EPIPE);
+      return;
+    }
+    if(offset_ == bytes_.size()) finish(LocalDeliveryCode::ok);
+    else arm();
+  }
+
+public:
+  SocketReplyOutbox(uv_loop_t* loop, int fd) : loop_(loop), fd_(fd) {}
+  SocketReplyOutbox(SocketReplyOutbox const&) = delete;
+  ~SocketReplyOutbox() {
+    if(!close()) std::fputs("native socket outbox cleanup failed\n", stderr);
+  }
+  bool start() noexcept {
+    if(phase_.state() != S::Fresh || !loop_) return false;
+    if(uv_poll_init(loop_, &poll_, fd_)) {
+      move<E::Fail>();
+      return false;
+    }
+    poll_init_ = true;
+    poll_.data = this;
+    if(uv_timer_init(loop_, &timer_)) {
+      move<E::Fail>();
+      return false;
+    }
+    timer_init_ = true;
+    timer_.data = this;
+    move<E::Start>();
+    return true;
+  }
+  [[nodiscard]] bool available() const noexcept { return phase_.state() == S::Idle; }
+  [[nodiscard]] bool pending() const noexcept { return phase_.state() == S::Writing || receipt_.has_value(); }
+  LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes) {
+    if(!available()) return {LocalDeliveryCode::busy, route};
+    if(!route.scope || !route.request || bytes.empty()) return {LocalDeliveryCode::invalid_frame, route};
+    auto size = bytes.size();
+    route_ = route;
+    bytes_ = std::move(bytes);
+    offset_ = 0;
+    move<E::Accept>();
+    // Even timer/poll failure is a physical failure receipt after local
+    // admission, not an instruction to resubmit the human turn.
+    auto result = uv_timer_start(
+        &timer_, [](uv_timer_t* handle) { static_cast<SocketReplyOutbox*>(handle->data)->finish(LocalDeliveryCode::timeout); }, write_timeout_ms, 0);
+    if(result) finish(LocalDeliveryCode::setup, result);
+    else {
+      timing_ = true;
+      pump();
+    }
+    return {LocalDeliveryCode::ok, route, size};
+  }
+  std::optional<LocalDeliveryReceipt> take() {
+    if(!receipt_) return {};
+    auto receipt = std::move(*receipt_);
+    receipt_.reset();
+    if(phase_.state() == S::Delivered) move<E::Take>();
+    bytes_.clear();
+    return receipt;
+  }
+  bool close() noexcept {
+    if(phase_.state() == S::Closed) return true;
+    bool ok = !pending();
+    move<E::Close>();
+    if(disarm()) ok = false;
+    auto closed = [](uv_handle_t* handle) { ++static_cast<SocketReplyOutbox*>(handle->data)->joined_; };
+    if(poll_init_) uv_close(reinterpret_cast<uv_handle_t*>(&poll_), closed);
+    if(timer_init_) uv_close(reinterpret_cast<uv_handle_t*>(&timer_), closed);
+    auto target = unsigned(poll_init_) + unsigned(timer_init_);
+    while(joined_ != target)
+      if(!uv_run(loop_, UV_RUN_ONCE) && joined_ != target) std::terminate();
+    move<E::Joined>();
+    return ok;
+  }
+};
 struct Request {
   std::string id, text;
 };
@@ -131,9 +232,11 @@ struct Peer {
   int fd;
   std::uint64_t scope;
   DialogueIngress ingress;
-  Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames) {}
+  SocketReplyOutbox outbox;
+  Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
   [[nodiscard]] bool close() noexcept {
-    bool ok = ingress.close();
+    bool ok = outbox.close();
+    ok = ingress.close() && ok;
     if(fd >= 0) {
       if(::close(fd)) ok = false;
       fd = -1;
@@ -216,8 +319,8 @@ class LocalHumanSocket::Impl {
         return;
       }
       auto peer = std::make_unique<Peer>(loop_, fd, scope_);
-      if(!peer->ingress.start(fd)) {
-        std::fputs("native socket peer ingress refused\n", stderr);
+      if(!peer->ingress.start(fd) || !peer->outbox.start()) {
+        std::fputs("native socket peer ingress/outbox refused\n", stderr);
         cleanup_ok_ = peer->close() && cleanup_ok_;
         continue;
       }
@@ -276,7 +379,27 @@ public:
     arm();
     return phase_.state() == S::Reading;
   }
+  std::optional<LocalDeliveryReceipt> take_delivery() {
+    for(std::size_t index = 0; index < max_peers; ++index) {
+      auto& peer = peers_[index];
+      if(!peer) continue;
+      auto receipt = peer->outbox.take();
+      if(!receipt) continue;
+      if(receipt->code != LocalDeliveryCode::ok) retire(index);
+      return receipt;
+    }
+    return {};
+  }
+  bool output_pending() const noexcept {
+    return std::ranges::any_of(peers_, [](auto const& peer) { return peer && peer->outbox.pending(); });
+  }
+  LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+    auto packed = encode_batch(std::move(id), std::move(frames));
+    if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
+    return peer.outbox.begin(route, std::get<WireBatch>(std::move(packed)));
+  }
   LocalSocketInput take() {
+    if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
     if(outstanding_) return LocalSocketError::listener_failed;
     accept_ready();
@@ -285,7 +408,7 @@ public:
     for(std::size_t i = 0; i < max_peers; ++i) {
       auto index = (cursor_ + i) % max_peers;
       auto& peer = peers_[index];
-      if(!peer) continue;
+      if(!peer || !peer->outbox.available()) continue;
       // Bound administrative frames per peer per scan.
       for(unsigned budget = 0; budget < 16; ++budget) {
         auto frame = peer->ingress.take_frame();
@@ -304,14 +427,18 @@ public:
           break;
         }
         if(auto* refused = std::get_if<Refusal>(&parsed)) {
-          if(!write_frame(
-                 loop_, peer->fd,
-                 {{"type", "error"}, {"request_id", std::move(refused->id)}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}})) {
-            std::fputs("native socket refusal delivery failed\n", stderr);
-            retire(index);
-            break;
+          if(++request_ == 0) {
+            fail();
+            return LocalSocketError::listener_failed;
           }
-          continue;
+          HumanReplyRoute route{peer->scope, request_};
+          auto admitted = enqueue(*peer, route, std::move(refused->id),
+                                  {{{"type", "error"}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}}});
+          if(!admitted.accepted()) {
+            retire(index);
+            return admitted;
+          }
+          break;
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {
@@ -327,27 +454,23 @@ public:
     }
     // A peer may have retired, leaving a slot. Accept/rearm before waiting.
     accept_ready();
+    if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
     if(phase_.state() == S::Paused && std::ranges::any_of(peers_, [](auto const& peer) { return !peer; })) again = true;
     return again ? LocalSocketError::again : LocalSocketError::pending;
   }
-  bool deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
-    if(!outstanding_ || route != *outstanding_ || id != external_id_) return false;
+  LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+    if(!outstanding_ || route != *outstanding_ || id != external_id_) return {LocalDeliveryCode::wrong_route, route};
     outstanding_.reset();
     external_id_.clear();
     for(std::size_t index = 0; index < max_peers; ++index) {
       auto& peer = peers_[index];
       if(!peer || peer->scope != route.scope) continue;
-      for(auto& frame : frames) {
-        frame["request_id"] = id;
-        if(!write_frame(loop_, peer->fd, std::move(frame))) {
-          retire(index);
-          return false;
-        }
-      }
-      return true;
+      auto admitted = enqueue(*peer, route, std::move(id), std::move(frames));
+      if(!admitted.accepted()) retire(index);
+      return admitted;
     }
-    return false;
+    return {LocalDeliveryCode::wrong_route, route};
   }
   bool close() noexcept {
     if(phase_.state() == S::Closed) return true;
@@ -380,8 +503,10 @@ LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Imp
 LocalHumanSocket::~LocalHumanSocket() = default;
 bool LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
 LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
-bool LocalHumanSocket::deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
   return impl_->deliver(route, std::move(id), std::move(frames));
 }
+std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
+bool LocalHumanSocket::output_pending() const noexcept { return impl_->output_pending(); }
 bool LocalHumanSocket::close() noexcept { return impl_->close(); }
 }
