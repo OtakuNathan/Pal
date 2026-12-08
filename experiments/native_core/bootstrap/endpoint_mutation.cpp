@@ -1,5 +1,6 @@
 #include "runtime_root_lease.hpp"
 #include "../model/endpoint_mutation.hpp"
+#include "../model/endpoint_insert.hpp"
 #include "../persistence/legacy_display.hpp"
 #include <cstdio>
 #include <filesystem>
@@ -72,4 +73,58 @@ int erase_endpoint(std::string root, std::string endpoint) {
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
+int add_endpoint(std::string root, std::string declaration) {
+  constexpr std::size_t limit = 1024 * 1024;
+  if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
+  persistence::Descriptor file(::open(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  struct stat info{};
+  if(!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > limit)
+    return error("input", 1, 0, s::Extent::not_applied);
+  std::string data;
+  data.reserve(static_cast<std::size_t>(info.st_size));
+  char buffer[4096];
+  for(;;) {
+    auto count = ::read(file.get(), buffer, sizeof(buffer));
+    if(count < 0 && errno == EINTR) continue;
+    if(count < 0 || static_cast<std::size_t>(count) > limit - data.size()) return error("input", 1, 0, s::Extent::not_applied);
+    if(!count) break;
+    data.append(buffer, static_cast<std::size_t>(count));
+  }
+  if(auto code = file.close()) return error("input_close", 1, code, s::Extent::not_applied);
+  std::error_code ec;
+  auto directory = std::filesystem::canonical(std::move(root), ec);
+  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return error("root", 1, ec.value(), s::Extent::not_applied);
+  auto database = directory / "pal.sqlite3";
+  if(!std::filesystem::is_regular_file(database, ec) || ec) return error("database", 1, ec.value(), s::Extent::not_applied);
+  auto acquired = RuntimeRootLease::acquire(directory.string());
+  if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
+    return error("root_lock", static_cast<int>(fault->code), fault->system, s::Extent::not_applied, fault->cleanup, fault->directory_cleanup);
+  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  if(auto marker = lease.endpoint_migration_fence())
+    return error("endpoint_migration", static_cast<int>(marker->code), marker->system, s::Extent::not_applied, lease.close());
+  auto outcome = e::insert_persisted(database.string(), std::move(data));
+  auto cleanup = lease.close();
+  if(auto* fault = std::get_if<e::InsertFault>(&outcome)) {
+    static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "exists", "endpoint", "verify", "commit"};
+    auto output = Json{{"status", "error"},
+                       {"stage", stages[static_cast<unsigned>(fault->stage)]},
+                       {"storage_code", static_cast<int>(fault->storage.code)},
+                       {"sqlite_code", fault->storage.sqlite_code},
+                       {"cleanup_code", fault->storage.cleanup_code},
+                       {"extent", static_cast<int>(fault->storage.extent)},
+                       {"package_cleanup", cleanup.package},
+                       {"root_cleanup", cleanup.root}}
+                      .dump();
+    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    return 2;
+  }
+  auto receipt = std::get<e::InsertReceipt>(std::move(outcome));
+  if(!cleanup.ok()) return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
+  constexpr std::string_view output = "LLM endpoint declaration inserted. Active selection and stored credentials were unchanged.\n"
+                                      "Model image admission and access are not verified by this operation.\n";
+  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
+    return error("output", 1, errno, receipt.storage.extent);
+  return 0;
+}
+
 }

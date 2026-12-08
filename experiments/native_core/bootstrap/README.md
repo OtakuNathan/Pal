@@ -1155,6 +1155,37 @@ native data-only declaration, not the full legacy provider-policy checks
 or actual image loadability. The production Python CLI and the complete
 configuration-write/migration owner remain cutover requirements.
 
+### Explicit offline endpoint declaration insertion
+
+```sh
+pal-native llm add --declaration <row.json> --runtime-root <offline-directory>
+```
+
+The explicit file is one JSON object with exactly the fields from
+`include/pal_native/endpoint_catalog_fields.def`. Nullable fields take
+JSON null; booleans and integers take their native JSON types. The
+`*_blob` fields take JSON arrays or objects, not double-encoded strings.
+Use canonical, unique modality and effort lists and an explicit
+`capabilities_blob.native_model` declaration with logical image names.
+Opaque discovery JSON retains its exact numeric lexemes. The input is a
+bounded regular file, without duplicate keys at any depth.
+
+This is the native persisted catalogue's **insert-only** cold operation,
+not the legacy flag-based setup wizard or an endpoint replacement
+operation. It requires the established schema, exact runtime lease and
+absence of a pending endpoint migration. It validates the existing
+catalogue and new declaration within the native storage contract,
+inserts one record and checks the full catalogue readback and absence
+of SQLite write side effects before commit. Duplicate endpoint identity
+is refused, even for identical input. Active selection, effort settings
+and credential material remain unchanged. The receipt certifies the
+durable insertion, not actual model-image admission, credentials,
+provider reachability or permission to modify an existing endpoint.
+The Model Host still owns those policy checks on startup/refresh. Use
+the existing explicit human selection flow after the candidate is
+admitted. Legacy wizard defaults, credential provisioning, replacement
+guards, and live configuration mutation remain separate cutover work.
+
 ### Explicit offline endpoint removal
 
 The full independent build also implements

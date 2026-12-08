@@ -7077,3 +7077,43 @@ still reports 20 known Python construction/call sites and no
 production run command. This is the real independent ordinary-human
 graph, not certification of the full production plugin graph. No
 live runtime activation or remote CI.
+
+### Independent native insert-only endpoint declaration owner
+
+The standalone exception-disabled bootstrap now accepts an explicit
+canonical endpoint record through `llm add --declaration ... --runtime-root ...`.
+The same catalogue field .def generates typed input decoding and SQL
+column/bind projections. The strict raw object splitter refuses
+duplicates throughout the input while preserving opaque wide discovery
+numbers verbatim. No provider defaults, credential discovery or policy
+inference are performed by bootstrap. The request names a native model
+image logically and must contain canonical lists. The operation makes
+no claim of actual SO admission or credential availability.
+
+The exact existing offline runtime lease and migration fence protect
+the write. Under BEGIN IMMEDIATE the native inventory validates the
+persisted schema and all rows. Existing identities are refused rather
+than replaced or silently upserted without history replacement guards.
+The complete readback must match the original rows plus the candidate;
+SQLite write-side effects cause rollback. Active selection, effort
+settings and credential storage are unmodified. The receipt reports
+transaction settlement and cleanup; no success is reported before
+commit and lease release.
+
+47 focused independent endpoint list/delete/add regressions passed,
+including the independent pinned legacy repository comparison at
+278746586f47da59a16db6e36b60e8378a3792bf, a wide opaque discovery integer,
+invalid input, duplicate insertion, lease and migration refusal,
+trigger abort/rollback/ignore and unintended mutation rollback. A
+private end-to-end case uses the real `llm add`, then starts the actual
+manifest-free native bundle from an empty canonical catalogue, selects
+the new endpoint through the human confirmation flow, generates against
+a local synthetic provider and restarts from its authenticated
+checkpoint. The final rebuilt native bundle links model host ABI 145
+without CPython; all 23 new cases pass with unsuppressed Valgrind
+Memcheck (definite/indirect/possible losses and access errors are test
+failures). No new state machine topology. This is not replacement of
+the full legacy CLI wizard or of the still-pending live catalogue
+mutation/replacement owner. The source gate independently still reports
+20 known old Python construction/call sites, no full production run
+entry. No deployment or remote CI.

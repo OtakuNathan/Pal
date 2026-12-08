@@ -23,6 +23,7 @@ int check_restore(std::string root, std::string descriptor_path);
 namespace pal::native_v1::bootstrap {
 int inspect_endpoints(std::string root, bool all, bool json);
 int erase_endpoint(std::string root, std::string endpoint);
+int add_endpoint(std::string root, std::string declaration);
 }
 #endif
 
@@ -53,6 +54,7 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
                          "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
+                         "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory>\n"
                          "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
 #endif
                          "       pal-native --help\n";
@@ -165,6 +167,11 @@ int main(int argc, char** argv) {
       else valid = false;
     }
     if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_endpoints(std::move(root), all, json);
+  }
+  if(argc == 7 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "add" && argv[4][0] && argv[6][0]) {
+    auto first = std::string_view(argv[3]), second = std::string_view(argv[5]);
+    if(first == "--declaration" && second == "--runtime-root") return pal::native_v1::bootstrap::add_endpoint(argv[6], argv[4]);
+    if(first == "--runtime-root" && second == "--declaration") return pal::native_v1::bootstrap::add_endpoint(argv[4], argv[6]);
   }
   if(argc == 6 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "delete") {
     if(std::string_view(argv[4]) == "--runtime-root" && argv[3][0] && argv[5][0]) return pal::native_v1::bootstrap::erase_endpoint(argv[5], argv[3]);
