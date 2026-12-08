@@ -43,7 +43,8 @@ template <class T> DialogueFault fault(DialogueCode code, T evidence) { return {
 DialogueFault history_fault(h::TableOutcome value) { return fault(DialogueCode::history, value); }
 DialogueFault model_fault(m::Failure value) { return fault(DialogueCode::model, std::move(value)); }
 RecoveryEvidence recovery_evidence(ColdRestoreResult const& value) {
-  return {value.code, value.sequence, value.journal_failure, value.manifest_failure, value.metadata_failure, value.history_failure, value.cut_failure};
+  return {value.code,        value.sequence, value.journal_failure, value.manifest_failure, value.metadata_failure, value.history_failure,
+          value.cut_failure, value.manifest};
 }
 bool valid_identity(std::string const& value) noexcept {
   return !value.empty() && value.find_first_not_of(" \t\r\n\v\f") != value.npos && value.find('\0') == value.npos && ir::valid_utf8(value);

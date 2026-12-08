@@ -37,6 +37,33 @@ enum class ColdRestoreCode {
   cut_identity,
   cut
 };
+constexpr char const* cold_restore_stage(ColdRestoreCode code) noexcept {
+  switch(code) {
+  case ColdRestoreCode::prepared:
+    return "prepared";
+  case ColdRestoreCode::absent:
+    return "absent";
+  case ColdRestoreCode::journal:
+    return "journal";
+  case ColdRestoreCode::manifest:
+    return "manifest";
+  case ColdRestoreCode::memory_metadata:
+    return "memory_metadata";
+  case ColdRestoreCode::reference_inventory:
+    return "reference_inventory";
+  case ColdRestoreCode::legacy_reference:
+    return "legacy_reference";
+  case ColdRestoreCode::replay_identity:
+    return "replay_identity";
+  case ColdRestoreCode::history:
+    return "history";
+  case ColdRestoreCode::cut_identity:
+    return "cut_identity";
+  case ColdRestoreCode::cut:
+    return "cut";
+  }
+  return "unknown";
+}
 struct ColdRestoreResult {
   ColdRestoreCode code;
   std::uint64_t sequence{};

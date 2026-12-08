@@ -36,6 +36,9 @@ struct RecoveryEvidence {
   persistence::memory_metadata::Code metadata;
   history::TableOutcome history;
   history::Status cut;
+  // The actual manifest admission receipt survives the outer restore
+  // refusal. Only safe module inventory facts are rendered, never payload.
+  persistence::manifest::Receipt manifest_detail;
 };
 using DialogueEvidence = std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared,
                                       model::RegistryJoin, MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure,

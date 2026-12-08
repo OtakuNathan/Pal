@@ -43,33 +43,7 @@ std::optional<ColdRestoreInput> read_descriptors(std::string path) {
   }
   return input;
 }
-constexpr char const* spelling(ColdRestoreCode code) noexcept {
-  switch(code) {
-  case ColdRestoreCode::prepared:
-    return "prepared";
-  case ColdRestoreCode::absent:
-    return "absent";
-  case ColdRestoreCode::journal:
-    return "journal";
-  case ColdRestoreCode::manifest:
-    return "manifest";
-  case ColdRestoreCode::memory_metadata:
-    return "memory_metadata";
-  case ColdRestoreCode::reference_inventory:
-    return "reference_inventory";
-  case ColdRestoreCode::legacy_reference:
-    return "legacy_reference";
-  case ColdRestoreCode::replay_identity:
-    return "replay_identity";
-  case ColdRestoreCode::history:
-    return "history";
-  case ColdRestoreCode::cut_identity:
-    return "cut_identity";
-  case ColdRestoreCode::cut:
-    return "cut";
-  }
-  return "unknown";
-}
+
 }
 int check_restore(std::string root, std::string descriptor_path) {
   auto input = read_descriptors(std::move(descriptor_path));
@@ -83,7 +57,7 @@ int check_restore(std::string root, std::string descriptor_path) {
     return 0;
   }
   if(result.code != ColdRestoreCode::prepared || !result.memory) {
-    std::printf("restore: refused (%s)\n", spelling(result.code));
+    std::printf("restore: refused (%s)\n", cold_restore_stage(result.code));
     return 1;
   }
   // The diagnostic never installs these owners or exposes their contents.

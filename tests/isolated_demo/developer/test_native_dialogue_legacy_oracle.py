@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import select
 import socket
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,7 +21,7 @@ import pytest
 
 
 @pytest.mark.parametrize("control", [
-    "effort", "model", "handoff", "responses", "anthropic", "gemini", "reset",
+    "effort", "model", "handoff", "responses", "anthropic", "gemini", "reset", "migration",
     pytest.param("benchmark", marks=pytest.mark.skipif(
         os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
         reason="explicit Linux ordinary-dialogue performance run")),
@@ -353,7 +354,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         # The explicit settings command must not generate. Both runtimes
         # then close and reopen the same private storage.
         lines = ["first private question",
-                 "/think high" if control == "effort" else "/reset" if control == "reset" else f"/model {target}",
+                 "/think high" if control in ("effort", "migration") else "/reset" if control == "reset" else f"/model {target}",
                  "second private question"]
         legacy_first = old("dialogue", lines)
         legacy_second = old("dialogue", ["third private question"])
@@ -369,6 +370,110 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         # for this endpoint. The local provider returns only text; the
         # independent native ordinary-dialogue composition has no tools.
         assert all(body.get("tools") for i, body in enumerate(legacy_requests) if not compacting or i != 1)
+        if control == "migration":
+            from pal.memory.persistence.journal import open_resident_journal
+
+            # The actual independently produced old checkpoint includes
+            # Execution even though these human turns invoke no tools.
+            # Never manufacture a Memory-only checkpoint by removing it.
+            snapshot = open_resident_journal(old_root, read_only=True).read()
+            assert snapshot and snapshot["logical_coroutine_id"] == "pal:resident"
+            assert {name: value["schema_version"] for name, value in snapshot["modules"].items()} == {
+                "memory": "6", "checklist": "1", "execution": "2"}
+            sequence = snapshot["sequence"]
+            assert sequence > 0
+            assert len(snapshot["modules"]["memory"]["payload"]["l1_turns"]) == 3
+            legacy_file = old_root / "data/core/resident_checkpoint.json"
+            original = legacy_file.read_bytes()
+            assert original
+            shutil.copytree(old_root / "data/core", new_root / "data/core")
+            (new_root / "data/security").mkdir(mode=0o700)
+            shutil.copy2(old_root / "data/security/runtime_state.key", new_root / "data/security/runtime_state.key")
+            with sqlite3.connect(old_root / "pal.sqlite3") as source, sqlite3.connect(new_root / "pal.sqlite3") as destination:
+                source.backup(destination)
+            new_root.chmod(0o700)
+            current = Path(__file__).resolve().parents[3]
+            local_env = {**env, "PAL_HOME": str(new_root),
+                         "PYTHONPATH": f"{current / 'src'}:{current}"}
+            native_env = {**local_env, "PYTHONHOME": "/pal-fixture-no-python",
+                          "PYTHONPATH": "/pal-fixture-no-python"}
+
+            def diagnostic(*args, expected=0):
+                result = subprocess.run([str(cli), *args], text=True, capture_output=True,
+                                        timeout=30, env=native_env)
+                assert result.returncode == expected, (result.stdout, result.stderr)
+                return result.stdout
+
+            args = ("check-checkpoint", "--runtime-root", str(new_root))
+            assert diagnostic(*args, expected=1) == "checkpoint: refused (legacy_present)\n"
+            imported = subprocess.run(
+                [sys.executable, str(current / "scripts/migrate_resident_journal.py"), "import-v1", str(new_root)],
+                text=True, capture_output=True, timeout=30, env=local_env)
+            assert imported.returncode == 0, (imported.stdout, imported.stderr)
+            assert imported.stdout == f"Verified resident recovery sequence {sequence}\n"
+            assert open_resident_journal(new_root, read_only=True).read() == snapshot
+            authenticated = f"checkpoint: authenticated\nsequence: {sequence}\n"
+            assert diagnostic(*args) == authenticated
+            assert legacy_file.read_bytes() == (new_root / "data/core/resident_checkpoint.json").read_bytes() == original
+
+            # The roster is the independent composition contract, not
+            # inferred from untrusted storage. The read-only diagnostic
+            # prepares Memory and leaves all other module bytes detached.
+            descriptors = [{"id": "memory", "schema": "6", "readable": ["6"], "order": 100},
+                           {"id": "checklist", "schema": "1", "readable": ["1"], "order": 150},
+                           {"id": "execution", "schema": "2", "readable": ["2"], "order": 200}]
+            desc = tmp_path / "restore-descriptors.json"
+            def check_roster(modules, expected=0):
+                desc.write_text(json.dumps({"host": "pal:resident", "modules": modules,
+                                            "replay_shapes": ["openai_completion"]}))
+                return diagnostic("check-restore", "--runtime-root", str(new_root),
+                                  "--manifest", str(desc), expected=expected)
+            assert check_roster(descriptors) == f"restore: memory prepared\nsequence: {sequence}\n"
+            assert check_roster(descriptors[:2], expected=1) == "restore: refused (manifest)\n"
+
+            # No valid current deployment may claim that the unsupported
+            # Execution snapshot is mounted. Verify actual refusal, no
+            # new provider request and no change to the durable checkpoint.
+            def durable():
+                files = new_root / "data/core"
+                return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in files.iterdir()
+                        if p.is_file() and (p.name.startswith("resident_state.v2.") or
+                                            p.name == "resident_checkpoint.json")}
+            before = durable()
+            invocation = [str(cli)]
+            memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
+            if memcheck:
+                invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                              "--show-leak-kinds=all", "--errors-for-leak-kinds=definite,indirect,possible", *invocation]
+            deployment = json.loads(manifest.read_text())
+            deployment["schema"] = "pal.native.dialogue.v3"
+            for roster, stage in ((["memory", "checklist"], "restore"),
+                                  (["memory", "checklist", "execution"], "deployment")):
+                deployment["modules"] = roster
+                manifest.write_text(json.dumps(deployment))
+                refused = subprocess.run(
+                    [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
+                    input="", text=True, capture_output=True, timeout=30, env=native_env)
+                if memcheck:
+                    print(refused.stderr)
+                assert refused.returncode == 1, (refused.stdout, refused.stderr)
+                events = [json.loads(line) for line in refused.stdout.splitlines()]
+                assert len(events) == 1 and events[0]["event"] == "error" and events[0]["stage"] == stage, events
+                if stage == "restore":
+                    fault = events[0]["fault"]
+                    assert fault["recovery_stage"] == "manifest" and fault["recovery_sequence"] == sequence
+                    assert fault["manifest_code"] == 3 and fault["extra_modules"] == ["execution"], fault
+                    # No snapshot contents, key or raw recovery payload in
+                    # the user-facing typed refusal.
+                    assert "first private question" not in json.dumps(events)
+                assert len(requests) == 3 and not count_requests
+                assert durable() == before and diagnostic(*args) == authenticated
+            assert open_resident_journal(new_root, read_only=True).read() == snapshot
+            assert legacy_file.read_bytes() == original
+            print(f"legacy sequence {sequence}: full encrypted import and detached Memory recovery pass; "
+                  "unsupported execution roster refuses before generation")
+            return
         requests.clear()
         count_requests.clear()
 

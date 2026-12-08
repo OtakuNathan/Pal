@@ -67,6 +67,23 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
       result["manifest_code"] = static_cast<int>(admission->contribution_failure->code);
     }
   }
+  if(auto* recovery = std::get_if<RecoveryEvidence>(&fault->evidence)) {
+    result["recovery_stage"] = cold_restore_stage(recovery->code);
+    result["recovery_sequence"] = recovery->sequence;
+    result["storage_code"] = static_cast<int>(recovery->journal.code);
+    result["storage_extent"] = static_cast<int>(recovery->journal.extent);
+    result["system"] = recovery->journal.system;
+    result["storage_cleanup"] = recovery->journal.cleanup;
+    result["manifest_recovery_code"] = static_cast<int>(recovery->manifest);
+    result["manifest_code"] = static_cast<int>(recovery->manifest_detail.code);
+    if(!recovery->manifest_detail.module.empty()) result["module"] = recovery->manifest_detail.module;
+    if(!recovery->manifest_detail.missing.empty()) result["missing_modules"] = recovery->manifest_detail.missing;
+    if(!recovery->manifest_detail.extra.empty()) result["extra_modules"] = recovery->manifest_detail.extra;
+    if(!recovery->manifest_detail.duplicates.empty()) result["duplicate_modules"] = recovery->manifest_detail.duplicates;
+    result["metadata_code"] = static_cast<int>(recovery->metadata);
+    result["history_code"] = static_cast<int>(recovery->history.code);
+    result["cut_code"] = static_cast<int>(recovery->cut);
+  }
   if(auto* module = std::get_if<PassiveModuleFault>(&fault->evidence)) {
     result["module"] = module->module;
     result["module_stage"] = static_cast<int>(module->stage);

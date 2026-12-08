@@ -84,7 +84,26 @@ For example, the private Memory-only fixture uses:
 The real embedding composition supplies its own descriptors, registered
 replay identities and trusted model-repair image root. The diagnostic
 does not select a model image directory or publish restored owners.
-It reports only a preparation/absence receipt, sequence, or refusal
+The actual Native host startup retains the typed recovery receipt on a
+restore refusal, including recovery stage/sequence, journal outcome and
+manifest's missing/extra/duplicate module identities. It does not
+serialize the checkpoint body, key, raw history diagnostics or provider
+credentials. This distinguishes a valid imported checkpoint with an
+unsupported module roster from an authentication or history failure.
+
+The existing explicit offline `scripts/migrate_resident_journal.py
+import-v1 <private-copy-of-runtime>` converts old encrypted journal format
+without removing the original recovery file. It is representation
+conversion, not a declaration that the current native module graph can
+take ownership of every stored module. Actual legacy ordinary-dialogue
+checkpoints include Memory v6, Checklist v1 and Execution v2 even without
+tool calls. Detached `check-restore` can prepare Memory against that
+complete descriptor inventory; the independent ordinary human host
+currently refuses the full checkpoint because it lacks the corresponding
+Execution owner composition. It must not drop that module or pretend to
+mount an unsupported owner to get a successful startup.
+
+The detached diagnostic reports only a preparation/absence receipt, sequence, or refusal
 stage; it cannot certify other modules' opaque payloads or their later
 installation. The minimal entry without native Memory/IR keeps only
 the original two commands.

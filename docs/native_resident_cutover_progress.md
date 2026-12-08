@@ -5498,3 +5498,60 @@ No business code or state topology was changed.
 This verifies the previously missing all-shape streaming
 presentation/recovery boundary, not a complete production
 plugin/Channel graph or live-provider acceptance.
+
+### Actual legacy disk handoff and truthful restore admission
+
+The original cold-recovery gate must not be inferred from separate
+legacy/native restarts. Added an actual legacy-generated checkpoint
+handoff fixture using the pinned independent Python resident. It
+performs three ordinary text generations with a real effort change
+and closes/reopens the old host. The durable old-format sequence is
+12 in the observed fixture. Its authenticated module inventory is
+Memory v6, Checklist v1 and Execution v2, even without a single
+tool call.
+
+The fixture copies the private old recovery data and deployment key,
+not the live user's root. The Native journal refuses the old-format
+file before explicit migration. The existing offline import tool
+creates the mapped journal with the exact same sequence and complete
+snapshot; the original encrypted file remains byte-identical, and
+the portable reader confirms full snapshot equality. The real
+Native read-only command authenticates the new mapped head. With
+the independently declared complete module roster it prepares the
+actual native Memory/History candidate; it does not publish other
+owners or certify their payloads.
+
+A narrower Memory/Checklist deployment refuses the old checkpoint
+at restore. Declaring Execution in the existing ordinary-human
+deployment refuses at deployment because its owner is not mounted.
+Neither refusal sends a new provider request or changes the
+authenticated recovery files. It would be incorrect to drop the
+Execution record or pass through an opaque shell as a purported
+mounted owner.
+
+The actual native startup now carries the original recovery stage,
+sequence and typed manifest admission receipt into its error
+presentation. In the legacy handoff it reports
+`recovery_stage=manifest`, `manifest_code=3` (module set),
+`extra_modules=["execution"]`, not the previous generic recovery code.
+Journal, metadata, history and cut outcome codes remain visible;
+raw checkpoint contents, history diagnostics, key and credentials
+are not printed. The read-only diagnostic shares the same stage
+spelling. No new state topology or Model/IR ABI change.
+
+Final independent checked-Lease, exception-disabled build; 43
+dialogue/shape/endpoint regressions, 68 journal/checkpoint/manifest
+rich-Portal regressions and 4 native CTests passed. The actual legacy
+handoff/refusal fixture passed on the final artifact under Memcheck:
+both native startup refusal processes have zero definite/indirect/
+possible loss and zero memory errors (528 and 200 bytes reachable).
+A first exploratory fixture used an overly long Unix socket path;
+it failed as expected, its own orphaned private sidecars were stopped,
+and the short-path fixture passed. No installed runtime was touched.
+
+This is concrete evidence of the remaining original-plan gate:
+format conversion and detached Memory recovery succeed, but full
+Execution snapshot ownership and the enclosing production graph
+are not present in the independent native entry. The existing
+ordinary-dialogue performance and shape acceptance must not be
+substituted for a successful old-root production handoff.
