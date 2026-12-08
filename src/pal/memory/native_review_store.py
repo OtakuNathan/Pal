@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from threading import RLock
+from uuid import uuid4
 from typing import TYPE_CHECKING, Iterator, Protocol, cast
 
-from pal.memory.review_store import ReviewRecord, ReviewTransaction
+from pal.memory.review_store import ReviewOperation, ReviewRecord, ReviewTransaction
 
 if TYPE_CHECKING:
     from pal.memory.storage import MemoryStorage
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 Status = tuple[int, int, int, int]
 Row = tuple[str, str, str, str]
 Receipt = tuple[Status, int, tuple[Row, ...]]
-Command = (tuple[int] | tuple[int, int] | tuple[int, int, str] | tuple[int, int, bool]
+Command = (tuple[int] | tuple[int, int] | tuple[int, str] | tuple[int, int, int] | tuple[int, int, str] | tuple[int, int, bool]
            | tuple[int, int, str, str, str] | tuple[int, int, str, str, str, str])
 
 
@@ -83,17 +83,17 @@ class _NativeTransaction:
             raise RuntimeError("native review update returned unexpected rows")
 
 
-class NativeReviewStore:
-    def __init__(self, owner: _Owner) -> None:
-        _check(owner.status())
+class _NativeOperation:
+    def __init__(self, owner: _Owner, ticket: int) -> None:
         self._owner: _Owner | None = owner
-        # Only admission/reconciliation and close share this lock. No
-        # domain operation or plugin callback runs under it.
-        self._admission_lock = RLock()
+        self._ticket = ticket
+        self._sequence = 0
 
-    @staticmethod
-    def _inspect(owner: _Owner) -> int:
-        status, ticket, rows = owner.apply((6,))
+    def invalidate(self) -> None:
+        self._owner = None
+
+    def _inspect(self, owner: _Owner, sequence: int) -> int:
+        status, ticket, rows = owner.apply((6, self._ticket, sequence))
         _check(status)
         if status[3] != 0 or rows:
             raise RuntimeError("native review inspection returned unexpected values")
@@ -107,28 +107,26 @@ class NativeReviewStore:
 
     @contextmanager
     def transaction(self) -> Iterator[ReviewTransaction]:
-        with self._admission_lock:
-            owner = self._owner
-            if owner is None:
-                raise RuntimeError("memory review store is closed")
-            previous = self._inspect(owner)
+        owner = self._owner
+        if owner is None:
+            raise RuntimeError("native review operation is closed")
+        self._sequence += 1
+        sequence = self._sequence
+        try:
+            status, ticket, rows = owner.apply((0, self._ticket, sequence))
+            _check(status)
+            if not ticket or status[3] != 0 or rows:
+                raise RuntimeError("native review admission receipt mismatch")
+        except BaseException as primary:
+            # This exact operation/sequence is the only recoverable admission.
+            # There is no global "current transaction" or admission lock.
             try:
-                receipt = owner.apply((0,))
-                status, ticket, rows = receipt
-                _check(status)
-                if not ticket or status[3] != 0 or rows:
-                    raise RuntimeError("native review admission receipt mismatch")
-            except BaseException as primary:
-                # Nothing has run in the transaction. If the begin receipt
-                # was lost, only an exact new admission may be abandoned.
-                if not previous:
-                    try:
-                        pending = self._inspect(owner)
-                        if pending:
-                            self._finish(owner, pending, False)
-                    except BaseException as cleanup:
-                        primary.add_note(f"native review admission reconciliation failed: {cleanup}")
-                raise
+                pending = self._inspect(owner, sequence)
+                if pending:
+                    self._finish(owner, pending, False)
+            except BaseException as cleanup:
+                primary.add_note(f"native review admission reconciliation failed: {cleanup}")
+            raise
         transaction = _NativeTransaction(owner, ticket)
         try:
             yield transaction
@@ -142,10 +140,10 @@ class NativeReviewStore:
             try:
                 self._finish(owner, ticket, True)
             except BaseException as primary:
-                # No domain callback may be replayed. Reconcile only the
-                # local exact SQLite transaction if still outstanding.
+                # Never replay a domain/provider callback. Only the exact
+                # local transaction may still require rollback.
                 try:
-                    if self._inspect(owner) == ticket:
+                    if self._inspect(owner, sequence) == ticket:
                         self._finish(owner, ticket, False)
                 except BaseException as cleanup:
                     primary.add_note(f"native review settlement reconciliation failed: {cleanup}")
@@ -153,19 +151,85 @@ class NativeReviewStore:
         finally:
             transaction.invalidate()
 
+
+class NativeReviewStore:
+    def __init__(self, owner: _Owner) -> None:
+        _check(owner.status())
+        self._owner: _Owner | None = owner
+
+    @staticmethod
+    def _inspect_operation(owner: _Owner, request: str) -> int:
+        status, ticket, rows = owner.apply((8, request))
+        _check(status)
+        if status[3] != 0 or rows:
+            raise RuntimeError("native review operation inspection receipt mismatch")
+        return ticket
+
+    @staticmethod
+    def _leave(owner: _Owner, ticket: int) -> None:
+        if _receipt(owner.apply((9, ticket)), ticket):
+            raise RuntimeError("native review operation settlement receipt mismatch")
+
+    @classmethod
+    def _recover_leave(cls, owner: _Owner, request: str, ticket: int | None, primary: BaseException) -> None:
+        try:
+            pending = cls._inspect_operation(owner, request)
+            if pending and (ticket is None or pending == ticket):
+                cls._leave(owner, pending)
+        except BaseException as cleanup:
+            primary.add_note(f"native review operation reconciliation failed: {cleanup}")
+
+    @contextmanager
+    def operation(self) -> Iterator[ReviewOperation]:
+        owner = self._owner
+        if owner is None:
+            raise RuntimeError("memory review store is closed")
+        # Correlation is not authority. The native operation reducer issues
+        # the actual exclusive ticket, across every nested SQLite transaction.
+        request = uuid4().hex
+        try:
+            status, ticket, rows = owner.apply((7, request))
+            _check(status)
+            if not ticket or status[3] != 0 or rows:
+                raise RuntimeError("native review operation admission receipt mismatch")
+        except BaseException as primary:
+            self._recover_leave(owner, request, None, primary)
+            raise
+        operation = _NativeOperation(owner, ticket)
+        try:
+            yield operation
+        except BaseException as primary:
+            try:
+                self._leave(owner, ticket)
+            except BaseException as cleanup:
+                primary.add_note(f"native review operation settlement failed: {cleanup}")
+                self._recover_leave(owner, request, ticket, primary)
+            raise
+        else:
+            try:
+                self._leave(owner, ticket)
+            except BaseException as primary:
+                self._recover_leave(owner, request, ticket, primary)
+                raise
+        finally:
+            operation.invalidate()
+
+    @contextmanager
+    def transaction(self) -> Iterator[ReviewTransaction]:
+        with self.operation() as operation, operation.transaction() as transaction:
+            yield transaction
+
     def close(self) -> None:
-        with self._admission_lock:
-            owner = self._owner
-            if owner is None:
-                return
-            status, ticket, rows = owner.apply((6,))
-            if ticket or rows:
-                raise RuntimeError("native review store has an active transaction")
-            if status[0] != 8:  # an already poisoned store owns no transaction
-                _check(status)
-            # The native wrapper joins and destroys the FF owner on its
-            # consumer thread as the final adapter reference is released.
-            self._owner = None
+        owner = self._owner
+        if owner is None:
+            return
+        status, ticket, rows = owner.apply((10,))
+        if status[0] == 2:
+            raise RuntimeError("native review store has an active operation")
+        _check(status)
+        if ticket or rows or status[3] != 0:
+            raise RuntimeError("native review close receipt mismatch")
+        self._owner = None
 
 
 class NativeReviewStoreFactory:
@@ -175,7 +239,7 @@ class NativeReviewStoreFactory:
             enabled, factory = native.MEMORY_REVIEW_STORE_ENABLED, native.MemoryReviewStore
         except AttributeError as error:
             raise RuntimeError("native review storage contract unavailable") from error
-        if enabled != 1 or not callable(factory):
+        if enabled != 2 or not callable(factory):
             raise RuntimeError("native review storage contract unavailable")
         self._module = native
 

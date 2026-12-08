@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from threading import RLock
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ContextManager, Iterator, Protocol
@@ -31,7 +32,12 @@ class ReviewTransaction(Protocol):
     def save(self, batch_id: str, state_json: str, updated_at: str) -> None: ...
 
 
+class ReviewOperation(Protocol):
+    def transaction(self) -> ContextManager[ReviewTransaction]: ...
+
+
 class ReviewStore(Protocol):
+    def operation(self) -> ContextManager[ReviewOperation]: ...
     def transaction(self) -> ContextManager[ReviewTransaction]: ...
     def close(self) -> None: ...
 
@@ -69,6 +75,7 @@ class PortableReviewStore:
         self.storage = storage
         self._ephemeral = sqlite3.connect(":memory:", check_same_thread=False) if storage is None else None
         self._closed = False
+        self._operation_lock = RLock()
         with self._connection() as db:
             db.execute(SCHEMA)
 
@@ -86,12 +93,40 @@ class PortableReviewStore:
                 yield db
 
     @contextmanager
+    def operation(self) -> Iterator[ReviewOperation]:
+        with self._operation_lock:
+            if self._closed:
+                raise RuntimeError("memory review store is closed")
+            operation = _PortableOperation(self)
+            try:
+                yield operation
+            finally:
+                operation.invalidate()
+
+    @contextmanager
     def transaction(self) -> Iterator[ReviewTransaction]:
-        with self._connection() as db:
-            yield _PortableTransaction(db)
+        with self.operation() as operation, operation.transaction() as transaction:
+            yield transaction
 
     def close(self) -> None:
-        if self._ephemeral is not None:
-            self._ephemeral.close()
-            self._ephemeral = None
-        self._closed = True
+        with self._operation_lock:
+            if self._ephemeral is not None:
+                self._ephemeral.close()
+                self._ephemeral = None
+            self._closed = True
+
+
+class _PortableOperation:
+    def __init__(self, store: PortableReviewStore):
+        self._store: PortableReviewStore | None = store
+
+    def invalidate(self) -> None:
+        self._store = None
+
+    @contextmanager
+    def transaction(self) -> Iterator[ReviewTransaction]:
+        store = self._store
+        if store is None:
+            raise RuntimeError("memory review operation is closed")
+        with store._connection() as db:
+            yield _PortableTransaction(db)

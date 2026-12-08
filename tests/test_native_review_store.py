@@ -13,7 +13,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 @pytest.fixture
 def factory(native_module):
-    if getattr(native_module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1:
+    if getattr(native_module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 2:
         pytest.skip("native review storage requires the full history image")
     return NativeReviewStoreFactory(native_module)
 
@@ -23,29 +23,43 @@ def test_native_review_store_exact_transactions_and_closed_receipts(factory):
     owner = store._owner
     assert owner.status() == (0, 0, 0, 0)
     try:
-        with store.transaction() as txn:
-            pending = owner.apply((6,))[1]
-            assert pending > 0
-            assert owner.apply((1, pending + 1, "a"))[0][0] == 3
-            assert owner.apply((5, pending + 1, True))[0][0] == 3
+        with store.operation() as operation:
+            ticket = operation._ticket
+            with operation.transaction() as txn:
+                pending = owner.apply((6, ticket, 1))[1]
+                assert pending > 0
+                assert owner.apply((6, ticket, 2))[1] == 0
+                assert owner.apply((6, ticket + 1, 1))[0][0] == 3
+                assert owner.apply((1, pending + 1, "a"))[0][0] == 3
+                assert owner.apply((5, pending + 1, True))[0][0] == 3
+                assert owner.apply((9, ticket + 1))[0][0] == 3
+                assert owner.apply((9, ticket))[0][0] == 2
+                with pytest.raises(RuntimeError, match="code=2"):
+                    with store.transaction():
+                        pytest.fail("busy operation admitted")
+                with pytest.raises(RuntimeError, match="active operation"):
+                    store.close()
+                assert txn.read("a") is None
+                row = ReviewRecord("a", "hash", '{"text":"中文"}', "1")
+                txn.insert(row)
+                assert txn.read("a") == row
+                assert txn.list() == (row,)
+            assert owner.apply((6, ticket, 1))[1] == 0
+            assert owner.apply((0, ticket, 1))[0][0] == 3
+            with pytest.raises(RuntimeError, match="transaction is closed"):
+                txn.read("a")
+            # The operation remains exclusive across the provider/transaction gap.
             with pytest.raises(RuntimeError, match="code=2"):
-                with store.transaction():
-                    pytest.fail("busy transaction admitted")
-            with pytest.raises(RuntimeError, match="active transaction"):
-                store.close()
-            assert txn.read("a") is None
-            row = ReviewRecord("a", "hash", '{"text":"中文"}', "1")
-            txn.insert(row)
-            assert txn.read("a") == row
-            assert txn.list() == (row,)
-        assert owner.apply((6,))[1] == 0
-        with pytest.raises(RuntimeError, match="transaction is closed"):
-            txn.read("a")
-        with store.transaction() as next_txn:
-            assert owner.apply((6,))[1] > pending
-            assert next_txn.read("a") == row
-            with pytest.raises(RuntimeError, match="code=4"):
-                next_txn.save("missing", "{}", "2")
+                with store.operation():
+                    pytest.fail("overlapping operation admitted")
+            with operation.transaction() as next_txn:
+                assert owner.apply((6, ticket, 2))[1] > pending
+                assert next_txn.read("a") == row
+                with pytest.raises(RuntimeError, match="code=4"):
+                    next_txn.save("missing", "{}", "2")
+        with pytest.raises(RuntimeError, match="operation is closed"):
+            with operation.transaction():
+                pytest.fail("released operation admitted")
     finally:
         store.close()
     with pytest.raises(RuntimeError, match="store is closed"):
@@ -129,7 +143,7 @@ def test_native_review_store_lost_receipts_reconcile_only_local_transaction(fact
     class LostBegin:
         def apply(self, command):
             receipt = owner.apply(command)
-            if command == (0,):
+            if command[0] == 0:
                 raise OSError("lost begin")
             return receipt
 
@@ -145,12 +159,10 @@ def test_native_review_store_lost_receipts_reconcile_only_local_transaction(fact
         with pytest.raises(OSError, match="lost begin"):
             with store.transaction():
                 pytest.fail("no transaction should be published")
-        assert owner.apply((6,))[1] == 0
         store._owner = LostCommit()
         with pytest.raises(OSError, match="lost commit"):
             with store.transaction() as txn:
                 txn.insert(ReviewRecord("once", "hash", "{}", "one"))
-        assert owner.apply((6,))[1] == 0
         store._owner = owner
         with store.transaction() as txn:
             assert txn.list() == (ReviewRecord("once", "hash", "{}", "one"),)
@@ -190,3 +202,48 @@ def test_native_review_transactions_serialize_with_independent_portable_catalog(
     finally:
         native.close()
         portable.close()
+
+
+def test_native_review_operation_lost_receipts_never_release_another_owner(factory):
+    store = factory(None)
+    owner = store._owner
+    class LostEnter:
+        request = ""
+        def apply(self, command):
+            receipt = owner.apply(command)
+            if command[0] == 7:
+                self.request = command[1]
+                raise OSError("lost operation enter")
+            return receipt
+    class LostLeave:
+        request = ""
+        def apply(self, command):
+            receipt = owner.apply(command)
+            if command[0] == 7:
+                self.request = command[1]
+            if command[0] == 9:
+                raise OSError("lost operation leave")
+            return receipt
+    try:
+        enter = LostEnter()
+        store._owner = enter
+        with pytest.raises(OSError, match="lost operation enter"):
+            with store.operation():
+                pytest.fail("unacknowledged operation entered")
+        assert owner.apply((8, enter.request))[1] == 0
+        leave = LostLeave()
+        store._owner = leave
+        with pytest.raises(OSError, match="lost operation leave"):
+            with store.transaction() as txn:
+                txn.insert(ReviewRecord("once", "hash", "{}", "one"))
+        assert owner.apply((8, leave.request))[1] == 0
+        store._owner = owner
+        with store.operation() as active:
+            assert owner.apply((8, enter.request))[1] == 0
+            assert owner.apply((8, leave.request))[1] == 0
+            assert owner.apply((9, active._ticket - 1))[0][0] == 3
+            with active.transaction() as txn:
+                assert txn.list() == (ReviewRecord("once", "hash", "{}", "one"),)
+    finally:
+        store._owner = owner
+        store.close()

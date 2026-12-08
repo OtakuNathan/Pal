@@ -10,9 +10,12 @@
 #include <vector>
 #define SM_DEF "review_store_phase.inc"
 #include "jacquard/machine.hpp"
+#define SM_DEF "review_operation_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::memory::review {
 using Phase = jacquard::ReviewStorePhase;
+using OperationPhase = jacquard::ReviewOperationPhase;
 enum class Code { ok, invalid, busy, stale, missing, storage, read_only, exhausted, unavailable, foreign_owner };
 enum class Extent { not_applied, committed, rolled_back, unknown };
 struct Status {
@@ -28,8 +31,22 @@ struct Open {
 struct Row {
   std::string batch, source_hash, state, updated_at;
 };
-struct Begin {};
-struct Inspect {};
+struct Begin {
+  std::uint64_t operation, sequence;
+};
+struct Inspect {
+  std::uint64_t operation, sequence;
+};
+struct Enter {
+  std::string request;
+};
+struct InspectOperation {
+  std::string request;
+};
+struct Leave {
+  std::uint64_t operation;
+};
+struct Close {};
 struct Read {
   std::uint64_t ticket;
   std::string batch;
@@ -49,7 +66,7 @@ struct Finish {
   std::uint64_t ticket;
   bool commit;
 };
-using Command = std::variant<Begin, Read, List, Insert, Save, Finish, Inspect>;
+using Command = std::variant<Begin, Read, List, Insert, Save, Finish, Inspect, Enter, InspectOperation, Leave, Close>;
 struct Reply {
   Status status{};
   std::uint64_t ticket = 0;
@@ -69,17 +86,30 @@ inline std::optional<Phase::State> target(Phase::State phase, Phase::Event event
   return {};
 }
 
+inline std::optional<OperationPhase::State> operation_target(OperationPhase::State phase, OperationPhase::Event event) noexcept {
+  auto edges = OperationPhase::edges();
+  for(std::size_t i = 0; i < OperationPhase::kNumEdges; ++i)
+    if(edges[i].from == phase && edges[i].event == event) return edges[i].to;
+  return {};
+}
+
 // Only one owner thread opens, executes and closes statements. The on-disk
 // schema and BEGIN IMMEDIATE isolation match the portable catalog. The
 // state JSON is an opaque record here; the review domain owns its meaning.
 class Store final {
   const std::thread::id owner_ = std::this_thread::get_id();
   Phase::State phase_ = Phase::State::Idle;
+  OperationPhase::State operation_phase_ = OperationPhase::State::Idle;
+  std::uint64_t next_operation_ = 1, operation_ = 0, last_sequence_ = 0, active_sequence_ = 0;
+  std::string request_;
   std::optional<Open> configuration_;
   sqlite::Database db_;
   std::uint64_t next_ = 1, active_ = 0;
   [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   [[nodiscard]] bool exact(std::uint64_t ticket) const noexcept { return ticket && ticket == active_ && phase_ == Phase::State::Active && db_; }
+  [[nodiscard]] bool exact_operation(std::uint64_t operation) const noexcept {
+    return operation && operation == operation_ && operation_phase_ == OperationPhase::State::Held;
+  }
   static bool identity(std::string_view value) noexcept { return !value.empty() && value.find('\0') == value.npos; }
   static Status sql(sqlite3* db, char const* command) noexcept {
     auto code = sqlite3_exec(db, command, nullptr, nullptr, nullptr);
@@ -161,7 +191,9 @@ public:
   Store& operator=(Store const&) = delete;
   [[nodiscard]] Status configure(Open value) {
     if(!on_owner()) return {Code::foreign_owner};
-    if(configuration_ || (!value.ephemeral && !identity(value.path)) || (value.ephemeral && !value.path.empty())) return {Code::invalid};
+    if(operation_phase_ != OperationPhase::State::Idle || configuration_ || (!value.ephemeral && !identity(value.path)) ||
+       (value.ephemeral && !value.path.empty()))
+      return {Code::invalid};
     if(value.read_only) return {Code::read_only};
     auto opened = open(value);
     if(auto* error = std::get_if<Status>(&opened)) return *error;
@@ -173,11 +205,55 @@ public:
     configuration_ = std::move(value);
     return {};
   }
-  [[nodiscard]] Reply apply(Begin) {
+  [[nodiscard]] Reply apply(Enter value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!configuration_ || operation_phase_ == OperationPhase::State::Closed) return {{Code::unavailable}};
+    if(!identity(value.request) || value.request.size() > 128) return {{Code::invalid}};
+    auto next = operation_target(operation_phase_, OperationPhase::Event::Enter);
+    if(!next || active_ || operation_) return {{Code::busy}};
+    if(next_operation_ == std::numeric_limits<std::uint64_t>::max()) return {{Code::exhausted}};
+    operation_ = next_operation_++;
+    request_ = std::move(value.request);
+    last_sequence_ = 0;
+    operation_phase_ = *next;
+    return {{}, operation_};
+  }
+  [[nodiscard]] Reply apply(InspectOperation value) const {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!identity(value.request)) return {{Code::invalid}};
+    return {{}, operation_ && value.request == request_ ? operation_ : 0};
+  }
+  [[nodiscard]] Reply apply(Leave value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact_operation(value.operation)) return {{Code::stale}};
+    if(active_) return {{Code::busy}};
+    auto next = operation_target(operation_phase_, OperationPhase::Event::Leave);
+    if(!next) return {{Code::invalid}};
+    operation_ = last_sequence_ = 0;
+    request_.clear();
+    operation_phase_ = *next;
+    return {{}, value.operation};
+  }
+  [[nodiscard]] Reply apply(Close) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(operation_phase_ == OperationPhase::State::Closed) return {};
+    if(active_ || operation_) return {{Code::busy}};
+    auto next = operation_target(operation_phase_, OperationPhase::Event::Close);
+    if(!next) return {{Code::invalid}};
+    db_.reset();
+    configuration_.reset();
+    operation_phase_ = *next;
+    return {};
+  }
+  [[nodiscard]] Reply apply(Begin value) {
     if(!on_owner()) return {{Code::foreign_owner}};
     if(!configuration_) return {{Code::unavailable}};
+    if(!exact_operation(value.operation) || !value.sequence || value.sequence <= last_sequence_) return {{Code::stale}};
     auto next = target(phase_, Phase::Event::Begin);
     if(!next || active_) return {{Code::busy}};
+    // Every attempted sequence is unique within the held operation.
+    // Failed admission is not a justification to reuse a prior identity.
+    last_sequence_ = value.sequence;
     if(next_ == std::numeric_limits<std::uint64_t>::max()) return {{Code::exhausted}};
     if(!configuration_->ephemeral) {
       auto opened = open(*configuration_);
@@ -190,6 +266,7 @@ public:
       return {status};
     }
     active_ = next_++;
+    active_sequence_ = value.sequence;
     phase_ = *next;
     return {{}, active_};
   }
@@ -233,14 +310,14 @@ public:
       db_.reset();
       configuration_.reset();
     } else if(!configuration_->ephemeral) db_.reset();
-    active_ = 0;
+    active_ = active_sequence_ = 0;
     phase_ = *next;
     return {status, value.ticket};
   }
-  [[nodiscard]] Reply apply(Inspect) const {
+  [[nodiscard]] Reply apply(Inspect value) const {
     if(!on_owner()) return {{Code::foreign_owner}};
-    if(!configuration_) return {{Code::unavailable}};
-    return {{}, active_};
+    if(!exact_operation(value.operation)) return {{Code::stale}};
+    return {{}, value.sequence && value.sequence == active_sequence_ ? active_ : 0};
   }
   [[nodiscard]] Reply dispatch(Command value) {
     return std::visit([this](auto item) { return apply(std::move(item)); }, std::move(value));

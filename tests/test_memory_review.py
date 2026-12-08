@@ -34,7 +34,7 @@ def setup_review(tmp_path, request):
         from pal.memory.native_review_store import NativeReviewStoreFactory
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
-        if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1
+        if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 2
                 or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 3):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
@@ -125,6 +125,37 @@ def test_mark_edit_then_submit_is_the_only_write_authority(setup_review):
     assert provider.repository.get_document(result["references"][0])["summary"] == TEXT + "\n"
     assert reviews.get(state["batch_id"], ROUTE)["drafts"] == []
     assert reviews.commit(state["batch_id"])["references"] == result["references"]
+
+
+def test_review_operation_remains_owned_across_provider_receipt(setup_review, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pal.memory.native_review_store import NativeReviewStore
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    commit_batch = provider.commit_batch
+    callbacks = []
+
+    def observe(batch):
+        callbacks.append(batch)
+        if isinstance(reviews.store, NativeReviewStore):
+            assert not hasattr(reviews, "lock")
+
+            def overlapping_read():
+                return reviews.get(state["batch_id"], ROUTE)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with pytest.raises(RuntimeError, match="code=2"):
+                    pool.submit(overlapping_read).result(timeout=3)
+        return commit_batch(batch)
+
+    monkeypatch.setattr(provider, "commit_batch", observe)
+    result = reviews.commit(state["batch_id"])
+    assert result["status"] == "ok"
+    assert len(callbacks) == 1
+    assert reviews.commit(state["batch_id"])["references"] == result["references"]
+    assert len(callbacks) == 1
 
 
 def test_batch_conflict_rolls_back_body_fts_pending_and_receipts(setup_review):

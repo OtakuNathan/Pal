@@ -6591,3 +6591,41 @@ receipt-join event-loop style of the existing ordinary human host;
 this change removes synchronous SQLite work from that loop, not a
 claim that the entire resident's startup or all command families
 are fully migrated.
+
+### Native memory review operation ownership across provider receipt
+
+ReviewStore ABI v2 moves the full logical operation admission from the
+Python review service RLock to the existing dedicated native SQLite FF
+owner. A Jacquard-generated Idle/Held/Closed operation phase governs
+entry, release and shutdown independently of the existing transaction
+phase. One operation retains its exclusive native ticket across the
+initial durable read, the existing authorized provider callback and the
+final durable update. No provider authority, approval rule or canonical
+digest changed. The Python facade still calls the existing provider port
+and transfers detached values; the portable implementation retains its
+serialized context for comparison.
+
+The exact operation owner and increasing transaction sequence are required
+for admission/inspection. Transaction settlement retains its existing
+distinct ticket. Lost enter/leave receipts reconcile only the matching
+request correlation, and lost begin/commit receipts reconcile only the
+matching operation and sequence. Recovery never replays the provider
+callback. A competing native operation or close receives an explicit
+busy refusal rather than waiting on the removed Python RLock. This is
+an intentional concurrent-admission distinction from the portable path,
+not a claim of byte-identical concurrent scheduling.
+
+Rebuilt the rich actual extension and exception-disabled standalone
+storage driver. Focused rich regression 184 passed, plus 2 portable/native
+provider callback tests passed: a concurrent read during the existing
+authorized provider callback is refused by native admission, and replay
+of the completed review does not call the provider again. The noexception
+standalone review CTest passed; Memcheck reported zero definite,
+indirect or possible byte loss and zero access errors, three standard
+file descriptors at exit and 200 still-reachable Lease registry bytes.
+Generated relation conformance and actual TLC passed both operation and
+transaction phase/safety models (four positive models), six existing
+transaction mutants and five new operation mutants. The new bounded
+operation safety model explored 132 distinct states. No live activation
+or remote CI. This closes one ownership seam, not the full resident
+cutover or the remaining provider facade.

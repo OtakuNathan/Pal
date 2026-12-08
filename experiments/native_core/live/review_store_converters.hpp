@@ -17,11 +17,27 @@ template <> struct py_backend::converter<::pal::native_v1::memory::review::Comma
     namespace r = ::pal::native_v1::memory::review;
     if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) < 1) return {};
     auto kind = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
-    if(!kind || *kind > 6) return {};
+    if(!kind || *kind > 10) return {};
     if(*kind == 0 || *kind == 6) {
-      if(PyTuple_GET_SIZE(raw) != 1) return {};
-      return *kind == 0 ? Value{r::Begin{}} : Value{r::Inspect{}};
+      if(PyTuple_GET_SIZE(raw) != 3) return {};
+      auto operation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+      auto sequence = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+      if(!operation || !sequence) return {};
+      return *kind == 0 ? Value{r::Begin{*operation, *sequence}} : Value{r::Inspect{*operation, *sequence}};
     }
+    if(*kind == 7 || *kind == 8) {
+      if(PyTuple_GET_SIZE(raw) != 2) return {};
+      auto request = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+      if(!request) return {};
+      return *kind == 7 ? Value{r::Enter{std::move(*request)}} : Value{r::InspectOperation{std::move(*request)}};
+    }
+    if(*kind == 9) {
+      if(PyTuple_GET_SIZE(raw) != 2) return {};
+      auto operation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+      if(!operation) return {};
+      return Value{r::Leave{*operation}};
+    }
+    if(*kind == 10) return PyTuple_GET_SIZE(raw) == 1 ? optional<Value>{Value{r::Close{}}} : optional<Value>{};
     constexpr Py_ssize_t sizes[]{0, 3, 2, 6, 5, 3};
     if(PyTuple_GET_SIZE(raw) != sizes[*kind]) return {};
     auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));

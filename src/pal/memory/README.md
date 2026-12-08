@@ -130,6 +130,16 @@ not open Python SQLite connections for this table. A failed or unknown
 commit preserves its explicit extent; an unproven cleanup poisons the
 store rather than admitting another transaction. The existing catalog
 transaction semantics also serialize with portable/other catalog writers.
+The native store also issues a separate exclusive operation ticket. It
+holds across the first and second SQLite transactions and the existing
+authorized provider receipt. The facade no longer owns an RLock: a
+concurrent native operation or close receives an explicit busy refusal.
+Each transaction has a monotonic sequence within its operation and its
+own globally increasing ticket. Lost admission receipts can inspect only
+their exact request correlation or operation/sequence; a stale receipt
+cannot release another operation or settle its transaction. No provider
+callback is replayed during recovery. Portable review retains its
+serialized operation context as the independent comparison path.
 The resident Memory quiesce/shutdown joins the review store owner.
 
 Native review state uses a detached typed reducer on the durable review

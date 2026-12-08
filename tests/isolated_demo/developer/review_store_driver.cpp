@@ -13,16 +13,27 @@ using namespace pal::native_v1::memory::review;
 int main() {
   Store in_memory;
   assert(in_memory.configure({"", true, false}).ok());
-  auto first = in_memory.apply(Begin{});
+  auto operation = in_memory.apply(Enter{"operation-one"});
+  assert(operation.status.ok() && operation.ticket);
+  assert(in_memory.apply(InspectOperation{"operation-one"}).ticket == operation.ticket);
+  assert(in_memory.apply(InspectOperation{"other"}).ticket == 0);
+  assert(in_memory.apply(Enter{"other"}).status.code == Code::busy);
+  assert(in_memory.apply(Close{}).status.code == Code::busy);
+  auto first = in_memory.apply(Begin{operation.ticket, 1});
   assert(first.status.ok() && first.ticket);
-  assert(in_memory.apply(Begin{}).status.code == Code::busy);
+  assert(in_memory.apply(Begin{operation.ticket, 2}).status.code == Code::busy);
+  assert(in_memory.apply(Inspect{operation.ticket, 1}).ticket == first.ticket);
+  assert(in_memory.apply(Inspect{operation.ticket, 2}).ticket == 0);
+  assert(in_memory.apply(Leave{operation.ticket}).status.code == Code::busy);
   assert(in_memory.apply(Read{first.ticket + 1, "missing"}).status.code == Code::stale);
   assert(in_memory.apply(Insert{first.ticket, {"first", "hash", R"({"x":"中文"})", "1"}}).status.ok());
   auto row = in_memory.apply(Read{first.ticket, "first"});
   assert(row.status.ok() && row.rows.size() == 1 && row.rows.front().state == R"({"x":"中文"})");
   assert(in_memory.apply(Finish{first.ticket + 1, true}).status.code == Code::stale);
   assert(in_memory.apply(Finish{first.ticket, false}).status.extent == Extent::rolled_back);
-  auto second = in_memory.apply(Begin{});
+  assert(in_memory.apply(Enter{"other"}).status.code == Code::busy);
+  assert(in_memory.apply(Begin{operation.ticket, 1}).status.code == Code::stale);
+  auto second = in_memory.apply(Begin{operation.ticket, 2});
   assert(second.ticket > first.ticket);
   assert(in_memory.apply(Read{second.ticket, "first"}).status.code == Code::missing);
   assert(in_memory.apply(Insert{second.ticket, {"first", "hash", "{}", "1"}}).status.ok());
@@ -31,10 +42,15 @@ int main() {
   auto list = in_memory.apply(List{second.ticket});
   assert(list.status.ok() && list.rows.size() == 2 && list.rows.front().batch == "first");
   assert(in_memory.apply(Finish{second.ticket, true}).status.extent == Extent::committed);
+  assert(in_memory.apply(Leave{operation.ticket + 1}).status.code == Code::stale);
+  assert(in_memory.apply(Leave{operation.ticket}).status.ok());
+  assert(in_memory.apply(InspectOperation{"operation-one"}).ticket == 0);
   bool foreign = false;
-  std::thread other([&] { foreign = in_memory.apply(Begin{}).status.code == Code::foreign_owner; });
+  std::thread other([&] { foreign = in_memory.apply(Enter{"foreign"}).status.code == Code::foreign_owner; });
   other.join();
   assert(foreign);
+  assert(in_memory.apply(Close{}).status.ok());
+  assert(in_memory.apply(Enter{"closed"}).status.code == Code::unavailable);
 
   char path[] = "/tmp/pal-native-review-XXXXXX";
   int descriptor = mkstemp(path);
@@ -43,14 +59,15 @@ int main() {
   {
     Lane lane({path, false, false});
     assert(lane.status().ok());
-    auto next = lane.apply(Begin{});
+    auto op = lane.apply(Enter{"lane-operation"});
+    auto next = lane.apply(Begin{op.ticket, 1});
     assert(next.status.ok());
-    std::thread caller([&] { foreign = lane.apply(Begin{}).status.code == Code::busy; });
+    std::thread caller([&] { foreign = lane.apply(Enter{"foreign-operation"}).status.code == Code::busy; });
     caller.join();
     assert(foreign);
     assert(lane.apply(Insert{next.ticket, {"durable", "hash", "{}", "1"}}).status.ok());
     assert(lane.apply(Finish{next.ticket, true}).status.extent == Extent::committed);
-    auto abandoned = lane.apply(Begin{});
+    auto abandoned = lane.apply(Begin{op.ticket, 2});
     assert(lane.apply(Insert{abandoned.ticket, {"abandoned", "hash", "{}", "2"}}).status.ok());
     // Owner destruction must close the abandoned SQLite transaction.
   }
@@ -68,23 +85,26 @@ int main() {
   {
     Store durable;
     assert(durable.configure({path, false, false}).ok());
-    auto txn = durable.apply(Begin{});
+    auto op = durable.apply(Enter{"durable-operation"});
+    auto txn = durable.apply(Begin{op.ticket, 1});
     assert(durable.apply(Read{txn.ticket, "durable"}).status.ok());
     assert(durable.apply(Read{txn.ticket, "abandoned"}).status.code == Code::missing);
     assert(durable.apply(Insert{txn.ticket, {"deferred", "hash", "{}", "2"}}).status.ok());
     auto failure = durable.apply(Finish{txn.ticket, true});
     assert(failure.status.code == Code::storage && (failure.status.sqlite_code & 0xff) == SQLITE_CONSTRAINT);
     assert(failure.status.extent == Extent::rolled_back && failure.status.cleanup_code == 0);
-    auto retry = durable.apply(Begin{});
+    auto retry = durable.apply(Begin{op.ticket, 2});
     assert(retry.status.ok() && retry.ticket > txn.ticket);
     assert(durable.apply(Read{retry.ticket, "deferred"}).status.code == Code::missing);
     assert(durable.apply(Read{retry.ticket, "durable"}).status.ok());
     assert(durable.apply(Finish{retry.ticket, false}).status.extent == Extent::rolled_back);
+    assert(durable.apply(Leave{op.ticket}).status.ok());
+    assert(durable.apply(Close{}).status.ok());
   }
   {
     Store readonly;
     assert(readonly.configure({path, false, true}).code == Code::read_only);
-    assert(readonly.apply(Begin{}).status.code == Code::unavailable);
+    assert(readonly.apply(Enter{"readonly"}).status.code == Code::unavailable);
   }
   assert(unlink(path) == 0);
   std::puts("native review record storage and FF transaction receipts passed");

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from contextlib import nullcontext
 from dataclasses import asdict
 
@@ -22,12 +21,10 @@ class MemoryReviewService:
         self.normalizer = memory.memory_candidate_normalizer
         self.state_policy: ReviewStatePolicy = memory.review_state_policy
         self.storage = storage
-        self.lock = threading.RLock()
         self.store = memory.review_store_factory(storage)
 
     def close(self) -> None:
-        with self.lock:
-            self.store.close()
+        self.store.close()
 
     def _read(self, db, batch_id):
         row = db.read(batch_id)
@@ -44,7 +41,7 @@ class MemoryReviewService:
         source = dict(proposal.source)
         digest = content_hash({"candidates": proposal.candidates, "source": source})
         batch_id = "mr_" + content_hash(proposal.batch_id)[:20]
-        with self.lock, self.store.transaction() as db:
+        with self.store.operation() as operation, operation.transaction() as db:
             row = db.read(batch_id)
             if row is not None:
                 state = json.loads(row.state_json)
@@ -67,7 +64,7 @@ class MemoryReviewService:
         self.state_policy.check_owner(state, route)
 
     def get(self, batch_id, route, *, resume=False):
-        with self.lock, self.store.transaction() as db:
+        with self.store.operation() as operation, operation.transaction() as db:
             if not batch_id:
                 states = [json.loads(row.state_json) for row in db.list()]
                 state = self.state_policy.select_pending(states, route)
@@ -97,7 +94,7 @@ class MemoryReviewService:
         return state
 
     def apply(self, batch_id, args, route):
-        with self.lock, self.store.transaction() as db:
+        with self.store.operation() as operation, operation.transaction() as db:
             state = self._read(db, batch_id)
             self._check_owner(state, route)
             state = self._reconcile(state)
@@ -113,8 +110,8 @@ class MemoryReviewService:
             return state
 
     def commit(self, batch_id, *, validate_source=None):
-        with self.lock:
-            with self.store.transaction() as db:
+        with self.store.operation() as operation:
+            with operation.transaction() as db:
                 state = self._read(db, batch_id)
                 state = self._reconcile(state)
                 if state["status"] == "completed":
@@ -139,7 +136,7 @@ class MemoryReviewService:
                     raise ValueError("The proposal references forgotten content; review its source again.")
                 result = commit(L3BatchCommitRequest(batch_id, requests))
             provider_result = asdict(result)
-            with self.store.transaction() as db:
+            with operation.transaction() as db:
                 if result.status == "ok":
                     state = self.state_policy.finish(state, [item.document_id for item in result.results], provider_result)
                 else:
