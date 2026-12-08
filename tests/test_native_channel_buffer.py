@@ -14,7 +14,7 @@ from pal.channel.contracts import (
 )
 from pal.channel.lifecycle import EndpointHubInvariantError
 from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue, native_delivery_buffer_factory
-from pal.channel.native_hub import native_endpoint_hub_factory
+from pal.channel.native_hub import NativeHubDirectory, native_endpoint_hub_factory
 from pal.channel.runtime import ChannelEndpointHub, ChannelRuntime
 from pal.foundation import AttachmentSpec
 from tests.test_channel_lifecycle import _endpoint
@@ -112,8 +112,10 @@ def test_native_buffer_refuses_invalid_discard_and_stale_append(native_module):
     assert owner.snapshot() == view
 
 
-def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_module):
-    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+@pytest.mark.parametrize("directory", [False, True])
+def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_module, directory):
+    runtime = ChannelRuntime(hub_lifecycle_factory=None if directory else native_endpoint_hub_factory(native_module),
+                             native_hub_directory=NativeHubDirectory(native_module) if directory else None,
                              hub_buffer_factory=native_delivery_buffer_factory(native_module),
                              native_fallback_module=native_module)
     endpoint = _endpoint("fixture")
@@ -138,8 +140,10 @@ def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_mo
     assert hub.buffered_text_bytes == len("secondterminal")
 
 
-def test_native_channel_buffer_survives_physical_hub_removal(native_module):
-    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+@pytest.mark.parametrize("directory", [False, True])
+def test_native_channel_buffer_survives_physical_hub_removal(native_module, directory):
+    runtime = ChannelRuntime(hub_lifecycle_factory=None if directory else native_endpoint_hub_factory(native_module),
+                             native_hub_directory=NativeHubDirectory(native_module) if directory else None,
                              hub_buffer_factory=native_delivery_buffer_factory(native_module))
     origin = runtime.ensure_endpoint_hub("origin", provider_id="demo")
     recovery = runtime.ensure_endpoint_hub("recovery", provider_id="socket")
@@ -230,8 +234,10 @@ def test_native_claim_keeps_head_immutable_during_append_and_cancellation(native
     assert not buffer
 
 
-def test_native_hub_callback_reentrance_cannot_merge_into_claimed_head(native_module, monkeypatch):
-    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+@pytest.mark.parametrize("directory", [False, True])
+def test_native_hub_callback_reentrance_cannot_merge_into_claimed_head(native_module, monkeypatch, directory):
+    runtime = ChannelRuntime(hub_lifecycle_factory=None if directory else native_endpoint_hub_factory(native_module),
+                             native_hub_directory=NativeHubDirectory(native_module) if directory else None,
                              hub_buffer_factory=native_delivery_buffer_factory(native_module),
                              native_fallback_module=native_module)
     endpoint = _endpoint("fixture")
@@ -318,8 +324,10 @@ def test_native_fallback_unresolved_callback_preserves_claim_and_tail(native_mod
         runtime.flush_outbox()
 
 
-def test_native_hub_explicit_transient_retention_can_be_reclaimed(native_module, monkeypatch):
-    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+@pytest.mark.parametrize("directory", [False, True])
+def test_native_hub_explicit_transient_retention_can_be_reclaimed(native_module, monkeypatch, directory):
+    runtime = ChannelRuntime(hub_lifecycle_factory=None if directory else native_endpoint_hub_factory(native_module),
+                             native_hub_directory=NativeHubDirectory(native_module) if directory else None,
                              hub_buffer_factory=native_delivery_buffer_factory(native_module),
                              native_fallback_module=native_module)
     endpoint = _endpoint("fixture")

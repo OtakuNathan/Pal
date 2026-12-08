@@ -7423,3 +7423,55 @@ composition remain outstanding. The source gate was rerun against
 the rebuilt artifact and still identifies the 20 old Python
 construction/call sites; no complete production run command. No
 live activation or remote CI.
+
+### Physical channel hub directory in actual resident composition
+
+The native bootstrap now constructs one owner-affine C++ HubDirectory
+before the runtime graph, replacing the per-hub native factory in
+the actual existing ChannelRuntime composition. The directory owns
+physical identities, stable monotonically assigned mount pins,
+the existing Jacquard HubOwner instances, transition epochs,
+diagnostics and recovery identity. Native listing supplies publication
+filter/order and recovery observation. Exact generation retirement
+requires the committed absent state; a selected recovery mount
+cannot enter physical removal. Same-name rediscovery acquires a
+different mount and old pinned facades refuse read/update/lifecycle
+operations. Transition epochs advance on the committed
+BeginTransition edge only, not candidate preparation, abort or a
+repeated transition. The Python map associates actual provider/payload
+adapter objects with native mounts; provider effects and callbacks
+retain the existing transport boundary. No channel send or external
+connection capability is changed.
+
+New Portal class/typed row converters bind the actual bootstrap; the
+legacy per-hub facade remains for independent differential tests.
+Owner-loop marshaling covers physical discovery, enumeration,
+publication, diagnostics/inspection and retirement. A failed
+visibility projection observes the candidate then restores the exact
+prior lifecycle and committed epoch. No parallel Python epoch update
+occurs in the directory composition.
+
+Final rebuilt rich extension: combined targeted channel lifecycle,
+attachment idempotence, native buffers, native route, actual private
+runtime app startup/dialogue/shutdown and boundary suites reported
+270 passed and one failed. The failure is the existing
+test_runtime_imports_have_no_cycles cycle in File code
+(file_edit -> native_file_text -> native_logical_state ->
+native_file_async -> file_edit). Running the same AST test on an
+independent archive of the exact predecessor 061195f1 produces the
+identical cycle; it is not newly introduced and remains a release
+gate. No tests skipped. The native hub/route/buffer CTest suite ran
+3/3 after building the missing route driver. The final native hub
+driver passed unsuppressed Memcheck with zero bytes remaining,
+zero errors and three standard descriptors. The typed facade passed
+its focused strict mypy check. The actual channel formal harness
+passed four positive models and eight expected invariant
+counterexamples, including the new directory model (3294 distinct
+states) and five guard mutants. Existing generated logical and
+publication topology is unchanged.
+
+This retires Python physical directory authority in the actual
+native-profile composition, not the entire Python ChannelRuntime
+or its provider/transport lifecycle orchestration. The independent
+production graph and remaining source gate are not complete. No
+live activation or remote CI.

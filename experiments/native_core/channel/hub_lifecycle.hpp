@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <thread>
 #define SM_DEF "hub_phase.inc"
@@ -20,7 +21,7 @@ enum class HubCode { ok, invalid_snapshot, illegal_transition, busy, stale, unav
 struct HubReceipt {
   HubCode code = HubCode::ok;
   HubSnapshot value{};
-  std::uint64_t ticket = 0;
+  std::uint64_t ticket = 0, epoch = 0;
 };
 struct HubReduce {
   HubSnapshot snapshot;
@@ -134,9 +135,10 @@ class HubOwner final {
   const std::thread::id owner_ = std::this_thread::get_id();
   P publication_;
   HubSnapshot committed_;
+  std::uint64_t epoch_ = 0;
   struct Candidate {
     HubSnapshot value;
-    std::uint64_t ticket;
+    std::uint64_t ticket, epoch;
   };
   std::optional<Candidate> candidate_;
   std::uint64_t next_ = 1;
@@ -149,8 +151,9 @@ class HubOwner final {
     if(!commit && !valid(accepted, input.buffer_empty)) return {HubCode::invalid_snapshot, committed_};
     if(!(commit ? publication_.dispatch<P::Event::Commit>() : publication_.dispatch<P::Event::Abort>())) return {HubCode::unavailable, committed_};
     committed_ = accepted;
+    if(commit) epoch_ = candidate_->epoch;
     candidate_.reset();
-    return {HubCode::ok, committed_};
+    return {HubCode::ok, committed_, 0, epoch_};
   }
 
 public:
@@ -159,7 +162,7 @@ public:
   HubOwner& operator=(HubOwner const&) = delete;
   [[nodiscard]] HubReceipt read() const noexcept {
     if(!on_owner()) return {HubCode::foreign_owner};
-    return candidate_ ? HubReceipt{HubCode::ok, candidate_->value, candidate_->ticket} : HubReceipt{HubCode::ok, committed_};
+    return candidate_ ? HubReceipt{HubCode::ok, candidate_->value, candidate_->ticket, epoch_} : HubReceipt{HubCode::ok, committed_, 0, epoch_};
   }
   [[nodiscard]] HubReceipt prepare(HubPrepare input) noexcept {
     if(!on_owner()) return {HubCode::foreign_owner};
@@ -167,9 +170,15 @@ public:
     if(!next_) return {HubCode::unavailable, committed_};
     auto result = reduce_hub({committed_, input.action, input.buffer_empty});
     if(result.code != HubCode::ok) return result;
+    auto candidate_epoch = epoch_;
+    if(input.action == HubAction::BeginTransition && committed_.state != HubState::Transitioning) {
+      if(candidate_epoch == std::numeric_limits<std::uint64_t>::max()) return {HubCode::unavailable, committed_};
+      ++candidate_epoch;
+    }
     if(!publication_.dispatch<P::Event::Prepare>()) return {HubCode::unavailable, committed_};
-    candidate_.emplace(Candidate{result.value, next_++});
+    candidate_.emplace(Candidate{result.value, next_++, candidate_epoch});
     result.ticket = candidate_->ticket;
+    result.epoch = epoch_;
     return result;
   }
   [[nodiscard]] HubReceipt commit(HubSettle input) noexcept { return settle(input, true); }

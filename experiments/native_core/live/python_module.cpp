@@ -1419,6 +1419,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::LiveSession::register_all(*state->context, module);
     portal::exports::HumanControlRoutes::register_all(*state->context, module);
     portal::exports::ChannelHubLifecycle::register_all(*state->context, module);
+    portal::exports::ChannelHubDirectory::register_all(*state->context, module);
     portal::exports::ChannelDeliveryBuffer::register_all(*state->context, module);
     portal::exports::ChannelUserRoute::register_all(*state->context, module);
     portal::export_reduce_channel_hub(*state->context, module, ::pal::native_v1::channel::reduce_hub);

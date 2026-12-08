@@ -33,7 +33,9 @@ def main() -> int:
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "256m", "--timeout", "60"]
         if support:
-            command += ["--support-module", support]
+            supports = support if isinstance(support, (list, tuple)) else [support]
+            for dependency in supports:
+                command += ["--support-module", dependency]
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -69,6 +71,38 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        directory = SPEC / "ChannelHubDirectorySafety.tla"
+        supports = [SPEC / "ChannelHubPhase.tla", phase]
+        check(directory, "directory", supports)
+        source = directory.read_text()
+        for name, old, new, invariant in (
+            ("directory_stale_update",
+             r"/\ mount#0 /\ \E pin \in 1..Limit: pin=mount /\ attempted'=pin" + "\n  " + r"/\ diagnostic'=1-diagnostic",
+             r"/\ mount#0 /\ \E pin \in 1..Limit: attempted'=pin" + "\n  " + r"/\ diagnostic'=1-diagnostic",
+             "ExactPin"),
+            ("directory_reuse_mount", r"/\ mount'=nextMount /\ nextMount'=nextMount+1",
+             r"/\ mount'=1 /\ nextMount'=nextMount+1", "NoReusedMount"),
+            ("directory_uncommitted_epoch",
+             r"""/\ last'="prepare" """ .rstrip() + "\n  " + r"/\ UNCHANGED <<mount,nextMount,retired,recovery,life,epoch,diagnostic,attempted>>",
+             r"""/\ last'="prepare" /\ epoch'=candidateEpoch'""" + "\n  " + r"/\ UNCHANGED <<mount,nextMount,retired,recovery,life,diagnostic,attempted>>",
+             "CommittedEpoch"),
+            ("directory_remove_recovery", r"""/\ (~recovery \/ action' \notin {"BeginRemove","RemoveComplete"})""",
+             r"/\ TRUE", "RecoverySafe"),
+            ("directory_abort_epoch",
+             r"""/\ candidate'=life /\ candidateEpoch'=epoch /\ ticket'=0 /\ last'="abort" """ .rstrip() + "\n  " +
+             r"/\ UNCHANGED <<mount,nextMount,retired,recovery,life,action,nextTicket,epoch,diagnostic>>",
+             r"""/\ candidate'=life /\ candidateEpoch'=epoch /\ ticket'=0 /\ last'="abort" /\ epoch'=candidateEpoch""" + "\n  " +
+             r"/\ UNCHANGED <<mount,nextMount,retired,recovery,life,action,nextTicket,diagnostic>>",
+             "CommittedEpoch"),
+        ):
+            assert source.count(old) == 1, (name, old)
+            path = work / name
+            path.mkdir()
+            module = path / directory.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, supports, invariant)
     return 0
 
 

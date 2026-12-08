@@ -114,6 +114,14 @@ Interaction rule:
   health. Conditional health/restart affordances guide connection repair.
   `manage_channel_endpoint(operation=restart)` replaces the transport when an attached connection
   has failed. Core endpoint reload uses restart, while core attach preserves it.
+- Native composition retains one C++ physical HubDirectory:
+  - endpoint identity and exact mount pin, committed transition epoch,
+    diagnostics and recovery identity are native owner values;
+  - provider callbacks and transport-specific payloads remain Python
+    adapters; the existing native HubOwner and DeliveryBuffer implement
+    lifecycle and delivery receipts;
+  - removing/recreating the same endpoint name retires the old mount;
+    stale provider facades cannot mutate the new physical hub.
 - EndpointHub is the internal registry and comes early/leaves late. It owns
   endpoint identity and ordered backpressure while transports and code are
   absent. The LLM execution registry comes late/leaves early: detach withdraws

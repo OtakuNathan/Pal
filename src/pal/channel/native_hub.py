@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable, Protocol, cast
 
 from pal.channel.lifecycle import (
@@ -34,8 +35,7 @@ def encode_snapshot(snapshot: EndpointHubSnapshot) -> HubValue:
             snapshot.published, snapshot.publish_when_ready)
 
 
-def _decode(receipt: HubReceipt) -> tuple[EndpointHubSnapshot, int]:
-    code, value, ticket = receipt
+def _check_code(code: int) -> None:
     if code != 0:
         message = {
             1: "invalid endpoint hub snapshot",
@@ -46,6 +46,11 @@ def _decode(receipt: HubReceipt) -> tuple[EndpointHubSnapshot, int]:
             6: "native endpoint hub operation from a foreign owner",
         }.get(code, "unknown native endpoint hub failure")
         raise EndpointHubInvariantError(f"{message} (code={code})")
+
+
+def _decode(receipt: HubReceipt) -> tuple[EndpointHubSnapshot, int]:
+    code, value, ticket = receipt
+    _check_code(code)
     state, physical, transport, published, intent = value
     if not 0 <= state < len(_STATES):
         raise EndpointHubInvariantError("native endpoint hub returned an unknown state")
@@ -116,3 +121,158 @@ def native_endpoint_hub_factory(module: object) -> Callable[[], NativeEndpointHu
     if not callable(getattr(module, "ChannelHubLifecycle", None)) or not callable(getattr(module, "reduce_channel_hub", None)):
         raise RuntimeError("native endpoint hub owner contract unavailable")
     return lambda: NativeEndpointHubLifecycle(module)
+
+
+# The physical catalogue holds only native identity/lifecycle facts. The
+# Python runtime retains the actual provider callback and payload adapters.
+HubPin = tuple[str, int]
+HubRow = tuple[HubPin, str, str, str, HubValue, int, int, str]
+DirectoryReceipt = tuple[int, HubRow | None, bool]
+
+
+@dataclass(frozen=True)
+class NativeHubRow:
+    pin: HubPin
+    provider_id: str
+    channel_kind: str
+    binding_key: str
+    snapshot: EndpointHubSnapshot
+    ticket: int
+    transition_epoch: int
+    last_error: str
+
+
+class _DirectoryPort(Protocol):
+    def ensure(self, value: tuple[str, str, str, str]) -> DirectoryReceipt: ...
+    def lookup(self, value: str) -> DirectoryReceipt: ...
+    def read(self, value: HubPin) -> DirectoryReceipt: ...
+    def list(self, published: bool) -> tuple[int, list[HubRow], HubPin | None]: ...
+    def prepare(self, value: tuple[HubPin, tuple[int, bool]]) -> DirectoryReceipt: ...
+    def commit(self, value: tuple[HubPin, tuple[int, bool]]) -> DirectoryReceipt: ...
+    def abort(self, value: tuple[HubPin, tuple[int, bool]]) -> DirectoryReceipt: ...
+    def update(self, value: tuple[HubPin, str, str, str]) -> DirectoryReceipt: ...
+    def diagnostic(self, value: tuple[HubPin, str]) -> DirectoryReceipt: ...
+    def recovery(self, value: HubPin) -> DirectoryReceipt: ...
+    def erase(self, value: HubPin) -> DirectoryReceipt: ...
+
+
+class _DirectoryModule(Protocol):
+    def ChannelHubDirectory(self, version: int) -> _DirectoryPort: ...
+
+
+def _decode_row(row: HubRow) -> NativeHubRow:
+    pin, provider, kind, binding, value, ticket, epoch, diagnostic = row
+    snapshot, observed = _decode((0, value, ticket))
+    if not pin[0] or pin[1] <= 0 or epoch < 0:
+        raise EndpointHubInvariantError("native endpoint hub directory returned an invalid identity")
+    return NativeHubRow(pin, provider, kind, binding, snapshot, observed, epoch, diagnostic)
+
+
+class NativeHubDirectory:
+    def __init__(self, module: object) -> None:
+        if not callable(getattr(module, "ChannelHubDirectory", None)):
+            raise RuntimeError("native endpoint hub directory contract unavailable")
+        self._owner = cast(_DirectoryModule, module).ChannelHubDirectory(1)
+
+    @classmethod
+    def _unpack(cls, receipt: DirectoryReceipt) -> tuple[NativeHubRow | None, bool]:
+        code, row, created = receipt
+        _check_code(code)
+        return (_decode_row(row) if row is not None else None), created
+
+    @classmethod
+    def _required(cls, receipt: DirectoryReceipt, *, pin: HubPin | None = None) -> NativeHubRow:
+        row, created = cls._unpack(receipt)
+        if created or row is None or (pin is not None and row.pin != pin):
+            raise EndpointHubInvariantError("native endpoint hub directory receipt does not match its physical generation")
+        return row
+
+    def ensure(self, endpoint: str, provider: str, kind: str, binding: str) -> tuple[NativeHubRow, bool]:
+        row, created = self._unpack(self._owner.ensure((endpoint, provider, kind, binding)))
+        if row is None or row.pin[0] != endpoint:
+            raise EndpointHubInvariantError("native endpoint hub discovery omitted its identity")
+        return row, created
+
+    def lookup(self, endpoint: str) -> NativeHubRow | None:
+        row, created = self._unpack(self._owner.lookup(endpoint))
+        if created or (row is not None and row.pin[0] != endpoint):
+            raise EndpointHubInvariantError("native endpoint hub lookup returned a different identity")
+        return row
+
+    def list(self, *, published_only: bool = False) -> tuple[tuple[NativeHubRow, ...], HubPin | None]:
+        code, rows, recovery = self._owner.list(published_only)
+        _check_code(code)
+        return tuple(_decode_row(row) for row in rows), recovery
+
+    def bind(self, row: NativeHubRow) -> NativeDirectoryLifecycle:
+        if row.ticket:
+            raise EndpointHubInvariantError("native physical hub binding requires a committed discovery")
+        return NativeDirectoryLifecycle(self, row)
+
+    def recovery(self, pin: HubPin) -> NativeHubRow:
+        return self._required(self._owner.recovery(pin), pin=pin)
+
+    def erase(self, pin: HubPin) -> None:
+        row, created = self._unpack(self._owner.erase(pin))
+        if row is not None or created:
+            raise EndpointHubInvariantError("native endpoint retirement returned unexpected ownership")
+
+
+class NativeDirectoryLifecycle(NativeEndpointHubLifecycle):
+    """One exact physical generation, with the existing lifecycle facade."""
+
+    def __init__(self, directory: NativeHubDirectory, row: NativeHubRow) -> None:
+        self.directory = directory
+        self._ticket = row.ticket
+        self._prior: EndpointHubSnapshot | None = None
+        self._directory_port = _PinnedDirectoryPort(directory, row)
+        self._owner = self._directory_port
+
+    @property
+    def pin(self) -> HubPin:
+        return self._directory_port.pin
+
+    @property
+    def row(self) -> NativeHubRow:
+        return self._directory_port.row
+
+    def observe(self, row: NativeHubRow) -> None:
+        if row.ticket != self._ticket:
+            raise EndpointHubInvariantError("native endpoint hub publication receipt changed")
+        self._directory_port.observe(row)
+
+    def update_identity(self, provider: str, kind: str, binding: str) -> None:
+        self.observe(self.directory._required(self.directory._owner.update((self.pin, provider, kind, binding)), pin=self.pin))
+
+    def set_diagnostic(self, text: str) -> None:
+        self.observe(self.directory._required(self.directory._owner.diagnostic((self.pin, text)), pin=self.pin))
+
+
+class _PinnedDirectoryPort:
+    def __init__(self, directory: NativeHubDirectory, row: NativeHubRow) -> None:
+        self.directory = directory
+        self.port = directory._owner
+        self.pin = row.pin
+        self.row = row
+
+    def observe(self, row: NativeHubRow) -> None:
+        if row.pin != self.pin:
+            raise EndpointHubInvariantError("native endpoint hub generation changed")
+        self.row = row
+
+    def _observe(self, receipt: DirectoryReceipt) -> HubReceipt:
+        row = self.directory._required(receipt, pin=self.pin)
+        self.observe(row)
+        return 0, encode_snapshot(row.snapshot), row.ticket
+
+    def read(self) -> HubReceipt:
+        return self._observe(self.port.read(self.pin))
+
+    def prepare(self, value: tuple[int, bool]) -> HubReceipt:
+        return self._observe(self.port.prepare((self.pin, value)))
+
+    def commit(self, value: tuple[int, bool]) -> HubReceipt:
+        return self._observe(self.port.commit((self.pin, value)))
+
+    def abort(self, value: tuple[int, bool]) -> HubReceipt:
+        return self._observe(self.port.abort((self.pin, value)))

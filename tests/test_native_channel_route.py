@@ -113,6 +113,11 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
         try:
             runtime = handle.channel_runtime
             assert isinstance(runtime.native_user_route, NativeUserRoute)
+            from pal.channel.native_hub import NativeHubDirectory, NativeDirectoryLifecycle
+            assert isinstance(runtime.native_hub_directory, NativeHubDirectory)
+            recovery = runtime.get_endpoint_hub(runtime.recovery_endpoint_id)
+            assert recovery is not None and isinstance(recovery.native_lifecycle, NativeDirectoryLifecycle)
+            assert runtime.native_hub_directory.list()[1] == recovery.native_lifecycle.pin
             route = ControlRoute("endpoint", "fixture", {"nested": {"n": 10**80}})
             runtime.remember_user_route(route)
             assert runtime.last_user_route() == route

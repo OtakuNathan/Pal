@@ -138,6 +138,12 @@ def compose_runtime(
     require_completed_migration(registration.runtime.runtime_root)
     from pal.core.native_backend import load_native_extension
     native_module = load_native_extension() if native_core else None
+    native_hub_directory = None
+    if native_module is not None:
+        # Validate the required physical hub ownership contract before
+        # creating the runtime graph or mutating its persistent state.
+        from pal.channel.native_hub import NativeHubDirectory
+        native_hub_directory = NativeHubDirectory(native_module)
     native_configuration = (NativeRuntimeConfiguration(native_module, str(registration.runtime.runtime_root / "config.toml"))
                             if native_module is not None else None)
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
@@ -261,19 +267,16 @@ def compose_runtime(
             raise RuntimeError("PAL_NATIVE_WS_PILOT requires a WebSocket-enabled native wheel")
     core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
-    hub_lifecycle_factory = None
     hub_buffer_factory = None
     native_user_route = None
     if native_core:
-        from pal.channel.native_hub import native_endpoint_hub_factory
         from pal.channel.native_buffer import native_delivery_buffer_factory
         from pal.channel.native_user_route import NativeUserRoute
-        hub_lifecycle_factory = native_endpoint_hub_factory(native_module)
         hub_buffer_factory = native_delivery_buffer_factory(native_module)
         native_user_route = NativeUserRoute(native_module, str(registration.runtime.runtime_root))
     channel_runtime = ChannelRuntime(
         user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json",
-        hub_lifecycle_factory=hub_lifecycle_factory,
+        native_hub_directory=native_hub_directory,
         hub_buffer_factory=hub_buffer_factory,
         native_fallback_module=native_module if native_core else None,
         native_user_route=native_user_route,

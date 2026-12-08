@@ -102,3 +102,44 @@ return to the channel owner loop. Bootstrap binds that loop for
 teardown even if the runtime never started. This preserves the owner
 check rather than weakening it or moving an already-live native
 owner to a worker thread.
+
+## Physical hub directory
+
+The production native bootstrap constructs a single `HubDirectory`
+before composing the runtime graph. It owns all admitted physical
+hub identities and their existing Jacquard lifecycle/publication
+owners, monotonic mount pins, transition epochs, diagnostics, and
+the selected recovery endpoint. Discovery updates nonempty identity
+fields without replacing the physical generation; retirement requires
+the exact pin, no pending lifecycle candidate and the absent state.
+A recovery hub cannot enter physical removal. Same-name rediscovery
+receives a new mount, so an old provider facade cannot update identity,
+diagnostic or lifecycle state through a stale pin.
+
+Transition epochs follow the committed BeginTransition edge, not
+candidate preparation or an idempotent repeated transition. During
+visibility projection the candidate lifecycle is readable, but the
+epoch remains committed; exact abort retains both previous facts.
+The Python runtime's remaining map associates physical generations
+with their provider objects and payload adapters; the native directory
+owns the authoritative enumeration, publication filter/order and
+recovery identity. Provider callbacks and transport/backlog ownership
+remain on their existing boundary; no send or connection operation
+is added to the directory. Foreign lifecycle requests return to the
+existing channel owner loop.
+
+The Portal facade converts owning row and receipt values, validates
+pin/ticket correspondence, and refuses missing or divergent physical
+observations rather than recreating a generation implicitly. The
+standalone HubOwner and portable Python reducer remain independent
+comparison paths. The actual production native composition uses one
+native directory, not the previous separate per-hub owner factory.
+
+Verification: the exception-disabled channel hub driver covers
+generation replacement, stale pins, committed epochs, recovery
+removal refusal and owner affinity. ChannelHubDirectorySafety
+uses the existing generated logical and publication relations;
+the TLC harness checks mount freshness, exact mutation pins,
+committed epoch and protected recovery facts with rejection mutants.
+Python integration tests cover actual bootstrap, owner-loop
+operations, failure rollback and existing native delivery buffers.

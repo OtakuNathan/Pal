@@ -39,7 +39,7 @@ from pal.core.mailbox import Mailbox
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
-from pal.channel.native_hub import NativeEndpointHubLifecycle
+from pal.channel.native_hub import NativeEndpointHubLifecycle, NativeDirectoryLifecycle, NativeHubDirectory, NativeHubRow
 from pal.channel.native_user_route import NativeUserRoute
 from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue
 from pal.channel.delivery_buffer import (
@@ -100,6 +100,7 @@ class ChannelEndpointHub:
             authoritative = self.native_lifecycle.read()
             if authoritative != observed:
                 raise EndpointHubInvariantError("native endpoint hub facade observation diverged")
+            self._observe_native_identity()
             return authoritative
         return observed
 
@@ -111,6 +112,37 @@ class ChannelEndpointHub:
         self.transport_present = target.transport_present
         self.published = target.published
         self.publish_when_ready = target.publish_when_ready
+        self._observe_native_identity()
+
+    def _observe_native_identity(self) -> None:
+        if isinstance(self.native_lifecycle, NativeDirectoryLifecycle):
+            row = self.native_lifecycle.row
+            self.provider_id = row.provider_id
+            self.channel_kind = row.channel_kind
+            self.binding_key = row.binding_key
+            self.transition_epoch = row.transition_epoch
+            self.last_error = row.last_error
+
+    def update_identity(self, provider: str = "", kind: str = "", binding: str = "") -> None:
+        if not (provider or kind or binding):
+            return
+        if isinstance(self.native_lifecycle, NativeDirectoryLifecycle):
+            self.native_lifecycle.update_identity(provider, kind, binding)
+            self._observe_native_identity()
+        else:
+            if provider:
+                self.provider_id = provider
+            if kind:
+                self.channel_kind = kind
+            if binding:
+                self.binding_key = binding
+
+    def set_error(self, text: str) -> None:
+        if isinstance(self.native_lifecycle, NativeDirectoryLifecycle):
+            self.native_lifecycle.set_diagnostic(text)
+            self._observe_native_identity()
+        else:
+            self.last_error = text
 
     def apply(self, action: EndpointHubAction | str, *, provisional: bool = False) -> EndpointHubSnapshot:
         if self.native_lifecycle is not None:
@@ -343,6 +375,7 @@ class ChannelRuntime(ChannelRuntimePort):
     hub_lifecycle_factory: Callable[[], NativeEndpointHubLifecycle] | None = field(default=None, repr=False)
     hub_buffer_factory: Callable[[], NativeDeliveryBuffer] | None = field(default=None, repr=False)
     native_fallback_module: InitVar[object | None] = None
+    native_hub_directory: NativeHubDirectory | None = field(default=None, repr=False)
     recovery_endpoint_id: str = ""
     on_hub_visibility_changed: Callable[[], None] | None = None
     on_ready: Callable[[], None] | None = None
@@ -368,6 +401,8 @@ class ChannelRuntime(ChannelRuntimePort):
     _stopped_endpoints: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self, native_fallback_module: object | None = None) -> None:
+        if self.native_hub_directory is not None and (self.hub_lifecycle_factory is not None or self.endpoint_hubs or self.recovery_endpoint_id):
+            raise EndpointHubInvariantError("native physical hub directory requires exclusive empty initial ownership")
         if native_fallback_module is not None:
             if self.outbox or self.attachment_outbox or self.status_outbox or self.stream_update_outbox:
                 raise EndpointHubInvariantError("native fallback queues require empty initial storage")
@@ -431,6 +466,12 @@ class ChannelRuntime(ChannelRuntimePort):
             self._reply_waiters.pop(reply_id, None)
 
     def register_endpoint(self, endpoint: ChannelEndpointBase) -> None:
+        if self.native_hub_directory is not None:
+            self._call_on_owner_loop(lambda: self._register_endpoint(endpoint))
+        else:
+            self._register_endpoint(endpoint)
+
+    def _register_endpoint(self, endpoint: ChannelEndpointBase) -> None:
         endpoint_id = endpoint.endpoint.endpoint_id
         try:
             current = asyncio.current_task()
@@ -496,33 +537,84 @@ class ChannelRuntime(ChannelRuntimePort):
         normalized = str(endpoint_id or "").strip()
         if not normalized:
             raise ValueError("channel endpoint_id is required")
-        hub = self.endpoint_hubs.get(normalized)
-        if hub is None:
-            hub = ChannelEndpointHub(
-                endpoint_id=normalized,
-                provider_id=str(provider_id or ""),
-                channel_kind=str(channel_kind or ""),
-                binding_key=str(binding_key or ""),
-                native_lifecycle=self.hub_lifecycle_factory() if self.hub_lifecycle_factory is not None else None,
-                buffer=self.hub_buffer_factory() if self.hub_buffer_factory is not None else deque(),
-            )
-            if hub.snapshot != ABSENT_ENDPOINT_HUB_SNAPSHOT:
-                raise EndpointHubInvariantError("new endpoint hub did not start absent")
-            hub.apply(EndpointHubAction.DISCOVER)
+        provider, kind, binding = str(provider_id or ""), str(channel_kind or ""), str(binding_key or "")
+        def ensure() -> ChannelEndpointHub:
+            hub = self.endpoint_hubs.get(normalized)
+            if hub is not None:
+                if self.native_hub_directory is not None:
+                    if not isinstance(hub.native_lifecycle, NativeDirectoryLifecycle):
+                        raise EndpointHubInvariantError("native physical hub facade lacks its generation")
+                    if not (provider or kind or binding):
+                        row = self.native_hub_directory.lookup(normalized)
+                        if row is None:
+                            raise EndpointHubInvariantError("native physical hub facade outlived its generation")
+                        return self._observe_directory_row(row)
+                hub.update_identity(provider, kind, binding)
+                return hub
+            buffer = self.hub_buffer_factory() if self.hub_buffer_factory is not None else deque()
+            if self.native_hub_directory is not None:
+                # Allocate the facade before acquiring the physical native
+                # generation. Only the native directory performs discovery.
+                hub = ChannelEndpointHub(endpoint_id=normalized, buffer=buffer)
+                if self.native_hub_directory.lookup(normalized) is not None:
+                    raise EndpointHubInvariantError("native physical hub already exists without a facade")
+                row, created = self.native_hub_directory.ensure(normalized, provider, kind, binding)
+                if not created:
+                    raise EndpointHubInvariantError("native physical hub already exists without a facade")
+                hub.native_lifecycle = self.native_hub_directory.bind(row)
+                hub._observe_snapshot(row.snapshot)
+            else:
+                hub = ChannelEndpointHub(
+                    endpoint_id=normalized, provider_id=provider, channel_kind=kind, binding_key=binding,
+                    native_lifecycle=self.hub_lifecycle_factory() if self.hub_lifecycle_factory is not None else None,
+                    buffer=buffer,
+                )
+                if hub.snapshot != ABSENT_ENDPOINT_HUB_SNAPSHOT:
+                    raise EndpointHubInvariantError("new endpoint hub did not start absent")
+                hub.apply(EndpointHubAction.DISCOVER)
             self.endpoint_hubs[normalized] = hub
-        else:
-            if provider_id:
-                hub.provider_id = str(provider_id)
-            if channel_kind:
-                hub.channel_kind = str(channel_kind)
-            if binding_key:
-                hub.binding_key = str(binding_key)
+            return hub
+        if self.native_hub_directory is not None:
+            return self._call_on_owner_loop(ensure)
+        return ensure()
+
+    def _observe_directory_row(self, row: NativeHubRow) -> ChannelEndpointHub:
+        hub = self.endpoint_hubs.get(row.pin[0])
+        if hub is None or not isinstance(hub.native_lifecycle, NativeDirectoryLifecycle) or hub.native_lifecycle.pin != row.pin:
+            raise EndpointHubInvariantError("native physical hub directory has no exact facade")
+        if row.snapshot != EndpointHubSnapshot(hub.state, hub.physical_present, hub.transport_present, hub.published, hub.publish_when_ready):
+            raise EndpointHubInvariantError("native physical hub lifecycle observation diverged")
+        hub.native_lifecycle.observe(row)
+        hub._observe_native_identity()
         return hub
 
     def get_endpoint_hub(self, endpoint_id: str) -> ChannelEndpointHub | None:
-        return self.endpoint_hubs.get(str(endpoint_id or "").strip())
+        normalized = str(endpoint_id or "").strip()
+        if self.native_hub_directory is None:
+            return self.endpoint_hubs.get(normalized)
+        def lookup() -> ChannelEndpointHub | None:
+            directory = self.native_hub_directory
+            assert directory is not None
+            row = directory.lookup(normalized)
+            if row is None:
+                if normalized in self.endpoint_hubs:
+                    raise EndpointHubInvariantError("native physical hub facade outlived its generation")
+                return None
+            return self._observe_directory_row(row)
+        return self._call_on_owner_loop(lookup)
 
     def list_endpoint_hubs(self, *, published_only: bool = False) -> tuple[ChannelEndpointHub, ...]:
+        if self.native_hub_directory is not None:
+            def listed() -> tuple[ChannelEndpointHub, ...]:
+                directory = self.native_hub_directory
+                assert directory is not None
+                rows, recovery = directory.list(published_only=published_only)
+                if (recovery[0] if recovery else "") != self.recovery_endpoint_id:
+                    raise EndpointHubInvariantError("native recovery endpoint observation diverged")
+                if not published_only and len(rows) != len(self.endpoint_hubs):
+                    raise EndpointHubInvariantError("native physical hub facade inventory diverged")
+                return tuple(self._observe_directory_row(row) for row in rows)
+            return self._call_on_owner_loop(listed)
         hubs = self.endpoint_hubs.values()
         if published_only:
             hubs = (hub for hub in hubs if hub.published)
@@ -530,13 +622,28 @@ class ChannelRuntime(ChannelRuntimePort):
 
     def set_recovery_endpoint(self, endpoint_id: str) -> None:
         normalized = str(endpoint_id or "").strip()
-        if normalized not in self.endpoint_hubs:
-            raise EndpointHubInvariantError(
-                f"recovery endpoint hub must exist before registration: {normalized!r}"
-            )
-        self.recovery_endpoint_id = normalized
+        def select() -> None:
+            hub = self.endpoint_hubs.get(normalized)
+            if hub is None:
+                raise EndpointHubInvariantError(
+                    f"recovery endpoint hub must exist before registration: {normalized!r}"
+                )
+            if self.native_hub_directory is not None:
+                if not isinstance(hub.native_lifecycle, NativeDirectoryLifecycle):
+                    raise EndpointHubInvariantError("native recovery endpoint lacks physical generation")
+                self._observe_directory_row(self.native_hub_directory.recovery(hub.native_lifecycle.pin))
+            self.recovery_endpoint_id = normalized
+        if self.native_hub_directory is not None:
+            self._call_on_owner_loop(select)
+        else:
+            select()
 
     def publish_endpoint(self, endpoint_id: str) -> bool:
+        if self.native_hub_directory is not None:
+            return bool(self._call_on_owner_loop(lambda: self._publish_endpoint(endpoint_id)))
+        return self._publish_endpoint(endpoint_id)
+
+    def _publish_endpoint(self, endpoint_id: str) -> bool:
         hub = self.endpoint_hubs.get(str(endpoint_id or "").strip())
         if hub is None:
             return False
@@ -544,6 +651,11 @@ class ChannelRuntime(ChannelRuntimePort):
         return hub.published
 
     def publish_endpoint_when_ready(self, endpoint_id: str) -> bool:
+        if self.native_hub_directory is not None:
+            return bool(self._call_on_owner_loop(lambda: self._publish_endpoint_when_ready(endpoint_id)))
+        return self._publish_endpoint_when_ready(endpoint_id)
+
+    def _publish_endpoint_when_ready(self, endpoint_id: str) -> bool:
         hub = self.endpoint_hubs.get(str(endpoint_id or "").strip())
         if hub is None:
             return False
@@ -552,7 +664,7 @@ class ChannelRuntime(ChannelRuntimePort):
         return not before and hub.published
 
     def withdraw_endpoint(self, endpoint_id: str) -> bool:
-        if self.hub_lifecycle_factory is not None:
+        if self.hub_lifecycle_factory is not None or self.native_hub_directory is not None:
             return bool(self._call_on_owner_loop(lambda: self._withdraw_endpoint(endpoint_id)))
         return self._withdraw_endpoint(endpoint_id)
 
@@ -586,6 +698,11 @@ class ChannelRuntime(ChannelRuntimePort):
 
     def remove_endpoint_hub(self, endpoint_id: str) -> bool:
         """Delete physical topology and reroute its backlog to recovery."""
+        if self.native_hub_directory is not None:
+            return bool(self._call_on_owner_loop(lambda: self._remove_endpoint_hub(endpoint_id)))
+        return self._remove_endpoint_hub(endpoint_id)
+
+    def _remove_endpoint_hub(self, endpoint_id: str) -> bool:
         normalized = str(endpoint_id or "").strip()
         hub = self.endpoint_hubs.get(normalized)
         if hub is None or normalized == self.recovery_endpoint_id:
@@ -627,6 +744,10 @@ class ChannelRuntime(ChannelRuntimePort):
         if recovery.state == EndpointHubState.ATTACHED:
             self._flush_hub(recovery)
         self._apply_hub_action(hub, EndpointHubAction.REMOVE_COMPLETE)
+        if self.native_hub_directory is not None:
+            if not isinstance(hub.native_lifecycle, NativeDirectoryLifecycle):
+                raise EndpointHubInvariantError("native physical hub lacks retirement generation")
+            self.native_hub_directory.erase(hub.native_lifecycle.pin)
         self.endpoint_hubs.pop(normalized, None)
         self._notify_ready()
         return True
@@ -673,7 +794,7 @@ class ChannelRuntime(ChannelRuntimePort):
                 f"endpoint hub is outside the physical lifecycle: {normalized!r}"
             )
         if provider_id:
-            hub.provider_id = str(provider_id)
+            hub.update_identity(provider=str(provider_id))
         return hub
 
     def _delivery_hub(self, endpoint_id: str) -> ChannelEndpointHub:
@@ -746,12 +867,11 @@ class ChannelRuntime(ChannelRuntimePort):
     def _begin_endpoint_transition(self, endpoint_id: str, *, provider_id: str = "") -> int:
         hub = self._require_hub(endpoint_id, provider_id=provider_id)
         advance_epoch = hub.state != EndpointHubState.TRANSITIONING
-        hub.provider_id = str(provider_id or hub.provider_id)
         self._apply_hub_action(hub, EndpointHubAction.BEGIN_TRANSITION)
-        if advance_epoch:
+        if advance_epoch and not isinstance(hub.native_lifecycle, NativeDirectoryLifecycle):
             hub.transition_epoch += 1
         hub.reset_buffer_pressure()
-        hub.last_error = ""
+        hub.set_error("")
         endpoint = self.get_endpoint(endpoint_id)
         if endpoint is not None:
             self._absorb_endpoint_outboxes(hub, endpoint)
@@ -777,7 +897,7 @@ class ChannelRuntime(ChannelRuntimePort):
     def _complete_endpoint_transition(self, endpoint_id: str) -> None:
         hub = self._require_hub(endpoint_id)
         self._apply_hub_action(hub, EndpointHubAction.BEGIN_DRAIN)
-        hub.last_error = ""
+        hub.set_error("")
         self._flush_hub(hub)
 
     def complete_provider_transition(self, endpoint_ids: tuple[str, ...] | list[str]) -> None:
@@ -792,7 +912,7 @@ class ChannelRuntime(ChannelRuntimePort):
     def fail_endpoint_transition(self, endpoint_id: str, error: str) -> None:
         def _fail() -> None:
             hub = self._require_hub(endpoint_id)
-            hub.last_error = str(error or "endpoint transition failed")
+            hub.set_error(str(error or "endpoint transition failed"))
             if hub.state == EndpointHubState.ATTACHED:
                 # Publication projection can fail before a transition commits.
                 # The reducer has already restored the attached snapshot, so
@@ -806,7 +926,7 @@ class ChannelRuntime(ChannelRuntimePort):
         def _mark_detached() -> None:
             hub = self._require_hub(endpoint_id)
             self._apply_hub_action(hub, EndpointHubAction.DETACH_COMPLETE)
-            hub.last_error = str(reason or "")
+            hub.set_error(str(reason or ""))
 
         self._call_on_owner_loop(_mark_detached)
 
@@ -819,14 +939,19 @@ class ChannelRuntime(ChannelRuntimePort):
                 else EndpointHubAction.DETACH_COMPLETE
             )
             self._apply_hub_action(hub, action)
-            hub.last_error = ""
+            hub.set_error("")
             if attached:
                 self._flush_hub(hub)
 
         self._call_on_owner_loop(_rollback)
 
     def inspect_endpoint_hub(self, endpoint_id: str) -> dict[str, Any]:
-        hub = self.endpoint_hubs.get(str(endpoint_id or "").strip())
+        if self.native_hub_directory is not None:
+            return self._call_on_owner_loop(lambda: self._inspect_endpoint_hub(endpoint_id))
+        return self._inspect_endpoint_hub(endpoint_id)
+
+    def _inspect_endpoint_hub(self, endpoint_id: str) -> dict[str, Any]:
+        hub = self.get_endpoint_hub(endpoint_id)
         if hub is None:
             return {
                 "lifecycle_state": "missing",
@@ -861,7 +986,7 @@ class ChannelRuntime(ChannelRuntimePort):
 
     def bind_shutdown_owner_loop(self) -> None:
         """Keep native hub cleanup on its resident thread even before start."""
-        if self.hub_lifecycle_factory is None:
+        if self.hub_lifecycle_factory is None and self.native_hub_directory is None:
             return
         loop = asyncio.get_running_loop()
         if self._loop is not None and self._loop is not loop:
@@ -972,7 +1097,7 @@ class ChannelRuntime(ChannelRuntimePort):
                     await preparation
         except (Exception, asyncio.CancelledError) as exc:
             if owns_transition:
-                hub.last_error = exception_report(exc)
+                hub.set_error(exception_report(exc))
                 self._apply_hub_action(
                     hub,
                     EndpointHubAction.ROLLBACK_TRANSPORT
@@ -1037,7 +1162,7 @@ class ChannelRuntime(ChannelRuntimePort):
             if owns_transition:
                 if old_endpoint is not None:
                     self.complete_endpoint_transition(endpoint_id)
-                    hub.last_error = "replacement startup failed; restored previous transport:\n" + exception_report(exc)
+                    hub.set_error("replacement startup failed; restored previous transport:\n" + exception_report(exc))
                 else:
                     self.fail_endpoint_transition(endpoint_id, exception_report(exc))
             raise
@@ -1194,7 +1319,7 @@ class ChannelRuntime(ChannelRuntimePort):
         async def _remove() -> bool:
             return await self.remove_endpoint_async(endpoint_id)
 
-        if self.hub_lifecycle_factory is not None and not self._started:
+        if (self.hub_lifecycle_factory is not None or self.native_hub_directory is not None) and not self._started:
             def remove_unstarted() -> bool | None:
                 if (endpoint_id in self._pending_endpoint_cleanup
                         or endpoint_id in self._removal_tasks or endpoint_id in self._replacement_tasks):
@@ -1677,7 +1802,7 @@ class ChannelRuntime(ChannelRuntimePort):
                 try:
                     confirmed = self._deliver_buffered(endpoint, delivery)
                 except Exception as exc:
-                    hub.last_error = exception_report(exc)
+                    hub.set_error(exception_report(exc))
                     permanent = isinstance(exc, ChannelDeliveryError) and bool(
                         getattr(exc, "permanent", False)
                     )
@@ -1703,7 +1828,7 @@ class ChannelRuntime(ChannelRuntimePort):
                     return
                 hub.settle_delivery(delivery, accepted=True)
                 settled = True
-                hub.last_error = ""
+                hub.set_error("")
                 if confirmed and delivery.delivery_kind != "status":
                     self.mailbox.put(
                         EventEnvelope(
