@@ -114,11 +114,13 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
   auto seed = std::get<ir::MessageBatch>(std::move(created));
   ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, base->request_instructions};
   if(!pending) {
-    // The independent resident owns prospective fixed instructions.
-    // Count the real successor including them. Shape encoding alone
-    // determines whether the marker covers and suppresses that prefix.
+    // The resident owns prospective fixed instructions and may retain
+    // an exact active human R. Insert the continuity between them, and
+    // count the real successor, rather than submitting R to /compact.
     if(fixed) {
-      auto inserted = ir::NativeValues::splice_input(fixed, fixed->count, std::move(seed));
+      auto layout = replay::ordinary_successor_layout(fixed);
+      if(!layout) return ir::Error{ir::ErrorKind::schema, "invalid native opaque successor layout"};
+      auto inserted = ir::NativeValues::splice_input(fixed, *layout, std::move(seed));
       if(auto* error = std::get_if<ir::Error>(&inserted)) return *error;
       auto empty = ir::NativeValues::seal_messages({});
       if(auto* error = std::get_if<ir::Error>(&empty)) return *error;

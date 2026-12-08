@@ -54,6 +54,7 @@ def main() -> int:
         for name, before, after, invariant in (
             ("auto_without_budget", r'/\ state="Preparing" /\ budget /\ ~resumed', r'/\ state="Preparing" /\ ~resumed', "RealBudget"),
             ("auto_without_profile", r"/\ needed /\ profile /\ ~stopped", r"/\ needed /\ ~stopped", "BoundProfile"),
+            ("auto_unverified_opaque", r"/\ (~opaque \/ verified)", r"/\ TRUE", "OpaqueVerified"),
             ("auto_retire_right", "right'=right", "right'=0", "SameRight"),
             ("auto_early_resume", r'/\ state="CompactReconciling" /\ reconciled /\ durable', r'/\ state="CompactReconciling" /\ durable', "ResumedAfterArchive"),
             ("auto_submit_after_stop", r"/\ (~needed \/ resumed) /\ ~stopped", r"/\ (~needed \/ resumed)", "NoEarlySubmit"),

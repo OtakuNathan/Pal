@@ -57,7 +57,7 @@ public:
   explicit Attempts(std::size_t capacity) : capacity_(capacity) {}
   CompactStarted begin(CompactStart input) {
     if(!input.seed.right || input.seed.endpoint.empty() || bool(input.seed.opaque_prefix) != bool(input.seed.opaque_successor) ||
-       (input.seed.opaque_successor && (input.pending || input.tail || !replay::ordinary_fixed_input(input.seed.opaque_successor))))
+       (input.seed.opaque_successor && (input.pending || input.tail || !replay::ordinary_successor_layout(input.seed.opaque_successor))))
       return stale();
     if(input.replay && (input.replay->model.empty() || input.replay->origin.empty() || input.replay->adapter.empty() || !input.replay->decimals ||
                         !input.seed.right->model_hint || *input.seed.right->model_hint != input.replay->model))

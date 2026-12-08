@@ -4,7 +4,7 @@
 #include "../model/compact_result.hpp"
 
 namespace pal::native_v1::bootstrap {
-// The independent idle ordinary-dialogue composition retains only L.
+// The ordinary-dialogue composition compacts only L and measures its exact successor.
 // The selected model owner owns the wire-specific opaque program and
 // successor count. No Python adapter, provider URL, or credentials here.
 class OpaqueCompactProjection {
@@ -24,12 +24,14 @@ public:
        selected.compact_route->mode != model::HostCompactMode::opaque_window)
       return h::TableOutcome{h::TableCode::unsupported, "selected assembly requires a different compact strategy"};
     auto binding = std::move(*selected.binding);
+    auto const& successor = source.successor.value;
+    auto layout = successor ? model::replay::ordinary_successor_layout(successor->wire) : std::nullopt;
     if(binding.endpoint != policy.endpoint || binding.digest != policy.digest || binding.generation != policy.generation || policy.persist ||
        !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
        !source.source.raw || source.source.wire->count != source.source.ids.size() || !source.successor.value || !source.successor.value->wire ||
-       source.successor.value->wire->count != source.successor.value->ids.size() || source.successor.value->ids.size() != source.successor.value->leading ||
-       !model::replay::ordinary_fixed_input(source.successor.value->wire))
-      return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact idle frozen L with no pending R"};
+       source.successor.value->wire->count != source.successor.value->ids.size() || !layout || *layout != successor->leading ||
+       bool(source.active_tail) != (*layout < successor->ids.size()))
+      return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact frozen L and admitted successor R"};
     auto scope = "compact:" + run;
     ir::Policy surface;
     surface.tool_choice = "none";

@@ -3940,7 +3940,7 @@ private:
          request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() || !request.surface->suffix.empty() ||
          input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_compact_source(request.frozen_input) ||
-         !replay::ordinary_fixed_input(input.opaque_successor)) {
+         !replay::ordinary_successor_layout(input.opaque_successor)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }

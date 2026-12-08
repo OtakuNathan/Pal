@@ -9876,3 +9876,43 @@ All 25 bundle cases and 16 focused dialogue compact/reset/handoff/
 common-control cases passed. All four automatic-compact cases ran again
 under Valgrind with zero definite, indirect or possible losses and
 zero reported memory errors.
+
+
+### Automatic provider-opaque Compact retains the exact ordinary R
+
+The selected model assembly can now use the actual active compact
+transaction with a provider opaque window. The native prompt projection
+supplies a sealed detached successor with prospective fixed authors and
+the existing ordinary human R. Bootstrap verifies the captured right
+extent and the model revalidates its ordinary semantic layout. The
+model program compacts L alone, inserts its continuity carrier between
+the fixed preamble and R, and measures the full prospective successor.
+Idle explicit compact keeps its fixed-only extent. The legacy separate
+pending-count admission is unchanged.
+
+The real common socket fixture drives the selected opaque assembly,
+the actual Responses shape and loopback count/compact/generation
+transport. It checks the old profile and L only on the compact wire;
+the counted successor contains the updated profile, the opaque result,
+and the same R in order. On success the ordinary generation uses
+exactly the verified provider input. A rejected successor count leaves
+L unretired and closes the active record without a subsequent generation.
+A held physical compact can join after interruption, but no ensuing
+ordinary generation is submitted.
+
+The direct Release build passed, seven automatic compact cases and all
+nine existing standalone opaque compact cases passed. Three actual
+common opaque scenarios under Valgrind reported zero definite,
+indirect or possible losses, zero access errors, and only three
+standard descriptors at exit. The generated DialoguePhase relation
+and expanded DialogueAutoCompactSafety (including opaque successor
+verification before publication) passed actual TLC and six targeted
+mutants; CompactFixedSuccessorSafety also passed. The existing opaque
+model program's count/join topology was reused unchanged.
+
+Remaining budget obligation: an opaque marker's conservative token
+bound can include the measured R, whereas local subsequent preflight
+can account for R a second time. Exact ordinary provider-count
+settlement must be integrated for tight budgets rather than lowering
+the stored bound or silently admitting an unverified request. The
+production-wide graph remains unadmitted; no activation or push.

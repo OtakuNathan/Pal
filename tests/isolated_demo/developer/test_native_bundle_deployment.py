@@ -69,6 +69,37 @@ def provider(request, compact_gate):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
+            if mode in ("opaque_valid", "opaque_refused", "opaque_held"):
+                # Only the loopback fixture implements provider opaque compact.
+                # Preserve the request path separately from the actual wire.
+                body["_fixture_path"] = self.path
+                if self.path.endswith("/compact"):
+                    if mode == "opaque_held":
+                        entered, release = compact_gate
+                        entered.set()
+                        assert release.wait(20), "opaque compact fixture was not released"
+                    answer = {"output": [{"type": "message", "role": "user",
+                                          "content": [{"type": "input_text", "text": "private compacted left"}]},
+                                         {"type": "compaction", "id": "cmp_fixture",
+                                          "encrypted_content": "SYNTHETIC_WINDOW_" * 10}],
+                              "usage": {"input_tokens": 1800, "output_tokens": 80}}
+                elif self.path.endswith("/input_tokens"):
+                    successor = any(item.get("type") == "compaction" for item in body["input"])
+                    tokens = 10**9 if successor and mode == "opaque_refused" else len(json.dumps(body)) // 4
+                    answer = {"object": "response.input_tokens", "input_tokens": tokens}
+                else:
+                    ordinary = sum(not item["_fixture_path"].endswith(("/compact", "/input_tokens")) for item in seen)
+                    answer = {"id": f"resp_{ordinary}", "object": "response", "model": body["model"], "status": "completed",
+                              "output": [{"type": "message", "id": f"msg_{ordinary}", "role": "assistant", "status": "completed",
+                                          "content": [{"type": "output_text", "text": f"answer {ordinary}", "annotations": []}]}],
+                              "usage": {"input_tokens": len(json.dumps(body)) // 4, "output_tokens": 4}}
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             text = f"answer {len(seen)}"
             if "Produce a bounded continuity checkpoint" in json.dumps(body):
                 text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -850,7 +881,7 @@ def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_p
     assert final["sequence"] == 6 and final["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 1
 
 
-@pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact"], indirect=True)
+@pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact", "opaque_valid", "opaque_refused", "opaque_held"], indirect=True)
 def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, provider, compact_gate, request):
     import asyncio
     from itertools import count
@@ -867,16 +898,33 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
         connection.execute("UPDATE llm_endpoints SET context_window=2400")
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
     mode = request.node.callspec.params["provider"]
-    valid = mode == "valid"
-    held = mode == "held_compact"
+    valid = mode in ("valid", "opaque_valid")
+    held = mode in ("held_compact", "opaque_held")
+    opaque = mode.startswith("opaque_")
+    extra = ()
+    if opaque:
+        build = _build()
+        def artifact(identity):
+            image = next(build.glob(f"pal_model_{identity}.*"))
+            return {"identity": identity, "path": str(image), "revision": "opaque-active-fixture"}
+        manifest = root / "explicit.json"
+        manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
+            "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
+            "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+        declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_opaque_assembly"}}
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET endpoint_id='fixture-gpt-6.2-sol',wire_shape='openai_response',capabilities_blob=?,model_id='gpt-6.2-sol',supports_streaming=0,default_thinking_level='low',thinking_levels_blob=?",
+                               (json.dumps(declaration), json.dumps(["low", "high"])))
+            connection.execute("UPDATE pal_runtime_settings SET setting_value='fixture-gpt-6.2-sol' WHERE setting_key='active_llm_endpoint_id'")
+        extra = ("--deployment", str(manifest))
     if held:
         config = root / "config.toml"
         config.write_text(config.read_text().replace("compaction_timeout_seconds=3", "compaction_timeout_seconds=20"))
-    left = "private left marker " + "alpha " * 650
-    right = "private right marker " + "beta " * 1000
+    left = "private left marker " + "alpha " * (1100 if opaque else 650)
+    right = "private right marker " + "beta " * (500 if opaque else 1000)
 
     async def run():
-        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, *extra, entry="dialogue-resident-socket"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
         errors = asyncio.create_task(proc.stderr.read())
         session = None
@@ -922,13 +970,13 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
             else:
                 second = await send(right)
             if valid:
-                assert second[-1]["type"] == "llm_done" and "answer 3" in json.dumps(second), (second, len(seen))
-                assert len(seen) == 3
+                assert second[-1]["type"] == "llm_done" and ("answer 2" if opaque else "answer 3") in json.dumps(second), (second, [(body.get("_fixture_path"), len(json.dumps(body))) for body in seen])
+                assert len(seen) == (5 if opaque else 3)
             elif held:
                 assert second[-1]["type"] == "llm_done" and second[-1]["finish_reason"] == "interrupted", second
-                assert len(seen) == 2
+                assert len(seen) == (4 if opaque else 2)
             else:
-                assert second[-1]["type"] == "error" and len(seen) == (1 if mode == "bad_profile" else 2), (second, len(seen))
+                assert second[-1]["type"] == "error" and len(seen) == (1 if mode == "bad_profile" else 4 if opaque else 2), (second, [(body.get("_fixture_path"), len(json.dumps(body))) for body in seen])
             assert (await send("/quit"))[-1]["type"] == "done"
             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
             assert await asyncio.wait_for(proc.wait(), 30) == 0
@@ -946,19 +994,30 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     asyncio.run(run())
     first, *remaining = (json.dumps(body) for body in seen)
     assert "private left marker" in first and "Original Pal" in first
-    if mode == "bad_profile":
+    if opaque:
+        assert [body["_fixture_path"].rsplit("/", 1)[-1] for body in seen] == (
+            ["responses", "input_tokens", "compact", "input_tokens"] + (["responses"] if valid else []))
+        compact, successor = (json.dumps(body) for body in seen[2:4])
+        assert "private left marker" in compact and "private right marker" not in compact and "Original Pal" in compact
+        assert "private right marker" in successor and "private left marker" not in successor and "Updated Pal" in successor
+        assert successor.index("SYNTHETIC_WINDOW_") < successor.index("private right marker")
+        if valid:
+            final = json.dumps(seen[-1])
+            assert "private right marker" in final and "private left marker" not in final and "Updated Pal" in final
+            assert final.index("SYNTHETIC_WINDOW_") < final.index("private right marker")
+            assert seen[3]["input"] == seen[-1]["input"]
+    elif mode == "bad_profile":
         assert not remaining
-        successor = []
     else:
         compact, *successor = remaining
         assert "Produce a bounded continuity checkpoint" in compact and "private left marker" in compact
         assert "private right marker" not in compact and "Original Pal" in compact
-    if valid:
-        (final,) = successor
-        assert "private right marker" in final and "private left marker" not in final
-        assert "Private left summary." in final and "Updated Pal" in final and "Original Pal" not in final
-    else:
-        assert not successor
+        if valid:
+            (final,) = successor
+            assert "private right marker" in final and "private left marker" not in final
+            assert "Private left summary." in final and "Updated Pal" in final and "Original Pal" not in final
+        else:
+            assert not successor
     assert all(not body.get("tools") for body in seen)
     snapshot = open_resident_journal(root, read_only=True).read()
     assert snapshot["sequence"] == (7 if valid else 6 if held else 5)

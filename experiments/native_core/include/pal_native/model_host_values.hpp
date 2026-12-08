@@ -640,7 +640,7 @@ struct GenerateSeed {
   ir::FrozenInput semantic_prefix{};
   ir::FrozenInput opaque_prefix{};
   std::optional<HostPortableHandoff> semantic_handoff{};
-  ir::FrozenInput opaque_successor{}; // exact detached fixed successor, no pending R
+  ir::FrozenInput opaque_successor{}; // exact detached fixed preamble and optional ordinary R
 };
 struct PrepareGeneration {
   PlanningInput budget;

@@ -1,9 +1,10 @@
 ---- MODULE CompactFixedSuccessorSafety ----
 EXTENDS CompactAdmissionPhase, Naturals
-\* The standalone no-pending-R composition of the generated compact
-\* program. Model the exact retained fixed-input seal identity separately
-\* from output validation, count budget and the physical join (covered
-\* by the existing evidence/physical models).
+\* The native detached-successor composition of the generated compact
+\* program. The identity "fixed" covers the fixed preamble and optional
+\* retained ordinary R together. The legacy separate pending-count path
+\* is excluded. Output validation, count budget and physical join are
+\* covered by the existing evidence/physical models.
 VARIABLES fixed, started, claimed, built, joined, counted, published
 vars == <<state,event,fixed,started,claimed,built,joined,counted,published>>
 SafetyInit ==

@@ -106,18 +106,30 @@ inline bool window_schema(ir::Replay const& replay) {
   return replay.shape.value == "openai_response" && marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
          marker->at("version") == 1 && has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
 }
-inline bool ordinary_fixed_input(ir::FrozenInput const& prefix) {
-  if(!prefix) return false;
-  for(auto slice : prefix->slices())
+// The detached successor consists of a fixed preamble followed by an
+// optional ordinary human R. Return the exact continuity insertion point;
+// this is a wire-layout check, not authority over an active turn.
+inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput const& input) {
+  if(!input) return {};
+  std::size_t fixed = 0;
+  bool right = false;
+  for(auto slice : input->slices())
     for(auto message : slice.messages()) {
-      if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
-         message.instruction_scope != ir::Scope::persistent || message.state != ir::State::complete || message.replay || !message.valid_model_controls() ||
-         message.has_effort_update() || message.continuity_start())
-        return false;
+      if(message.instruction_scope != ir::Scope::persistent || message.state != ir::State::complete || message.replay ||
+         !message.valid_model_controls() || message.continuity_start() || message.malformed_effort_update())
+        return {};
+      if(message.role == ir::Role::system || message.role == ir::Role::developer) {
+        if(right || message.prompt_region != ir::Region::stable_system || message.has_effort_update()) return {};
+        ++fixed;
+      } else {
+        if(message.role != ir::Role::user || message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history)
+          return {};
+        right = true;
+      }
       for(auto const& part : message.parts)
-        if(!std::holds_alternative<ir::Text>(part)) return false;
+        if(!std::holds_alternative<ir::Text>(part)) return {};
     }
-  return true;
+  return fixed;
 }
 inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
   if(!prefix || !prefix->count) return false;

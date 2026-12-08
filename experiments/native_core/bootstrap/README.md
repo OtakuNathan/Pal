@@ -1954,7 +1954,17 @@ An unhealthy durable transaction faults rather than concealing the
 outstanding evidence. Independent diagnostic dialogue recipes do not
 enable this effect automatically.
 
-Active opaque provider compaction still needs its successor projection
-contract; it is not silently converted to semantic compaction. This
-entry describes the ordinary common resident, not production-wide
+The selected opaque-window strategy uses the same active lifecycle.
+Its model-owned detached successor consists of prospective fixed
+instructions and the exact ordinary human R. The model program inserts
+the new continuity item at their boundary and measures the resulting
+successor before allowing installation. Only frozen L is sent to
+the provider compact operation. The joined successor count and archive
+are prerequisites for resuming; a refused count does not install or
+submit ordinary generation. The successor marker's existing conservative
+token bound can include R, and the common ordinary preflight still uses
+local-only measurement. Exact ordinary provider-count settlement is
+remaining work, especially at tight post-compact budgets.
+
+This entry describes the ordinary common resident, not production-wide
 extension or execution admission.
