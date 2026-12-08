@@ -211,6 +211,7 @@ class NativeControlProjectionPort(Protocol):
 
 
 class TurnTable(Protocol):
+    conversation_stamps_owned: bool
     def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool: ...
     def conversation_membership(self, keys: ConversationKeys) -> bytes: ...
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
@@ -262,9 +263,9 @@ class TurnTable(Protocol):
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool, hint: ToolSuccessHint | None = None) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool: ...
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool: ...
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None: ...
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool: ...
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool: ...
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None: ...
     def has_open_round(self, turn_id: str) -> bool: ...
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None: ...
 
@@ -374,6 +375,8 @@ class _ActiveRound:
 
 class PythonTurnTable:
     """Rollback backend. No native records are constructed on this path."""
+
+    conversation_stamps_owned = False
 
     def __init__(self) -> None:
         self._records: list[L1TurnIR] = []
@@ -577,13 +580,19 @@ class PythonTurnTable:
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation:
         raise L1TurnProtocolError("native tool rollback requires its original owner")
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         return False
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         return False
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         current = self._rounds.get(turn_id)
         if current is not None and current.message.message_id == message.message_id:
             current.update(message)

@@ -234,6 +234,8 @@ def compose_runtime(
         native_module = load_native_extension()
         history_owner_factory = native_history_owner_factory(native_module)
         if native_payload_requested:
+            if native_core and getattr(native_module, "HISTORY_CONVERSATION_STAMPS_ENABLED", 0) != 1:
+                raise RuntimeError("native conversation stamp owner contract unavailable")
             from pal.memory.native_turn_storage import native_turn_table_factory
             from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
             turn_table_factory = native_turn_table_factory(native_module)

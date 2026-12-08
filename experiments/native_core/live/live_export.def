@@ -625,6 +625,15 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_rollback)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, const std::string&, ::pal::native_v1::history::ToolRollbackPin, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_delta_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, std::string, ::pal::native_v1::history::TableNumber, ::pal::native_v1::ir::AssistantDeltaRef, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_response_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, ::pal::native_v1::ir::ResponseRef, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP

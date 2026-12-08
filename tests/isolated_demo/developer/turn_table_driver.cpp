@@ -1509,7 +1509,44 @@ void exact_control_projection() {
   selected = table.select_history("", ProjectionScope::preserve);
   check(table.control_projection(selected.token, {1, 0}, project).outcome.code == TableCode::unsupported);
 }
+#ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+void conversation_stamps_owned() {
+  TurnTable table;
+  auto tracked = ir::Json::parse(turn("tracked", "active", 0, "input"), nullptr, false);
+  tracked["metadata"]["conversation_tracking"] = true;
+  auto initial = table.prepare(TableChange::replace_all, {{tracked.dump(), turn("untracked", "active", 0, "input")}});
+  check(bool(initial.outcome) && bool(table.publish(initial.ticket)));
+  auto plain = table.conversation_stamp("untracked", "a", std::string("ignored"));
+  check(bool(plain.outcome) && !plain.payload);
+  auto initial_stamp = table.conversation_stamp("tracked", "a", std::string("first"));
+  check(bool(initial_stamp.outcome) && initial_stamp.payload == ir::ConversationAnnotation{std::string("first")});
+  auto first = table.stream_delta<true>("tracked", "a", {1}, delta_pin(ir::Text{"one"}), "different");
+  check(bool(first.outcome));
+  auto second = table.stream_delta<true>("tracked", "a", {2}, delta_pin(ir::Text{"two"}), {});
+  check(bool(second.outcome));
+  auto round = table.read("tracked", second.token);
+  check(bool(round.outcome));
+  auto payload = ir::Json::parse(round.payload, nullptr, false);
+  check(payload["messages"].back()["metadata"]["conversation_timestamp"] == "first");
+  check(table.conversation_stamp("tracked", "a", std::string("new")).payload == ir::ConversationAnnotation{std::string("first")});
+  auto clock = table.conversation_stamp("tracked", "clock", {});
+  check(bool(clock.outcome) && clock.payload && std::get<std::string>(*clock.payload).ends_with("+00:00"));
+  bool refused = false;
+  std::thread foreign([&] { refused = table.conversation_stamp("tracked", "x", std::string("none")).outcome.code == TableCode::wrong_owner; });
+  foreign.join();
+  check(refused);
+  auto reset = table.prepare(TableChange::replace_all, {});
+  check(bool(reset.outcome) && bool(table.publish(reset.ticket)));
+  auto reopened = table.prepare(TableChange::append, {{tracked.dump()}});
+  check(bool(reopened.outcome) && bool(table.publish(reopened.ticket)));
+  check(table.conversation_stamp("tracked", "a", std::string("after-reset")).payload == ir::ConversationAnnotation{std::string("after-reset")});
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+  conversation_stamps_owned();
+#endif
   exact_control_projection();
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
   if(argc == 2 && std::string_view(argv[1]) == "--checkpoint-graph") {

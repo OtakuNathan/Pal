@@ -249,6 +249,9 @@ class NativeTableBinding(Protocol):
     def stream_delta(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
     def stream_response(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
+    def stream_delta_owned(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
+    def stream_response_owned(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
+    def stream_assistant_owned(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
     def prepare_cold_records(self, payloads: tuple[str, ...], repair_root: str) -> ColdRecordReply: ...
     def prepare_cold_snapshot(self, payloads: tuple[str, ...], repair_root: str, root: str) -> tuple[
@@ -639,7 +642,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None, archive_checkpoint: bool = False, reset_recovery_reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]] | None = None, checkpoint_payload_reader: Callable[[object], bytes] | None = None, control_seed_reader: Callable[[object], tuple[int, str, str]] | None = None, control_projection_enabled: bool = False) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, conversation_stamps: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None, archive_checkpoint: bool = False, reset_recovery_reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]] | None = None, checkpoint_payload_reader: Callable[[object], bytes] | None = None, control_seed_reader: Callable[[object], tuple[int, str, str]] | None = None, control_projection_enabled: bool = False) -> None:
         self._native = constructor(0)
         self._archive_checkpoint = archive_checkpoint
         self._reset_recovery_reader = reset_recovery_reader
@@ -650,6 +653,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if compact_references:
             self.compact_references = _NativeCompactReferences(self._native)
         self._conversation_membership = conversation_membership
+        self.conversation_stamps_owned = conversation_stamps
+        if conversation_stamps and not all(callable(getattr(self._native, name, None)) for name in (
+                "stream_delta_owned", "stream_response_owned", "stream_assistant_owned")):
+            raise RuntimeError("native conversation stamp contract unavailable")
         if legacy_preamble:
             self.read_legacy_prefix = partial(_read_legacy_prefix, self._native)
         self._scoped_prompt = scoped_prompt
@@ -1867,37 +1874,47 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         value = self._native.prepare_tool_rollback(publication.turn_id, publication.call_id, publication.rollback, references)
         return self._tool_mutation_receipt("prepare_tool_rollback", value, rollback=False, references=references)
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         if not self._delta_pin:
             return False
-        code, diagnostic, token = self._native.stream_delta(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
+        stream = self._native.stream_delta_owned if owned_stamp else self._native.stream_delta
+        code, diagnostic, token = stream(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
         _check("stream_delta", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native delta stream token")
         return True
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         pin = message.native_response_pin
         if not self._response_pin or pin is None:
             return False
-        code, diagnostic, token = self._native.stream_response(turn_id, pin.handle, provisional, timestamp)
+        stream = self._native.stream_response_owned if owned_stamp else self._native.stream_response
+        code, diagnostic, token = stream(turn_id, pin.handle, provisional, timestamp)
         _check("stream_response", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native response stream token")
         return True
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         payload = json.dumps(message_to_payload(message), separators=(",", ":"), allow_nan=False)
         if message_from_payload(json.loads(payload)) != message:
             raise L1TurnProtocolError("stream message is not a lossless canonical IR value")
-        code, diagnostic, token = self._native.stream_assistant(turn_id, payload)
+        stream = self._native.stream_assistant_owned if owned_stamp else self._native.stream_assistant
+        code, diagnostic, token = stream(turn_id, payload)
         _check("stream_assistant", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native stream token")
-        self._message_views[token] = message
+        if not owned_stamp:
+            self._message_views[token] = message
 
     def has_open_round(self, turn_id: str) -> bool:
         code, diagnostic, token = self._native.open_round(turn_id)
@@ -2224,5 +2241,5 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         preamble_batch = binding.HISTORY_PREAMBLE_BATCH_ENABLED == 1
     except AttributeError:
         preamble_batch = False
-    return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
+    return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, conversation_stamps=getattr(binding, "HISTORY_CONVERSATION_STAMPS_ENABLED", 0) == 1, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
                                    preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=archive_version == 7, reset_recovery_reader=binding.read_reset_recovery, checkpoint_payload_reader=binding.read_checkpoint_payload, control_seed_reader=getattr(binding, "read_control_seed", None), control_projection_enabled=getattr(binding, "HISTORY_CONTROL_PROJECTION_ENABLED", 0) == 1)

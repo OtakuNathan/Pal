@@ -5803,3 +5803,39 @@ TurnPublication TLC verification passed five safe cases and fifteen
 expected counterexamples. No new state topology or model image ABI
 change. This closes the specified read-only historical placement
 case, not the complete production resident graph.
+
+### History-owned first-observed conversation stamps
+
+The actual mixed native composition now selects owned stream operations
+for a sealed assistant delta, sealed terminal response, and the explicit
+message converter. The native table reads the tracking flag from its
+published record, selects the first timestamp (or its native UTC clock),
+and attaches it to the changing draft in the same call. The existing
+owner-track annotation variant preserves noncanonical historical values;
+a cold-restored draft retains its authored time. No Python turn tracking
+set or timestamp cache is populated in this path. Compact/whole table
+publication retires missing timestamp keys within the History Owner,
+without a separate Python membership request. Native bootstrap requires
+the new Portal contract. Explicit raw timestamp operations and the
+portable backend remain independent validation paths.
+
+Final rich Portal image and checked-Lease, exception-disabled table
+driver built. 224 related tests passed, including actual isolated
+bootstrap/start/join, old/new compact and cold history restoration;
+13 focused stamp/compact cases passed again after preserving the
+independent legacy membership-failure test. Native CTest passed.
+Memcheck: zero definite/indirect/possible loss, zero memory-access
+errors; the existing 4,424 still-reachable bytes are unchanged from
+the immediately preceding driver configuration. Existing generated
+TurnPublication relation conformance and actual TLC: five safe cases,
+15 expected counterexamples. The five-file mypy comparison against
+the exact parent via shadow files retains exactly the same 57 existing
+diagnostics, none added.
+
+The two targeted real-local-HTTP composition cases still fail at the
+existing `budget_writes` Python callback assertion. Re-running the
+exact parent Python sources and tests from a private git archive
+against the same final native image reproduces both failures at the
+same assertion. This is an unresolved acceptance gate, not counted as
+passing or attributed to the timestamp change. No runtime activation,
+remote CI, or complete resident cutover is claimed.

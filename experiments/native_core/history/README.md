@@ -650,3 +650,26 @@ model-switch advice. The current advertised
 exports; a partial export refuses rather than falling back silently.
 Genuinely unsupported historical placements and older images retain
 their previously explicit compatibility path.
+
+### Conversation timestamp ownership
+
+The native turn table owns the first observed assistant timestamp
+ledger and consults the actual published turn's tracking metadata.
+Owned stream operations (sealed delta, sealed terminal response and
+the explicit message converter) stamp the changing draft during the
+same native call. The timestamp is independent of the semantic request;
+legacy noncanonical annotations remain in the existing owner-track
+variant. The previously admitted stamp takes precedence over a later
+fragment's offer; after cold restoration an existing draft retains
+its original authored stamp. The native UTC clock supplies an absent
+stamp.
+
+The owner retires absent keys in the successful table publication for
+compact/whole replacement, while the surviving R keys retain the
+existing values. This is an in-place owner-only cleanup, not a second
+history publication or a Python membership export. Normal streaming
+does not enumerate L. Clearing/replacing the whole root retires dead
+keys; cold restoration creates a new table and does not create a
+Python tracking set. Explicit low-level timestamp APIs remain available
+for independent validation and the non-owned compatibility path.
+Native bootstrap requires the advertised owner contract.

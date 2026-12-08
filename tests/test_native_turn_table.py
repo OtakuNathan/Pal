@@ -1850,7 +1850,8 @@ def test_opening_tracking_follows_publication_on_observer_failure(native_module,
     with pytest.raises(OpeningPublishedError) as published:
         memory.admit_l1_turn("t", request)
     assert isinstance(published.value.__cause__, ValueError)
-    assert "t" in memory._conversation_turns and store.get("t").revision == 0
+    assert ("t" in memory._conversation_turns) is not store.conversation_stamps_owned
+    assert store.get("t").metadata["conversation_tracking"] and store.get("t").revision == 0
     memory.admit_l1_turn("t", request)
     assert len(store.get("t").messages) == 1
 
@@ -2378,7 +2379,7 @@ def test_restore_conversation_tracking_keeps_right_records_cold(native_module, t
         patch.setattr(NativeTurnTable, "get", reject_read)
         prepared = port.prepare_restore_state(snapshot)
         port.install_prepared_state(prepared)
-    assert memory._conversation_turns == {"right", "empty"}
+    assert memory._conversation_turns == (set() if memory.l1_store.turns.conversation_stamps_owned else {"right", "empty"})
     assert memory._conversation_times == {}
 
 

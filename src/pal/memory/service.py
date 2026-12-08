@@ -850,7 +850,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         self.l2_store.top_of_mind_refs.clear()
 
     def try_publish_opening(self, turn_id: str, opening: OpeningInput, *, effort: OpeningEffortPolicy | None = None) -> bool:
-        tracking = opening.metadata.get("conversation_tracking")
+        tracking = (not self.l1_store.turns.conversation_stamps_owned and opening.metadata.get("conversation_tracking"))
         try:
             admitted = self.l1_store.turns.publish_native_opening(turn_id, opening, effort=effort)
         except OpeningPublishedError:
@@ -888,7 +888,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         user_message: LLMMessageIR | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> L1TurnIR:
-        if (metadata or {}).get("conversation_tracking"):
+        if not self.l1_store.turns.conversation_stamps_owned and (metadata or {}).get("conversation_tracking"):
             self._conversation_turns.add(turn_id)
         existing = self.l1_store.turns.get(turn_id)
         if existing is not None:
@@ -1012,7 +1012,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return self.l1_store.turns.project_continuity(messages)
 
     def _prune_conversation_tracking(self) -> None:
-        if not (self._conversation_turns or self._conversation_times):
+        if self.l1_store.turns.conversation_stamps_owned or not (self._conversation_turns or self._conversation_times):
             return
         grouped: dict[str, list[str]] = {turn_id: [] for turn_id in self._conversation_turns}
         for turn_id, identity in self._conversation_times:
@@ -1040,17 +1040,26 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta) -> bool:
         message = delta.source
-        timestamp = self._conversation_timestamp(turn_id, message) or ""
-        return self.l1_store.turns.stream_native_delta(turn_id, delta, str(timestamp))
+        turns = self.l1_store.turns
+        owned = turns.conversation_stamps_owned
+        timestamp = (message.metadata.get("conversation_timestamp") if owned else
+                     self._conversation_timestamp(turn_id, message)) or ""
+        return turns.stream_native_delta(turn_id, delta, str(timestamp), owned_stamp=owned)
 
     def stream_native_response(self, turn_id: str, message: LLMMessageIR, *, provisional: bool = False) -> bool:
         if message.native_response_pin is None:
             return False
-        timestamp = self._conversation_timestamp(turn_id, message) or ""
-        return self.l1_store.turns.stream_native_response(turn_id, message, provisional, str(timestamp))
+        turns = self.l1_store.turns
+        owned = turns.conversation_stamps_owned
+        timestamp = (message.metadata.get("conversation_timestamp") if owned else
+                     self._conversation_timestamp(turn_id, message)) or ""
+        return turns.stream_native_response(turn_id, message, provisional, str(timestamp), owned_stamp=owned)
 
     def stream_l1_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         """Record a streaming update without materializing an entire turn snapshot."""
+        if self.l1_store.turns.conversation_stamps_owned:
+            self.l1_store.turns.stream_assistant(turn_id, message, owned_stamp=True)
+            return
         timestamp = self._conversation_timestamp(turn_id, message)
         if timestamp is not None:
             message = replace(message, metadata={**thaw_json(message.metadata),

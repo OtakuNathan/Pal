@@ -10,6 +10,7 @@
 #include "submission.hpp"
 #include "archive_projection.hpp"
 #include "pal_native/archive_reference.hpp"
+#include "pal_native/archive_calendar.hpp"
 #include "frozen_text_stamp.hpp"
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
@@ -177,6 +178,10 @@ struct TableBoundaryRead {
 struct TableRead {
   TableOutcome outcome;
   std::string payload;
+};
+struct ConversationStampRead {
+  TableOutcome outcome;
+  std::optional<ir::ConversationAnnotation> payload{};
 };
 struct ProjectionFacts {
   bool image = false, native_window = false, unbound_reasoning = false, effort_update = false, scoped_instruction = false;
@@ -1105,6 +1110,14 @@ class TurnTable final {
   const std::uint64_t table_id_ = allocate_table();
   const std::thread::id owner_ = std::this_thread::get_id();
   Data current_;
+  // First observed assistant timestamps are owner-only, not part of the
+  // semantic request or the history revision. Compact retires dead keys.
+  struct ConversationStamp {
+    ir::ConversationAnnotation value;
+    bool present = false;
+  };
+  using ConversationStamps = std::map<std::string, ConversationStamp, std::less<>>;
+  std::map<std::string, ConversationStamps, std::less<>> conversation_stamps_;
   // One exact ordered inventory; never owns history or a projection pin.
   struct MergedArchiveIndex {
     std::vector<TurnKey> keys;
@@ -1149,6 +1162,24 @@ class TurnTable final {
   static std::size_t visible_extent(Record const& record) noexcept { return base_extent(record) + bool(record.draft); }
   static ir::Message const& visible_at(Record const& record, std::size_t position) noexcept {
     return position < base_extent(record) ? (*record.turn.messages)[position] : record.draft->message;
+  }
+  void prune_conversation_stamps() noexcept {
+    for(auto turn = conversation_stamps_.begin(); turn != conversation_stamps_.end();) {
+      auto record = current_.index.find(turn->first);
+      if(record == current_.index.end() || !visible_extent(*record->second)) {
+        turn = conversation_stamps_.erase(turn);
+        continue;
+      }
+      auto& stamps = turn->second;
+      for(auto& [id, stamp] : stamps) stamp.present = false;
+      visit_visible(*record->second, [&stamps](ir::Message const& message, std::size_t) {
+        auto stamp = stamps.find(message.message_id);
+        if(stamp != stamps.end()) stamp->second.present = true;
+      });
+      std::erase_if(stamps, [](auto const& entry) { return !entry.second.present; });
+      if(stamps.empty()) turn = conversation_stamps_.erase(turn);
+      else ++turn;
+    }
   }
   static bool closed_at(Record const& record, std::size_t end) noexcept {
     auto base = base_extent(record);
@@ -1809,6 +1840,33 @@ public:
       }
     }
     return result;
+  }
+  [[nodiscard]] ConversationStampRead conversation_stamp(std::string id, std::string message, ir::ConversationAnnotation offered) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+    auto record = current_.index.find(id);
+    if(record == current_.index.end()) return {{TableCode::missing, "turn absent"}, {}};
+    if(record->second->turn.state != TurnState::active) return {{TableCode::invalid, "conversation stamp requires an active turn"}, {}};
+    auto tracking = record->second->turn.metadata.find("conversation_tracking");
+    if(tracking == record->second->turn.metadata.end() || !visibility::truthy(*tracking)) return {};
+    if(message.empty()) return {{TableCode::schema, "empty conversation message identity"}, {}};
+    auto previous = conversation_stamps_.find(id);
+    if(previous != conversation_stamps_.end()) {
+      auto stamp = previous->second.find(message);
+      if(stamp != previous->second.end()) return {{}, stamp->second.value};
+    }
+    // A restored draft already has its original stamp; preserve it instead
+    // of making a subsequent fragment appear to belong to a new day.
+    auto const& row = *record->second;
+    if(row.draft && row.draft->message.message_id == message && ir::conversation_truthy(row.draft->message.owner.conversation.timestamp))
+      offered = row.draft->message.owner.conversation.timestamp;
+    if(!ir::conversation_truthy(offered)) {
+      auto now = persistence::archive_calendar::now();
+      if(!now) return {{TableCode::invalid, "conversation clock unavailable"}, {}};
+      offered = std::move(now->recorded_at);
+    }
+    auto& stamps = conversation_stamps_[std::move(id)];
+    auto stamp = stamps.try_emplace(std::move(message), ConversationStamp{std::move(offered)}).first;
+    return {{}, stamp->second.value};
   }
   [[nodiscard]] ConversationMembership conversation_membership(ConversationKeys const& keys) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -3239,7 +3297,7 @@ public:
     if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
     return {{}, RoundWire{draft->base_token, draft->revision, draft->prefix_count, draft->message.message_id, std::get<ir::Json>(encoded).dump()}};
   }
-  [[nodiscard]] TableLookup stream_assistant(std::string const& id, std::string_view payload) {
+  template <bool owned_stamp = false> [[nodiscard]] TableLookup stream_assistant(std::string const& id, std::string_view payload) {
     auto key = lookup(id);
     if(!key.outcome) return key;
     auto& record = *current_.index.find(id)->second;
@@ -3250,6 +3308,11 @@ public:
     auto decoded = ir::decode_message(std::move(std::get<ir::Json>(parsed)));
     if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e), {}};
     auto message = std::move(std::get<ir::Message>(decoded));
+    if constexpr(owned_stamp) {
+      auto stamp = conversation_stamp(id, message.message_id, message.owner.conversation.timestamp);
+      if(!stamp.outcome) return {stamp.outcome, {}};
+      if(stamp.payload) message.owner.conversation.timestamp = std::move(*stamp.payload);
+    }
     return accept_fragment(record, std::move(message));
   }
   // Native codecs can pass an already validated, sealed one-message value.
@@ -3263,6 +3326,7 @@ public:
     if(!value || value->size() != 1) return {{TableCode::schema, "stream requires one sealed message"}, {}};
     return accept_fragment(record, value->front());
   }
+  template <bool owned_stamp = false>
   [[nodiscard]] TableLookup stream_delta(std::string const& id, std::string message_id, TableNumber sequence, ir::AssistantDeltaRef delta,
                                          std::string timestamp) {
     auto key = lookup(id);
@@ -3272,6 +3336,12 @@ public:
     if(!admitted) return {admitted, {}};
     if(!delta || message_id.find_first_not_of(" \t\n\r\v\f") == message_id.npos || message_id.find('\0') != message_id.npos || !sequence.value)
       return {{TableCode::schema, "invalid assistant delta identity"}, {}};
+    ir::ConversationAnnotation selected;
+    if constexpr(owned_stamp) {
+      auto stamp = conversation_stamp(id, message_id, ir::ConversationAnnotation{std::move(timestamp)});
+      if(!stamp.outcome) return {stamp.outcome, {}};
+      if(stamp.payload) selected = std::move(*stamp.payload);
+    } else if(!timestamp.empty()) selected = std::move(timestamp);
     auto same = record.draft && record.draft->message.message_id == message_id;
     if(!same) {
       if(sequence.value != 1) return {{TableCode::stale, "first assistant delta sequence changed"}, {}};
@@ -3281,7 +3351,7 @@ public:
       message.semantic_kind = "assistant_reply";
       message.state = ir::State::in_progress;
       message.metadata["committed_items"] = ir::Json::array();
-      if(!timestamp.empty()) message.owner.conversation.timestamp = timestamp;
+      message.owner.conversation.timestamp = selected;
       // An item commitment for a tool cannot be the first fragment.
       if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta); item && item->tool_call_id)
         return {{TableCode::schema, "assistant item has no observed call"}, {}};
@@ -3299,9 +3369,7 @@ public:
       return {{TableCode::stale, "assistant delta sequence changed"}, {}};
     if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
     auto const& old_timestamp = round.message.owner.conversation.timestamp;
-    auto text_timestamp = std::get_if<std::string>(&old_timestamp);
-    if((timestamp.empty() && old_timestamp.index() != 0) || (!timestamp.empty() && (!text_timestamp || *text_timestamp != timestamp)))
-      return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
+    if(old_timestamp != selected) return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
     if(auto* call = std::get_if<ir::ToolCall>(&*delta); call && (round.calls.contains(call->call_id) || round.delta_calls.contains(call->call_id)))
       return {{TableCode::schema, "duplicate assistant delta call"}, {}};
     if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta);
@@ -3317,6 +3385,7 @@ public:
     record.token = next_token_++;
     return {{}, {record.token}};
   }
+  template <bool owned_stamp = false>
   [[nodiscard]] TableLookup stream_response(std::string const& id, ir::ResponseRef response, bool provisional, std::string timestamp) {
     auto key = lookup(id);
     if(!key.outcome) return key;
@@ -3328,7 +3397,11 @@ public:
     auto has_calls = std::any_of(value.parts.begin(), value.parts.end(), [](ir::Part const& part) { return std::holds_alternative<ir::ToolCall>(part); });
     if(value.semantic_kind.empty()) value.semantic_kind = has_calls ? "assistant_tool_call" : "assistant_reply";
     if(provisional && has_calls) value.state = ir::State::in_progress;
-    if(!timestamp.empty()) value.owner.conversation.timestamp = std::move(timestamp);
+    if constexpr(owned_stamp) {
+      auto stamp = conversation_stamp(id, value.message_id, ir::ConversationAnnotation{std::move(timestamp)});
+      if(!stamp.outcome) return {stamp.outcome, {}};
+      if(stamp.payload) value.owner.conversation.timestamp = std::move(*stamp.payload);
+    } else if(!timestamp.empty()) value.owner.conversation.timestamp = std::move(timestamp);
     return accept_fragment(record, std::move(value));
   }
 
@@ -4527,6 +4600,7 @@ public:
       std::swap(current_.legacy_candidates, p.data.legacy_candidates);
     }
     current_.summary = std::move(p.data.summary);
+    if(p.kind == TableChange::replace_all || p.kind == TableChange::compact_replace) prune_conversation_stamps();
     ++epoch_;
     if(closed_change) {
       settled_epoch_ = epoch_;

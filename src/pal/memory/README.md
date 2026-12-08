@@ -446,3 +446,13 @@ adjustment as well: explicit or virtual anchors and standalone
 insertion after leading instructions require no History mutation.
 Only the affected sealed batch changes, and the original selection
 remains available to explicit readers.
+
+Native History streaming also owns the first-observed conversation
+timestamp ledger. A streamed delta, terminal pin or converted message
+is stamped by the actual native turn table during its update, using
+the published turn's tracking flag. Python does not maintain a second
+turn-id or timestamp map in native mode. Compact/whole replacement
+retires dead stamp keys with the table publication. The legacy backend
+retains its independent clock/cache implementation for differential
+verification; local timestamps remain owner-only and never influence
+model admission.

@@ -374,7 +374,7 @@ class MemoryRuntimeStatePort:
                            if _expected_pending.get() is None else None)
         if native_snapshot is not None:
             native_conversation, _ = native_snapshot
-            conversation_turns = set(native_conversation)
+            conversation_turns = set() if turns.conversation_stamps_owned else set(native_conversation)
         else:
             restored_turns: list[L1TurnIR] = []
             turn_ids: set[str] = set()
@@ -385,7 +385,7 @@ class MemoryRuntimeStatePort:
                     raise ValueError("memory runtime snapshot contains a duplicate/empty L1 turn")
                 turn_ids.add(turn.turn_id)
                 restored_turns.append(turn)
-                if turn.metadata.get("conversation_tracking"):
+                if not turns.conversation_stamps_owned and turn.metadata.get("conversation_tracking"):
                     conversation_turns.add(turn.turn_id)
             turns.replace_all(restored_turns)
         if self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection:

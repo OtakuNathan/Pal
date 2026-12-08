@@ -366,6 +366,15 @@ public:
       return table.stream_response(id, std::move(response), provisional, std::move(timestamp));
     });
   }
+  auto stream_delta_owned(std::string id, std::string message_id, TableNumber sequence, ::pal::native_v1::ir::AssistantDeltaRef delta, std::string timestamp) {
+    return write_owner([&](Table& table) { return table.stream_delta<true>(id, std::move(message_id), sequence, std::move(delta), std::move(timestamp)); });
+  }
+  auto stream_response_owned(std::string id, ::pal::native_v1::ir::ResponseRef response, bool provisional, std::string timestamp) {
+    return write_owner([&](Table& table) { return table.stream_response<true>(id, std::move(response), provisional, std::move(timestamp)); });
+  }
+  auto stream_assistant_owned(std::string id, std::string payload) {
+    return write_owner([&](Table& table) { return table.stream_assistant<true>(id, payload); });
+  }
   auto stream_assistant(std::string const& id, std::string const& payload) {
     return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
   }

@@ -418,8 +418,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeModelHost, "take_presentation_poll", presentation_poll)
 
-    def write_native(table, turn_id, message, provisional, timestamp):
-        accepted = old_native_write(table, turn_id, message, provisional, timestamp)
+    def write_native(table, turn_id, message, provisional, timestamp, **kwargs):
+        accepted = old_native_write(table, turn_id, message, provisional, timestamp, **kwargs)
         native_writes.append((accepted, message.native_response_pin, provisional))
         if message.has_certified_native_replay:
             native_replays.append(message.replay.payload)
@@ -427,9 +427,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             native_parts.append(message.parts)
         return accepted
 
-    def write_legacy(table, turn_id, message):
+    def write_legacy(table, turn_id, message, **kwargs):
         legacy_writes.append(message.message_id)
-        return old_legacy_write(table, turn_id, message)
+        return old_legacy_write(table, turn_id, message, **kwargs)
 
     def remember(host, endpoint, scope, boundary, request, response, *args, **kwargs):
         budget_writes.append(response.native_response_pin)

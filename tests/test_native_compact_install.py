@@ -199,13 +199,15 @@ def test_compact_prunes_only_dead_conversation_timestamps(native_module, native_
         memory.begin_l1_turn("R", user_message=msg(MessageRole.USER, "right", "u"),
                              metadata={"conversation_tracking": True})
         draft = msg(MessageRole.ASSISTANT, "draft", "same", state=MessageState.IN_PROGRESS)
+        owned = root.store.conversation_stamps_owned
         with monkeypatch.context() as patch:
             clock = iter(("first",))
             patch.setattr("pal.memory.service.utc_now", lambda: next(clock))
-            memory.stream_l1_assistant("R", draft)
+            memory.stream_l1_assistant("R", replace(draft, metadata={"conversation_timestamp": "first"}) if owned else draft)
             memory.stream_l1_assistant("R", replace(draft, metadata={"conversation_timestamp": "late"}))
-        memory._conversation_turns.update(("L", "empty", "absent"))
-        memory._conversation_times.update({("L", "same"): "old", ("R", "absent"): "old"})
+        if not owned:
+            memory._conversation_turns.update(("L", "empty", "absent"))
+            memory._conversation_times.update({("L", "same"): "old", ("R", "absent"): "old"})
         seed = L2Entry(entry_id="seed", kind="summary", scope="session", title="s", summary="s", rendered="s")
         with monkeypatch.context() as patch:
             if root is native:
@@ -213,8 +215,8 @@ def test_compact_prunes_only_dead_conversation_timestamps(native_module, native_
                 read = root.store._records.get
                 patch.setattr(root.store._records, "get", lambda identity: forbid() if identity in {"R", "empty"} else read(identity))
             assert memory.compact_left("run", seed).status == "committed"
-        assert memory._conversation_turns == {"R"}
-        assert memory._conversation_times == {("R", "same"): "first"}
+        assert memory._conversation_turns == (set() if owned else {"R"})
+        assert memory._conversation_times == ({} if owned else {("R", "same"): "first"})
         assert root.store.message("R", "same").metadata["conversation_timestamp"] == "first"
 
 
@@ -223,24 +225,32 @@ def test_conversation_read_error_preserves_commit_and_timestamp_cache(native_mod
     from pal.memory.service import InMemoryL1Store, MemoryService
     from pal.memory.turn_storage import L1TurnProtocolError
 
-    root = ready_root(root_with_install(native_module, native_root))
-    memory = MemoryService(l1_store=InMemoryL1Store(root.store))
-    memory._history_root = root
-    memory._conversation_turns.update(("L", "R"))
-    seed = L2Entry(entry_id="seed", kind="summary", scope="session", title="s", summary="s", rendered="s")
-    callbacks = []
+    for root in (ready_root(HistoryRoot()), ready_root(root_with_install(native_module, native_root))):
+        memory = MemoryService(l1_store=InMemoryL1Store(root.store))
+        memory._history_root = root
+        owned = root.store.conversation_stamps_owned
+        if not owned:
+            memory._conversation_turns.update(("L", "R"))
+        seed = L2Entry(entry_id="seed", kind="summary", scope="session", title="s", summary="s", rendered="s")
+        callbacks = []
 
-    def rejected(keys):
-        raise L1TurnProtocolError("membership receipt refused")
+        def rejected(keys):
+            raise L1TurnProtocolError("membership receipt refused")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(root.store, "conversation_membership", rejected)
-        outcome = memory.compact_left("run", seed, candidate_id="candidate", after_commit=lambda: callbacks.append(1))
-    assert outcome.status == "committed" and "membership receipt refused" in outcome.detail
-    assert memory.context_epoch == 1 and callbacks == [1] and memory.failed_retirements == [seed]
-    assert memory._conversation_turns == {"L", "R"}
-    assert memory.compact_left("run", seed, candidate_id="candidate").replayed
-    assert memory._conversation_turns == {"R"}
+        with monkeypatch.context() as patch:
+            patch.setattr(root.store, "conversation_membership", rejected)
+            outcome = memory.compact_left("run", seed, candidate_id="candidate", after_commit=lambda: callbacks.append(1))
+        assert outcome.status == "committed"
+        assert memory.context_epoch == 1 and callbacks == [1]
+        if owned:
+            assert "membership receipt refused" not in outcome.detail
+            assert not memory.failed_retirements and not memory._conversation_turns
+        else:
+            assert "membership receipt refused" in outcome.detail
+            assert memory.failed_retirements == [seed]
+            assert memory._conversation_turns == {"L", "R"}
+        assert memory.compact_left("run", seed, candidate_id="candidate").replayed
+        assert memory._conversation_turns == (set() if owned else {"R"})
 
 
 def test_compact_reference_reads_match_portable_across_seed_and_drafts(native_module, native_root, monkeypatch):

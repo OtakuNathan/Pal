@@ -554,6 +554,10 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def is_active(self, turn_id: str) -> bool:
         return self._records.is_active(str(turn_id or "").strip())
 
+    @property
+    def conversation_stamps_owned(self) -> bool:
+        return self._records.conversation_stamps_owned
+
     def conversation_membership(self, keys: ConversationKeys) -> bytes:
         return self._records.conversation_membership(keys)
 
@@ -801,23 +805,23 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         prepared = self._records.prepare_tool_rollback(publication, references=bool(hooks))
         self._publish_native_mutation(publication.turn_id, prepared, hooks)
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
         key = str(turn_id or "").strip()
-        accepted = self._records.stream_native_delta(key, delta, timestamp)
+        accepted = self._records.stream_native_delta(key, delta, timestamp, owned_stamp=owned_stamp)
         if accepted:
             self._invalidate_view()
         return accepted
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
         key = str(turn_id or "").strip()
-        accepted = self._records.stream_native_response(key, message, provisional, timestamp)
+        accepted = self._records.stream_native_response(key, message, provisional, timestamp, owned_stamp=owned_stamp)
         if accepted:
             self._invalidate_view()
         return accepted
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
         key = str(turn_id or "").strip()
-        self._records.stream_assistant(key, message)
+        self._records.stream_assistant(key, message, owned_stamp=owned_stamp)
         self._invalidate_view()
 
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None:

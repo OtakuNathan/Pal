@@ -77,7 +77,7 @@ def test_native_cold_history_import_owns_full_candidate_without_constructing_l1(
         assert service.l1_store.turns is not prepared.turns
         port.install_prepared_state(prepared)
     assert port.snapshot_state() == expected
-    assert service._conversation_turns == {"tracked"}
+    assert service._conversation_turns == (set() if service.l1_store.turns.conversation_stamps_owned else {"tracked"})
     assert service.l1_store.turns.summary_turn_id == "seed"
     assert service.l1_store.turns.continuity == legacy.l1_store.turns.continuity
     assert not service.l1_store.turns._records._views
@@ -348,7 +348,7 @@ def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(nati
         assert port.snapshot_state() == original
         port.install_prepared_state(prepared)
     assert port.snapshot_state() == portable.snapshot_state()
-    assert service._conversation_turns == {"tracked"}
+    assert service._conversation_turns == (set() if service.l1_store.turns.conversation_stamps_owned else {"tracked"})
     assert not service.l1_store.turns._records._views
     with pytest.raises(ValueError, match="duplicate payload"):
         port.prepare_restore_detached_history({**shell, "l1_turns": []}, history)
