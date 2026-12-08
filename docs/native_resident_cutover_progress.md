@@ -4777,3 +4777,27 @@ Gemini full mode uses the default assembly deliberately; its
 stateful continuation assembly is not appropriate to full mode.
 This completes the described ordinary cross-shape comparison, not
 all stateful/opaque provider strategies or full production graph parity.
+
+### Native complete-module checkpoint storage admission
+
+The native MemoryCheckpoint storage owner now accepts the complete
+manifest with exactly one current schema-6 Memory declaration. The
+C++ storage receiver constructs the Memory payload and takes the
+enclosing graph's other explicit, detached module contributions by
+value. A missing, extra, duplicate, wrong-current-schema, empty or
+Memory-override contribution returns a typed manifest refusal with
+the responsible module before any FF operation is submitted. The
+actual journal validates the packed objects and aggregate bounds and
+commits one complete shell with the native history delta. Neither
+restore nor save infers non-Memory domain authority from opaque bytes.
+
+The actual private multi-module driver uses two distinct passive
+module payloads in addition to the native Memory graph. It verifies
+full save, order-independent no-op, a changed non-Memory payload with
+unchanged history, malformed-object failure and observation fencing,
+authenticated restore retaining both payloads and subsequent combined
+history/module mutation. Missing contributions after restore cannot
+silently reuse the old shell; the exact descriptor set is required.
+The independent ordinary human host still uses its Memory-only
+descriptor, and production cross-module capture/install and result
+retention remain separate open integration gates.

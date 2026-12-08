@@ -7,9 +7,9 @@ namespace pal::native_v1::persistence {
 class Lane;
 }
 namespace pal::native_v1::bootstrap {
-// Independent Memory owner composition. The current durable write path is
-// admitted only for the Memory-only module graph with no result references;
-// the enclosing live result-retention transaction remains a separate owner.
+// Native Memory/history checkpoint composition. Other module state is
+// admitted only as exact detached contributions from the enclosing owner
+// graph. The live result-retention transaction remains a separate owner.
 enum class MemoryCheckpointCode {
   ok,
   wrong_owner,
@@ -26,6 +26,10 @@ enum class MemoryCheckpointCode {
   storage,
   archive
 };
+struct MemoryContributionFailure {
+  persistence::manifest::Code code;
+  std::string module;
+};
 struct MemoryCheckpointAdmission {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
   persistence::Failure storage{};
@@ -34,6 +38,7 @@ struct MemoryCheckpointAdmission {
   persistence::memory_metadata::Code metadata{};
   std::uint64_t ticket{};
   int fd = -1;
+  std::optional<MemoryContributionFailure> contribution_failure{};
 };
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
@@ -133,6 +138,11 @@ public:
   // Synchronous owner-local capture only: the borrowed graph does not escape
   // this call. Its native detached values go to the FF storage lane.
   [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, bool rebase = false) noexcept;
+  // The caller's other actual owners must contribute every non-Memory
+  // module exactly once at its declared current schema. There is no
+  // automatic reuse of recovered opaque values or omission of a module.
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, std::vector<persistence::ModuleContribution> contributions,
+                                                     bool rebase = false) noexcept;
   [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,

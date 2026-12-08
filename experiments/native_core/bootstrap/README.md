@@ -102,9 +102,9 @@ still open; a successful check is not full resident acceptance.
 
 The independent recovery composition also has a real asynchronous writer,
 `MemoryCheckpoint`, using the existing FF journal lane and its exact
-operation receipts. It receives the explicit deployment key and expected
-Memory-only descriptor; it does not provision a key or choose a runtime
-root. A successful read binds the restored table identity (or authenticated
+operation receipts. It receives the explicit deployment key and complete
+expected descriptor inventory (including exactly one Memory owner);
+it does not provision a key or choose a runtime root. A successful read binds the restored table identity (or authenticated
 absence). A save captures the committed native cut, abandoned-compaction
 diagnostic, metadata ledger, and native history revision cursor on the
 owner thread. Only detached values cross to the storage lane.
@@ -116,11 +116,18 @@ new observation. The native cut checkpoint facts are also consumed by the
 existing Python facade through Portal, so facade bookkeeping no longer
 determines the abandoned-run diagnostic.
 
-The independent writer admits only the Memory module and refuses
-reference-bearing captures until the enclosing result-retention contract
-is joined. It neither discards references nor writes another module's
-opaque payload. This is an actual native storage composition, not yet
-global resident checkpoint orchestration or a new production entry point.
+The writer produces the Memory payload itself. For a multi-module
+manifest, the enclosing composition must explicitly supply a detached
+current-schema contribution from every other owner. Omitted, duplicate,
+foreign, wrong-schema, empty and Memory-override contributions refuse
+before submitting storage work. The journal validates the actual packed
+objects and commits the complete module shell and History delta together.
+The cold result carries the other modules' detached shell for their
+actual restore owners; the writer never silently reuses it on a save.
+Reference-bearing captures remain refused until the enclosing
+result-retention contract is joined. This is native multi-module storage
+composition, not yet global resident checkpoint orchestration or a
+production entry point.
 
 ### Independent native ordinary-dialogue owner
 

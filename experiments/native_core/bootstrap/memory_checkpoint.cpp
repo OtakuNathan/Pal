@@ -1,6 +1,7 @@
 #include "memory_checkpoint.hpp"
 #include "../persistence/lane.hpp"
 #include "../history/frozen_archive.hpp"
+#include <algorithm>
 #include <limits>
 #include <new>
 
@@ -17,10 +18,14 @@ MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {Me
 MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)
     : restore_(std::move(descriptors)), archive_directory_(runtime_root + (runtime_root.ends_with('/') ? "" : "/") + "data/conversation-history") {
   auto const& query = restore_.descriptors;
-  // Do not serialize or write another module's opaque state from this
-  // Memory-only composition. The resident coordinator must supply the
-  // actual module owners and retain referenced results before that cutover.
-  if(query.mode != manifest::Mode::compile || query.current.size() != 1 || query.current.front().id != "memory") {
+  // The checkpoint composes only the Memory payload itself. A graph
+  // with additional modules can be restored detached, and saved only
+  // with their complete explicitly supplied current contributions.
+  const auto memory = std::count_if(query.current.begin(), query.current.end(), [](auto const& module) { return module.id == "memory"; });
+  const auto current_memory = std::find_if(query.current.begin(), query.current.end(), [](auto const& module) { return module.id == "memory"; });
+  // This writer emits the current MemoryRuntimeState schema, not an
+  // arbitrary older/readable or future module schema label.
+  if(query.mode != manifest::Mode::compile || memory != 1 || current_memory->schema != "6") {
     manifest_.code = manifest::Code::invalid_descriptor;
     return;
   }
@@ -97,11 +102,37 @@ MemoryRestoreJoin MemoryCheckpoint::take_restore(std::uint64_t ticket) noexcept 
   return {value.transport, true, std::move(restored)};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, bool rebase) noexcept {
+  return begin_save(memory, std::move(stage), std::vector<ModuleContribution>{}, rebase);
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions,
+                                                       bool rebase) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
   if(!sequence_) return {MemoryCheckpointCode::unobserved};
   if(*sequence_ == std::numeric_limits<std::uint64_t>::max()) return {MemoryCheckpointCode::overflow};
+  // Validate only the declared module inventory/schema here. Payload
+  // decoding and aggregate packed bounds remain with the journal lane.
+  // Neither owner-local failure nor omitted state produces a submission.
+  const auto& descriptors = restore_.descriptors.current;
+  auto refuse = [](manifest::Code code, std::string module) {
+    MemoryCheckpointAdmission result{MemoryCheckpointCode::manifest};
+    result.contribution_failure.emplace(MemoryContributionFailure{code, std::move(module)});
+    return result;
+  };
+  std::vector<std::string> seen;
+  seen.reserve(descriptors.size());
+  for(auto const& part : contributions) {
+    auto declaration = std::find_if(descriptors.begin(), descriptors.end(), [&](auto const& item) { return item.id == part.module_id; });
+    if(part.module_id == "memory" || declaration == descriptors.end()) return refuse(manifest::Code::module_set, part.module_id);
+    if(std::find(seen.begin(), seen.end(), part.module_id) != seen.end()) return refuse(manifest::Code::duplicate_module, part.module_id);
+    if(declaration->schema != part.schema_version) return refuse(manifest::Code::unsupported_schema, part.module_id);
+    if(part.payload.bytes.empty()) return refuse(manifest::Code::invalid_payload, part.module_id);
+    seen.push_back(part.module_id);
+  }
+  for(auto const& declaration : descriptors)
+    if(declaration.id != "memory" && std::find(seen.begin(), seen.end(), declaration.id) == seen.end())
+      return refuse(manifest::Code::module_set, declaration.id);
   if(!memory.records || !memory.metadata || !memory.cut) return {MemoryCheckpointCode::unavailable};
   auto table = memory.records->identity();
   if(!table.outcome || !table.table) {
@@ -156,9 +187,10 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::
   if(!rows->empty()) return {MemoryCheckpointCode::reference_owner};
   auto shell_payload = encode_value(Json{{"l1_turns", Json::array()}});
   if(!shell_payload.failure.ok()) return storage_failure(shell_payload.failure);
-  auto const& module = restore_.descriptors.current.front();
+  auto module = std::find_if(descriptors.begin(), descriptors.end(), [](auto const& item) { return item.id == "memory"; });
+  contributions.push_back({module->id, module->schema, {std::move(shell_payload.value)}});
   SnapshotShellQuery shell{{restore_.descriptors.host, restore_.descriptors.host, std::move(stage), *sequence_ + 1, 1, manifest_.digest},
-                           {{module.id, module.schema, {std::move(shell_payload.value)}}}};
+                           std::move(contributions)};
   if(!stored_spec_.empty() && stored_spec_ != manifest_.digest) rebase = true;
   auto receipt = lane_->submit_history_metadata(HistoryShellValue(std::move(shell)), {std::move(capture.payload)}, std::move(*metadata.value), rebase);
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);

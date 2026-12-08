@@ -86,7 +86,133 @@ void epoch(b::ColdMemory& state, std::uint64_t value) {
   auto result = state.metadata->apply({p::memory_metadata::MutationKind::epoch, std::move(input), ""});
   check(result.code == p::memory_metadata::Code::ok);
 }
-int main() {
+void multi_module_checkpoint() {
+  std::error_code error;
+  auto directory = (std::filesystem::temp_directory_path(error) / "pal-native-multi-checkpoint-XXXXXX").string();
+  check(!error && ::mkdtemp(directory.data()));
+  auto deployment = descriptors();
+  deployment.descriptors.current.insert(deployment.descriptors.current.begin(), {"fixture-profile", "2", {"1", "2"}, 50});
+  deployment.descriptors.current.push_back({"fixture-notes", "1", {"1"}, 150});
+  auto contribution = [](std::string id, std::string schema, p::Json payload) {
+    auto packed = p::encode_value(std::move(payload));
+    check(packed.failure.ok());
+    return p::ModuleContribution{std::move(id), std::move(schema), {std::move(packed.value)}};
+  };
+  auto parts = [&](unsigned revision) {
+    return std::vector<p::ModuleContribution>{contribution("fixture-profile", "2", {{"revision", revision}, {"value", "private profile"}}),
+                                              contribution("fixture-notes", "1", {{"notes", p::Json::array({"private note"})}})};
+  };
+  auto contains = [](b::ColdRestoreResult const& result, unsigned revision) {
+    auto shell = p::decode_value(result.module_shell);
+    check(shell.failure.ok() && shell.value["modules"].size() == 3);
+    auto const& modules = shell.value["modules"];
+    check(modules["fixture-profile"]["schema_version"] == "2" && modules["fixture-profile"]["payload"]["revision"] == revision &&
+          modules["fixture-profile"]["payload"]["value"] == "private profile");
+    check(modules["fixture-notes"]["schema_version"] == "1" && modules["fixture-notes"]["payload"]["notes"] == p::Json::array({"private note"}));
+  };
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    {
+      auto incompatible = deployment;
+      auto memory = std::find_if(incompatible.descriptors.current.begin(), incompatible.descriptors.current.end(),
+                                 [](auto const& module) { return module.id == "memory"; });
+      memory->schema = "7";
+      memory->readable.push_back("7");
+      b::MemoryCheckpoint rejected(directory, std::move(*key.key), std::move(incompatible));
+      check(rejected.status().code == Code::manifest && rejected.begin_restore().code == Code::manifest);
+    }
+    auto current_key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(current_key.failure.ok() && current_key.key);
+    b::MemoryCheckpoint writer(directory, std::move(*current_key.key), deployment);
+    check(writer.status().code == Code::ok && restore(writer).code == b::ColdRestoreCode::absent);
+    e::OwnerCell<b::ColdMemory> memory(fresh());
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "first");
+      check(b::promote_closed_prefix(state).promoted);
+      epoch(state, 9);
+      return true;
+    });
+    auto rejected = [&](std::vector<p::ModuleContribution> offered, p::manifest::Code code, std::string module) {
+      auto refused = memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint", std::move(offered)); });
+      check(refused.code == Code::manifest && !refused.ticket && refused.fd == -1 && refused.contribution_failure &&
+            refused.contribution_failure->code == code && refused.contribution_failure->module == module && writer.view().sequence == 0);
+    };
+    rejected({}, p::manifest::Code::module_set, "fixture-profile");
+    auto missing = parts(1);
+    missing.pop_back();
+    rejected(std::move(missing), p::manifest::Code::module_set, "fixture-notes");
+    auto wrong_schema = parts(1);
+    wrong_schema.front().schema_version = "1"; // readable for restore, not current for save
+    rejected(std::move(wrong_schema), p::manifest::Code::unsupported_schema, "fixture-profile");
+    auto duplicate = parts(1);
+    duplicate.push_back(duplicate.front());
+    rejected(std::move(duplicate), p::manifest::Code::duplicate_module, "fixture-profile");
+    auto unknown = parts(1);
+    unknown.push_back(contribution("other", "1", p::Json::object()));
+    rejected(std::move(unknown), p::manifest::Code::module_set, "other");
+    auto memory_override = parts(1);
+    memory_override.push_back(contribution("memory", "6", p::Json::object()));
+    rejected(std::move(memory_override), p::manifest::Code::module_set, "memory");
+    auto empty = parts(1);
+    empty.back().payload.bytes.clear();
+    rejected(std::move(empty), p::manifest::Code::invalid_payload, "fixture-notes");
+
+    auto submit = [&](std::vector<p::ModuleContribution> offered) {
+      auto admitted = memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint", std::move(offered)); });
+      wait_ready(admitted);
+      auto joined = writer.take_save(admitted.ticket);
+      check(joined.ready && writer.take_save(admitted.ticket).transport.code == p::Code::stale);
+      return joined;
+    };
+    auto first = submit(parts(1));
+    check(first.transport.ok() && first.reply.failure.ok() && first.reply.changed && first.reply.sequence == 1);
+    auto reordered = parts(1);
+    std::swap(reordered.front(), reordered.back());
+    auto noop = submit(std::move(reordered));
+    check(noop.transport.ok() && noop.reply.failure.ok() && !noop.reply.changed && noop.reply.sequence == 1);
+    auto update = submit(parts(2)); // only another owner's body changes
+    check(update.transport.ok() && update.reply.failure.ok() && update.reply.changed && update.reply.sequence == 2);
+    auto malformed = parts(3);
+    malformed.back().payload.bytes = {0xc0}; // MessagePack null, not a module object
+    auto refusal = submit(std::move(malformed));
+    check(refusal.transport.ok() && !refusal.reply.failure.ok() && refusal.reply.failure.extent == p::Extent::not_applied);
+    check(!writer.view().sequence);
+    auto restored = restore(writer);
+    check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 2 && restored.memory);
+    contains(restored, 2);
+    check(restored.memory->records->index().keys.size() == 1 && restored.memory->metadata->read().context_epoch == 9);
+    e::OwnerCell<b::ColdMemory> recovered(std::move(*restored.memory));
+    auto omitted = recovered.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
+    check(omitted.code == Code::manifest && !omitted.ticket && writer.view().sequence == 2);
+    recovered.write([](b::ColdMemory& state) {
+      text_turn(state, "second");
+      check(b::promote_closed_prefix(state).promoted);
+      epoch(state, 10);
+      return true;
+    });
+    auto admitted = recovered.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint", parts(3)); });
+    wait_ready(admitted);
+    auto third = writer.take_save(admitted.ticket);
+    check(third.ready && third.transport.ok() && third.reply.failure.ok() && third.reply.changed && third.reply.sequence == 3);
+    check(writer.close().ok());
+  }
+  auto recovered = b::read_cold_restore(directory, deployment);
+  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 3 && recovered.memory);
+  contains(recovered, 3);
+  check(recovered.memory->records->index().keys.size() == 2 && recovered.memory->metadata->read().context_epoch == 10);
+  auto wrong = b::read_cold_restore(directory, descriptors());
+  check(wrong.code == b::ColdRestoreCode::manifest && !wrong.memory);
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
+int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--multi-module") {
+    multi_module_checkpoint();
+    return 0;
+  }
+  check(argc == 1);
+
   std::error_code error;
   auto path = std::filesystem::temp_directory_path(error) / "pal-native-memory-checkpoint-XXXXXX";
   check(!error);

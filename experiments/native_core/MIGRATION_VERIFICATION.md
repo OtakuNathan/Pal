@@ -9386,3 +9386,36 @@ SONAME 129 (additive native port symbols).
   No production activation. Gemini fixture selects full history,
   not the stateful parent-book assembly; no claim of complete
   stateful/opaque provider strategy or production tool parity.
+
+### Native exact complete-module checkpoint storage
+
+- The actual exception-disabled MemoryCheckpoint writer now accepts an
+  exact current descriptor inventory containing Memory schema 6. Other
+  owners contribute detached packed module objects; the Memory writer
+  contributes its own current history and metadata. The private real
+  driver refuses missing, duplicate, foreign, wrong-current-schema,
+  empty and Memory-override values without submitting any FF operation.
+  It also refuses an unknown current Memory schema before opening a
+  journal. Correct module-set order is irrelevant to no-op detection.
+- Actual encrypted full/delta saves and reads: sequence 1 complete
+  snapshot; sequence 1 no-op with reordered contributions; sequence 2
+  changed passive module only; malformed packed module object produces
+  not-applied receipt and fences observation; authenticated recovery
+  still has sequence 2 and both passive module values; omitted
+  contributions after restore refuse; combined history/module update
+  commits sequence 3 and is recovered by a separate native reader.
+  Wrong expected module graph cannot recover that checkpoint. Existing
+  result-reference retention refusal is unchanged.
+- Final independent Release: 13 selected CTest and 29 dialogue/actual
+  legacy-oracle pytest passed, no skips. Existing generated journal and
+  snapshot-transaction relation conformance with pinned TLC: 10 safe
+  models, 19 expected counterexamples. No new transition topology.
+- Unsuppressed Memcheck of actual multi-module driver: zero definite,
+  indirect or possible lost bytes, zero access errors (200 bytes still
+  reachable). Final CLI SHA256
+  901f88b454f2616c21b8c29878db4a8008d5918c29b5c3069929f840785fa560;
+  multi-module driver SHA256
+  45f738707405f545b79a6b0af895e8e9fd70ed16124af5498aac9d0b9f2967ad.
+  This is native storage admission and durable recovery, not proof that
+  every production module owner has been captured or installed. No
+  production activation.
