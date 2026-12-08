@@ -12,7 +12,7 @@ from threading import get_ident
 from copy import deepcopy
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from typing import Any, Literal, TYPE_CHECKING
 from uuid import uuid4
 
@@ -40,7 +40,7 @@ from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.native_hub import NativeEndpointHubLifecycle
-from pal.channel.native_buffer import NativeDeliveryBuffer
+from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue
 from pal.channel.delivery_buffer import (
     BufferedChannelDelivery, ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
 )
@@ -169,6 +169,24 @@ class ChannelEndpointHub:
         delivery = self.buffer.popleft()
         self.buffered_text_bytes = max(0, self.buffered_text_bytes - delivery.text_bytes)
         return delivery
+
+    def claim_delivery(self) -> BufferedChannelDelivery | None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            result = self.buffer.claim_head()
+            self._observe_buffer()
+            return result
+        return self.buffer[0] if self.buffer else None
+
+    def settle_delivery(self, delivery: BufferedChannelDelivery, *, accepted: bool) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            self.buffer.settle_head(delivery, accepted=accepted)
+            self._observe_buffer()
+        elif accepted:
+            self.popleft(expected=delivery)
+
+    def mark_unresolved_delivery(self) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            self.buffer.mark_unresolved_claim()
 
     def reset_buffer_pressure(self) -> None:
         if isinstance(self.buffer, NativeDeliveryBuffer):
@@ -314,13 +332,14 @@ class ChannelRuntime(ChannelRuntimePort):
     adapter_registry: ChannelAdapterRegistry = field(default_factory=ChannelAdapterRegistry)
     endpoint_registry: ChannelEndpointRegistry = field(default_factory=ChannelEndpointRegistry)
     mailbox: Mailbox[EventEnvelope] = field(default_factory=Mailbox)
-    outbox: deque[QueuedReply] = field(default_factory=deque)
-    attachment_outbox: deque[QueuedAttachment] = field(default_factory=deque)
-    status_outbox: deque[QueuedStatus] = field(default_factory=deque)
-    stream_update_outbox: deque[QueuedStreamUpdate] = field(default_factory=deque)
+    outbox: deque[QueuedReply] | NativeFallbackQueue[QueuedReply] = field(default_factory=deque)
+    attachment_outbox: deque[QueuedAttachment] | NativeFallbackQueue[QueuedAttachment] = field(default_factory=deque)
+    status_outbox: deque[QueuedStatus] | NativeFallbackQueue[QueuedStatus] = field(default_factory=deque)
+    stream_update_outbox: deque[QueuedStreamUpdate] | NativeFallbackQueue[QueuedStreamUpdate] = field(default_factory=deque)
     endpoint_hubs: dict[str, ChannelEndpointHub] = field(default_factory=dict)
     hub_lifecycle_factory: Callable[[], NativeEndpointHubLifecycle] | None = field(default=None, repr=False)
     hub_buffer_factory: Callable[[], NativeDeliveryBuffer] | None = field(default=None, repr=False)
+    native_fallback_module: InitVar[object | None] = None
     recovery_endpoint_id: str = ""
     on_hub_visibility_changed: Callable[[], None] | None = None
     on_ready: Callable[[], None] | None = None
@@ -345,7 +364,14 @@ class ChannelRuntime(ChannelRuntimePort):
     _pending_endpoint_cleanup: dict[str, tuple[Any, OwnedLifecycleStep]] = field(default_factory=dict, init=False, repr=False)
     _stopped_endpoints: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, native_fallback_module: object | None = None) -> None:
+        if native_fallback_module is not None:
+            if self.outbox or self.attachment_outbox or self.status_outbox or self.stream_update_outbox:
+                raise EndpointHubInvariantError("native fallback queues require empty initial storage")
+            self.outbox = NativeFallbackQueue[QueuedReply](native_fallback_module, "reply")
+            self.attachment_outbox = NativeFallbackQueue[QueuedAttachment](native_fallback_module, "attachment")
+            self.status_outbox = NativeFallbackQueue[QueuedStatus](native_fallback_module, "status")
+            self.stream_update_outbox = NativeFallbackQueue[QueuedStreamUpdate](native_fallback_module, "stream")
         self.mailbox.on_put = self._notify_ready
 
     def bind_ingress(self, offer: Callable[[EventEnvelope], bool] | None, *,
@@ -1418,15 +1444,18 @@ class ChannelRuntime(ChannelRuntimePort):
         hub = self.endpoint_hubs.get(str(response_handle.endpoint_id or ""))
         if hub is not None and hub.buffer:
             hub.discard_streams(response_handle)
-        remaining: deque[QueuedStreamUpdate] = deque()
-        while self.stream_update_outbox:
-            queued = self.stream_update_outbox.popleft()
-            same_endpoint = queued.response_handle.endpoint_id == response_handle.endpoint_id
-            same_target = queued.response_handle.reply_target == response_handle.reply_target
-            if same_endpoint and same_target:
-                continue
-            remaining.append(queued)
-        self.stream_update_outbox = remaining
+        if isinstance(self.stream_update_outbox, NativeFallbackQueue):
+            self.stream_update_outbox.discard_streams(response_handle)
+        else:
+            remaining: deque[QueuedStreamUpdate] = deque()
+            while self.stream_update_outbox:
+                queued = self.stream_update_outbox.popleft()
+                same_endpoint = queued.response_handle.endpoint_id == response_handle.endpoint_id
+                same_target = queued.response_handle.reply_target == response_handle.reply_target
+                if same_endpoint and same_target:
+                    continue
+                remaining.append(queued)
+            self.stream_update_outbox = remaining
         for endpoint in self.list_endpoints():
             if endpoint.endpoint.endpoint_id == response_handle.endpoint_id:
                 endpoint.abort_stream(response_handle, reason=reason)
@@ -1605,47 +1634,58 @@ class ChannelRuntime(ChannelRuntimePort):
             return
         self._restore_endpoint_transport_backlog(hub, endpoint)
         while hub.buffer:
-            delivery = hub.buffer[0]
-            try:
-                confirmed = self._deliver_buffered(endpoint, delivery)
-            except Exception as exc:
-                hub.last_error = exception_report(exc)
-                permanent = isinstance(exc, ChannelDeliveryError) and bool(
-                    getattr(exc, "permanent", False)
-                )
-                if hub.endpoint_id == self.recovery_endpoint_id:
-                    permanent = False
-                # The hub owns this lifecycle gap. Keep the head item and wait
-                # for the transport's ready notification.
-                if hub.state == EndpointHubState.DRAINING and not permanent:
-                    return
-                self._emit_delivery_failure(
-                    hub,
-                    delivery,
-                    exc,
-                    permanent=permanent,
-                    expected_lifecycle=False,
-                )
-                if permanent:
-                    hub.popleft(expected=delivery)
-                    continue
+            delivery = hub.claim_delivery()
+            if delivery is None:
                 return
-            hub.popleft(expected=delivery)
-            hub.last_error = ""
-            if confirmed and delivery.delivery_kind != "status":
-                self.mailbox.put(
-                    EventEnvelope(
-                        event_kind=EventKind.REPLY_DELIVERED,
-                        source_kind=SourceKind.CHANNEL,
-                        payload={
-                            "reply_id": delivery.delivery_id,
-                            "delivery_kind": delivery.delivery_kind,
-                            "endpoint_id": hub.endpoint_id,
-                            "provider_id": hub.provider_id,
-                            "transition_epoch": hub.transition_epoch,
-                        },
+            settled = False
+            try:
+                try:
+                    confirmed = self._deliver_buffered(endpoint, delivery)
+                except Exception as exc:
+                    hub.last_error = exception_report(exc)
+                    permanent = isinstance(exc, ChannelDeliveryError) and bool(
+                        getattr(exc, "permanent", False)
                     )
-                )
+                    if hub.endpoint_id == self.recovery_endpoint_id:
+                        permanent = False
+                    # Explicit retention preserves the original retry policy
+                    # without releasing the head while the callback is live.
+                    if hub.state == EndpointHubState.DRAINING and not permanent:
+                        hub.settle_delivery(delivery, accepted=False)
+                        settled = True
+                        return
+                    self._emit_delivery_failure(
+                        hub,
+                        delivery,
+                        exc,
+                        permanent=permanent,
+                        expected_lifecycle=False,
+                    )
+                    hub.settle_delivery(delivery, accepted=permanent)
+                    settled = True
+                    if permanent:
+                        continue
+                    return
+                hub.settle_delivery(delivery, accepted=True)
+                settled = True
+                hub.last_error = ""
+                if confirmed and delivery.delivery_kind != "status":
+                    self.mailbox.put(
+                        EventEnvelope(
+                            event_kind=EventKind.REPLY_DELIVERED,
+                            source_kind=SourceKind.CHANNEL,
+                            payload={
+                                "reply_id": delivery.delivery_id,
+                                "delivery_kind": delivery.delivery_kind,
+                                "endpoint_id": hub.endpoint_id,
+                                "provider_id": hub.provider_id,
+                                "transition_epoch": hub.transition_epoch,
+                            },
+                        )
+                    )
+            finally:
+                if not settled:
+                    hub.mark_unresolved_delivery()
         if self._replacement_delivery_ready(endpoint):
             if hub.state == EndpointHubState.DRAINING:
                 self._apply_hub_action(hub, EndpointHubAction.DRAIN_COMPLETE)
@@ -1803,42 +1843,75 @@ class ChannelRuntime(ChannelRuntimePort):
         if self.status_outbox:
             self.status_outbox.clear()
         if self.attachment_outbox:
-            pending_attachments = list(self.attachment_outbox)
-            self.attachment_outbox.clear()
-            for item in pending_attachments:
-                self.mailbox.put(
-                    EventEnvelope(
-                        event_kind=EventKind.REPLY_FAILED,
-                        source_kind=SourceKind.CHANNEL,
-                        payload={
-                            "reply_id": item.attachment_id,
-                            "endpoint_id": item.endpoint.endpoint_id,
-                            "channel_kind": item.endpoint.channel_kind,
-                            "reason": "endpoint_unavailable",
-                        },
-                    )
-                )
+            if isinstance(self.attachment_outbox, NativeFallbackQueue):
+                self.attachment_outbox.deliver_batch(self._report_unavailable_attachment)
+            else:
+                pending_attachments = list(self.attachment_outbox)
+                self.attachment_outbox.clear()
+                for item in pending_attachments:
+                    self._report_unavailable_attachment(item)
         if not self.outbox:
+            return
+        if isinstance(self.outbox, NativeFallbackQueue):
+            self.outbox.deliver_batch(self._flush_fallback_reply)
             return
         pending = list(self.outbox)
         self.outbox.clear()
         for item in pending:
-            endpoint = self.get_endpoint(item.endpoint.endpoint_id)
-            if endpoint is not None:
-                # Replies accepted while an endpoint was between transports
-                # belong to the endpoint queue once it is
-                # available again.  The legacy adapter registry cannot deliver
-                # provider-owned endpoints.
-                endpoint.queue_reply(
-                    item.message,
-                    response_handle=item.response_handle,
+            self._flush_fallback_reply(item)
+
+    def _report_unavailable_attachment(self, item: QueuedAttachment) -> None:
+        self.mailbox.put(
+            EventEnvelope(
+                event_kind=EventKind.REPLY_FAILED,
+                source_kind=SourceKind.CHANNEL,
+                payload={
+                    "reply_id": item.attachment_id,
+                    "endpoint_id": item.endpoint.endpoint_id,
+                    "channel_kind": item.endpoint.channel_kind,
+                    "reason": "endpoint_unavailable",
+                },
+            )
+        )
+
+    def _flush_fallback_reply(self, item: QueuedReply) -> None:
+        endpoint = self.get_endpoint(item.endpoint.endpoint_id)
+        if endpoint is not None:
+            # Replies accepted while an endpoint was between transports
+            # belong to the endpoint queue once it is
+            # available again.  The legacy adapter registry cannot deliver
+            # provider-owned endpoints.
+            endpoint.queue_reply(
+                item.message,
+                response_handle=item.response_handle,
+                reply_id=item.reply_id,
+            )
+            self._reported_outbox_failures.pop(item.reply_id, None)
+            return
+        adapter = self.adapter_registry.get(item.endpoint.channel_kind)
+        if adapter is None:
+            reason = "adapter_unavailable"
+            self.outbox.append(
+                QueuedReply(
                     reply_id=item.reply_id,
+                    response_handle=item.response_handle,
+                    endpoint=item.endpoint,
+                    text=item.text,
+                    tag=item.tag,
+                    payload=dict(item.payload),
+                    attempts=item.attempts + 1,
                 )
-                self._reported_outbox_failures.pop(item.reply_id, None)
-                continue
-            adapter = self.adapter_registry.get(item.endpoint.channel_kind)
-            if adapter is None:
-                reason = "adapter_unavailable"
+            )
+            self._report_outbox_failure_once(item, reason)
+            return
+        try:
+            adapter.send(item.response_handle, item.text)
+        except Exception as exc:
+            reason = exception_report(exc)
+            permanent = isinstance(exc, ChannelDeliveryError) and bool(
+                getattr(exc, "permanent", False)
+            )
+            if not permanent:
                 self.outbox.append(
                     QueuedReply(
                         reply_id=item.reply_id,
@@ -1850,41 +1923,20 @@ class ChannelRuntime(ChannelRuntimePort):
                         attempts=item.attempts + 1,
                     )
                 )
-                self._report_outbox_failure_once(item, reason)
-                continue
-            try:
-                adapter.send(item.response_handle, item.text)
-            except Exception as exc:
-                reason = exception_report(exc)
-                permanent = isinstance(exc, ChannelDeliveryError) and bool(
-                    getattr(exc, "permanent", False)
-                )
-                if not permanent:
-                    self.outbox.append(
-                        QueuedReply(
-                            reply_id=item.reply_id,
-                            response_handle=item.response_handle,
-                            endpoint=item.endpoint,
-                            text=item.text,
-                            tag=item.tag,
-                            payload=dict(item.payload),
-                            attempts=item.attempts + 1,
-                        )
-                    )
-                self._report_outbox_failure_once(
-                    item,
-                    reason,
-                    permanent=permanent,
-                )
-                continue
-            self._reported_outbox_failures.pop(item.reply_id, None)
-            self.mailbox.put(
-                EventEnvelope(
-                    event_kind=EventKind.REPLY_DELIVERED,
-                    source_kind=SourceKind.CHANNEL,
-                    payload={"reply_id": item.reply_id, "endpoint_id": item.endpoint.endpoint_id},
-                )
+            self._report_outbox_failure_once(
+                item,
+                reason,
+                permanent=permanent,
             )
+            return
+        self._reported_outbox_failures.pop(item.reply_id, None)
+        self.mailbox.put(
+            EventEnvelope(
+                event_kind=EventKind.REPLY_DELIVERED,
+                source_kind=SourceKind.CHANNEL,
+                payload={"reply_id": item.reply_id, "endpoint_id": item.endpoint.endpoint_id},
+            )
+        )
 
     def _report_outbox_failure_once(
         self,

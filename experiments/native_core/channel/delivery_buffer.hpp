@@ -9,12 +9,15 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#define SM_DEF "delivery_claim_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::channel {
 enum class DeliveryKind { reply, stream, status, attachment };
-enum class BufferCode { ok, invalid, stale, empty, overflow, foreign_owner };
+enum class BufferCode { ok, invalid, stale, empty, overflow, foreign_owner, busy };
 struct DeliveryLimits {
   std::uint64_t items, bytes;
+  bool coalesce = true;
 };
 struct DeliveryStats {
   std::uint64_t revision = 0, next_sequence = 1, count = 0, bytes = 0;
@@ -64,12 +67,35 @@ struct DeliveryView {
   DeliveryStats stats;
   std::vector<DeliverySlot> rows;
 };
+struct DeliveryClaimReceipt {
+  BufferCode code = BufferCode::ok;
+  DeliveryStats stats;
+  std::uint64_t ticket = 0;
+  std::optional<DeliverySlot> row;
+};
+struct DeliverySettlement {
+  std::uint64_t ticket;
+  bool accepted;
+};
+struct DeliveryClaimMachine final : jacquard::ChannelDeliveryClaimPhase::Machine<DeliveryClaimMachine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, DeliveryClaimMachine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(DeliveryClaimMachine::validate_rulebook());
 
 class DeliveryBuffer final {
   const std::thread::id owner_ = std::this_thread::get_id();
   DeliveryLimits limits_;
   DeliveryStats stats_;
   std::deque<DeliverySlot> entries_;
+  using ClaimPhase = DeliveryClaimMachine;
+  ClaimPhase phase_;
+  struct Claim {
+    std::uint64_t ticket, sequence, version;
+  };
+  std::optional<Claim> claim_;
 
   static constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
@@ -146,7 +172,7 @@ public:
     std::uint64_t total;
     row.sequence = stats_.next_sequence;
     row.version = stats_.revision + 1;
-    if(value.same_response && !entries_.empty()) {
+    if(limits_.coalesce && value.same_response && !entries_.empty() && (!claim_ || entries_.size() > 1)) {
       auto& prior = entries_.back();
       if(text_delta(prior) && text_delta(row)) {
         if(!add(stats_.bytes, *count, total) || row.text.size() > prior.text.max_size() - prior.text.size() ||
@@ -181,9 +207,41 @@ public:
     entries_.push_back(std::move(row));
     return changed(total, {}, true);
   }
+  [[nodiscard]] DeliveryClaimReceipt claim(DeliveryRevision value) {
+    if(!on_owner()) return {BufferCode::foreign_owner, {}, 0, {}};
+    if(value.value != stats_.revision) return {BufferCode::stale, stats_, 0, {}};
+    if(claim_ || phase_.state() != ClaimPhase::State::Idle) return {BufferCode::busy, stats_, 0, {}};
+    if(entries_.empty()) return {BufferCode::empty, stats_, 0, {}};
+    if(stats_.revision == maximum) return {BufferCode::overflow, stats_, 0, {}};
+    // Prepare the detached presentation value before publishing its claim.
+    auto row = entries_.front();
+    if(!phase_.dispatch<ClaimPhase::Event::Claim>()) return {BufferCode::invalid, stats_, 0, {}};
+    auto ticket = ++stats_.revision;
+    claim_.emplace(Claim{ticket, row.sequence, row.version});
+    return {BufferCode::ok, stats_, ticket, std::move(row)};
+  }
+  [[nodiscard]] DeliveryMutation settle(DeliverySettlement value) {
+    if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};
+    if(!claim_ || phase_.state() != ClaimPhase::State::InFlight || claim_->ticket != value.ticket) return failure(BufferCode::stale);
+    if(entries_.empty() || entries_.front().sequence != claim_->sequence || entries_.front().version != claim_->version) return failure(BufferCode::invalid);
+    if(stats_.revision == maximum) return failure(BufferCode::overflow);
+    if(!value.accepted) {
+      if(!phase_.dispatch<ClaimPhase::Event::Retain>()) return failure(BufferCode::invalid);
+      claim_.reset();
+      return changed(stats_.bytes, {}, false);
+    }
+    auto count = bytes(entries_.front());
+    if(!count || *count > stats_.bytes) return failure(BufferCode::invalid);
+    std::vector<std::uint64_t> retired{entries_.front().payload};
+    if(!phase_.dispatch<ClaimPhase::Event::Accept>()) return failure(BufferCode::invalid);
+    claim_.reset();
+    entries_.pop_front();
+    return changed(stats_.bytes - *count, std::move(retired), false);
+  }
   [[nodiscard]] DeliveryMutation pop(DeliveryPop value) {
     if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};
     if(value.revision != stats_.revision) return failure(BufferCode::stale);
+    if(claim_) return failure(BufferCode::busy);
     if(entries_.empty()) return failure(BufferCode::empty);
     if(entries_.front().sequence != value.sequence || entries_.front().version != value.version) return failure(BufferCode::stale);
     if(stats_.revision == maximum) return failure(BufferCode::overflow);
@@ -209,8 +267,10 @@ public:
       if(row.sequence != value.sequences[index]) continue;
       auto count = bytes(row);
       if(row.kind != DeliveryKind::stream || !count || *count > remaining) return failure(BufferCode::invalid);
-      remaining -= *count;
-      retired.push_back(row.payload);
+      if(!claim_ || row.sequence != claim_->sequence) {
+        remaining -= *count;
+        retired.push_back(row.payload);
+      }
       ++index;
     }
     if(index != value.sequences.size()) return failure(BufferCode::invalid);
@@ -218,9 +278,21 @@ public:
     std::erase_if(entries_, [&](DeliverySlot const& row) {
       if(index == value.sequences.size() || row.sequence != value.sequences[index]) return false;
       ++index;
-      return true;
+      return !claim_ || row.sequence != claim_->sequence;
     });
     return changed(remaining, std::move(retired), false);
+  }
+  [[nodiscard]] DeliveryMutation drain(DeliveryRevision value) {
+    if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};
+    if(value.value != stats_.revision) return failure(BufferCode::stale);
+    if(claim_) return failure(BufferCode::busy);
+    if(entries_.empty()) return {BufferCode::ok, stats_, {}};
+    if(stats_.revision == maximum) return failure(BufferCode::overflow);
+    std::vector<std::uint64_t> retired;
+    retired.reserve(entries_.size());
+    for(auto const& row : entries_) retired.push_back(row.payload);
+    entries_.clear();
+    return changed(0, std::move(retired), false);
   }
   [[nodiscard]] DeliveryMutation reset_pressure(std::uint64_t revision) noexcept {
     if(!on_owner()) return {BufferCode::foreign_owner, {}, {}};

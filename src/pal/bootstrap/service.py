@@ -257,6 +257,7 @@ def compose_runtime(
         user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json",
         hub_lifecycle_factory=hub_lifecycle_factory,
         hub_buffer_factory=hub_buffer_factory,
+        native_fallback_module=native_module if native_core else None,
     )
     secrets_path = registration.runtime.runtime_root / "secrets.json"
     secret_store = EncryptedFileSecretStore(secrets_path=str(secrets_path))

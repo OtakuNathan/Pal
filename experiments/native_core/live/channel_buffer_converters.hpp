@@ -46,10 +46,12 @@ inline PyObject* slot_value(py_backend::context_t& ctx, DeliverySlot value) {
 template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryLimits> {
   using Value = ::pal::native_v1::channel::DeliveryLimits;
   static optional<Value> from(context_t&, PyObject* raw) {
-    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    if(!PyTuple_CheckExact(raw) || (PyTuple_GET_SIZE(raw) != 2 && PyTuple_GET_SIZE(raw) != 3)) return {};
     auto items = channel_buffer_py::integer(PyTuple_GET_ITEM(raw, 0)), bytes = channel_buffer_py::integer(PyTuple_GET_ITEM(raw, 1));
     if(!items || !bytes) return {};
-    return Value{*items, *bytes};
+    auto* mode = PyTuple_GET_SIZE(raw) == 3 ? PyTuple_GET_ITEM(raw, 2) : Py_True;
+    if(!PyBool_Check(mode)) return {};
+    return Value{*items, *bytes, mode == Py_True};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryAppend> {
@@ -74,6 +76,15 @@ template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryRevi
   static optional<Value> from(context_t&, PyObject* raw) {
     auto value = channel_buffer_py::integer(raw);
     return value ? optional<Value>(Value{*value}) : optional<Value>{};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliverySettlement> {
+  using Value = ::pal::native_v1::channel::DeliverySettlement;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto ticket = channel_buffer_py::integer(PyTuple_GET_ITEM(raw, 0));
+    if(!ticket || !*ticket || !PyBool_Check(PyTuple_GET_ITEM(raw, 1))) return {};
+    return Value{*ticket, PyTuple_GET_ITEM(raw, 1) == Py_True};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryPop> {
@@ -115,6 +126,13 @@ template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryMuta
     for(std::size_t i = 0; i < value.retired.size(); ++i)
       PyTuple_SET_ITEM(rows.get(), i, history_py_detail::checked(PyLong_FromUnsignedLongLong(value.retired[i])));
     return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), channel_buffer_py::statistics(value.stats), rows.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryClaimReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::channel::DeliveryClaimReceipt value) {
+    auto* row = value.row ? channel_buffer_py::slot_value(ctx, std::move(*value.row)) : Py_NewRef(Py_None);
+    return history_py_detail::checked(
+        Py_BuildValue("(iNKN)", static_cast<int>(value.code), channel_buffer_py::statistics(value.stats), static_cast<unsigned long long>(value.ticket), row));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::channel::DeliveryView> {

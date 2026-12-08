@@ -10,10 +10,10 @@ import pytest
 
 from pal.channel.contracts import (
     ChannelDeliveryError, ChannelStreamUpdate, EndpointConfig, QueuedAttachment,
-    QueuedReply, QueuedStatus, QueuedStreamUpdate, ResponseHandle,
+    QueuedReply, QueuedStatus, QueuedStreamUpdate, ResponseHandle, TurnDeliveryBinding,
 )
 from pal.channel.lifecycle import EndpointHubInvariantError
-from pal.channel.native_buffer import NativeDeliveryBuffer, native_delivery_buffer_factory
+from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue, native_delivery_buffer_factory
 from pal.channel.native_hub import native_endpoint_hub_factory
 from pal.channel.runtime import ChannelEndpointHub, ChannelRuntime
 from pal.foundation import AttachmentSpec
@@ -114,7 +114,8 @@ def test_native_buffer_refuses_invalid_discard_and_stale_append(native_module):
 
 def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_module):
     runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
-                             hub_buffer_factory=native_delivery_buffer_factory(native_module))
+                             hub_buffer_factory=native_delivery_buffer_factory(native_module),
+                             native_fallback_module=native_module)
     endpoint = _endpoint("fixture")
     runtime.register_endpoint(endpoint)
     hub = runtime.get_endpoint_hub("fixture")
@@ -124,6 +125,8 @@ def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_mo
     discarded = QueuedStreamUpdate("cancelled", handle, endpoint.endpoint, ChannelStreamUpdate(text="first"))
     retained = QueuedStreamUpdate("retained", other, endpoint.endpoint, ChannelStreamUpdate(text="second"))
     reply = QueuedReply("reply", handle, endpoint.endpoint, "terminal")
+    runtime.stream_update_outbox.append(discarded)
+    runtime.stream_update_outbox.append(retained)
     hub.append("stream", "cancelled", discarded)
     hub.append("stream", "retained", retained)
     hub.append("reply", "reply", reply)
@@ -131,6 +134,7 @@ def test_native_channel_buffer_cancellation_retains_unrelated_delivery(native_mo
     with pytest.raises(ChannelDeliveryError):
         runtime.abort_stream(handle)
     assert [row.item for row in hub.buffer] == [retained, reply]
+    assert list(runtime.stream_update_outbox) == [retained]
     assert hub.buffered_text_bytes == len("secondterminal")
 
 
@@ -196,3 +200,161 @@ def test_native_buffer_foreign_owner_refusal_does_not_poison_owner(native_module
     assert len(errors) == 1 and "foreign owner" in errors[0]
     assert buffer.popleft(expected=exact).item == item
     assert not buffer
+
+
+def test_native_claim_keeps_head_immutable_during_append_and_cancellation(native_module):
+    endpoint = EndpointConfig("fixture", "demo", "private")
+    handle = ResponseHandle("fixture")
+    buffer = NativeDeliveryBuffer(native_module)
+    def stream(key, text):
+        return QueuedStreamUpdate(key, handle, endpoint, ChannelStreamUpdate(text=text))
+    buffer.append("stream", "one", stream("one", "first"))
+    claimed = buffer.claim_head()
+    assert claimed is not None and claimed.item.update.text == "first"
+    assert buffer.claim_head() is None
+    buffer.append("stream", "two", stream("two", "second"))
+    buffer.append("stream", "three", stream("three", " third"))
+    assert [row.item.update.text for row in buffer] == ["first", "second third"]
+    with pytest.raises(EndpointHubInvariantError, match="busy"):
+        buffer.popleft(expected=claimed)
+    buffer.discard_streams(handle)
+    # Cancellation removes only pending stream rows, never the in-flight one.
+    assert [row.item.update.text for row in buffer] == ["first"]
+    buffer.settle_head(claimed, accepted=False)
+    again = buffer.claim_head()
+    assert again is not None and again.item == claimed.item
+    buffer.settle_head(again, accepted=True)
+    assert not buffer
+
+
+def test_native_hub_callback_reentrance_cannot_merge_into_claimed_head(native_module, monkeypatch):
+    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+                             hub_buffer_factory=native_delivery_buffer_factory(native_module),
+                             native_fallback_module=native_module)
+    endpoint = _endpoint("fixture")
+    runtime.register_endpoint(endpoint)
+    hub = runtime.get_endpoint_hub("fixture")
+    assert hub is not None
+    handle = ResponseHandle("fixture")
+    first = QueuedStreamUpdate("one", handle, endpoint.endpoint, ChannelStreamUpdate(text="first"))
+    second = QueuedStreamUpdate("two", handle, endpoint.endpoint, ChannelStreamUpdate(text="second"))
+    hub.append("stream", "one", first)
+    seen = []
+
+    def deliver(_endpoint, receipt):
+        seen.append(receipt.item.update.text)
+        if len(seen) == 1:
+            hub.append("stream", "two", second)
+            runtime._flush_hub(hub)
+            assert seen == ["first"]
+        return True
+
+    monkeypatch.setattr(runtime, "_deliver_buffered", deliver)
+    runtime._flush_hub(hub)
+    assert seen == ["first", "second"] and not hub.buffer
+    assert hub.buffered_text_bytes == 0
+
+
+def test_native_fallback_fifo_preserves_retry_boundary_and_no_coalescing(native_module):
+    runtime = ChannelRuntime(native_fallback_module=native_module)
+    endpoint = EndpointConfig("missing", "demo", "private")
+    handle = ResponseHandle("missing", {"request": "one"})
+    binding = TurnDeliveryBinding(endpoint, handle, "private")
+    first = runtime.queue_reply(binding, "first")
+    second = runtime.queue_reply(binding, "second")
+    assert isinstance(runtime.outbox, NativeFallbackQueue)
+    assert [row.reply_id for row in runtime.outbox] == [first, second]
+    runtime.flush_outbox()
+    assert [(row.reply_id, row.attempts) for row in runtime.outbox] == [(first, 1), (second, 1)]
+    assert len(runtime.mailbox.drain()) == 2
+    assert isinstance(runtime.stream_update_outbox, NativeFallbackQueue)
+    runtime.queue_stream_update(binding, ChannelStreamUpdate(text="first"))
+    runtime.queue_stream_update(binding, ChannelStreamUpdate(text="second"))
+    runtime.queue_status(binding, "typing_start", payload={"phase": 1})
+    runtime.queue_status(binding, "typing_start", payload={"phase": 2})
+    assert [row.update.text for row in runtime.stream_update_outbox] == ["first", "second"]
+    assert [row.payload for row in runtime.status_outbox] == [{"phase": 1}, {"phase": 2}]
+    attachment = runtime.queue_attachment(binding, AttachmentSpec("/private-fixture/no-file"))
+    events = []
+    sent = []
+
+    class Adapter:
+        channel_kind = "demo"
+        def send(self, _handle, text):
+            sent.append(text)
+            if text == "first":
+                runtime.queue_reply(binding, "new")
+                runtime.flush_outbox()
+
+    runtime.adapter_registry.register(Adapter())
+    runtime.flush_outbox()
+    events.extend(runtime.mailbox.drain())
+    assert sent == ["first", "second"]
+    assert [row.text for row in runtime.outbox] == ["new"]
+    assert not runtime.stream_update_outbox and not runtime.status_outbox and not runtime.attachment_outbox
+    assert any(event.payload.get("reply_id") == attachment and event.event_kind == "reply.failed" for event in events)
+    runtime.flush_outbox()
+    assert sent == ["first", "second", "new"] and not runtime.outbox
+
+
+def test_native_fallback_unresolved_callback_preserves_claim_and_tail(native_module):
+    runtime = ChannelRuntime(native_fallback_module=native_module)
+    endpoint = _endpoint("fixture")
+    binding = TurnDeliveryBinding(endpoint.endpoint, ResponseHandle("fixture"), "private")
+    runtime.queue_reply(binding, "first")
+    runtime.queue_reply(binding, "second")
+    runtime.register_endpoint(endpoint)
+    endpoint.queue_reply = Mock(side_effect=RuntimeError("lost endpoint submission receipt"))
+    with pytest.raises(RuntimeError, match="lost endpoint submission receipt"):
+        runtime.flush_outbox()
+    assert isinstance(runtime.outbox, NativeFallbackQueue)
+    # The native queue still owns both records, and the unresolved claim
+    # suppresses any implicit resubmission instead of guessing the extent.
+    assert runtime.outbox._buffer._owner.snapshot()[1][2] == 2
+    with pytest.raises(EndpointHubInvariantError, match="unresolved mutation receipt"):
+        runtime.flush_outbox()
+
+
+def test_native_hub_explicit_transient_retention_can_be_reclaimed(native_module, monkeypatch):
+    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+                             hub_buffer_factory=native_delivery_buffer_factory(native_module),
+                             native_fallback_module=native_module)
+    endpoint = _endpoint("fixture")
+    runtime.register_endpoint(endpoint)
+    hub = runtime.get_endpoint_hub("fixture")
+    assert hub is not None
+    item = QueuedReply("reply", ResponseHandle("fixture"), endpoint.endpoint, "fixture")
+    hub.append("reply", item.reply_id, item)
+    calls = []
+
+    def deliver(_endpoint, receipt):
+        calls.append(receipt.sequence)
+        if len(calls) == 1:
+            raise ChannelDeliveryError("transient", reason="backpressure")
+        return True
+
+    monkeypatch.setattr(runtime, "_deliver_buffered", deliver)
+    runtime._flush_hub(hub)
+    assert len(hub.buffer) == 1 and hub.buffer[0].item == item
+    runtime._flush_hub(hub)
+    assert not hub.buffer and calls == [1, 1]
+
+
+def test_native_fallback_permanent_refusal_is_settled_without_retry(native_module):
+    runtime = ChannelRuntime(native_fallback_module=native_module)
+    binding = TurnDeliveryBinding(EndpointConfig("missing", "demo", "private"), ResponseHandle("missing"), "scope")
+
+    class Adapter:
+        channel_kind = "demo"
+        def send(self, _handle, _text):
+            raise ChannelDeliveryError("permanent", permanent=True, reason="fixture")
+
+    runtime.adapter_registry.register(Adapter())
+    reply = runtime.queue_reply(binding, "fixture")
+    runtime.flush_outbox()
+    assert not runtime.outbox
+    events = runtime.mailbox.drain()
+    assert len(events) == 1 and events[0].payload["reply_id"] == reply
+    assert events[0].event_kind == "reply.failed" and events[0].payload["permanent"]
+    runtime.flush_outbox()
+    assert not runtime.mailbox.drain()

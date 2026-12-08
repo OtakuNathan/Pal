@@ -42,17 +42,28 @@ The adapter owns only payload tickets, never queue order or merged text.
 Slot versions distinguish an old delivery observation from a coalesced
 replacement with the same sequence. Pop and selected stream cancellation
 require the exact observed revision; invalid selections are atomic
-refusals. A successful receipt identifies only the payload tickets that
-may be retired. An unproven mutation receipt retains the payloads and
-refuses subsequent use instead of guessing a rollback. This is not yet a
-general asynchronous transport receipt protocol.
+refusals. The Jacquard delivery claim phase pins an exact head until its
+accepted or retained receipt. During a synchronous provider callback,
+new adjacent updates cannot change the claimed head, and cancellation
+only removes pending stream rows. A nested flush does not present the
+same claimed head again. An unproven mutation or callback receipt
+retains the payloads and refuses subsequent use instead of guessing a
+rollback or repeating the delivery.
 
 The buffer has soft pressure thresholds, preserving critical deliveries
 instead of dropping them. The overflow indicator remains latched until
-the next pressure reset. There is no new lifecycle phase machine; the
-existing Jacquard hub lifecycle consumes the actual queue emptiness fact.
+the next pressure reset. The existing Jacquard hub lifecycle consumes
+the actual queue emptiness fact. The same native owner in explicit
+uncoalesced FIFO mode owns all four global fallback outboxes. The
+existing provider callback policy consumes one exact claim at a time
+from the initially admitted batch; retries/new rows are appended behind
+it, not immediately retried in that batch. Ephemeral fallback stream and
+status rows take the existing discard path. Provider-local transport
+backlog remains separate ownership work.
+
 The standalone native_channel_buffer_test is exception-disabled and the
 Python differential tests exercise legacy order, coalescing, cancellation,
 bytes, recovery reroute and refusal behavior against the actual bridge.
-Global fallback outboxes and provider-local transport backlog remain
-separate ownership work.
+spec/check_channel_delivery.py verifies the generated claim relation and
+actual TLC settlement safety with rejection mutants; the integration
+tests exercise reentrant delivery and explicit retain/accept behavior.

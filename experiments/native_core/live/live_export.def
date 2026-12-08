@@ -26,6 +26,15 @@ BEGIN_CLASS(pal_live, ChannelDeliveryBuffer)
     BEGIN_MEMBER_CALLABLE_GROUP(append)
         DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryAppend)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryClaimReceipt, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliverySettlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(drain)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(pop)
         DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryPop)
     END_MEMBER_CALLABLE_GROUP

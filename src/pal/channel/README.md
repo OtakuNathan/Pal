@@ -198,3 +198,12 @@ Provider-specific payloads remain detached in the Python adapter by exact
 payload ticket. The native receipt drives their retirement; no second
 Python order list is maintained. Buffer pressure remains a soft bound,
 and ordinary reply/transport behavior and provider ownership are unchanged.
+
+
+Native delivery claims retain the exact presented head until the
+provider callback returns its settlement. Reentrant appends cannot
+merge into that head; pending cancellation cannot discard it. The
+global fallback reply, attachment, stream and status queues use the same
+owner in FIFO (no coalescing) mode. The existing transport adapters and
+retry/diagnostic policy are retained; a lost receipt is an explicit
+unresolved delivery, never an implicit resend.

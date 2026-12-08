@@ -49,4 +49,35 @@ int main() {
   auto empty = owner.tail().stats;
   assert(!empty.count && !empty.bytes && empty.overflowed);
   assert(!owner.reset_pressure(empty.revision).stats.overflowed);
+  auto first = append(DeliveryKind::stream, "claim", "text_delta", "first", 0, false, false);
+  auto claim = owner.claim({first.stats.revision});
+  assert(claim.code == BufferCode::ok && claim.ticket && claim.row && claim.row->text == "first");
+  assert(owner.claim({claim.stats.revision}).code == BufferCode::busy);
+  auto pending = append(DeliveryKind::stream, "pending", "text_delta", "second", 0, true, false);
+  assert(pending.stats.count == 2 && owner.peek(0).rows[0].text == "first");
+  assert(owner.drain({pending.stats.revision}).code == BufferCode::busy);
+  assert(owner.pop({pending.stats.revision, claim.row->sequence, claim.row->version}).code == BufferCode::busy);
+  assert(owner.settle({claim.ticket + 1, true}).code == BufferCode::stale);
+  auto removed = owner.discard_streams({pending.stats.revision, {claim.row->sequence, owner.peek(1).rows[0].sequence}});
+  assert(removed.code == BufferCode::ok && removed.stats.count == 1 && removed.stats.bytes == 5 && removed.retired.size() == 1);
+  auto retained = owner.settle({claim.ticket, false});
+  assert(retained.code == BufferCode::ok && retained.stats.count == 1);
+  auto again = owner.claim({retained.stats.revision});
+  assert(again.ticket != claim.ticket && again.row->version == claim.row->version);
+  assert(owner.settle({claim.ticket, true}).code == BufferCode::stale);
+  assert(owner.settle({again.ticket, true}).stats.count == 0);
+
+  DeliveryBuffer fifo({1, 10, false});
+  DeliverySlot a;
+  a.payload = 1;
+  a.kind = DeliveryKind::stream;
+  a.subtype = "text_delta";
+  a.text = "one";
+  assert(fifo.append({0, a, false, false}).stats.count == 1);
+  a.payload = 2;
+  a.text = "two";
+  auto second = fifo.append({1, std::move(a), true, false});
+  assert(second.stats.count == 2 && fifo.peek(0).rows[0].text == "one" && fifo.peek(1).rows[0].text == "two");
+  auto drained = fifo.drain({second.stats.revision});
+  assert(drained.code == BufferCode::ok && drained.stats.count == 0 && drained.retired == (std::vector<std::uint64_t>{1, 2}));
 }
