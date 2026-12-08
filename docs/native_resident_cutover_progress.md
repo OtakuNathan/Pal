@@ -5769,3 +5769,37 @@ unchanged native_logical_state/native_file_registry files. Boundary
 tests pass 13/14; the previously recorded native_file_async/file_edit
 import cycle still fails. No unrelated execution or live runtime work
 was changed.
+
+### Detached legacy anchor control projection
+
+The previous native control projection preserved scoped instructions
+and canonical frozen summaries; unfrozen/anchored legacy text
+continuity still needed the compatibility reader. The existing native
+History Owner now resolves the exact authored anchor or the same
+first-visible durable user choice without writing anchor metadata.
+An absent anchor inserts the detached standalone message after
+leading instructions. The owner seals only the affected batch in a
+new immutable series; unchanged batches retain their exact identities.
+Malformed or ambiguous anchors, duplicate continuity and active/stale
+selections remain explicit refusals. Canonical frozen seed projection
+is unchanged. The derived adjustment is cached against the exact
+selection and cut, retired upon settled mutation, and has no
+publication or operation authority. Ordinary generation does not
+perform this control-only scan. The facade consumes typed pins and
+keeps the cold reader independent from later table replacement.
+
+The actual existing Portal model-control path now compares explicit
+legacy anchored history to the legacy model-switch oracle with all
+Python summary and history materializers fenced; missing anchors
+and leading-header insertion also have regressions. The C++ driver
+checks one-batch replacement, unchanged pin identity, warm reuse and
+retirement of the derived raw pin. Final checked-Lease,
+exception-disabled independent build and rich Portal consumer:
+52 switch/admission/visibility cases and seven focused selection
+cases passed; twelve independent dialogue/compact cases passed.
+The native table CTest passed and Valgrind reported zero
+definite/indirect/possible loss and zero memory errors. Existing
+TurnPublication TLC verification passed five safe cases and fifteen
+expected counterexamples. No new state topology or model image ABI
+change. This closes the specified read-only historical placement
+case, not the complete production resident graph.

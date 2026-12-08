@@ -37,8 +37,11 @@ inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_
 inline ::pal::native_v1::history::TableRead read_control_seed(::pal::native_v1::ir::MessageBatch value) {
   using namespace ::pal::native_v1::history;
   namespace ir = ::pal::native_v1::ir;
-  if(!value || value->size() != 1 || value->front().semantic_kind != "conversation_continuity")
-    return {{TableCode::invalid, "invalid detached control seed"}, {}};
+  if(!value || value->size() != 1) return {{TableCode::invalid, "invalid detached control message"}, {}};
+  auto const& message = value->front();
+  auto* identity = std::get_if<std::string>(&message.owner.conversation.continuity_id);
+  if(!identity || identity->empty() || (message.semantic_kind != "conversation_continuity" && message.role != ir::Role::user))
+    return {{TableCode::invalid, "invalid detached control continuity"}, {}};
   auto encoded = ir::encode_message(value->front());
   if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
   return {{}, std::get<ir::Json>(encoded).dump()};

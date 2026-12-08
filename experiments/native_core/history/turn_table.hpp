@@ -557,10 +557,20 @@ struct TableControlSelection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
 };
+struct TableControlAdjustment {
+  std::size_t batch_index{}, absolute_offset{};
+  bool inserted = false;
+  TableProjectionBatch batch;
+  ir::MessageBatch raw; // a single detached adjusted message for the explicit cold reader
+  ir::BatchSeries series;
+  ProjectionFacts facts;
+  std::size_t message_count{};
+};
 struct TableControlProjection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
   std::optional<TableSeedProjection> seed;
+  std::optional<TableControlAdjustment> adjustment;
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
   struct Rules {
@@ -1114,6 +1124,10 @@ class TurnTable final {
     bool control_exact = false, control_handoff = false, control_unbound = false, control_seed_duplicate = false;
     ir::BatchSeries series;
     ir::MessageBatch control_head{};
+    ProjectionFacts control_facts;
+    std::size_t control_count{};
+    SubmissionPosition control_cut{};
+    std::optional<TableControlProjection> control_adjustment;
   };
   std::array<SelectionCache, 2> selections_{};
   struct SettledChecklistCache {
@@ -2277,6 +2291,9 @@ public:
     cache.control_unbound = result.summary.control_unbound_opaque;
     cache.control_seed_duplicate = control_seed_duplicate;
     cache.control_head = std::move(control_head);
+    cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
+    cache.control_count = inspect_control ? result.message_count : 0;
+    cache.control_adjustment.reset();
     result.token = {cache.token};
     return result;
   }
@@ -2340,35 +2357,135 @@ public:
       return {{TableCode::unsupported, "control history differs from settled projection"}};
     return {{}, cache.control_handoff, cache.control_unbound};
   }
-  // Capture the same preserved semantic series used by idle native
-  // advice, plus at most one exact compact seed. Never grant generation
-  // or publication authority. The selection cache already owns the
-  // leading batch and duplicate-seed observation from its cold scan.
+  // Preserve the canonical standalone seal on the common path. A
+  // legacy anchored or leading-header placement adjusts only one batch
+  // on a cold selection and retains that detached series for warm advice.
+  // Neither path publishes a cut, summary anchor or history change.
   template <class Project> [[nodiscard]] TableControlProjection control_projection(TableNumber token, SubmissionPosition cut, Project project) {
     auto control = control_selection(token, ProjectionScope::preserve);
     if(!control.outcome) return {control.outcome};
+    auto& cache = selections_[projection_index(ProjectionScope::preserve)];
+    if(cache.control_adjustment && cache.control_cut == cut) return *cache.control_adjustment;
     auto summary = summary_identity();
     if(!summary.outcome) return {summary.outcome};
     auto& identity = summary.value;
     if(identity.source_id.empty()) return {{}, control.handoff, control.unbound_opaque};
-    auto const& cache = selections_[projection_index(ProjectionScope::preserve)];
     if(cache.control_seed_duplicate) return {{TableCode::unsupported, "duplicate continuity in control projection"}};
     auto const& record = *current_.index.find(identity.turn_id)->second;
-    if(identity.position != 0 || record.turn.messages->size() != 1) return {{TableCode::unsupported, "control continuity is not standalone"}};
-    auto const& source = record.turn.messages->front();
+    if(identity.position >= record.turn.messages->size()) return {{TableCode::schema, "missing control continuity source"}};
+    auto const& source = (*record.turn.messages)[identity.position];
     bool opaque = source.replay && source.replay->payload.contains("_pal_compaction");
+    bool standalone = opaque;
     if(!opaque) {
       if(cut.whole > current_.records.size()) return {{TableCode::invalid, "control cut outside history"}};
       auto included = prefix_contains_turn(identity.turn_id, cut);
       if(!included.outcome) return {included.outcome};
-      if(!included.seen) return {{TableCode::unsupported, "control continuity is not in the frozen prefix"}};
+      standalone = included.seen;
     }
-    if(!cache.series || !cache.series.size()) return {{TableCode::schema, "missing control selection head"}};
+    if(!cache.series || !cache.series.size() || cache.series.size() != cache.record_count) return {{TableCode::schema, "missing control selection head"}};
     auto head = cache.control_head ? cache.control_head : cache.series.local(0);
-    auto seed = project_request_seed(identity.turn_id, {identity.token}, std::move(head), std::move(project));
-    if(!seed.wire.outcome) return {seed.wire.outcome};
-    if(!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1) return {{TableCode::schema, "invalid control continuity receipt"}};
-    return {{}, control.handoff || seed.wire.facts.native_window, control.unbound_opaque, std::move(seed)};
+    auto header = [](ir::Message const& value) { return value.role == ir::Role::system || value.role == ir::Role::developer; };
+    if(standalone && identity.position == 0 && record.turn.messages->size() == 1 && (head->empty() || !header(head->front()))) {
+      auto seed = project_request_seed(identity.turn_id, {identity.token}, std::move(head), std::move(project));
+      if(!seed.wire.outcome) return {seed.wire.outcome};
+      if(!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1) return {{TableCode::schema, "invalid control continuity receipt"}};
+      return {{}, control.handoff || seed.wire.facts.native_window, control.unbound_opaque, std::move(seed)};
+    }
+    auto projected = project(source);
+    if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
+    auto adjusted = std::get<ir::Message>(std::move(projected));
+    std::string anchor;
+    if(!standalone) {
+      if(auto found = record.turn.metadata.find("continuity_anchor"); found != record.turn.metadata.end() && !found->is_null()) {
+        if(!found->is_string()) return {{TableCode::unsupported, "noncanonical control continuity anchor"}};
+        anchor = found->get<std::string>();
+      }
+    }
+    // The legacy missing-anchor choice is computed against the immutable
+    // visible history. It is not persisted by this read-only query.
+    struct Location {
+      std::size_t batch, message, offset;
+    };
+    std::optional<Location> first_history, first_user, explicit_anchor;
+    std::size_t offset = 0;
+    for(std::size_t i = 0; i < cache.series.size(); ++i) {
+      auto const& batch = cache.series.local(i);
+      for(std::size_t j = 0; j < batch->size(); ++j, ++offset) {
+        auto const& value = (*batch)[j];
+        if(!first_history && !header(value)) first_history = Location{i, j, offset};
+        if(!first_user && value.role == ir::Role::user && value.semantic_kind != "pal_prompt_context" && value.semantic_kind != "runtime_context_summary")
+          first_user = Location{i, j, offset};
+        if(!anchor.empty() && value.message_id == anchor) {
+          if(explicit_anchor) return {{TableCode::unsupported, "ambiguous control continuity anchor"}};
+          explicit_anchor = Location{i, j, offset};
+        }
+      }
+    }
+    if(offset != cache.control_count) return {{TableCode::schema, "control selection extent changed"}};
+    auto target = standalone ? std::optional<Location>{} : anchor.empty() ? first_user : explicit_anchor;
+    bool inserted = !target;
+    auto location = target ? *target : first_history.value_or(Location{cache.series.size() - 1, cache.series.local(cache.series.size() - 1)->size(), offset});
+    auto actual = position_at(location.batch);
+    if(actual == current_.records.end()) return {{TableCode::schema, "missing adjusted control record"}};
+    auto original = project_settled(actual->turn.id, {actual->token}, ProjectionScope::preserve);
+    if(!original.outcome) return {original.outcome};
+    if(original.messages != cache.series.local(location.batch)) return {{TableCode::stale, "adjusted control batch changed"}};
+    if(!inserted) {
+      auto const& selected = (*original.messages)[location.message];
+      std::optional<ir::Message> raw;
+      for(auto const& value : *actual->turn.messages)
+        if(value.message_id == selected.message_id) {
+          if(raw) return {{TableCode::unsupported, "ambiguous raw control continuity anchor"}};
+          raw = value;
+        }
+      if(!raw || raw->role != ir::Role::user || raw->replay || raw->semantic_kind == "pal_prompt_context" || raw->semantic_kind == "runtime_context_summary" ||
+         adjusted.parts.size() != 1)
+        return {{TableCode::unsupported, "control continuity requires a user anchor"}};
+      auto* prior = std::get_if<std::string>(&raw->owner.conversation.continuity_id);
+      if(prior && *prior == identity.source_id) {
+        cache.control_cut = cut;
+        cache.control_adjustment = TableControlProjection{{}, control.handoff, control.unbound_opaque};
+        return *cache.control_adjustment;
+      }
+      if(raw->owner.conversation.continuity_id.index() != 0) return {{TableCode::unsupported, "foreign control continuity anchor"}};
+      raw->parts.insert(raw->parts.begin(), std::move(adjusted.parts.front()));
+      raw->owner.conversation.continuity_id = identity.source_id;
+      raw->owner.legacy_continuity_record.reset();
+      raw->controls.cache_boundary = ir::CacheBoundary::continuity_start;
+      raw->prompt_region = ir::Region::settled_history;
+      adjusted = std::move(*raw);
+    }
+    ProjectionFacts added;
+    auto wire = wire_projection(adjusted, ir::Region::settled_history, added);
+    if(auto* error = std::get_if<TableOutcome>(&wire)) return {*error};
+    auto raw_pin = ir::NativeValues::seal_messages({std::move(adjusted)});
+    if(auto* error = std::get_if<ir::Error>(&raw_pin)) return {table_error(*error)};
+    auto raw = std::get<ir::MessageBatch>(std::move(raw_pin));
+    // Only the touched batch is re-sealed. The series retains every
+    // other batch's original owner and provider-facing bytes.
+    std::vector<ir::Message> messages;
+    messages.reserve(original.messages->size() + static_cast<std::size_t>(inserted));
+    for(std::size_t i = 0; i < original.messages->size(); ++i) messages.push_back((*original.messages)[i]);
+    if(inserted) {
+      messages.insert(messages.begin() + static_cast<std::ptrdiff_t>(location.message), std::move(std::get<ir::Message>(wire)));
+      original.ids.insert(original.ids.begin() + static_cast<std::ptrdiff_t>(location.message), raw->front().message_id);
+    } else messages[location.message] = std::move(std::get<ir::Message>(wire));
+    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    original.messages = std::get<ir::MessageBatch>(std::move(sealed));
+    original.facts.merge(added);
+    std::vector<ir::MessageBatch> batches;
+    batches.reserve(cache.series.size());
+    for(std::size_t i = 0; i < cache.series.size(); ++i) batches.push_back(i == location.batch ? original.messages : cache.series.local(i));
+    auto series = ir::BatchSeries::seal(std::move(batches));
+    if(!series || (inserted && offset == std::numeric_limits<std::size_t>::max())) return {{TableCode::limit, "control adjustment extent overflow"}};
+    auto facts = cache.control_facts;
+    facts.merge(added);
+    TableControlAdjustment adjustment{location.batch, location.offset,    inserted,         std::move(original),
+                                      std::move(raw), std::move(*series), std::move(facts), offset + static_cast<std::size_t>(inserted)};
+    cache.control_cut = cut;
+    cache.control_adjustment = TableControlProjection{{}, control.handoff || added.native_window, control.unbound_opaque, {}, std::move(adjustment)};
+    return *cache.control_adjustment;
   }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -4413,7 +4530,13 @@ public:
     ++epoch_;
     if(closed_change) {
       settled_epoch_ = epoch_;
-      for(auto& selection : selections_) selection.series = {};
+      for(auto& selection : selections_) {
+        selection.series = {};
+        selection.control_head = {};
+        selection.control_facts = {};
+        selection.control_count = 0;
+        selection.control_adjustment.reset();
+      }
       settled_checklist_.reset();
     }
     pending_.erase(pos);

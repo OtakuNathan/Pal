@@ -845,6 +845,12 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
     cases = ((), (ordinary,), (opaque,), (unbound,), (continuity_only,), (seed, ordinary), (effort,))
     if getattr(native_module, "HISTORY_CONTROL_PROJECTION_ENABLED", False):
         cases += ((scoped,),)
+        text_seed = L1TurnIR("text-seed", (LLMMessageIR(MessageRole.ASSISTANT,
+            (TextPartIR("old conversation context"),), message_id="text-summary",
+            semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED,
+            metadata={"continuity_anchor": "second-u"})
+        second = L1TurnIR("second", (message("second-u", "second question"),), L1TurnState.SETTLED)
+        cases += ((text_seed, ordinary, second),)
     try:
         for history in cases:
             store = L1TurnStore(history, table_factory=native_turn_table_factory(native_module))
@@ -1246,11 +1252,19 @@ def test_native_control_continuity_is_a_detached_exact_seed(native_module, monke
         missing.setattr(native_module, "read_control_seed", None)
         with pytest.raises(L1TurnProtocolError, match="advertised native control projection"):
             L1TurnStore(table_factory=native_turn_table_factory(native_module))
-    # A read-only query may not manufacture the frozen placement or attach
-    # an owner for a text summary which has not been promoted.
+    # A read-only query may resolve the virtual anchor but cannot
+    # manufacture the frozen placement, write anchor metadata or attach a root.
     assert memory.history_owner_state_if_attached() is None
-    assert memory.native_control_history() is None
+    identity = store._records.summary_identity()
+    anchored = memory.native_control_history()
+    assert anchored is not None
+    assert anchored.read_left()[0].message_id == "user-message"
+    assert anchored.read_left()[0].metadata["continuity_id"] == "summary-source"
+    assert anchored.read_left()[0].text.endswith("current user")
+    assert store._records.summary_identity() == identity
     assert memory.history_owner_state_if_attached() is None
+    assert "continuity_anchor" not in store.get("summary").metadata
+    assert memory.native_control_history() is anchored
     memory.history_root.promote()
     expected = store.continuity.standalone_message()
 
@@ -1278,3 +1292,33 @@ def test_native_control_continuity_is_a_detached_exact_seed(native_module, monke
     store.replace_all((summary, duplicate))
     memory.history_root.promote()
     assert memory.native_control_history() is None
+
+
+@pytest.mark.parametrize("anchor", ["", "no-longer-visible"])
+def test_native_control_inserts_detached_seed_after_leading_instructions(native_module, anchor):
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnStore, L1TurnIR, L1TurnState
+    from pal.memory.service import MemoryService, InMemoryL1Store
+
+    if not getattr(native_module, "HISTORY_CONTROL_PROJECTION_ENABLED", False):
+        pytest.skip("preserved native control projection required")
+    seed = L1TurnIR("summary", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old context"),),
+        message_id="summary-source", semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED,
+        metadata={"continuity_anchor": anchor} if anchor else {})
+    headers = L1TurnIR("headers", (LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("leading"),),
+        message_id="header"), LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old answer"),),
+        message_id="old-answer")), L1TurnState.SETTLED)
+    store = L1TurnStore((seed, headers), table_factory=native_turn_table_factory(native_module))
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    before = store._records.summary_identity()
+    history = memory.native_control_history()
+    assert history is not None and history.series is not None
+    assert history.series.message_count == 3
+    assert tuple(message.message_id for message in history.read_left()) == (
+        "header", "continuity:summary-source", "old-answer")
+    assert tuple(identity for batch in history.batches for identity in batch.message_ids) == (
+        "header", "continuity:summary-source", "old-answer")
+    assert history.read_left()[1] == store.continuity.standalone_message()
+    assert store._records.summary_identity() == before
+    assert store.get("summary").metadata == seed.metadata
+    assert memory.history_owner_state_if_attached() is None

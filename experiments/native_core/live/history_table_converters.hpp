@@ -991,13 +991,34 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableControl
                                                     PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableControlAdjustment> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableControlAdjustment const& value) {
+    using namespace ::pal::native_v1;
+    py_backend::object_ref batch(table_py_detail::projection(ctx, value.batch, true), py_backend::ref_policy::owned);
+    py_backend::object_ref raw(converter<ir::MessageBatch>::to(ctx, value.raw), py_backend::ref_policy::owned);
+    py_backend::object_ref series(converter<ir::BatchSeries>::to(ctx, value.series), py_backend::ref_policy::owned);
+    auto const& facts = value.facts;
+    py_backend::object_ref summary(
+        history_py_detail::checked(Py_BuildValue("(NNNNNN)", PyBool_FromLong(facts.image), PyBool_FromLong(facts.native_window),
+                                                 PyBool_FromLong(facts.unbound_reasoning), PyBool_FromLong(facts.effort_update),
+                                                 table_py_detail::replay_bindings(ctx, facts), PyBool_FromLong(facts.scoped_instruction))),
+        py_backend::ref_policy::owned);
+    if(!batch.get() || !raw.get() || !series.get() || !summary.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(NNNNNNNN)", PyLong_FromSize_t(value.batch_index), PyLong_FromSize_t(value.absolute_offset),
+                                                    PyBool_FromLong(value.inserted), batch.release(), raw.release(), series.release(), summary.release(),
+                                                    PyLong_FromSize_t(value.message_count)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableControlProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableControlProjection const& value) {
-    using ::pal::native_v1::history::TableSeedProjection;
+    using namespace ::pal::native_v1::history;
     py_backend::object_ref seed(value.seed ? converter<TableSeedProjection>::to(ctx, *value.seed) : Py_NewRef(Py_None), py_backend::ref_policy::owned);
-    if(!seed.get()) return nullptr;
-    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
-                                                    PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque), seed.release()));
+    py_backend::object_ref adjustment(value.adjustment ? converter<TableControlAdjustment>::to(ctx, *value.adjustment) : Py_NewRef(Py_None),
+                                      py_backend::ref_policy::owned);
+    if(!seed.get() || !adjustment.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(iNNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque), seed.release(),
+                                                    adjustment.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {

@@ -441,3 +441,8 @@ reader; it does not construct the summary or scan the frozen history
 to decide seed placement. A query does not attach or repair a missing
 HistoryRoot; the original cut is zero until the real owner publishes
 one. Ordinary prompt generation retains its original L/R policy.
+Legacy unfrozen text summary placement is now a detached control
+adjustment as well: explicit or virtual anchors and standalone
+insertion after leading instructions require no History mutation.
+Only the affected sealed batch changes, and the original selection
+remains available to explicit readers.

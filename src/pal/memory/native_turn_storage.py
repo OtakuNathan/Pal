@@ -688,6 +688,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         self._control_selection = control_selection
         self._control_projection = getattr(self._native, "control_projection", None)
         self._control_seed_reader = control_seed_reader
+        self._control_projection_cache: tuple[int, CutPosition, NativeControlHistory] | None = None
         self._active_projection = active_projection
         self._scoped_projection = scoped_projection
         if control_projection_enabled and not self.supports_native_control_projection:
@@ -931,6 +932,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             self._active_record_cache = None
             self._selected_cache = None
             self._selected_scoped_cache = None
+            self._control_projection_cache = None
             self._cached_preamble = None
 
         return NativeCompactMutation(TurnReservation(publish, abort), facts)
@@ -1112,6 +1114,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if code == TableCode.UNSUPPORTED:
             if preserve_scoped:
                 self._selected_scoped_cache = None
+                self._control_projection_cache = None
             else:
                 self._selected_cache = None
             return None  # explicit compatibility projection selected before request construction
@@ -1178,6 +1181,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             return None
         selected = self.select_native_history("", preserve_scoped=True)
         if selected is None:
+            self._control_projection_cache = None
             return None
         cached = self._selected_scoped_cache
         if cached is None or cached[0] or cached[2] is not selected:
@@ -1185,16 +1189,69 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         project = self._control_projection
         reader = self._control_seed_reader
         assert project is not None and reader is not None
-        code, diagnostic, handoff, unbound_opaque, seed = project(
-            cached[1], cut.turn_count, cut.intra_messages)
+        response = project(cached[1], cut.turn_count, cut.intra_messages)
+        if len(response) not in (5, 6):
+            raise L1TurnProtocolError("invalid native control projection receipt")
+        code, diagnostic, handoff, unbound_opaque, seed = response[:5]
+        adjustment = response[5] if len(response) == 6 else None
         if code == TableCode.UNSUPPORTED:
+            self._control_projection_cache = None
             return None
         _check("preserved control projection", code, diagnostic)
-        if type(handoff) is not bool or type(unbound_opaque) is not bool:
+        if type(handoff) is not bool or type(unbound_opaque) is not bool or (seed is not None and adjustment is not None):
             raise L1TurnProtocolError("invalid preserved control evidence")
+        previous = self._control_projection_cache
+        if previous is not None and previous[:2] == (cached[1], cut):
+            return previous[2]
+
+        def remember(history: NativeControlHistory) -> NativeControlHistory:
+            self._control_projection_cache = (cached[1], cut, history)
+            return history
+
+        def read_detached(raw) -> LLMMessageIR:
+            status, detail, payload = reader(raw)
+            _check("read detached control continuity", status, detail)
+            return message_from_payload(json.loads(payload))
+
+        if adjustment is not None:
+            batch_index, offset, inserted, receipt, raw, series, summary, count = adjustment
+            code, detail, table, token, ids, wire, facts = receipt
+            _check("adjusted control batch", code, detail)
+            if (type(batch_index) is not int or not 0 <= batch_index < len(selected.batches)
+                    or type(offset) is not int or type(inserted) is not bool or selected.series is None
+                    or wire is None or raw is None or series is None):
+                raise L1TurnProtocolError("invalid native control adjustment")
+            old = selected.batches[batch_index]
+            within = offset - sum(len(item.message_ids) for item in selected.batches[:batch_index])
+            ids = tuple(ids)
+            if (table != old.table_id or token != old.record_token
+                    or not 0 <= within < len(ids) or count != selected.series.message_count + int(inserted)
+                    or (ids[:within] + ids[within + 1:] != old.message_ids if inserted else ids != old.message_ids)):
+                raise L1TurnProtocolError("native control adjustment extent changed")
+            identity = ids[within]
+            batch = NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
+                compact_scope_clean=self._compact_id_reader is not None),
+                self._compact_id_reader, compose_ranges=self._range_composer)
+            batches = (*selected.batches[:batch_index], batch, *selected.batches[batch_index + 1:])
+            sealed = NativeHistorySeries(batches, series, NativeHistoryFacts(*summary,
+                compact_scope_clean=self._compact_id_reader is not None), count)
+
+            def read_adjusted() -> tuple[LLMMessageIR, ...]:
+                message = read_detached(raw)
+                original = selected.projected_left()
+                if message.message_id != identity or not 0 <= offset <= len(original):
+                    raise L1TurnProtocolError("detached control adjustment identity changed")
+                if inserted:
+                    return (*original[:offset], message, *original[offset:])
+                if offset >= len(original) or original[offset].message_id != identity:
+                    raise L1TurnProtocolError("detached control anchor changed")
+                return (*original[:offset], message, *original[offset + 1:])
+
+            return remember(NativeControlHistory(batches, sealed, read_adjusted, handoff, unbound_opaque))
+
         if seed is None:
-            return NativeControlHistory(selected.batches, selected.series, selected.projected_left,
-                                        handoff, unbound_opaque)
+            return remember(NativeControlHistory(selected.batches, selected.series, selected.projected_left,
+                                                 handoff, unbound_opaque))
         receipt, raw = seed
         code, detail, table, token, ids, wire, facts = receipt
         _check("control continuity projection", code, detail)
@@ -1206,15 +1263,13 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             self._compact_id_reader, raw, self._range_composer)
 
         def read_left() -> tuple[LLMMessageIR, ...]:
-            status, diagnostic, payload = reader(raw)
-            _check("read detached control seed", status, diagnostic)
-            message = message_from_payload(json.loads(payload))
+            message = read_detached(raw)
             if message.message_id != batch.message_ids[0]:
                 raise L1TurnProtocolError("detached control seed identity changed")
             return selected.projected_left(message)
 
-        return NativeControlHistory((batch, *selected.batches), selected.series, read_left,
-                                    handoff, unbound_opaque)
+        return remember(NativeControlHistory((batch, *selected.batches), selected.series, read_left,
+                                             handoff, unbound_opaque))
 
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
         code, diagnostic, total, count = self._native.restored_cut_extent(position, include_boundary)
@@ -1939,6 +1994,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         def publish() -> None:
             _check("publish", *self._native.publish(ticket))
             self._active_record_cache = None
+            self._control_projection_cache = None
             if kind is TurnChange.REPLACE_ALL:
                 self._selected_cache = None
                 self._selected_scoped_cache = None

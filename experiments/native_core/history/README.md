@@ -629,14 +629,17 @@ preserved idle selection. Ordinary generation keeps its existing
 projection and does not scan IDs for control continuity. The preserved
 selection retains next-user scoped instructions; the old ordinary
 control guard still rejects a view omitting them. An active record,
-foreign/stale selection, duplicate continuity, uninstalled text
-summary or nonstandalone seed cannot masquerade as an exact control
-view. The native owner projects the installed text/opaque seed using
-the existing compact-continuity codec and caches the immutable seal.
-Cold selection retains its first nonempty batch and duplicate-seed
-fact; warm advice only reads those cached facts and the exact summary
-identity. No provider call, publication, execution authority or cut
-mutation occurs.
+foreign/stale selection, duplicate continuity or ambiguous anchor
+cannot masquerade as an exact control view. The native owner projects
+the installed text/opaque seed using the existing compact-continuity
+codec and caches the immutable seal. Legacy text summaries outside the
+frozen cut use the exact explicit anchor or the same visible-user
+choice, but never write the anchor during advice. If the anchor is
+absent, the detached seed follows leading instructions. This cold
+compatibility placement seals only the affected batch and a new series
+of unchanged pins; warm advice reuses that series. A settled mutation
+retires the derived owner cache. No provider call, publication,
+execution authority or cut mutation occurs.
 
 The Python facade receives typed pins and exact control facts. An
 explicit compatibility consumer can request the detached raw seed
