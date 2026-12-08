@@ -156,9 +156,22 @@ public:
     check(take<b::DialogueFault>(owner.advance(wait.ticket)).code == b::DialogueCode::stale);
     return std::move(*pending.result);
   }
+  b::DialoguePrepared prepare(b::DialogueOwner& owner, b::DialogueStep step) {
+    for(unsigned i = 0; i < 1000; ++i) {
+      if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) return *prepared;
+      auto waiting = take<b::DialogueWait>(std::move(step));
+      check(waiting.ticket.operation == b::DialogueOperation::prepare);
+      step = next(owner, std::move(waiting));
+    }
+    std::abort();
+  }
   b::DialogueStep finish(b::DialogueOwner& owner, b::DialogueStep step, std::string* preview = nullptr, bool stop_after_open = false) {
     bool stopped = false;
     for(unsigned i = 0; i < 1000; ++i) {
+      if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) {
+        step = owner.submit(prepared->ticket);
+        continue;
+      }
       auto* waiting = std::get_if<b::DialogueWait>(&step);
       if(!waiting) return step;
       if(stop_after_open && !stopped && waiting->ticket.operation == b::DialogueOperation::open) {
@@ -411,7 +424,10 @@ void human_parallel_side(std::string directory, m::MountInput config) {
           if(count == 3 && a) z = nullptr;
           pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
           check(::poll(waits, 2, 10000) > 0);
-          if(a && waits[0].revents) main = owner.advance(a->ticket);
+          if(a && waits[0].revents) {
+            main = owner.advance(a->ticket);
+            if(auto* prepared = std::get_if<b::DialoguePrepared>(&main)) main = owner.submit(prepared->ticket);
+          }
           if(z && waits[1].revents) side = owner.advance(z->ticket);
         }
         auto result = take<b::DialogueTurn>(std::move(side));
@@ -455,6 +471,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'a', "baseline", "baseline question")))), 1,
                "baseline answer");
     auto next = [&](b::DialogueStep step) {
+      if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) return owner.submit(prepared->ticket);
       auto* wait = std::get_if<b::DialogueWait>(&step);
       if(!wait) return step;
       pollfd item{wait->fd, POLLIN, 0};
@@ -489,7 +506,10 @@ void parallel_side(std::string directory, m::MountInput config) {
       auto* z = std::get_if<b::DialogueWait>(&side);
       pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
       check(::poll(waits, 2, 10000) > 0);
-      if(a && waits[0].revents) main = owner.advance(a->ticket);
+      if(a && waits[0].revents) {
+        main = owner.advance(a->ticket);
+        if(auto* prepared = std::get_if<b::DialoguePrepared>(&main)) main = owner.submit(prepared->ticket);
+      }
       if(z && waits[1].revents) side = owner.advance(z->ticket);
     }
     successful(take<b::DialogueTurn>(std::move(main)), 2, "parallel main answer");
@@ -504,7 +524,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
     side = owner.begin(std::move(late_side));
     check(std::holds_alternative<b::DialogueWait>(side));
-    while(std::holds_alternative<b::DialogueWait>(main)) main = next(std::move(main));
+    while(std::holds_alternative<b::DialogueWait>(main) || std::holds_alternative<b::DialoguePrepared>(main)) main = next(std::move(main));
     successful(take<b::DialogueTurn>(std::move(main)), 3, "late main answer");
     check(take<b::DialogueStatus>(owner.status()).active_turns == 1);
     check(!owner.close().closed && take<b::DialogueFault>(owner.offer_reset()).code == b::DialogueCode::busy);
@@ -1699,6 +1719,22 @@ int main(int argc, char** argv) {
       auto cancel = take<b::DialogueWait>(owner.begin(input(owner, generation, "cancel-before", "cancel before", false)));
       check(!owner.stop(cancel.ticket));
       rejected(take<b::DialogueTurn>(consumer.finish(owner, cancel)), ++sequence, true, m::Extent::not_submitted);
+      auto ready = consumer.prepare(owner, owner.begin(input(owner, generation, "cancel-prepared", "cancel after preparation", false)));
+      auto busy = owner.close_refusal();
+      check(ready.ticket.operation == b::DialogueOperation::submit_generation && busy && busy->code == b::DialogueCode::busy);
+      auto wrong = ready.ticket;
+      ++wrong.sequence;
+      check(take<b::DialogueFault>(owner.submit(wrong)).code == b::DialogueCode::stale);
+      wrong = ready.ticket;
+      wrong.operation = b::DialogueOperation::prepare;
+      check(take<b::DialogueFault>(owner.submit(wrong)).code == b::DialogueCode::stale);
+      check(take<b::DialogueFault>(owner.advance(ready.ticket)).code == b::DialogueCode::stale);
+      std::thread foreign_prepare([&] { check(take<b::DialogueFault>(owner.submit(ready.ticket)).code == b::DialogueCode::wrong_owner); });
+      foreign_prepare.join();
+      check(!owner.stop(ready.ticket));
+      auto closed = owner.submit(ready.ticket);
+      check(take<b::DialogueFault>(owner.submit(ready.ticket)).code == b::DialogueCode::stale);
+      rejected(take<b::DialogueTurn>(consumer.finish(owner, std::move(closed))), ++sequence, true, m::Extent::not_submitted);
       auto failed = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "provider-fail", "provider failure", false))));
       check(failed.failure && std::holds_alternative<m::Failure>(failed.failure->evidence) &&
             std::get<m::Failure>(failed.failure->evidence).kind == m::FailureKind::provider);
@@ -1714,8 +1750,22 @@ int main(int argc, char** argv) {
     auto clarified = take<b::DialogueClarified>(
         owner.clarify(first.ticket, {{"clarification-one", "private clarification", "2026-12-07T00:00:01+00:00"}}, "2026-12-07T00:00:01+00:00"));
     check(clarified.changed);
+    auto ready = consumer.prepare(owner, first);
+    auto extra = take<b::DialogueClarified>(
+        owner.clarify(ready.ticket, {{"clarification-two", "private later clarification", "2026-12-07T00:00:02+00:00"}}, "2026-12-07T00:00:02+00:00"));
+    check(extra.changed);
+    auto remeasure = take<b::DialogueWait>(owner.submit(ready.ticket));
+    check(remeasure.ticket.operation == b::DialogueOperation::prepare);
+    check(take<b::DialogueFault>(owner.submit(ready.ticket)).code == b::DialogueCode::stale);
+    auto old_stop = owner.stop(ready.ticket);
+    check(old_stop && old_stop->code == b::DialogueCode::stale);
+    auto successor = consumer.prepare(owner, std::move(remeasure));
+    check(successor.ticket != ready.ticket);
+    auto opened = take<b::DialogueWait>(owner.submit(successor.ticket));
+    check(opened.ticket.operation == b::DialogueOperation::open);
+    check(take<b::DialogueFault>(owner.submit(successor.ticket)).code == b::DialogueCode::stale);
     std::string preview;
-    successful(take<b::DialogueTurn>(consumer.finish(owner, first, &preview)), ++sequence, "private first answer");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, opened, &preview)), ++sequence, "private first answer");
     if(stream) check(preview == "private first answer");
     // The first cold pin supersedes the previously observed absent epoch.
     // In the failure fixture the pin already exists; explicitly alter the

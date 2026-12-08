@@ -1638,6 +1638,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         assert before[0] == ("system", "<identity>\nnative fixed prompt\n</identity>")
         assert "first question" in "".join(text for _, text in before)
         assert "private clarification" in "".join(text for _, text in before)
+        assert "private later clarification" in "".join(text for _, text in before)
         assert after[:len(before)] == before
         assert after[len(before):] == [("assistant", "private first answer"), ("user", "second question")]
         assert "fixture_noop" not in json.dumps(after) and "cancelled answer" not in json.dumps(after)

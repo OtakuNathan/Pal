@@ -18,6 +18,10 @@ MainBegin ==
   /\ main="Ready" /\ side#"Faulted" /\ mainCredit=NoTicket
   /\ M!Next /\ mainEvent'="Begin" /\ last'="main-begin"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
+MainPrepared ==
+  /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'="Prepared"
+  /\ last'="main-prepared"
+  /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 MainArm ==
   /\ mainCredit=NoTicket /\ nextMain<=Limit /\ M!Next
   /\ mainEvent'\in {"Measure","Open","Observe","Join","Save"}
@@ -39,7 +43,7 @@ Exclusive ==
   /\ M!Next /\ mainEvent'="Control" /\ last'="exclusive"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideBegin ==
-  /\ main\in {"Ready","Preparing","Opening","Observing","Joining","Saving"}
+  /\ main\in {"Ready","Preparing","Prepared","Opening","Observing","Joining","Saving"}
   /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'="Begin" /\ last'="side-begin"
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideArm ==
@@ -57,7 +61,7 @@ SideFinish ==
   /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'\in {"Finish","Fault"} /\ last'="side-finish"
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 Next ==
-  /\ (MainBegin \/ MainArm \/ MainTake \/ MainFinish \/ Exclusive \/ SideBegin \/ SideArm \/ SideTake \/ SideFinish)
+  /\ (MainBegin \/ MainPrepared \/ MainArm \/ MainTake \/ MainFinish \/ Exclusive \/ SideBegin \/ SideArm \/ SideTake \/ SideFinish)
   /\ priorMain'=mainCredit /\ priorSide'=sideCredit /\ priorCheckpoint'=checkpoint
 Spec == Init /\ [][Next]_vars
 ExactMain == last="main-take" => claimed=priorMain /\ sideCredit=priorSide

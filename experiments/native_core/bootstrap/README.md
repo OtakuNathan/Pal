@@ -1576,3 +1576,23 @@ physical setup or publication fails. On close, publication is withdrawn
 before joining OS handles; a failed join/pending delivery receipt
 cannot erase the generation or reopen admission. The distinct
 configuration socket still serves only its closed typed query contract.
+
+### Separate ordinary preparation and submit boundary
+
+The actual ordinary-human DialogueOwner joins its read-only ModelHost
+preparation and retains the bound opening, then returns `DialoguePrepared`
+with an exact owner/session/sequence ticket, not an FD or provider
+submission. The caller explicitly consumes it with `submit(ticket)`.
+The Jacquard Prepared state has no direct provider admission except this
+one-use operation. A foreign, stale, wrong-operation or consumed ticket
+cannot submit, interrupt or alter the successor. The owner revalidates
+the retained History selection before transferring the bound opening.
+An explicit user clarification while that receipt is outstanding
+consumes the old receipt and starts only a new read-only measurement;
+the new R receives a fresh permit. A latched interrupt closes without
+submitting, including at this boundary. The actual CLI/socket consumer
+joins the FF receipt then consumes this typed preparation in its turn
+flow; it can observe one already-buffered human immediate control before
+submission. Side-question handling and model-private strategy remain
+separate. This is an actual domain effect boundary, not yet the complete
+common Resident TurnProgram integration.

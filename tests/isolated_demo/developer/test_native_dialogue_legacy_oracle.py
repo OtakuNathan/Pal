@@ -600,7 +600,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
 
         first = native(lines) if control == "effort" else native_switch()
         second = native(["third private question"])
-        assert [event["text"] for event in first + second if event["event"] == "reply"] == list(answers.values())
+        # The migration fixture also declares fourth/fifth answers, but
+        # this comparison sends only its own explicit human inputs.
+        expected_replies = [answers[line] for line in (*lines, "third private question") if line in answers]
+        assert [event["text"] for event in first + second if event["event"] == "reply"] == expected_replies
         assert first[-1]["event"] == second[-1]["event"] == "closed"
         assert second[0]["restored"] and second[0]["checkpoint"] == (3 if compacting or control == "reset" else 2)
         expected_models = ["offline", "offline", target_model, target_model] if compacting else ["offline"] * 3

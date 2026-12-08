@@ -8709,3 +8709,49 @@ source audit still reports 18 old production/legacy construction
 and effect sites and no implemented production run. This closes the
 local physical hub slice, not the complete plugin/channel graph.
 No deployment, push or remote CI.
+
+### Separate actual ordinary preparation from provider submission
+
+The independent ordinary human owner now returns an exact
+`DialoguePrepared` receipt after joining the actual read-only ModelHost
+preparation and binding the immutable request. No generation is
+submitted by this return. The existing owner retains the bound opening;
+`submit(ticket)` is the sole ordinary generation-admission operation
+from the new Jacquard Prepared state. It consumes the exact session,
+operation and sequence receipt once, checks current History selection,
+and transfers the owning request values to the actual FF model lane.
+There is no generic metadata admission or new model strategy in this
+boundary. Prepared interruption closes without sending; explicit
+clarification consumes the old receipt and issues only a new read-only
+measurement of the changed R. An old/foreign/wrong-operation/reused
+receipt cannot submit or stop a successor. The real CLI/socket consumer
+now observes and consumes this distinct preparation, and it can latch
+already-buffered human control at the boundary. Side-only generation
+retains its independent existing contract.
+
+The actual rebuilt exception-disabled, Lease-checked native dialogue
+and side-question suites passed 57/57. Its real provider fixture checks
+unchanged request count when cancelling **after** preparation, fresh
+preparation and exact one-use consumption after clarification, and
+ordinary continuation after refused/stale operations. All ten actual
+four-shape stream cases passed. Re-ran the separate pinned legacy
+ordinary dialogue oracle: 8 passed, 1 intentionally skipped explicit
+benchmark; corrected the old fixture's expectation from commit
+295e0120, which declared fourth/fifth answers for migration but
+incorrectly expected them in the three-question ordinary cases.
+The correction derives expected replies from the actual sent human
+lines; all original wire/settings/restore assertions then ran and
+passed. Five focused native CTests passed.
+
+Regenerated DialoguePhase from Jacquard, extended the exact permit
+guards in DialogueSafety and the parallel/fixed-cut composition models.
+Full affected check_dialogue.py run: 29 safe models, 93 expected
+mutant counterexamples, including exact preparation identity, stale R
+and open-after-stop. Runtime guards remain independently tested.
+Two actual native process Memcheck cases passed with zero definite,
+indirect or possible loss and zero memory errors; 656 and 2,548
+still-reachable dependency bytes respectively, no suppression.
+Source audit remains 18 old construction/effect sites and no production
+run. This is the actual preflight/submit portion of the common Turn
+effect boundary; the remaining direct TurnProgram effects and full
+graph gates are still open. No deployment, push or remote CI.

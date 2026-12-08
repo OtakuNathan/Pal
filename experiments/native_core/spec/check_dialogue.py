@@ -94,6 +94,7 @@ def main() -> int:
         source = safety.read_text()
         for name, before, after, invariant in (
             ("wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
+            ("wrong_preparation_ticket", r"/\ ticket=permit /\ claimedPermit'=ticket", r"/\ claimedPermit'=ticket", "ExactSubmit"),
             ("stale_preparation", r"/\ observedRevision=revision /\ ~stopped", r"/\ ~stopped", "NoStalePreparation"),
             ("open_after_stop", r"/\ observedRevision=revision /\ ~stopped", r"/\ observedRevision=revision", "NoOpenAfterStop"),
             ("accept_without_join", r"/\ accepted'= (joined /\ terminal /\ ~stopped)", r"/\ accepted'= TRUE", "AcceptedAfterJoin"),

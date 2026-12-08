@@ -74,7 +74,8 @@ enum class DialogueOperation {
   handoff_advice,
   handoff_select,
   reset_offer,
-  reset_commit
+  reset_commit,
+  submit_generation
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -85,6 +86,12 @@ struct DialogueWait {
   DialogueTicket ticket;
   int fd = -1;
   std::optional<model::TextDelta> delta;
+};
+// Completed read-only preparation of an ordinary human round. It is not
+// an FF wait, a provider submission, or a transferable model capability.
+// Only the same owner's explicit submit() consumes this exact receipt.
+struct DialoguePrepared {
+  DialogueTicket ticket;
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -206,7 +213,7 @@ struct DialogueResetReport {
   std::optional<persistence::ResetStorageReceipt> storage;
 };
 using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
-                                  DialogueHandoffReport, DialogueResetReport>;
+                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -252,6 +259,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();
@@ -262,8 +270,8 @@ public:
   [[nodiscard]] DialogueStep control(DialogueControlInput);
   [[nodiscard]] DialogueStep advance(DialogueTicket);
   [[nodiscard]] bool side_waiting(DialogueTicket, int fd) const noexcept;
-  // Explicit user clarification while preparation is outstanding. The
-  // current measurement is joined before a new read-only measurement.
+  // Explicit user clarification while preparation or its receipt is
+  // outstanding. The old measurement is joined/consumed before a new one.
   [[nodiscard]] std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket, std::vector<DialogueClarification>, std::string timestamp);
   // Latch the current explicit turn only. Stop is observed before
   // submission or at the terminal model boundary, never a hidden retry.
