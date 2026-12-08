@@ -834,6 +834,14 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_channel_buffer_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_channel_buffer_test COMMAND native_channel_buffer_driver)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_configuration_directory_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/configuration_directory_driver.cpp)
+            target_include_directories(native_configuration_directory_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(native_configuration_directory_driver PRIVATE pthread)
+            target_compile_options(native_configuration_directory_driver PRIVATE -UNDEBUG -fno-exceptions)
+            add_test(NAME native_configuration_directory_test COMMAND native_configuration_directory_driver)
+        endif()
         add_executable(native_module_roster_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/module_roster_driver.cpp)
         target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
@@ -1512,7 +1520,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/native_bundle_images.inc"
             CONTENT "${PAL_NATIVE_BUNDLE_DECLARATIONS}")
         set_target_properties(pal_native_human_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
-        target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+        target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/kernel
             ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_link_libraries(pal_native_human_session PUBLIC pal_native_dialogue
             PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto

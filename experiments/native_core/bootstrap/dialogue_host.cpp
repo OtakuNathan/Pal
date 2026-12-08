@@ -1,4 +1,5 @@
 #include "dialogue_host.hpp"
+#include "configuration_directory.hpp"
 #include "../history/l3_inventory_lane.hpp"
 #include "../persistence/runtime_key.hpp"
 #include <cstdio>
@@ -194,8 +195,20 @@ public:
   std::unique_ptr<memory::l3_inventory::Lane> memory_inspection;
   std::unique_ptr<HumanDialogueSession> human;
   std::unique_ptr<DialogueOwner> owner;
+  std::unique_ptr<configuration::Directory> configuration_routes;
+  bool admitted() { return on_owner() && owner && human && configuration_routes && configuration_routes->admitted(); }
   HumanHostClose close() {
     if(!on_owner()) return {false, {false, DialogueFault{DialogueCode::wrong_owner}}};
+    // Prove that the whole graph can stop admission before withdrawing any
+    // domain. In particular a receipt join may reenter the host while the
+    // human session itself is idle.
+    if(configuration_routes)
+      if(auto refused = configuration_routes->can_close()) return {false, {false, {}}, {}, {}, std::move(refused)};
+    if(human && human->consuming()) return {false, {false, DialogueFault{DialogueCode::busy}}};
+    if(owner)
+      if(auto refused = owner->close_refusal()) return {false, {false, std::move(*refused)}};
+    if(configuration_routes)
+      if(auto refused = configuration_routes->close()) return {false, {false, {}}, {}, {}, std::move(refused)};
     if(human && !human->close()) return {false, {false, {}}};
     if(owner) {
       auto result = owner->close();
@@ -215,58 +228,85 @@ public:
 HumanDialogueHost::HumanDialogueHost() : impl_(std::make_unique<Impl>()) {}
 HumanDialogueHost::~HumanDialogueHost() {
   auto result = impl_->close();
-  if(!result.controls_closed || !result.dialogue.closed || !result.lease.ok() || !result.memory_inspection.ok())
+  if(!result.controls_closed || !result.dialogue.closed || !result.lease.ok() || !result.memory_inspection.ok() || result.configuration_directory)
     std::fputs("native human host cleanup failed\n", stderr);
 }
 HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope input) {
   auto route = input.route;
-  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return {route, HumanFailed{HumanError::not_ready}};
+  if(!impl_->admitted() || impl_->configuration_routes->can_close()) return {route, HumanFailed{HumanError::not_ready}};
   if(!route.scope || !route.request) return {route, HumanFailed{HumanError::invalid_input}};
   return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope}, *this)};
 }
 HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait wait) {
-  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return HumanFailed{HumanError::not_ready};
+  if(!impl_->admitted() || impl_->configuration_routes->can_close()) return HumanFailed{HumanError::not_ready};
   if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
   return human_text_result(joiner.finish_side_with_configuration(*impl_->owner, DialogueStep(std::move(wait)), *this));
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {
-  if(!impl_->on_owner() || !impl_->human || !impl_->owner) return ConfigurationUnavailable{};
-  if(query == ConfigurationQuery::memory_providers || query == ConfigurationQuery::memory_inspect) {
-    namespace l3 = memory::l3_inventory;
-    auto& lane = *impl_->memory_inspection;
-    auto failure = [&](persistence::Failure value) -> ConfigurationReply { return MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}}; };
-    auto directory = impl_->guard.directory();
-    if(!directory.valid()) return failure({persistence::Code::io, errno});
-    auto admission = lane.submit({impl_->root, std::move(directory), impl_->storage_configuration,
-                                  query == ConfigurationQuery::memory_providers ? l3::InspectionKind::providers : l3::InspectionKind::inventory});
-    if(!admission.failure.ok()) return failure(admission.failure);
-    for(;;) {
-      auto received = lane.take(admission.ticket);
-      if(received.ready) {
-        if(!received.transport.ok()) return MemoryInspectionReceipt{query, l3::InspectionFailure{received.transport, std::move(received.reply)}};
-        return MemoryInspectionReceipt{query, std::move(received.reply)};
+  if(!impl_->admitted()) return ConfigurationUnavailable{};
+  auto route = impl_->configuration_routes->acquire(query);
+  if(auto* fault = std::get_if<configuration::Fault>(&route)) return *fault;
+  auto pin = std::get<configuration::Lease>(std::move(route));
+  auto invoke = [&]() -> ConfigurationReply {
+    switch(pin.domain()) {
+    case configuration::Domain::identity:
+    case configuration::Domain::control:
+      return impl_->human->configuration(pin.query(), joiner);
+    case configuration::Domain::model:
+      return ConfigurationUnavailable{}; // cache requires the typed patch port
+    case configuration::Domain::memory: {
+      namespace l3 = memory::l3_inventory;
+      auto& lane = *impl_->memory_inspection;
+      auto failure = [&](persistence::Failure value) -> ConfigurationReply {
+        return MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}};
+      };
+      auto directory = impl_->guard.directory();
+      if(!directory.valid()) return failure({persistence::Code::io, errno});
+      auto admission = lane.submit({impl_->root, std::move(directory), impl_->storage_configuration,
+                                    query == ConfigurationQuery::memory_providers ? l3::InspectionKind::providers : l3::InspectionKind::inventory});
+      if(!admission.failure.ok()) return failure(admission.failure);
+      for(;;) {
+        auto received = lane.take(admission.ticket);
+        if(received.ready) {
+          if(!received.transport.ok()) return MemoryInspectionReceipt{query, l3::InspectionFailure{received.transport, std::move(received.reply)}};
+          return MemoryInspectionReceipt{query, std::move(received.reply)};
+        }
+        if(!received.transport.ok())
+          return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, received.transport.system ? received.transport.system : UV_EIO)};
+        if(auto error = joiner.wait_identity(lane.wake_fd())) return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, error)};
       }
-      if(!received.transport.ok()) return failure(received.transport);
-      if(auto error = joiner.wait_identity(lane.wake_fd())) return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, error)};
     }
-  }
-  return impl_->human->configuration(query, joiner);
+    }
+    return ConfigurationUnavailable{};
+  };
+  auto result = invoke();
+  if(auto fault = impl_->configuration_routes->settle(std::move(pin))) return *fault;
+  return result;
 }
 
 ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration::Patch patch, DialogueJoiner& joiner) {
-  if(!impl_->on_owner() || !impl_->human || !impl_->owner) return ConfigurationUnavailable{};
-  if(impl_->human->consuming()) return m::cache_configuration::Receipt{{m::settings::Code::busy}};
-  auto now = patch.empty() ? std::optional<std::string>("") : dialogue_timestamp();
-  if(!now) return ConfigurationUnavailable{};
-  auto admission = impl_->owner->control(m::cache_configuration::Command{std::move(patch), std::move(*now)});
-  if(auto* fault = std::get_if<DialogueFault>(&admission))
-    return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
-  auto step = joiner.finish(*impl_->owner, std::move(admission));
-  if(step)
-    if(auto* result = std::get_if<DialogueControlReceipt>(&*step))
-      if(auto* value = std::get_if<m::cache_configuration::Receipt>(&result->value)) return std::move(*value);
-  return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, m::settings::Extent::unknown}};
+  if(!impl_->admitted()) return ConfigurationUnavailable{};
+  auto route = impl_->configuration_routes->acquire(patch.empty() ? ConfigurationQuery::cache_inspect : ConfigurationQuery::cache_configure);
+  if(auto* fault = std::get_if<configuration::Fault>(&route)) return *fault;
+  auto pin = std::get<configuration::Lease>(std::move(route));
+  auto invoke = [&]() -> ConfigurationReply {
+    if(pin.domain() != configuration::Domain::model) return configuration::Fault{configuration::Stage::binding, kernel::ModuleCode::invalid};
+    if(impl_->human->consuming()) return m::cache_configuration::Receipt{{m::settings::Code::busy}};
+    auto now = patch.empty() ? std::optional<std::string>("") : dialogue_timestamp();
+    if(!now) return ConfigurationUnavailable{};
+    auto admission = impl_->owner->control(m::cache_configuration::Command{std::move(patch), std::move(*now)});
+    if(auto* fault = std::get_if<DialogueFault>(&admission))
+      return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
+    auto step = joiner.finish(*impl_->owner, std::move(admission));
+    if(step)
+      if(auto* result = std::get_if<DialogueControlReceipt>(&*step))
+        if(auto* value = std::get_if<m::cache_configuration::Receipt>(&result->value)) return std::move(*value);
+    return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, m::settings::Extent::unknown}};
+  };
+  auto result = invoke();
+  if(auto fault = impl_->configuration_routes->settle(std::move(pin))) return *fault;
+  return result;
 }
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream) {
@@ -361,6 +401,14 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   impl.memory_inspection = std::make_unique<memory::l3_inventory::Lane>();
   if(auto status = impl.memory_inspection->status(); !status.ok()) return fail(Stage::memory_inspection, status);
   if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
+  using Q = ConfigurationQuery;
+  using D = configuration::Domain;
+  auto routes = configuration::Directory::build({{D::identity, {Q::identity_inspect, Q::identity_refresh}},
+                                                 {D::control, {Q::control_inspect}},
+                                                 {D::model, {Q::cache_inspect, Q::cache_configure}},
+                                                 {D::memory, {Q::memory_providers, Q::memory_inspect}}});
+  if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
+  impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured)};
 }
 }

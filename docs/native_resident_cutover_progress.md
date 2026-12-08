@@ -8541,3 +8541,59 @@ production graph release gate. The original source
 audit against the actual binary still reports 20 old Python
 construction/effect sites and no advertised production run. No
 activation, push or remote CI.
+
+### Actual native configuration-domain roster and retirement
+
+The real HumanDialogueHost now builds one complete configuration directory
+from the native Identity, Control, Model and Memory service declarations,
+after the actual domain startup joins. The existing ModuleRoster and
+PortRoster own exact module generations, names, contract identities and
+payload tokens. The closed configuration wire declaration is shared by
+the local protocol and this directory. No missing or duplicate route
+declaration can publish a partial ready host. The server no longer chooses
+a business handler from an ad hoc configuration command branch; it admits
+an exact route and dispatches to the bound domain. Domain-specific typed
+requests still reach their existing owner APIs.
+
+Each admitted invocation owns a move-only directory/module/work/binding
+lease. The underlying generated ModuleBackground relation keeps that
+actual module generation live through the scoped configuration join.
+A stale, foreign-directory or moved-from token cannot settle another
+operation. During a human stream the same full configuration port
+remains reachable; new human admission cannot enter over an outstanding
+configuration call.
+
+The host now checks configuration work and the actual DialogueOwner's
+existing close guard before withdrawing any domain, rather than closing
+a session and only then discovering an outstanding side/control receipt.
+The precise reentrant configuration-close refusal leaves all routes
+admitted. When the whole graph can stop, configuration retirement and
+withdrawal precede the physical domain joins and root lease release.
+A failed physical close does not reopen ingress. This is the actual
+native human configuration facet composition, not a synthetic tool
+authority or a claim of the missing plugin/production Resident graph.
+
+The actual exception-disabled standalone image, dialogue driver and
+new configuration directory driver rebuilt. Three owner CTests passed,
+51 focused native L3/configuration cases passed, 41 roster/source-audit
+cases passed with the actual extension (rerunning the initially skipped
+native variants), and 13 nearby independent dialogue modes passed.
+The actual host driver reenters close during an admitted settings
+receipt and confirms both the typed retirement refusal and a different
+still-bound configuration query. The direct driver covers duplicate
+and incomplete declarations, foreign threads/directories, moved tokens,
+busy retirement, exact join and idempotent close.
+
+Generated ModuleName/ModuleBackground/PortName relation and safety
+checks all passed actual TLC with their expected mutants. The additional
+bounded composition guard model (not another C++ machine) passed;
+partial publication, early retirement and wrong-directory settlement
+mutants each violated the intended invariant. Unsuppressed Memcheck:
+the direct driver freed all heap blocks and held only 3 standard FDs at
+exit; the actual native held-stream and reentrant host lifecycles had
+zero definite/indirect/possible loss and zero errors, with 3,532 and
+2,548 still-reachable bytes respectively in the native dependency/
+Lease allocation paths. No suppression or whole-process leak-free
+claim. The source audit against the actual binary still reports the 20
+old Python construction/effect sites; production run remains absent.
+No deployment, push or remote CI.

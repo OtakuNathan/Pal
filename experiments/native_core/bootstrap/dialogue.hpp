@@ -268,6 +268,9 @@ public:
   // Latch the current explicit turn only. Stop is observed before
   // submission or at the terminal model boundary, never a hidden retry.
   [[nodiscard]] std::optional<DialogueFault> stop(DialogueTicket);
+  // Read-only admission check shared with the enclosing owner graph, so
+  // a busy detach never withdraws some domains before discovering another.
+  [[nodiscard]] std::optional<DialogueFault> close_refusal() const;
   [[nodiscard]] DialogueClose close();
 };
 }

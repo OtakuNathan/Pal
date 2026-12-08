@@ -1,4 +1,5 @@
 #pragma once
+#include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
 #include "configuration_query.hpp"
@@ -106,7 +107,7 @@ struct MemoryInspectionReceipt {
   memory::l3_inventory::Inspection outcome;
 };
 using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus,
-                                        model::cache_configuration::Receipt, MemoryInspectionReceipt>;
+                                        model::cache_configuration::Receipt, MemoryInspectionReceipt, configuration::Fault>;
 class IdentityReceiptJoiner {
 public:
   virtual ~IdentityReceiptJoiner() = default;

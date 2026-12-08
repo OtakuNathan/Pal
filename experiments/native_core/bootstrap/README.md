@@ -1465,6 +1465,34 @@ unrepresentable wide numeric values refuse instead of rounding. This is an
 actual native read-only Memory configuration service, not the remaining
 full active Memory/provider/plugin graph or production `pal run`.
 
+### Native configuration directory and graph withdrawal
+
+The actual HumanDialogueHost publishes its declared Identity, Control,
+Model and Memory configuration domains together, after their real native
+owners have been admitted. The configuration wire-method inventory is
+one closed declaration. The directory binds the exact names, contracts
+and payload tokens through the existing native ModuleRoster and
+PortRoster, rather than inferring a handler from a model or Python
+object. It refuses an incomplete or duplicate declaration. Actual
+queries and typed cache settings commands acquire an owning, move-only
+configuration lease containing the directory identity, module generation,
+binding and work token; owner-local settlement uses the existing
+ModuleBackground relation. A foreign or moved-from token cannot settle
+another operation.
+
+The native host uses this same directory during ordinary, side and
+idle configuration receipt joins. A new human operation is refused
+while configuration owns work; read-only configuration can still use
+the full native port during an active model stream. Before closing
+anything, the host checks that both the configuration roster and actual
+DialogueOwner can retire. It can refuse a reentrant close of an
+otherwise idle human session whose configuration call is still joined.
+Only then does it withdraw the whole configuration roster, close
+physical domain owners and release the root lease. An incomplete
+physical close cannot reopen ingress. This publishes actual native
+configuration facets, not a fabricated active embedding provider or a
+generic plugin/tool execution surface.
+
 ### Independent offline cache policy configuration
 
 The local human offline command uses the same persisted settings owner as

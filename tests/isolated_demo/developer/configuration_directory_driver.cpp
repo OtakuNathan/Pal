@@ -1,0 +1,60 @@
+#include "../../../experiments/native_core/bootstrap/configuration_directory.hpp"
+#include <cassert>
+#include <thread>
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native configuration directory must compile without exceptions
+#endif
+namespace b = pal::native_v1::bootstrap;
+namespace c = b::configuration;
+namespace k = pal::native_v1::kernel;
+using Q = b::ConfigurationQuery;
+using D = c::Domain;
+std::vector<c::Declaration> declarations() {
+  return {{D::identity, {Q::identity_inspect, Q::identity_refresh}},
+          {D::control, {Q::control_inspect}},
+          {D::model, {Q::cache_inspect, Q::cache_configure}},
+          {D::memory, {Q::memory_providers, Q::memory_inspect}}};
+}
+int main() {
+  auto missing = declarations();
+  missing.pop_back();
+  assert(std::holds_alternative<c::Fault>(c::Directory::build(std::move(missing))));
+  auto duplicate = declarations();
+  duplicate[1].queries.push_back(Q::identity_inspect);
+  assert(std::holds_alternative<c::Fault>(c::Directory::build(std::move(duplicate))));
+  auto invalid = declarations();
+  invalid[0].queries.push_back(static_cast<Q>(999));
+  assert(std::holds_alternative<c::Fault>(c::Directory::build(std::move(invalid))));
+  auto a = std::get<std::unique_ptr<c::Directory>>(c::Directory::build(declarations()));
+  auto other = std::get<std::unique_ptr<c::Directory>>(c::Directory::build(declarations()));
+  assert(a->admitted() && other->admitted());
+  auto identity = std::get<c::Lease>(a->acquire(Q::identity_inspect));
+  auto memory = std::get<c::Lease>(a->acquire(Q::memory_inspect));
+  assert(identity.domain() == D::identity && memory.domain() == D::memory);
+  auto stopped = a->close();
+  assert(stopped && stopped->stage == c::Stage::retirement && stopped->module == k::ModuleCode::busy);
+  assert(a->admitted());
+  auto model = std::get<c::Lease>(a->acquire(Q::cache_configure));
+  assert(model.domain() == D::model);
+  auto refused = other->settle(std::move(model));
+  assert(refused && model.valid());
+  c::Lease moved(std::move(model));
+  assert(moved.valid() && !model.valid());
+  assert(a->settle(std::move(model)));
+  bool foreign = false;
+  std::thread worker([&] {
+    auto response = a->acquire(Q::control_inspect);
+    auto* fault = std::get_if<c::Fault>(&response);
+    foreign = fault && fault->module == k::ModuleCode::foreign_owner && a->close()->module == k::ModuleCode::foreign_owner;
+  });
+  worker.join();
+  assert(foreign && a->admitted());
+  assert(!a->settle(std::move(identity)) && !identity.valid());
+  assert(!a->settle(std::move(moved)) && !moved.valid());
+  assert(a->close()->module == k::ModuleCode::busy);
+  assert(!a->settle(std::move(memory)) && !memory.valid());
+  assert(!a->close() && !a->admitted());
+  assert(std::holds_alternative<c::Fault>(a->acquire(Q::memory_inspect)));
+  assert(!a->close());
+  assert(!other->close());
+}

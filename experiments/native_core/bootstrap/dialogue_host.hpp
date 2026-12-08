@@ -27,16 +27,18 @@ enum class HumanStartupStage {
   selection,
   control_routes,
   endpoint_migration,
-  memory_inspection
+  memory_inspection,
+  configuration_directory
 };
 using HumanStartupEvidence =
     std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt, model::CloseResult,
-                 model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure, BundleFailure>;
+                 model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure, BundleFailure, configuration::Fault>;
 struct HumanHostClose {
   bool controls_closed = true;
   DialogueClose dialogue{true, {}};
   RuntimeLeaseCleanup lease{};
   persistence::Failure memory_inspection{};
+  std::optional<configuration::Fault> configuration_directory{};
 };
 struct HumanStartupFailure {
   HumanStartupStage stage;

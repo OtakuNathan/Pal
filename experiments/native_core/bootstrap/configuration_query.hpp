@@ -1,6 +1,6 @@
 #pragma once
 #include "pal_native/cache_configuration_values.hpp"
-#include <initializer_list>
+#include <array>
 #include <optional>
 #include <string_view>
 
@@ -28,10 +28,11 @@ enum class ConfigurationQuery { identity_inspect, identity_refresh, control_insp
   }
   return {};
 }
+inline constexpr std::array configuration_queries{
+    ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
+    ConfigurationQuery::cache_configure,  ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect};
 [[nodiscard]] constexpr std::optional<ConfigurationQuery> configuration_query(std::string_view name) noexcept {
-  for(auto value :
-      {ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
-       ConfigurationQuery::cache_configure, ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect})
+  for(auto value : configuration_queries)
     if(name == configuration_method(value)) return value;
   return {};
 }

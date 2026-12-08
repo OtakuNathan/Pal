@@ -200,6 +200,17 @@ Json identity_response(identity::ServiceReply value) {
             {"state", std::move(*state)}}}};
 }
 Json configuration_response(ConfigurationReply reply) {
+  if(auto* failure = std::get_if<configuration::Fault>(&reply))
+    return {{"type", "response"},
+            {"ok", false},
+            {"error",
+             {{"kind", "sidecar"},
+              {"message", "Native configuration route refused"},
+              {"details",
+               {{"stage", static_cast<int>(failure->stage)},
+                {"module_code", static_cast<int>(failure->module)},
+                {"port_code", static_cast<int>(failure->port)}}}}}};
+
   if(auto* identity_value = std::get_if<identity::ServiceReply>(&reply)) return identity_response(std::move(*identity_value));
   if(auto* failure = std::get_if<identity::ReadFailure>(&reply)) {
     Json details{{"transport_code", static_cast<int>(failure->transport.code)},
@@ -1110,9 +1121,14 @@ int startup_error(HumanStartupFailure failure) {
                                                 "selection",
                                                 "control_routes",
                                                 "endpoint_migration",
-                                                "memory_inspection"};
+                                                "memory_inspection",
+                                                "configuration_directory"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
-  if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
+  if(auto* route = std::get_if<configuration::Fault>(&failure.evidence)) {
+    diagnostic["configuration_stage"] = static_cast<int>(route->stage);
+    diagnostic["module_code"] = static_cast<int>(route->module);
+    diagnostic["port_code"] = static_cast<int>(route->port);
+  } else if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
     diagnostic["lease_code"] = static_cast<int>(lock->code);
     diagnostic["system"] = lock->system;
     diagnostic["directory_cleanup"] = lock->directory_cleanup;
@@ -1150,6 +1166,14 @@ int startup_error(HumanStartupFailure failure) {
     }
   }
   emit(std::move(diagnostic));
+  if(failure.cleanup.configuration_directory) {
+    auto route = *failure.cleanup.configuration_directory;
+    emit({{"event", "error"},
+          {"stage", "configuration_close"},
+          {"configuration_stage", static_cast<int>(route.stage)},
+          {"module_code", static_cast<int>(route.module)},
+          {"port_code", static_cast<int>(route.port)}});
+  }
   if(!failure.cleanup.controls_closed) error("control_close");
   if(!failure.cleanup.lease.ok())
     emit({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", failure.cleanup.lease.package}, {"root_cleanup", failure.cleanup.lease.root}});
@@ -1244,6 +1268,15 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   auto output_drained = consumer.drain_socket();
   auto input_closed = consumer.close_input();
   auto closed = ready.host->close();
+  if(closed.configuration_directory) {
+    auto route = *closed.configuration_directory;
+    emit({{"event", "error"},
+          {"stage", "configuration_close"},
+          {"configuration_stage", static_cast<int>(route.stage)},
+          {"module_code", static_cast<int>(route.module)},
+          {"port_code", static_cast<int>(route.port)}});
+    return 1;
+  }
   if(!closed.controls_closed) return error("control_close");
   if(!closed.memory_inspection.ok()) {
     emit(

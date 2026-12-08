@@ -1814,12 +1814,17 @@ public:
     }
     return fault(DialogueCode::invariant);
   }
-  DialogueClose close() {
-    if(!on_owner()) return {false, fault(DialogueCode::wrong_owner)};
-    if(phase_.state() == S::Closed) return {true, {}};
+  std::optional<DialogueFault> close_refusal() const {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() == S::Closed) return {};
     if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ ||
        (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
-      return {false, fault(DialogueCode::busy)};
+      return fault(DialogueCode::busy);
+    return {};
+  }
+  DialogueClose close() {
+    if(auto refused = close_refusal()) return {false, std::move(*refused)};
+    if(phase_.state() == S::Closed) return {true, {}};
     if(model_) {
       auto joined = model_->shutdown();
       if(!joined) {
@@ -1871,5 +1876,6 @@ std::variant<DialogueClarified, DialogueFault> DialogueOwner::clarify(DialogueTi
   return impl_->clarify(ticket, std::move(values), std::move(timestamp));
 }
 std::optional<DialogueFault> DialogueOwner::stop(DialogueTicket ticket) { return impl_->stop(ticket); }
+std::optional<DialogueFault> DialogueOwner::close_refusal() const { return impl_->close_refusal(); }
 DialogueClose DialogueOwner::close() { return impl_->close(); }
 }

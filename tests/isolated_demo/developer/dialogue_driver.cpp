@@ -1356,10 +1356,18 @@ void composed_human_host(std::string root, std::string manifest) {
 
   public:
     b::HumanDialogueHost* host = nullptr;
-    bool tested = false;
+    bool tested = false, probe_configuration = false, configuration_tested = false;
     int wait_identity(int fd) override { return wait_identity_fixture(fd); }
     std::optional<b::DialogueStep> finish(b::DialogueOwner& owner, b::DialogueStep step) override {
-      if(host && std::holds_alternative<b::DialogueWait>(step) && !tested) {
+      if(host && probe_configuration && !configuration_tested && std::holds_alternative<b::DialogueWait>(step)) {
+        configuration_tested = true;
+        auto refused = host->close();
+        check(!refused.controls_closed && !refused.dialogue.closed && refused.configuration_directory &&
+              refused.configuration_directory->stage == b::configuration::Stage::retirement);
+        // A refused close has not withdrawn any of the other domains.
+        auto observed = take<pal::native_v1::control::RegistryStatus>(host->configuration(b::ConfigurationQuery::control_inspect, *this));
+        check(observed.code == pal::native_v1::execution::GateCode::ok);
+      } else if(host && !probe_configuration && std::holds_alternative<b::DialogueWait>(step) && !tested) {
         tested = true;
         auto rejected = host->close();
         check(!rejected.controls_closed && !rejected.dialogue.closed);
@@ -1395,9 +1403,14 @@ void composed_human_host(std::string root, std::string manifest) {
   check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && status.alias_count == 2 &&
         status.commands == std::vector<std::string>(
                                {"btw", "compact", "confirm", "control", "interrupt", "model", "quit", "refresh_llm_endpoint", "reset", "status", "think"}));
+  joiner.host = first.host.get();
+  joiner.probe_configuration = true;
   auto cache = take<m::cache_configuration::Receipt>(first.host->cache_configuration({}, joiner));
+  joiner.probe_configuration = false;
+  check(joiner.configuration_tested);
   check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied && cache.current && cache.current->enabled &&
         cache.current->lead_seconds == "300");
+  joiner.host = nullptr;
   auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed && locked.cleanup.dialogue.closed);
   std::thread foreign([&] {
