@@ -12,6 +12,12 @@ struct HumanLine {
 struct HumanEmpty {};
 struct HumanQuit {};
 struct HumanInterruptIdle {};
+struct HumanCommandInfo {
+  std::string name, usage, description;
+};
+struct HumanCommandCatalog {
+  std::vector<HumanCommandInfo> commands;
+};
 // Only a normalized, trusted human input may enter this control path.
 enum class HumanImmediateControl { interrupt, status };
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
@@ -75,8 +81,8 @@ public:
   virtual ~HumanModelRefreshSource() = default;
   [[nodiscard]] virtual HumanRefreshSourceRead read() = 0;
 };
-using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, DialogueStatus, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice,
-                                model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
+using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanCommandCatalog, DialogueStatus, HumanRefused, HumanFailed, HumanCompactRefused,
+                                HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
                                 model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused,
                                 DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
 

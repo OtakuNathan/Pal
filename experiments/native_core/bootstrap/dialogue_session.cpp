@@ -4,6 +4,8 @@
 #include "../control/route_registry.hpp"
 #include "../identity/service.hpp"
 #include <openssl/rand.h>
+#include <array>
+#include <string_view>
 #include <thread>
 #define SM_DEF "human_session_phase.inc"
 #include "jacquard/machine.hpp"
@@ -87,7 +89,24 @@ std::optional<std::string> identifier() {
   return result;
 }
 
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control };
+struct CommandDeclaration {
+  Command command;
+  std::string_view name, usage, description;
+};
+// One declaration is the source of both publication and presentation.
+// The catalogue cannot advertise a command whose exact route was not mounted.
+constexpr std::array human_commands{
+    CommandDeclaration{Command::control, "control", "/control", "Show the control panel and command help."},
+    CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage."},
+    CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary."},
+    CommandDeclaration{Command::model, "model", "/model [<endpoint> <effort> | refresh]", "List models, assess a model switch or refresh the catalogue."},
+    CommandDeclaration{Command::think, "think", "/think [<level>]", "Show or change the thinking level."},
+    CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
+    CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
+    CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
+    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session."}};
+
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
   auto step = joiner.finish(owner, owner.control(std::move(input)));
@@ -338,15 +357,11 @@ public:
     if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.compact_ms || !options_.fallback_output)
       return false;
     using K = control::RouteKind;
-    auto mounted = routes_.install({"native.human.dialogue",
-                                    {{K::command, "confirm", static_cast<std::uint64_t>(Command::confirm)},
-                                     {K::command, "quit", static_cast<std::uint64_t>(Command::quit)},
-                                     {K::command, "compact", static_cast<std::uint64_t>(Command::compact)},
-                                     {K::command, "think", static_cast<std::uint64_t>(Command::think)},
-                                     {K::command, "model", static_cast<std::uint64_t>(Command::model)},
-                                     {K::command, "reset", static_cast<std::uint64_t>(Command::reset)},
-                                     {K::command, "interrupt", static_cast<std::uint64_t>(Command::interrupt)},
-                                     {K::command, "status", static_cast<std::uint64_t>(Command::status)}}});
+    control::Contribution contribution{"native.human.dialogue", {}};
+    contribution.routes.reserve(human_commands.size());
+    for(auto declaration : human_commands)
+      contribution.routes.push_back({K::command, std::string(declaration.name), static_cast<std::uint64_t>(declaration.command)});
+    auto mounted = routes_.install(std::move(contribution));
     if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
     mount_ = mounted.mount;
     generation_ = generation;
@@ -405,6 +420,19 @@ private:
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
       confirmation_.reset();
       switch(kind) {
+      case Command::control:
+        if(args.empty()) {
+          HumanCommandCatalog catalog;
+          catalog.commands.reserve(human_commands.size());
+          for(auto declaration : human_commands) {
+            auto route = routes_.resolve({control::RouteKind::command, std::string(declaration.name)});
+            if(route.code != execution::GateCode::ok || route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command))
+              return HumanFailed{HumanError::not_ready};
+            catalog.commands.push_back({std::string(declaration.name), std::string(declaration.usage), std::string(declaration.description)});
+          }
+          return catalog;
+        }
+        break;
       case Command::status:
         if(args.empty()) {
           auto result = owner.status();

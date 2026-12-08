@@ -577,7 +577,12 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
         else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
         else if constexpr(std::is_same_v<T, DialogueStatus>) return rendered(output(DisplayKind::control, status_json(std::move(item))));
-        else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
+        else if constexpr(std::is_same_v<T, HumanCommandCatalog>) {
+          Json commands = Json::array();
+          for(auto& command : item.commands)
+            commands.push_back({{"name", std::move(command.name)}, {"usage", std::move(command.usage)}, {"description", std::move(command.description)}});
+          return rendered(output(DisplayKind::control, {{"event", "control_panel"}, {"commands", std::move(commands)}}));
+        } else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
           return rendered(output(DisplayKind::control, {{"event", "interrupt_idle"}, {"message", "No active turn to interrupt."}}));
         else if constexpr(std::is_same_v<T, HumanRefused>) {
           return rendered(render_control_fault(output, item.evidence) &&

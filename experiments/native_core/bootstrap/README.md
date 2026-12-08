@@ -982,3 +982,16 @@ Missing, malformed, or invalid-UTF-8 data yields a typed refusal rather
 than partial success. The detached JSON state preserves the legacy
 profile fields and opaque preference values; the result explicitly
 labels the source and does not claim activation of a running host.
+
+### Native human command catalogue
+
+The private human Control Owner's `/control` command returns the names,
+actual invocation syntax and descriptions of its mounted built-in commands.
+One constexpr declaration supplies both route publication and the catalogue
+presentation; every returned command is checked against its exact admitted
+mount and slot. This is not a list of model tools or a plugin discovery API.
+The existing session scope and pending-confirmation retirement semantics are
+unchanged. Both the private stdin and local socket presentation paths consume
+the typed receipt. Displaying the catalogue does not submit a model request,
+change selection or add a message to History. Production plugin command
+catalogue composition remains a separate integration requirement.

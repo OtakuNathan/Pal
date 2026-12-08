@@ -32,6 +32,16 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
+def assert_native_control_panel(panel):
+    assert panel["event"] == "control_panel"
+    commands = panel["commands"]
+    assert [item["name"] for item in commands] == [
+        "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit",
+    ]
+    assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
+    assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
+
+
 @pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
@@ -266,6 +276,12 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert "first question" in str(seen[1][1]) and "second question" in str(seen[1][1])
                 return
             if mode == "cli-human-session":
+                panel = invoke("/model mirror-offline low\n/CONTROL@Pal\n/confirm\n/control unexpected\n/status\n/quit\n")
+                assert [item["event"] for item in panel] == ["ready", "advice", "control_panel", "refused", "refused", "status", "closed"], panel
+                assert_native_control_panel(panel[2])
+                assert panel[3]["reason"] == "no_confirmation" and panel[4]["reason"] == "unknown_command"
+                assert panel[5]["endpoint"] == "fixture-offline" and panel[5]["effort"] == "off"
+                assert panel[5]["usage"]["total"]["request_count"] == 0 and not seen
                 events = invoke("/MODEL@Pal mirror-offline low\n/confirm\n/confirm\n/model fixture-offline high\nfirst question\n/confirm\n/think\n/think nonexistent\n/quit extra\n/status\n/quit\n")
                 assert [event["event"] for event in events] == ["ready", "advice", "selected", "refused", "advice", "reply", "refused", "effort_view", "refused", "refused", "status", "closed"], events
                 assert events[2]["endpoint"] == "mirror-offline" and events[2]["effort"] == "low"
@@ -279,6 +295,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                 usage = events[10]["usage"]
                 assert usage["scope"] == "joined_human_model_submissions" and usage["total"]["successful_request_count"] == 1
                 assert len(seen) == 1 and not seen[0][1].get("tools")
+                assert "/control" not in json.dumps(seen[0][1]).lower()
+                assert "control_panel" not in json.dumps(seen[0][1])
                 with sqlite3.connect(db) as connection:
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:mirror-offline'").fetchone() == ("low",)
@@ -433,6 +451,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert not socket_path.exists()
                             return
                         second = await connect()
+                        panel_peer = await connect()
+                        control_panel = await send(panel_peer, "/control")
+                        assert control_panel[-1]["type"] == "done"
+                        assert_native_control_panel(json.loads(control_panel[0]["text"]))
+                        assert not seen
                         r1 = await first.send("first question")
                         assert await asyncio.to_thread(mailbox_entered.wait, 10)
                         r2 = await second.send("second question")
