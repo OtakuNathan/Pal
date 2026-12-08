@@ -14,6 +14,7 @@
 #include "../kernel/module_roster.hpp"
 #include "../history/l3_directory.hpp"
 #include "../history/memory_fence.hpp"
+#include "../history/catalogue_init.hpp"
 #include "../kernel/port_roster.hpp"
 #include "../kernel/module_publication.hpp"
 #include "../kernel/module_lifecycle.hpp"
@@ -516,6 +517,10 @@ struct WithoutGil {
   WithoutGil() = default;
   WithoutGil(WithoutGil const&) = delete;
 };
+::pal::native_v1::memory::catalogue::Receipt initialize_memory_catalogue(std::string root) {
+  WithoutGil unlock;
+  return ::pal::native_v1::memory::catalogue::initialize(std::move(root));
+}
 ::pal::native_v1::memory::fence::Receipt recover_memory_fence(std::string root) {
   WithoutGil unlock;
   return ::pal::native_v1::memory::fence::recover(std::move(root));
@@ -890,6 +895,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "resident_manifest_converters.hpp"
 #include "memory_checkpoint_metadata_converters.hpp"
 #include "memory_fence_converters.hpp"
+#include "memory_catalogue_converters.hpp"
 #include "archive_plan_converters.hpp"
 #include "archive_range_converters.hpp"
 #include "archive_outbox_converters.hpp"
@@ -1449,6 +1455,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::L3Directory::register_all(*state->context, module);
     portal::exports::L3CatalogIdentity::register_all(*state->context, module);
     portal::export_recover_memory_fence(*state->context, module, portal::pal_live::recover_memory_fence);
+    portal::export_initialize_memory_catalogue(*state->context, module, portal::pal_live::initialize_memory_catalogue);
     portal::exports::PortRoster::register_all(*state->context, module);
     portal::exports::ModulePublication::register_all(*state->context, module);
     portal::exports::ModuleLifecycleDirectory::register_all(*state->context, module);
@@ -1572,7 +1579,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_FENCE_RECOVERY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_FENCE_RECOVERY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_INIT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 7) != 0 ||

@@ -7998,3 +7998,37 @@ not a proof of the SQLite transaction's implementation. No new
 dynamic access (30 pre-existing). Native schema/generation migration,
 the 20 production source sites and full independent resident still
 remain. No deployment or remote CI.
+
+### Native catalogue schema reconciliation and published head
+
+Native Bootstrap and the built-in SQLite L3 attachment now consume the
+same admitted native catalogue initialization service. The packaged
+catalogue DDL and legacy binding backfill are single resources shared
+by the portable owner and embedded at CMake configuration into C++.
+The C++ operation opens the existing/new catalogue, confirms WAL mode,
+validates all promised table columns and table kinds, checks the FTS5
+declaration, backfills exactly the missing published bindings and
+consumes the actual committed, non-retired published head or explicit
+absence. The schema/binding/head transaction rolls back on malformed
+schema, a corrupt head, competing SQLite owner or unexpected trigger
+effects. WAL-mode observation and schema commit extent are separate
+receipt fields. The existing initialization lock still serializes the
+enclosing generation creation/import; this change does not move the
+legacy content-copy or generation-publication transaction into C++.
+The native existing-generation fast path consumes the head directly.
+
+The actual Portal extension and exception-disabled catalogue driver were
+built. 156 targeted catalogue, fence, memory generation, resource and
+startup tests passed, including pinned independent legacy schema/backfill
+parity, DDL and backfill rollback, invalid heads, lock contention and a
+real Native composition with the Python catalogue SQL poisoned. Five
+driver cases under Memcheck passed without loss or memory errors. 28
+boundary/source audit cases and contract/strict mypy passed. A local
+sdist was built and inspected; both SQL sources and the CMake template
+are present. No added dynamic access (30 existing). No new lifecycle
+state machine. A partial first-run catalogue containing no published
+head still requires explicit cold recovery before the current
+bootstrap's pre-initialization fence operation; address that alongside
+native generation import/publication, not by silently selecting a
+portable owner. Full independent resident and 20 production old-owner
+call sites remain open. No deployment or remote CI.

@@ -1,0 +1,5 @@
+#pragma once
+namespace pal::native_v1::memory::catalogue {
+inline constexpr char schema[] = R"pal_catalogue(@PAL_MEMORY_CATALOGUE_SCHEMA@)pal_catalogue";
+inline constexpr char binding_backfill[] = R"pal_catalogue(@PAL_MEMORY_CATALOGUE_BACKFILL@)pal_catalogue";
+}

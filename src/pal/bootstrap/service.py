@@ -160,7 +160,8 @@ def compose_runtime(
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
     from pal.memory.storage import MemoryStorage
-    memory_storage = MemoryStorage(registration.runtime.runtime_root)
+    memory_storage = MemoryStorage(registration.runtime.runtime_root,
+                                   catalogue_initializer=passive.memory_catalogue if passive is not None else None)
     if memory_storage.catalog_path.exists():
         if passive is not None:
             passive.memory_fence.recover(registration.runtime.runtime_root)
@@ -337,6 +338,7 @@ def compose_runtime(
     if passive is not None:
         plugin_services["checklist_state_factory"] = passive.checklist_factory
         plugin_services["memory_fence_recovery"] = passive.memory_fence
+        plugin_services["memory_catalogue_initializer"] = passive.memory_catalogue
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,

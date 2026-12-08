@@ -26,6 +26,7 @@ from pal.core.prompt_fragment_registry import NativePromptFragmentRegistry
 from pal.identity.native_service import NativeIdentityService, native_identity_service_factory
 from pal.memory.metadata_state import NativeMemoryMetadataState
 from pal.memory.native_fence import NativeMemoryFenceRecovery
+from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
 from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
 from pal.memory.native_providers import NativeL3PluginRegistry
 from pal.memory.native_review_store import NativeReviewStoreFactory
@@ -50,6 +51,7 @@ class NativePassiveOwners:
     user_route: NativeUserRoute
     memory_metadata: NativeMemoryMetadataState
     memory_fence: NativeMemoryFenceRecovery
+    memory_catalogue: NativeMemoryCatalogueInitialization
     memory_candidates: NativeMemoryCandidateNormalizer
     memory_providers: NativeL3PluginRegistry
     memory_review_store_factory: NativeReviewStoreFactory
@@ -74,6 +76,7 @@ class NativePassiveOwners:
         buffer_factory = native_delivery_buffer_factory(module)
         memory_metadata = NativeMemoryMetadataState(module)
         memory_fence = NativeMemoryFenceRecovery(module)
+        memory_catalogue = NativeMemoryCatalogueInitialization(module)
         memory_candidates = NativeMemoryCandidateNormalizer(module)
         memory_providers = NativeL3PluginRegistry(module)
         memory_review_store_factory = NativeReviewStoreFactory(module)
@@ -83,5 +86,5 @@ class NativePassiveOwners:
         user_route = NativeUserRoute(module, str(root))
         identity_factory = native_identity_service_factory(module)
         return cls(configuration, identity_factory, ports, configuration_operations, control_lexer, control_routes, modules, publications, lifecycles,
-                   prompt_fragments, hubs, buffer_factory, user_route, memory_metadata, memory_fence,
+                   prompt_fragments, hubs, buffer_factory, user_route, memory_metadata, memory_fence, memory_catalogue,
                    memory_candidates, memory_providers, memory_review_store_factory, memory_review_policy, checklist_factory)

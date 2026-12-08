@@ -2,4 +2,7 @@ recursive-include experiments/native_core *.cpp *.hpp *.inc *.def *.cmake CMakeL
 recursive-include experiments/native_core/dependencies *.patch *.md
 include experiments/native_core/security/generate_archive_unicode.py
 include experiments/native_core/prompt/repository_guidance.hpp.in
+include experiments/native_core/history/catalogue_schema.hpp.in
+include src/pal/memory/catalogue_schema.sql
+include src/pal/memory/catalogue_binding_backfill.sql
 include src/pal/shared/repository_guidance.txt

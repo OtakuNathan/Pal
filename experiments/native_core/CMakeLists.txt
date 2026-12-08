@@ -428,6 +428,15 @@ if(PAL_NATIVE_BUILD_APP)
         PAL_NATIVE_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
 endif()
 
+if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_TESTS)
+    set(PAL_MEMORY_CATALOGUE_SCHEMA_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/pal/memory/catalogue_schema.sql")
+    set(PAL_MEMORY_CATALOGUE_BACKFILL_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/pal/memory/catalogue_binding_backfill.sql")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PAL_MEMORY_CATALOGUE_SCHEMA_SOURCE}" "${PAL_MEMORY_CATALOGUE_BACKFILL_SOURCE}")
+    file(READ "${PAL_MEMORY_CATALOGUE_SCHEMA_SOURCE}" PAL_MEMORY_CATALOGUE_SCHEMA)
+    file(READ "${PAL_MEMORY_CATALOGUE_BACKFILL_SOURCE}" PAL_MEMORY_CATALOGUE_BACKFILL)
+    configure_file(history/catalogue_schema.hpp.in generated/catalogue_schema.hpp @ONLY)
+endif()
+
 if(PAL_NATIVE_BUILD_LIVE)
     find_package(nlohmann_json 3.11 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -436,6 +445,7 @@ if(PAL_NATIVE_BUILD_LIVE)
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/stagnation.cpp)
     target_include_directories(_pal_native_resident PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
@@ -1548,6 +1558,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_include_directories(native_memory_fence_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
             target_compile_options(native_memory_fence_driver PRIVATE -fno-exceptions)
             target_link_libraries(native_memory_fence_driver PRIVATE SQLite::SQLite3)
+            add_executable(native_memory_catalogue_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_catalogue_driver.cpp)
+            target_include_directories(native_memory_catalogue_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+            target_compile_options(native_memory_catalogue_driver PRIVATE -fno-exceptions)
+            target_link_libraries(native_memory_catalogue_driver PRIVATE SQLite::SQLite3)
         endif()
         add_executable(native_model_usage_ledger_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_usage_ledger_driver.cpp)

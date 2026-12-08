@@ -9,6 +9,7 @@ from pal.memory.embedding import build_ollama_embedding_provider_from_config
 from pal.memory.service import MemoryService
 from pal.memory.storage import MemoryStorage
 from pal.memory.native_fence import NativeMemoryFenceRecovery
+from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
 from pal.plugins.contracts import PluginBuildContext
 from pal.plugins.l3 import SQLiteVecL3Plugin, register_with_core as register_l3_with_core
 
@@ -19,6 +20,7 @@ class SQLiteVecL3BuiltinBundle:
     plugin_id: str = "sqlite_vec_l3"
     version: str = "0.1.0"
     fence_recovery: NativeMemoryFenceRecovery | None = None
+    catalogue_initializer: NativeMemoryCatalogueInitialization | None = None
 
     def start(self, scope):
         with ExitStack() as cleanup:
@@ -29,7 +31,7 @@ class SQLiteVecL3BuiltinBundle:
         config = RuntimeConfig.load(self.runtime_root) if self.runtime_root is not None else RuntimeConfig.defaults()
         repository_args = {}
         if self.runtime_root is not None:
-            storage = MemoryStorage(self.runtime_root)
+            storage = MemoryStorage(self.runtime_root, catalogue_initializer=self.catalogue_initializer)
             legacy = self.runtime_root / "pal.sqlite3"
             storage.migrate(legacy) if legacy.exists() else storage.create_initial()
             if self.fence_recovery is not None:
@@ -53,4 +55,8 @@ def build_plugin(context: PluginBuildContext) -> SQLiteVecL3BuiltinBundle:
     recovery = context.services.get("memory_fence_recovery")
     if recovery is not None and not isinstance(recovery, NativeMemoryFenceRecovery):
         raise TypeError("invalid memory fence recovery service")
-    return SQLiteVecL3BuiltinBundle(runtime_root=context.runtime_root, fence_recovery=recovery)
+    catalogue = context.services.get("memory_catalogue_initializer")
+    if catalogue is not None and not isinstance(catalogue, NativeMemoryCatalogueInitialization):
+        raise TypeError("invalid memory catalogue initialization service")
+    return SQLiteVecL3BuiltinBundle(runtime_root=context.runtime_root, fence_recovery=recovery,
+                                   catalogue_initializer=catalogue)

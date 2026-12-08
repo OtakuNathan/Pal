@@ -287,6 +287,14 @@ while Core supplies generic timers and maintenance admission. Memory backend
 configuration operations are registered by Memory itself through the common RPC
 operation registry.
 
+The Native catalogue initializer consumes the packaged schema and binding
+backfill resources as compiled C++ constants. It creates/reconciles the
+catalogue in one SQLite transaction and returns its admitted published
+head (or explicit absence). The portable owner consumes the same SQL
+resources independently. Existing generation migration/attachment reuses
+the native receipt rather than reading head through Python; legacy data
+copy and generation publication remain separate migration work.
+
 On Native startup and built-in SQLite L3 attachment, abandoned generation
 fence recovery uses the same admitted C++/Portal operation. It takes the
 existing nonblocking writer lock, revalidates the generation under the

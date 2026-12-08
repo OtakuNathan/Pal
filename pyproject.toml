@@ -80,6 +80,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "pal.shared" = ["repository_guidance.txt"]
+"pal.memory" = ["catalogue_schema.sql", "catalogue_binding_backfill.sql"]
 "pal.lsp" = ["server_templates/*.toml"]
 "pal.mcp" = ["templates/*.toml", "schema_2025_06_18.json", "SCHEMA_LICENSE.txt"]
 "pal.bunshin" = [

@@ -179,6 +179,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("CONTROL_ROUTES_ENABLED", "native human-control routes unavailable"),
     ("PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", "memory metadata owner contract unavailable"),
     ("MEMORY_FENCE_RECOVERY_ENABLED", "native memory fence recovery contract unavailable"),
+    ("MEMORY_CATALOGUE_INIT_ENABLED", "native memory catalogue initialization contract unavailable"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])
 def test_public_startup_rejects_incomplete_data_owners_before_provisioning(
