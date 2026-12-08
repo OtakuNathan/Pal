@@ -303,9 +303,20 @@ struct Drain {
 // Optional native I/O owner on the SAME resident loop. Borrowed through
 // stop_and_join. attach() and shutdown() run only on the FF owner. A failed
 // attach must still drain any initialized uv handles after shutdown().
+// A local human channel can enter only text and explicit interruption
+// through this owner-loop capability. It is not a general Event or tool
+// dispatch port. Each closure is valid only until the service joins.
+struct HumanLoopIngress {
+  std::function<Enqueue(UserInput)> offer;
+  std::function<std::optional<Lease>()> current;
+  std::function<Enqueue(Lease)> interrupt;
+  std::function<View()> view;
+  std::function<void()> stop;
+};
 class LoopService {
 public:
   virtual bool attach(uv_loop_s&) noexcept = 0;
+  virtual bool attach(uv_loop_s& loop, HumanLoopIngress) noexcept { return attach(loop); }
   virtual void shutdown() noexcept = 0;
   virtual ~LoopService() = default;
 };

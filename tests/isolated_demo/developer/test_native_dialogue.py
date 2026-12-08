@@ -43,7 +43,7 @@ def assert_native_control_panel(panel):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     side_interrupt = mode == "cli-socket-side-interrupt"
     if side_interrupt:
@@ -53,7 +53,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
@@ -79,11 +79,13 @@ def test_native_dialogue_owner(mode, tmp_path):
             bindings.append(self.headers.get("X-Fixture-Binding"))
             authorizations.append(self.headers.get("Authorization"))
             number = len(seen)
-            if mode in ("cli-mailbox", "cli-socket") and number == 1:
+            if mode in ("cli-mailbox", "cli-socket", "cli-common-resident") and number == 1:
                 mailbox_entered.set()
                 assert mailbox_release.wait(10), "fixture failed to release the first model request"
             status = 200
             answer = ("private first answer" if number == 1 else "private second answer")
+            if mode == "cli-common-resident":
+                answer = {1: "discarded cancellation", 2: "private first answer", 3: "", 4: "private fourth answer", 5: "private restarted answer"}[number]
             if mode == "failures":
                 answer = {3: "cancelled answer", 4: "discarded staged answer", 5: "private first answer", 6: "private second answer"}.get(number, "")
             if mode in ("human-session", "cli-human-session"):
@@ -156,7 +158,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 }), 4: "private third answer"}[number]
             stream = mode == "stream" or (mode in ("cli-socket", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config") and body.get("stream"))
             preview_split = 0
-            if (mode == "failures" and number == 1) or (mode in ("cli", "resident-effects") and number == 3):
+            if (mode == "failures" and number == 1) or (mode in ("cli", "resident-effects", "cli-common-resident") and number == 3):
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
             elif mode == "failures" and number == 2:
@@ -212,8 +214,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -245,7 +247,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 with sqlite3.connect(db) as connection:
                     connection.execute("UPDATE llm_endpoints SET supports_streaming=0")
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -428,7 +430,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:mirror-offline'").fetchone() == ("low",)
                 return
-            if mode in ("cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-unselected-socket"):
+            if mode in ("cli-common-resident", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-unselected-socket"):
                 import asyncio
                 from itertools import count
                 import signal
@@ -441,7 +443,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                     memory_before = memory_snapshot(memory_storage, memory_generation)
                 tmp_path.chmod(0o700)
                 configuration.write_text(configuration.read_text().replace("request_timeout_seconds=3", "request_timeout_seconds=15"))
-                command[1] = "dialogue-socket"
+                command[1] = "dialogue-resident-socket" if mode == "cli-common-resident" else "dialogue-socket"
+                if mode == "cli-common-resident":
+                    capability = subprocess.run([command[0], "--help"], capture_output=True, text=True, timeout=10)
+                    if "dialogue-resident-socket" not in capability.stdout:
+                        pytest.skip("common resident socket disabled in this build")
                 socket_path = tmp_path / "pal.sock"
                 env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
                        "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
@@ -484,6 +490,68 @@ def test_native_dialogue_owner(mode, tmp_path):
                             with runtime_lease(tmp_path):
                                 pytest.fail("offline lease was acquired under a live native host")
                         first = await connect()
+                        if mode == "cli-common-resident":
+                            assert ready["common_resident"] and ready["checkpoint"] == 0
+                            second = await connect()
+                            cancelled = await first.send("cancelled question")
+                            assert await asyncio.to_thread(mailbox_entered.wait, 10)
+                            status = await send(second, "/status")
+                            assert json.loads(status[0]["text"])["active_turns"] == 1
+                            interrupt = await send(second, "/interrupt")
+                            assert interrupt[-1]["type"] == "done" and "Interrupt requested" in interrupt[0]["text"]
+                            mailbox_release.set()
+                            interrupted = await receive(first, cancelled)
+                            assert interrupted[-1]["type"] == "llm_done" and interrupted[-1]["finish_reason"] == "interrupted"
+                            assert not any("discarded cancellation" in frame.get("text", "") for frame in interrupted)
+                            success = await send(first, "first question")
+                            assert success[0]["text"] == "private first answer" and success[-1]["type"] == "llm_done"
+                            failure = await send(second, "failing question")
+                            assert failure[-1]["type"] == "error"
+                            diagnostic = json.loads(failure[-1]["error_text"])
+                            assert diagnostic["failure"]["http_status"] == 429 and diagnostic["failure"]["model_extent"] == 2
+                            refusal = await send(second, "/model")
+                            assert refusal[-1]["type"] == "error"
+                            resumed = await send(second, "after failure")
+                            assert resumed[0]["text"] == "private fourth answer" and resumed[-1]["type"] == "llm_done"
+                            assert len(seen) == 4 and all(not body.get("tools") for _, body in seen)
+                            wire = json.dumps(seen[-1][1])
+                            assert "private first answer" in wire and "discarded cancellation" not in wire
+                            assert "failing question" in wire and "after failure" in wire
+                            assert (await send(first, "/quit"))[-1]["type"] == "done"
+                            closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                            assert closed["event"] == "closed" and closed["common_resident"]
+                            assert closed["offered"] == 4 and closed["delivery_failed"] == 0
+                            assert closed["outbox_accepted"] == closed["delivered"]
+                            assert await asyncio.wait_for(proc.wait(), 30) == 0
+                            assert not socket_path.exists()
+                            # A fresh actual native host restores the
+                            # common Resident's durable points.
+                            again = await asyncio.create_subprocess_exec(*invocation, stdout=asyncio.subprocess.PIPE,
+                                stderr=asyncio.subprocess.PIPE, env=env)
+                            again_stderr = asyncio.create_task(again.stderr.read())
+                            try:
+                                recovered = json.loads(await asyncio.wait_for(again.stdout.readline(), 30))
+                                assert recovered["event"] == "ready" and recovered["common_resident"] and recovered["restored"]
+                                assert recovered["checkpoint"] == 10
+                                peer = await connect()
+                                reply = await send(peer, "question after restart")
+                                assert reply[0]["text"] == "private restarted answer" and reply[-1]["type"] == "llm_done"
+                                assert len(seen) == 5
+                                replayed = json.dumps(seen[-1][1])
+                                assert "private first answer" in replayed and "private fourth answer" in replayed
+                                assert "discarded cancellation" not in replayed
+                                assert (await send(peer, "/quit"))[-1]["type"] == "done"
+                                assert json.loads(await asyncio.wait_for(again.stdout.readline(), 30))["event"] == "closed"
+                                assert await asyncio.wait_for(again.wait(), 30) == 0
+                                assert not socket_path.exists()
+                            finally:
+                                if again.returncode is None:
+                                    again.kill()
+                                    await again.wait()
+                                stderr = await again_stderr
+                                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" or again.returncode:
+                                    print(stderr.decode(errors="replace"))
+                            return
                         if mode == "cli-unselected-socket":
                             assert ready["endpoint"] == "" and ready["checkpoint"] == 0
                             refusal = await send(first, "no model socket question")
@@ -996,6 +1064,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                 from pal.packages.process import runtime_lease
                 with runtime_lease(tmp_path):
                     assert (tmp_path / "packages" / ".runtime.lock").is_file()
+                if mode == "cli-common-resident":
+                    assert not socket_path.exists()
+                    return
                 # Never remove an existing path, even a regular file, on bind refusal.
                 config_path = tmp_path / "data" / "control" / "config.sock"
                 config_path.write_text("do not replace config")

@@ -1,0 +1,330 @@
+#include "local_resident_text.hpp"
+#include "../control/command_lexer.hpp"
+#include <openssl/rand.h>
+#include <array>
+#include <new>
+#include <thread>
+#define SM_DEF "local_resident_text_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::bootstrap {
+namespace {
+using Json = ir::Json;
+std::optional<std::string> session_id() noexcept {
+  std::array<unsigned char, 16> bytes{};
+  if(RAND_bytes(bytes.data(), bytes.size()) != 1) return {};
+  std::string result;
+  result.reserve(32);
+  constexpr char hex[] = "0123456789abcdef";
+  for(auto byte : bytes) {
+    result += hex[byte >> 4];
+    result += hex[byte & 15];
+  }
+  return result;
+}
+std::vector<Json> control_reply(std::string text) {
+  return {{{"type", "text_delta"}, {"text", std::move(text)}}, {{"type", "done"}, {"finish_reason", "stop"}}};
+}
+std::vector<Json> error_reply(std::string text) { return {{{"type", "error"}, {"error_text", std::move(text)}, {"finish_reason", "error"}}}; }
+std::string failure_text(DialogueTextDiagnostic const& value) {
+  Json fault{{"code", static_cast<int>(value.domain)}, {"kind", static_cast<int>(value.kind)}};
+  if(value.model_kind) fault["model_kind"] = static_cast<int>(*value.model_kind);
+  if(value.submission) fault["model_extent"] = static_cast<int>(*value.submission);
+  if(value.http_status) fault["http_status"] = *value.http_status;
+  if(value.storage) {
+    fault["storage_code"] = static_cast<int>(value.storage->code);
+    fault["storage_extent"] = static_cast<int>(value.storage->extent);
+    fault["system"] = value.storage->system;
+  }
+  if(value.checkpoint) fault["checkpoint_code"] = static_cast<int>(*value.checkpoint);
+  if(value.history) fault["history_code"] = static_cast<int>(*value.history);
+  if(value.cut) fault["cut_code"] = static_cast<int>(*value.cut);
+  return Json{{"event", "turn_failed"}, {"failure", std::move(fault)}}.dump();
+}
+std::vector<Json> interrupted_reply() {
+  return {{{"type", "llm_error"}, {"error_text", "interrupted"}}, {{"type", "llm_done"}, {"finish_reason", "interrupted"}}};
+}
+std::vector<Json> answer_reply(std::string text) {
+  std::vector<Json> frames;
+  if(!text.empty()) frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+  frames.push_back({{"type", "llm_done"}, {"finish_reason", "stop"}});
+  return frames;
+}
+}
+class LocalResidentTextChannel::Impl {
+  struct Phase final : jacquard::LocalResidentTextPhase::Machine<Phase> {
+    struct Rules {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(Phase::validate_rulebook());
+  using E = Phase::Event;
+  using S = Phase::State;
+  Phase phase_;
+  template <E Event> void advance() noexcept {
+    if(!phase_.dispatch<Event>()) std::terminate();
+  }
+  void stop_admission() noexcept {
+    if(phase_.state() == S::Fresh || phase_.state() == S::Serving) advance<E::Stop>();
+  }
+  struct Pending {
+    HumanReplyRoute route;
+    std::string external, message, binding;
+    bool terminal = false;
+    std::optional<DialogueTextDiagnostic> diagnostic;
+  };
+  std::thread::id owner_ = std::this_thread::get_id();
+  std::unique_ptr<LocalHumanSocket> socket_;
+  std::optional<HumanLoopIngress> ingress_;
+  std::string session_;
+  std::optional<Pending> pending_;
+  uv_check_t* check_ = nullptr;
+  uv_async_t* wake_ = nullptr;
+  LocalResidentChannelReport report_;
+  std::function<void(LocalResidentChannelReport)> shutdown_done_;
+  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  void wake() noexcept {
+    if(wake_) {
+      if(auto status = uv_async_send(wake_); status) {
+        if(!report_.system) report_.system = status;
+      }
+    }
+  }
+  void delivery(LocalDeliveryReceipt receipt) noexcept {
+    if(receipt.code == LocalDeliveryCode::ok) ++report_.delivered;
+    else ++report_.delivery_failed;
+  }
+  void admission(LocalDeliveryAdmission observed) noexcept {
+    if(observed.accepted()) ++report_.outbox_accepted;
+    else ++report_.delivery_failed;
+  }
+  std::string identity(HumanReplyRoute route) const { return "local-" + session_ + "-" + std::to_string(route.scope) + "-" + std::to_string(route.request); }
+  std::vector<Json> status() {
+    auto facts = ingress_->view();
+    auto active = std::holds_alternative<Running>(facts.phase) || std::holds_alternative<Finalizing>(facts.phase);
+    return control_reply(Json{{"event", "status"},
+                              {"activity", active ? "in_turn (processing a turn)" : "idle"},
+                              {"active_turns", active ? 1 : 0},
+                              {"queued_messages", socket_->buffered_messages() + facts.pending_users}}
+                             .dump());
+  }
+  std::vector<Json> interrupt() {
+    auto current = ingress_->current();
+    if(!current || !pending_ || current->turn_id != pending_->message) return control_reply("No active turn.");
+    if(ingress_->interrupt(*current) != Enqueue::queued) return error_reply("Native interrupt admission refused.");
+    return control_reply("Interrupt requested for the current turn.");
+  }
+  void immediate(LocalImmediateRequest request) {
+    auto frames = request.command == HumanImmediateControl::interrupt ? interrupt() : status();
+    admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
+  }
+  void ordinary(LocalSocketMessage value) {
+    auto route = value.envelope.route;
+    auto text = std::move(value.envelope.text);
+    if(text.empty()) {
+      admission(socket_->deliver(route, std::move(value.request_id), {{{"type", "done"}, {"finish_reason", "stop"}}}));
+      return;
+    }
+    if(!ir::valid_utf8(text)) {
+      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Invalid native human text.")));
+      return;
+    }
+    if(control::slash_candidate(text, false)) {
+      auto command = control::lex_command(std::move(text));
+      std::vector<Json> frames;
+      bool quit = false;
+      if(command.arguments.empty() && command.name == "status") frames = status();
+      else if(command.arguments.empty() && command.name == "interrupt") frames = interrupt();
+      else if(command.arguments.empty() && command.name == "quit") {
+        frames = control_reply("Closing native dialogue.");
+        quit = true;
+      } else frames = error_reply("This native text composition does not admit that control.");
+      admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
+      if(quit) {
+        stop_admission();
+        ingress_->stop();
+      }
+      return;
+    }
+    auto message = identity(route);
+    auto binding = "binding:" + message;
+    pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
+    auto offered = ingress_->offer({std::move(message), std::move(text), std::move(binding)});
+    if(offered == Enqueue::queued) ++report_.offered;
+    else {
+      admission(socket_->deliver(route, std::move(pending_->external), error_reply("Native human ingress refused.")));
+      pending_.reset();
+    }
+  }
+  void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
+    if(!receipt.ready) return;
+    // Startup failure with no physical listener still has an explicit
+    // drain/join boundary. No publication is fabricated.
+    stop_admission();
+    if(phase_.state() == S::Draining) advance<E::Close>();
+    if(phase_.state() == S::Closing) advance<E::Joined>();
+    if(receipt.failure && !report_.failure) report_.failure = std::move(receipt.failure);
+    report_.closed = !report_.failure && !report_.system;
+    socket_.reset();
+    ingress_.reset();
+    if(check_) {
+      if(auto status = uv_check_stop(check_); status) {
+        report_.system = status;
+        report_.closed = false;
+      }
+      auto* handle = std::exchange(check_, nullptr);
+      uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete reinterpret_cast<uv_check_t*>(h); });
+    }
+    if(wake_) {
+      auto* handle = std::exchange(wake_, nullptr);
+      uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete reinterpret_cast<uv_async_t*>(h); });
+    }
+    if(shutdown_done_) {
+      auto done = std::move(shutdown_done_);
+      done(report_);
+    }
+  }
+  void pump() noexcept {
+    if(!on_owner() || !socket_) return;
+    if(phase_.state() == S::Closing) return finish_shutdown(socket_->poll_close());
+    constexpr unsigned budget = 16;
+    for(unsigned i = 0; i < budget; ++i) {
+      auto receipt = socket_->take_delivery();
+      if(!receipt) break;
+      delivery(std::move(*receipt));
+      if(i + 1 == budget) wake();
+    }
+    if(phase_.state() == S::Draining) {
+      if(socket_->output_pending()) return; // physical output/timer callback will wake the loop
+      advance<E::Close>();
+      finish_shutdown(socket_->begin_close());
+      return;
+    }
+    if(phase_.state() != S::Serving) return;
+    if(pending_) {
+      auto current = ingress_->current();
+      if(auto request = socket_->take_immediate(current && current->turn_id == pending_->message, false)) immediate(std::move(*request));
+      return;
+    }
+    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !pending_ && socket_->ready(); ++i) {
+      auto item = socket_->take();
+      if(auto* request = std::get_if<LocalSocketMessage>(&item)) ordinary(std::move(*request));
+      else if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&item)) delivery(std::move(*receipt));
+      else if(auto* observed = std::get_if<LocalDeliveryAdmission>(&item)) admission(std::move(*observed));
+      else {
+        auto code = std::get<LocalSocketError>(item);
+        if(code == LocalSocketError::pending) break;
+        if(code != LocalSocketError::again) {
+          stop_admission();
+          ingress_->stop();
+          break;
+        }
+      }
+      if(i + 1 == budget && socket_->ready()) wake();
+    }
+  }
+
+public:
+  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress) noexcept {
+    if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop) {
+      report_.system = UV_EINVAL;
+      return false;
+    }
+    auto session = session_id();
+    if(!session) {
+      report_.system = UV_EIO;
+      return false;
+    }
+    session_ = std::move(*session);
+    ingress_.emplace(std::move(ingress));
+    auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
+    auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
+    if(!async || !check) {
+      report_.system = UV_ENOMEM;
+      return false;
+    }
+    if(auto status = uv_async_init(&loop, async.get(), [](uv_async_t* h) { static_cast<Impl*>(h->data)->pump(); }); status) {
+      report_.system = status;
+      return false;
+    }
+    wake_ = async.release();
+    wake_->data = this;
+    if(auto status = uv_check_init(&loop, check.get()); status) {
+      report_.system = status;
+      finish_shutdown({true, {}});
+      return false;
+    }
+    check_ = check.release();
+    check_->data = this;
+    if(auto status = uv_check_start(check_, [](uv_check_t* h) { static_cast<Impl*>(h->data)->pump(); }); status) {
+      report_.system = status;
+      finish_shutdown({true, {}});
+      return false;
+    }
+    socket_ = std::make_unique<LocalHumanSocket>(&loop);
+    if(!socket_->close_wakeup([this] { wake(); })) return false;
+    if(auto failure = socket_->start(std::move(root))) {
+      report_.failure = failure;
+      return false;
+    }
+    advance<E::Start>();
+    return true;
+  }
+  Reply::Result enqueue(DialogueTextDelivery value) noexcept {
+    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding)
+      return DeliveryRejected{"native text reply route is stale"};
+    pending_->terminal = true;
+    auto observed = socket_->deliver(pending_->route, std::move(pending_->external), answer_reply(std::move(value.text)));
+    admission(observed);
+    if(!observed.accepted()) return DeliveryRejected{"native local outbox refused reply"};
+    return OutboxAccepted{std::move(value.binding)};
+  }
+  void diagnose(DialogueTextDiagnostic value) noexcept {
+    if(on_owner() && pending_) pending_->diagnostic = std::move(value);
+  }
+  void settled(DialogueTextSettlement value) noexcept {
+    if(!on_owner() || !pending_ || value.binding != pending_->binding || value.message != pending_->message) return;
+    if(!pending_->terminal) {
+      auto description = pending_->diagnostic ? failure_text(*pending_->diagnostic)
+                         : value.diagnostic   ? value.diagnostic->diagnostic
+                                              : "Native human request did not produce a reply.";
+      auto frames = value.kind == ExitKind::interrupted && value.memory == MemoryStatus::closed ? interrupted_reply() : error_reply(std::move(description));
+      admission(socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames)));
+    }
+    pending_.reset();
+    wake();
+  }
+  void begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept {
+    if(!on_owner()) return;
+    stop_admission();
+    if(!socket_) {
+      if(phase_.state() != S::Closed) {
+        shutdown_done_ = std::move(done);
+        finish_shutdown({true, {}});
+      } else if(done) done(report_);
+      return;
+    }
+    shutdown_done_ = std::move(done);
+    // The Resident has joined its exact program before this call.
+    // A residual route is not a successful reply.
+    if(pending_) {
+      if(!pending_->terminal)
+        admission(socket_->deliver(pending_->route, std::move(pending_->external), error_reply("Native resident stopped with unresolved reply.")));
+      pending_.reset();
+    }
+    pump();
+  }
+  LocalResidentChannelReport report() const { return report_; }
+};
+LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
+LocalResidentTextChannel::~LocalResidentTextChannel() = default;
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress) noexcept {
+  return impl_->start(loop, std::move(root), std::move(ingress));
+}
+Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
+void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
+void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }
+void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(std::move(done)); }
+LocalResidentChannelReport LocalResidentTextChannel::report() const { return impl_->report(); }
+}

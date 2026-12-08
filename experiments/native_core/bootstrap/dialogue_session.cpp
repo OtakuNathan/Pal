@@ -578,7 +578,11 @@ public:
     // operation is in flight. Never reenter the dialogue/control ticket.
     return m::cache_configuration::Receipt{{on_owner() && phase_.state() == S::Consuming ? m::settings::Code::busy : m::settings::Code::unavailable}};
   }
-  HumanReply run_text(DialogueOwner& owner, DialogueJoiner& joiner, std::string text, std::string now, bool transient) {
+  struct PreparedText {
+    DialogueTextRecipe recipe;
+    prompt::EpochObservation epoch;
+  };
+  std::variant<PreparedText, HumanRefused, HumanFailed> prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
     if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
@@ -587,11 +591,32 @@ public:
     if(auto* failure = std::get_if<DialogueFault>(&observed)) return HumanFailed{HumanError::turn_prepare, std::move(exchange), std::move(*failure)};
     auto epoch = std::get<prompt::EpochObservation>(std::move(observed));
     auto binding = std::move(*route->binding);
-    // Only a cold epoch needs author bodies. The warm recipe retains no
-    // redundant fixed prompt text; the history owner keeps the frozen L.
     auto cold = epoch.cold() ? configured_authors(true) : std::vector<prompt::EpochContribution>{};
-    BoundText recipe({std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, now}, surface(), limits(), std::move(cold),
-                     configured_authors(false), options_.request_ms, options_.stream && route->supports_streaming, scope_);
+    return PreparedText{{{std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, {}},
+                         surface(),
+                         limits(),
+                         std::move(cold),
+                         configured_authors(false),
+                         options_.request_ms,
+                         options_.stream && route->supports_streaming},
+                        std::move(epoch)};
+  }
+  HumanTextRecipe prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) {
+    if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
+    auto value = prepare_text(owner, joiner, false);
+    if(auto* failure = std::get_if<HumanFailed>(&value)) return std::move(*failure);
+    if(auto* refused = std::get_if<HumanRefused>(&value)) return std::move(*refused);
+    return std::move(std::get<PreparedText>(value).recipe);
+  }
+  HumanReply run_text(DialogueOwner& owner, DialogueJoiner& joiner, std::string text, std::string now, bool transient) {
+    auto value = prepare_text(owner, joiner, transient);
+    if(auto* failure = std::get_if<HumanFailed>(&value)) return std::move(*failure);
+    if(auto* refusal = std::get_if<HumanRefused>(&value)) return std::move(*refusal);
+    auto prepared = std::get<PreparedText>(std::move(value));
+    auto epoch = std::move(prepared.epoch);
+    auto& authored = prepared.recipe;
+    BoundText recipe(std::move(authored.policy), std::move(authored.surface), authored.limits, std::move(authored.cold), std::move(authored.warm),
+                     authored.timeout_ms, authored.stream, scope_);
     auto opening = recipe.open(owner, std::move(epoch), std::move(text), std::move(now), transient);
     if(auto* failure = std::get_if<HumanFailed>(&opening)) return std::move(*failure);
     if(auto* refusal = std::get_if<HumanRefused>(&opening)) return std::move(*refusal);
@@ -726,5 +751,6 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
   return impl_->consume(owner, joiner, std::move(input), configuration);
 }
+HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
 bool HumanDialogueSession::consuming() const noexcept { return impl_->consuming(); }
 }

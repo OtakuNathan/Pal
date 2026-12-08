@@ -458,6 +458,31 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [ingress_phase, outbox_phase], invariant)
+        local_text_phase = SPEC / "LocalResidentTextPhase.tla"
+        local_text_emitter = work / "local-text-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="local_resident_text_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", local_text_emitter)
+        run(sys.executable, tool, "generate", "--emitter", local_text_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(local_text_phase, "local_text_phase")
+        local_text = SPEC / "LocalResidentTextSafety.tla"
+        check(local_text, "local_text", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_text_wrong_route", r"candidate=route /\ claimed'=candidate", r"claimed'=candidate", "ExactRoute"),
+            ("local_text_duplicate_reply", r"/\ Exact /\ ~terminal", r"/\ Exact", "OneTerminal"),
+            ("local_text_offer_after_stop", r'/\ state="Serving" /\ route=0', r'/\ state \in {"Serving","Draining"} /\ route=0', "NoOfferAfterStop"),
+            ("local_text_close_before_output", r'/\ route=0 /\ output=0 /\ Next', r'/\ route=0 /\ Next', "CloseDrains"),
+            ("local_text_root_early", r'/\ state="Closed" /\ joined /\ loan', r'/\ loan', "RootUntilPhysicalJoin"),
+        ):
+            source = local_text.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / local_text.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

@@ -55,6 +55,9 @@ int initialize_storage(std::string root);
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
+#ifdef PAL_NATIVE_COMMON_TEXT
+int run_common_dialogue(std::string root, std::optional<std::string> deployment);
+#endif
 }
 #endif
 
@@ -84,6 +87,9 @@ constexpr char usage[] =
 #ifdef PAL_NATIVE_DIALOGUE
     "       pal-native dialogue --runtime-root <directory> [--deployment <manifest.json>]\n"
     "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
+#ifdef PAL_NATIVE_COMMON_TEXT
+    "       pal-native dialogue-resident-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
+#endif
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
     "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
@@ -163,6 +169,12 @@ int main(int argc, char** argv) {
   if(argc == 6 && std::string_view(argv[1]) == "check-restore" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0] &&
      std::string_view(argv[4]) == "--manifest" && argv[5][0])
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
+#endif
+#ifdef PAL_NATIVE_COMMON_TEXT
+  if((argc == 4 || argc == 6) && std::string_view(argv[1]) == "dialogue-resident-socket" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+    if(argc == 4) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::nullopt);
+    if(std::string_view(argv[4]) == "--deployment" && argv[5][0]) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::string(argv[5]));
+  }
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
   if((argc == 4 || argc == 6) && (std::string_view(argv[1]) == "dialogue" || std::string_view(argv[1]) == "dialogue-socket") &&

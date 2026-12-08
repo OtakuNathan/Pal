@@ -1737,3 +1737,39 @@ synchronous `close()` wrappers remain for detached standalone owners
 only; they must not be used from the running shared Resident loop.
 This removes the nested-loop requirement from peer retirement and is
 the close contract required by the common local channel composition.
+
+### Actual private common Resident human socket composition
+
+The private candidate command `pal-native dialogue-resident-socket
+--runtime-root ... [--deployment ...]` now starts the actual
+HumanDialogueHost (real root lease, identity, persisted model
+catalogue/settings and cold checkpoint) on the common Resident owner.
+Only cold startup joins use the pre-existing initialization consumer.
+The host transfers the unique native DialogueOwner and the same
+selected-model/prompt recipe used by its ordinary text session under
+an exact host loan. No independent ordinary turn driver survives
+startup. The root lease remains held until the common domain and
+the actual channel have joined.
+
+`LocalResidentTextChannel` owns the original LocalHumanSocket,
+provides its real ordinary text ingress via an owner-only
+`HumanLoopIngress` capability, and binds the detached terminal text
+to the original route's physical outbox. This capability does not
+admit background or registered-body operations; slash text is
+classified before any model request. The channel observes actual
+closure receipts for unanswered routes, separately from local reply
+acceptance/physical delivery. Explicit interrupt uses the actual
+current chat lease; status uses the actual common view. Quit/signals
+latch common resident shutdown, and the channel drains accepted
+outboxes and asynchronous physical socket joins before the host
+retires. Provider failures retain safe structured kind, submission
+extent and HTTP status without crossing a DSO pin.
+
+This private ordinary text candidate requires an already selected
+model, exposes status/interrupt/quit only, and does not yet provide
+stream preview, concurrent side questions, configuration socket or
+the other human control transactions. It explicitly refuses
+unsupported commands before model admission. The independent
+`dialogue-socket` diagnostic remains for differential regression
+until these actual capabilities are integrated; this is not a
+production `run` selection or a silent fallback.

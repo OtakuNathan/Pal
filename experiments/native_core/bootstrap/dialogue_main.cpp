@@ -2,6 +2,10 @@
 #include "dialogue_ingress.hpp"
 #include "dialogue_host.hpp"
 #include "local_socket.hpp"
+#ifdef PAL_NATIVE_COMMON_TEXT
+#include "local_resident_text.hpp"
+#include <atomic>
+#endif
 #include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
 #include <functional>
@@ -1343,4 +1347,151 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;
 }
+#ifdef PAL_NATIVE_COMMON_TEXT
+namespace {
+class CommonTextTrace final : public Observer {
+  std::atomic<bool> done_{false};
+
+public:
+  void observe(Trace const&) noexcept override {}
+  void stopped() noexcept override {
+    done_.store(true, std::memory_order_release);
+    done_.notify_all();
+  }
+  void wait() noexcept { done_.wait(false, std::memory_order_acquire); }
+};
+class CommonTextService final : public LoopService {
+  DialogueTextEffects& effects_;
+  std::string root_;
+  std::optional<std::string> deployment_;
+  std::unique_ptr<HumanDialogueHost> host_;
+  std::optional<std::uint64_t> ticket_;
+  bool attached_ = false;
+  std::unique_ptr<DialogueTextSink> retired_sink_;
+  std::function<void()> stop_;
+  std::array<uv_signal_t, 2> signals_{};
+  std::array<bool, 2> signal_initialized_{};
+  DialogueClose dialogue_{true, {}};
+
+public:
+  HumanHostClose host_close;
+  LocalResidentChannelReport channel_close;
+  bool joined = false;
+  int signal_cleanup = 0;
+  CommonTextService(DialogueTextEffects& effects, std::string root, std::optional<std::string> deployment)
+      : effects_(effects), root_(std::move(root)), deployment_(std::move(deployment)) {}
+  bool attach(uv_loop_s&) noexcept override { return false; }
+  bool attach(uv_loop_s& loop, HumanLoopIngress ingress) noexcept override {
+    // Cold startup only: the same existing native host composition and
+    // its actual identity/settings/checkpoint joins. No independent turn
+    // consumer survives this startup scope.
+    Consumer cold;
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, false);
+    if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
+      (void)startup_error(std::move(*failure));
+      return false;
+    }
+    auto ready = std::get<HumanHostReady>(std::move(startup));
+    host_ = std::move(ready.host);
+    auto graph = host_->transfer_text_graph(cold);
+    auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
+    if(!transferred) {
+      emit({{"event", "error"}, {"stage", "common_text_prepare"}});
+      return false;
+    }
+    ticket_ = transferred->ticket;
+    auto sink = std::make_unique<LocalResidentTextChannel>();
+    auto* socket = sink.get(); // synchronous startup-only borrow
+    if(!effects_.attach(loop, std::move(transferred->owner), std::move(transferred->recipe), std::move(sink))) {
+      dialogue_ = {false, DialogueFault{DialogueCode::invariant}};
+      return false;
+    }
+    attached_ = true;
+    stop_ = ingress.stop;
+    for(std::size_t i = 0; i < signals_.size(); ++i) {
+      auto status = uv_signal_init(&loop, &signals_[i]);
+      if(status) return false;
+      signal_initialized_[i] = true;
+      signals_[i].data = this;
+      if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
+    }
+    if(!socket->start(loop, root_, std::move(ingress))) {
+      emit({{"event", "error"}, {"stage", "common_socket_start"}});
+      return false;
+    }
+    return emit({{"event", "ready"},
+                 {"restored", ready.restored.restored},
+                 {"checkpoint", ready.restored.sequence},
+                 {"endpoint", ready.selection.setting.view->active.value_or("")},
+                 {"effort", ready.selection.setting.view->effort},
+                 {"common_resident", true}});
+  }
+  void join_host(LocalResidentChannelReport receipt) noexcept {
+    channel_close = std::move(receipt);
+    if(host_) {
+      if(ticket_ && !host_->join_text_graph(*ticket_, std::move(dialogue_))) {
+        host_close = {false, {false, DialogueFault{DialogueCode::stale}}};
+      } else host_close = host_->close();
+      host_.reset();
+    }
+    joined = true;
+  }
+  void shutdown() noexcept override {
+    for(std::size_t i = 0; i < signals_.size(); ++i)
+      if(signal_initialized_[i]) {
+        if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;
+        uv_close(reinterpret_cast<uv_handle_t*>(&signals_[i]), nullptr);
+        signal_initialized_[i] = false;
+      }
+    stop_ = {};
+    if(attached_) {
+      auto detached = effects_.detach_sink();
+      dialogue_ = std::move(detached.dialogue);
+      retired_sink_ = std::move(detached.sink);
+      attached_ = false;
+      if(retired_sink_) {
+        // This composition installed exactly LocalResidentTextChannel.
+        // The stable service retains it until the actual callback join.
+        static_cast<LocalResidentTextChannel*>(retired_sink_.get())->begin_shutdown([this](LocalResidentChannelReport receipt) {
+          join_host(std::move(receipt));
+        });
+        return;
+      }
+    }
+    join_host({});
+  }
+};
+}
+int run_common_dialogue(std::string root, std::optional<std::string> deployment) {
+  DialogueTextEffects effects;
+  CommonTextTrace trace;
+  CommonTextService service(effects, std::move(root), std::move(deployment));
+  auto created = Resident::create({64, 128, 2}, effects, trace, nullptr, &service);
+  if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
+    emit({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});
+    return 1;
+  }
+  auto resident = std::get<std::unique_ptr<Resident>>(std::move(created));
+  trace.wait();
+  auto drained = resident->stop_and_join();
+  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.host_close.controls_closed || !service.host_close.dialogue.closed ||
+     service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory) {
+    emit({{"event", "error"},
+          {"stage", "common_resident_close"},
+          {"drain_clean", drained.clean},
+          {"channel_closed", service.channel_close.closed},
+          {"signal_cleanup", service.signal_cleanup}});
+    return 1;
+  }
+  return emit({{"event", "closed"},
+               {"common_resident", true},
+               {"offered", service.channel_close.offered},
+               {"outbox_accepted", service.channel_close.outbox_accepted},
+               {"delivered", service.channel_close.delivered},
+               {"delivery_failed", service.channel_close.delivery_failed}})
+             ? 0
+             : 1;
+}
+#endif
+
 }

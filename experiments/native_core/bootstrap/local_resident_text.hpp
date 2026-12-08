@@ -1,0 +1,31 @@
+#pragma once
+#include "dialogue_effects.hpp"
+#include "local_socket.hpp"
+
+namespace pal::native_v1::bootstrap {
+struct LocalResidentChannelReport {
+  bool closed = false;
+  std::optional<LocalHubFailure> failure;
+  int system = 0;
+  std::uint64_t offered = 0, outbox_accepted = 0, delivered = 0, delivery_failed = 0;
+};
+// Actual private AF_UNIX human transport on the common Resident loop.
+// The socket owns exact reply routing; the model receives only text.
+class LocalResidentTextChannel final : public DialogueTextSink {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+
+public:
+  LocalResidentTextChannel();
+  ~LocalResidentTextChannel();
+  LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
+  [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress) noexcept;
+  Reply::Result enqueue(DialogueTextDelivery) noexcept override;
+  void diagnose(DialogueTextDiagnostic) noexcept override;
+  void settled(DialogueTextSettlement) noexcept override;
+  // Called on the owner loop. Physical outbox receipts and socket
+  // retirement drain asynchronously; the channel outlives loop join.
+  void begin_shutdown(std::function<void(LocalResidentChannelReport)> = {}) noexcept;
+  [[nodiscard]] LocalResidentChannelReport report() const;
+};
+}

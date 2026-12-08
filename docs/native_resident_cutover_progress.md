@@ -9010,3 +9010,53 @@ premature slot reuse and premature hub retirement.
 This removes a concrete shared-loop correctness blocker; the actual
 human host/socket still must be composed with the common
 `DialogueTextEffects` port. No deployment, push or remote CI.
+
+### Compose the actual Human Host and physical local socket with Resident
+
+Added the private `dialogue-resident-socket` native command. Its
+actual HumanDialogueHost startup composes the existing root guard,
+identity, persisted catalogue/settings, memory checkpoint and
+configuration owners on the common Resident thread. Ordinary text
+recipe extraction is shared with the existing HumanDialogueSession.
+An exact host loan transfers the unique native DialogueOwner into
+DialogueTextEffects; the host cannot withdraw its root guard while
+the loan remains outstanding. Only the one common TurnProgram drives
+ordinary generation. A local owner-loop capability submits human
+text/interrupt and observes the common view, not a general event or
+tool-dispatch interface.
+
+The real LocalHumanSocket uses its existing AF_UNIX framing, hub,
+per-peer outbox and asynchronous retirement. It owns the exact
+opaque route, detaches text at Reply, and consumes actual CloseTurn
+settlement for unanswered routes. A known failure produces a safe
+structured diagnostic (including submitted extent and HTTP 429);
+interruption produces the actual interrupted terminal without
+publishing the discarded draft. The generated channel lifecycle
+stops admission and drains actual physical delivery callbacks before
+joining the socket and returning the exact host loan. The host
+releases the runtime lock only then.
+
+Actual private CLI dogfood uses two real SocketSession peers with
+overlapping external request IDs, blocks the first real model
+request to interrupt at the native boundary, then runs a success,
+a physical 429, a refused unsupported slash and a successor. The
+second independent process cold-restores sequence 10 and successfully
+generates again with the preserved answers; the discarded response
+never reaches the provider history. Both processes quit via actual
+socket and release their physical socket/root guard. Rebuilt
+focused host/socket/Resident regressions: 14 passed plus five CTests;
+latest diagnostic-focused rerun: 3 passed. Two actual private
+common-host process Memchecks: zero definite, indirect or possible
+loss and zero errors, 2,676 still-reachable dependency bytes each.
+Full affected generated relation/TLC: 33 safe models and 110
+expected counterexamples, including exact route, duplicate terminal,
+offer-after-stop, close-before-output, and early root retirement.
+
+The private ordinary candidate is explicit and requires a committed
+selected model. It does not yet expose model/think/compact and other
+native control transactions, configuration socket, side questions,
+preview or full extension graph. Existing independent dialogue
+diagnostics remain only as comparison paths; the source gate still
+refuses release (18 old construction/effect sites, six remaining
+acceptance gates), and production run is not admitted.
+No deployment, push or remote CI.

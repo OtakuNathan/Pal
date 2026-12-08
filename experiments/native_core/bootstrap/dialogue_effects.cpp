@@ -120,6 +120,9 @@ class DialogueTextEffects::Impl {
     }
     return {Persistence::saved};
   }
+  void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic = {}) {
+    if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic)});
+  }
   void fault_pending(Fault value) {
     if(!pending_) return;
     auto request = std::move(*pending_);
@@ -128,7 +131,9 @@ class DialogueTextEffects::Impl {
         [&](auto call) {
           using Op = std::decay_t<decltype(call.input)>;
           if constexpr(std::is_same_v<Op, CloseTurn>) {
-            call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, CloseDiagnostic{value.kind, value.diagnostic}});
+            auto diagnostic = CloseDiagnostic{value.kind, value.diagnostic};
+            settle_sink(call.input.kind, MemoryStatus::unconfirmed, ClosePoint::unconfirmed, diagnostic);
+            call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, std::move(diagnostic)});
           } else call.finish(std::move(value));
         },
         std::move(request));
@@ -224,12 +229,15 @@ class DialogueTextEffects::Impl {
       diagnostic.emplace(CloseDiagnostic{mapped.kind, mapped.diagnostic});
       diagnose(std::move(error));
     }
+    settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind,
+                value.memory_closed || !value.history_opened ? MemoryStatus::closed : MemoryStatus::unconfirmed, persisted, diagnostic);
     if(value.memory_closed || !value.history_opened) active_.reset();
     complete<CloseTurn>({std::move(memory), persisted, std::move(diagnostic)});
   }
   void continue_close() {
     if(!active_) return fault_pending({FaultKind::stale, Extent::uncertain, "no matching native turn"});
     if(std::holds_alternative<NoRecord>(active_->boundary)) {
+      settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, MemoryStatus::closed, ClosePoint::not_attempted);
       active_.reset();
       return complete<CloseTurn>({MemoryClosed{}, ClosePoint::not_attempted, {}});
     }
@@ -421,8 +429,8 @@ public:
     if(work && same(work->ticket, ticket))
       if(auto error = owner_->stop(waiting_->ticket)) diagnose(std::move(*error));
   }
-  DialogueClose detach() noexcept {
-    if(!on_owner()) return {false, DialogueFault{DialogueCode::wrong_owner}};
+  DialogueTextDetach detach_sink() noexcept {
+    if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
     for(auto& watch : watches_) {
@@ -439,11 +447,17 @@ public:
     pending_.reset();
     auto receipt = owner_->close();
     if(watch_failure && receipt.closed) receipt = {false, DialogueFault{DialogueCode::invariant}};
-    if(receipt.failure) diagnose(*receipt.failure);
-    owner_.reset();
-    sink_.reset();
+    std::optional<DialogueTextDiagnostic> detached;
+    if(receipt.failure) {
+      detached = diagnostic(*receipt.failure);
+      sink_->diagnose(*detached);
+      // The actual detached evidence survives SO retirement; do not
+      // export a model-owned diagnostic frame pin in the close receipt.
+      receipt.failure = DialogueFault{receipt.failure->code};
+    }
     recipe_.reset();
-    return receipt;
+    owner_.reset();
+    return {std::move(receipt), std::move(sink_), std::move(detached)};
   }
 };
 DialogueTextEffects::DialogueTextEffects() : impl_(std::make_unique<Impl>()) {}
@@ -452,7 +466,8 @@ bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner>
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   return impl_->attach(loop, std::move(owner), std::move(recipe), std::move(sink));
 }
-DialogueClose DialogueTextEffects::detach() noexcept { return impl_->detach(); }
+DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
+DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }
 void DialogueTextEffects::cancel_generation(Ticket const& ticket) noexcept { impl_->cancel_generation(ticket); }
 }

@@ -2340,6 +2340,32 @@ private:
     }
   }
 
+  HumanLoopIngress human_loop_ingress() {
+    return {[this](UserInput input) {
+              if(active_owner_ != this) return Enqueue::closed;
+              if(!input.text || input.body || input.binding.empty()) return Enqueue::invalid;
+              return post(Event(std::move(input)));
+            },
+            [this]() {
+              auto current = active_owner_ == this ? active_owner() : std::optional<Lease>{};
+              if(current && current->kind != TurnKind::chat) current.reset();
+              return current;
+            },
+            [this](Lease owner) {
+              if(active_owner_ != this) return Enqueue::closed;
+              if(owner.kind != TurnKind::chat) return Enqueue::invalid;
+              return post(Event(Interrupt{std::move(owner)}));
+            },
+            [this]() { return active_owner_ == this ? view() : View{}; },
+            [this]() {
+              if(active_owner_ != this || closing_.exchange(true, std::memory_order_acq_rel)) return;
+              // The owner cannot wait on its own queue. A full queue already
+              // contains work whose after_item observes the close latch.
+              flux_foundry::task_wrapper_sbo tick{[this]() noexcept { after_item(); }};
+              if(executor_) (void)executor_->try_dispatch_batch(&tick, 1);
+            }};
+  }
+
   void run() {
     if(auto status = uv_loop_init(&loop_); status != 0) {
       startup_failure_ = ResidentCreateFailure{ResidentCreateCode::loop_init, status};
@@ -2371,7 +2397,7 @@ private:
     }
     deadline_timer_.data = this;
     timer_initialized_ = true;
-    if(loop_service_ && !loop_service_->attach(loop_)) {
+    if(loop_service_ && !loop_service_->attach(loop_, human_loop_ingress())) {
       startup_failure_ = ResidentCreateFailure{ResidentCreateCode::service_attach};
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident I/O service"});
       service_shutdown_ = true;

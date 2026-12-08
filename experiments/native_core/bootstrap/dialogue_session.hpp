@@ -2,6 +2,7 @@
 #include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
+#include "dialogue_effects.hpp"
 #include "configuration_query.hpp"
 #include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
@@ -157,6 +158,7 @@ public:
     return finish_with_configuration(owner, std::move(step), configuration);
   }
 };
+using HumanTextRecipe = std::variant<DialogueTextRecipe, HumanRefused, HumanFailed>;
 class HumanDialogueSession final {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -176,6 +178,7 @@ public:
   // The actual host composition supplies its full ConfigurationPort for
   // every scoped join, including in-flight ordinary human generation.
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
+  [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
   [[nodiscard]] bool consuming() const noexcept;
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

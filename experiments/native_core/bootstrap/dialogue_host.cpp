@@ -3,6 +3,7 @@
 #include "../history/l3_inventory_lane.hpp"
 #include "../persistence/runtime_key.hpp"
 #include <cstdio>
+#include <openssl/rand.h>
 #include <filesystem>
 #include <fcntl.h>
 #include <pwd.h>
@@ -195,10 +196,14 @@ public:
   std::unique_ptr<memory::l3_inventory::Lane> memory_inspection;
   std::unique_ptr<HumanDialogueSession> human;
   std::unique_ptr<DialogueOwner> owner;
+  std::optional<std::uint64_t> text_loan;
+  std::optional<DialogueClose> text_close;
   std::unique_ptr<configuration::Directory> configuration_routes;
   bool admitted() { return on_owner() && owner && human && configuration_routes && configuration_routes->admitted(); }
   HumanHostClose close() {
     if(!on_owner()) return {false, {false, DialogueFault{DialogueCode::wrong_owner}}};
+    if(text_loan) return {false, {false, DialogueFault{DialogueCode::busy}}};
+    if(text_close && !text_close->closed) return {false, *text_close};
     // Prove that the whole graph can stop admission before withdrawing any
     // domain. In particular a receipt join may reenter the host while the
     // human session itself is idle.
@@ -241,6 +246,23 @@ HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait w
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return HumanFailed{HumanError::not_ready};
   if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
   return human_text_result(joiner.finish_side_with_configuration(*impl_->owner, DialogueStep(std::move(wait)), *this));
+}
+HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner& joiner) {
+  if(!impl_->admitted() || impl_->text_loan || impl_->text_close || impl_->human->consuming() || impl_->configuration_routes->can_close())
+    return HumanFailed{HumanError::not_ready};
+  auto prepared = impl_->human->prepare_text_recipe(*impl_->owner, joiner);
+  if(auto* failed = std::get_if<HumanFailed>(&prepared)) return std::move(*failed);
+  if(auto* refused = std::get_if<HumanRefused>(&prepared)) return std::move(*refused);
+  std::uint64_t ticket = 0;
+  if(RAND_bytes(reinterpret_cast<unsigned char*>(&ticket), sizeof(ticket)) != 1 || !ticket) return HumanFailed{HumanError::turn_prepare};
+  impl_->text_loan = ticket;
+  return HumanHostTextGraph{ticket, std::move(impl_->owner), std::get<DialogueTextRecipe>(std::move(prepared))};
+}
+bool HumanDialogueHost::join_text_graph(std::uint64_t ticket, DialogueClose value) {
+  if(!impl_->on_owner() || !impl_->text_loan || *impl_->text_loan != ticket || impl_->owner || impl_->text_close) return false;
+  impl_->text_loan.reset();
+  impl_->text_close = std::move(value);
+  return true;
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {

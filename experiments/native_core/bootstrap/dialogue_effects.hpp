@@ -30,16 +30,31 @@ struct DialogueTextDiagnostic {
   std::optional<history::TableCode> history;
   std::optional<history::Status> cut;
 };
+// Actual turn closure observation, not an outbox acceptance or provider
+// receipt. A channel uses it only to terminate an unanswered route.
+struct DialogueTextSettlement {
+  std::string binding, message;
+  ExitKind kind;
+  MemoryStatus memory;
+  ClosePoint checkpoint;
+  std::optional<CloseDiagnostic> diagnostic;
+};
 // Local acceptance is a separate owner effect, not proof of transmission.
 class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
+  virtual void settled(DialogueTextSettlement) noexcept {}
   virtual ~DialogueTextSink() = default;
 };
 // The common Resident drives each effect on its actual FF/libuv owner.
 // An already restored/configured owner is transferred on that same loop.
 // No Python effect bridge, second reducer, implicit tool route or fallback.
+struct DialogueTextDetach {
+  DialogueClose dialogue;
+  std::unique_ptr<DialogueTextSink> sink;
+  std::optional<DialogueTextDiagnostic> failure;
+};
 class DialogueTextEffects final : public EffectPort {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -49,6 +64,7 @@ public:
   ~DialogueTextEffects();
   DialogueTextEffects(DialogueTextEffects const&) = delete;
   [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
+  [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;
   Enqueue submit(Effect) noexcept override;
   void cancel_generation(Ticket const&) noexcept override;
