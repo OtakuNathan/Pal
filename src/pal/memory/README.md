@@ -21,6 +21,17 @@ Does not own:
 - compaction prompts, schemas, retry policy, or host
   semantic preferences
 
+In Native Bootstrap the L3 provider directory owns ordered registration and
+exact generation identity, plus the selected provider ID and first-provider
+default adoption. Its membership relation reuses the generated module-name
+ownership reducer. The Python registry facade keeps only opaque provider
+objects keyed by the returned payload ticket; a detached inventory is not
+an alternate registration authority. A withdrawn selected provider remains
+selected but unresolved until that exact ID returns or the committed catalog
+selects another ID. Borrowed memory contexts share this directory and
+selection. Catalog transactions, repository access and concrete L3 callbacks
+retain their current contracts; they are not implemented by the directory.
+
 Exposes:
 - `MemoryQuery`
 - `MemoryPack`

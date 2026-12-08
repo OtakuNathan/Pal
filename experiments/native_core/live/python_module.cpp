@@ -12,6 +12,7 @@
 #include "channel_buffer_binding.hpp"
 #include "../channel/user_route.hpp"
 #include "../kernel/module_roster.hpp"
+#include "../history/l3_directory.hpp"
 #include "../kernel/port_roster.hpp"
 #include "../kernel/module_publication.hpp"
 #include "../kernel/module_lifecycle.hpp"
@@ -136,6 +137,67 @@ public:
     if(!caller()) return {Code::foreign_owner};
     if(!valid_) return {Code::invalid};
     return access_.write([value](Value& owner) { return owner.background(value); });
+  }
+  Receipt lookup(std::string id) const {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([id = std::move(id)](Value const& owner) { return owner.lookup(id); });
+  }
+  View read() const {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([](Value const& owner) { return owner.read(); });
+  }
+};
+class L3Directory {
+  using Value = ::pal::native_v1::memory::SerializedL3Directory;
+  using Code = ::pal::native_v1::kernel::ModuleCode;
+  using Receipt = ::pal::native_v1::kernel::ModuleReceipt;
+  using View = ::pal::native_v1::kernel::ModuleView;
+  // Only the owning interpreter's serialized Portal adapter may touch this
+  // shared access token. The independent resident roster remains affine.
+  const std::int64_t interpreter_ = PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  const bool valid_;
+  Value value_;
+  lease::access::exclusive_access<Value, lease::access::shared> access_;
+  bool caller() const noexcept {
+#ifdef Py_GIL_DISABLED
+    return false;
+#else
+    return PyGILState_Check() && PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get())) == interpreter_;
+#endif
+  }
+
+public:
+  explicit L3Directory(unsigned version) : valid_(version == 1), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
+  Receipt claim(::pal::native_v1::kernel::ModuleClaim value) {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.claim(std::move(value)); });
+  }
+  Receipt release(::pal::native_v1::kernel::ModuleRelease value) {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.release(std::move(value)); });
+  }
+  Receipt validate(std::string id) const {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([id = std::move(id)](Value const& owner) { return owner.validate(id); });
+  }
+  ::pal::native_v1::memory::ProviderSelectionReceipt selection() const {
+    if(!caller()) return {Code::foreign_owner, {}};
+    if(!valid_) return {Code::invalid, {}};
+    auto access = access_.borrow_ro();
+    return access.read([](Value const& owner) { return owner.selection(); });
+  }
+  ::pal::native_v1::memory::ProviderSelectionReceipt adopt(::pal::native_v1::memory::ProviderSelection value) {
+    if(!caller()) return {Code::foreign_owner, {}};
+    if(!valid_) return {Code::invalid, {}};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.adopt(std::move(value)); });
   }
   Receipt lookup(std::string id) const {
     if(!caller()) return {Code::foreign_owner};
@@ -744,6 +806,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "prompt_layout_converters.hpp"
 #include "prompt_fragment_registry_converters.hpp"
 #include "module_roster_converters.hpp"
+#include "l3_directory_converters.hpp"
 #include "port_roster_converters.hpp"
 #include "module_publication_converters.hpp"
 #include "module_lifecycle_converters.hpp"
@@ -1307,6 +1370,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::PromptLayout::register_all(*state->context, module);
     portal::exports::PromptFragmentRegistry::register_all(*state->context, module);
     portal::exports::ModuleRoster::register_all(*state->context, module);
+    portal::exports::L3Directory::register_all(*state->context, module);
     portal::exports::PortRoster::register_all(*state->context, module);
     portal::exports::ModulePublication::register_all(*state->context, module);
     portal::exports::ModuleLifecycleDirectory::register_all(*state->context, module);
@@ -1596,9 +1660,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "L3_DIRECTORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||

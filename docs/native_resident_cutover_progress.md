@@ -6065,3 +6065,41 @@ cases. Focused mypy's eight diagnostics match the exact parent, no new
 diagnostics. No new state machine, no change to invocation or external
 permission, no live activation or remote CI. This retires a presentation
 slice, not the complete ControlPlane or independent release gate.
+
+### Native L3 provider directory and selected identity
+
+Actual Native Bootstrap now composes `NativeL3PluginRegistry` and a
+`NativeL3ProviderSelector` on one C++ directory. Native owns registration
+order, exact non-reused generation and payload identity, duplicate rejection,
+stale withdrawal and the current selected provider ID. Its default
+adoption rule is native as well. The independent resident version is
+thread-affine; the existing Python adapter uses the owning interpreter's
+serialized Lease and a lock solely for payload association. Python keeps
+opaque provider objects by payload token and detached inventories. An absent
+selected provider stays absent; withdrawal does not select an unrelated
+provider, and a stale provider cannot erase its replacement. Borrowed
+contexts share the original directory and selection. The old Python
+registry/selector are independent comparison implementations. The null
+provider also supplies its actual typed skipped batch result instead of
+leaving a missing method on its declared contract.
+
+L3 repository/catalog facts and committed generation binding still come
+from the existing storage/provider APIs. Concrete L3 plugins are not moved,
+no external permissions or tool invocation are changed. This is a
+retirement of the registration and selected-identity boundary, not the
+whole Python MemoryService or the independent production composition.
+
+Native L3 membership reuses the Jacquard module-name relation; actual
+relation conformance and TLC passed two positive models and three expected
+mutants. Selection is a value replacement/default adoption, not an
+additional state machine. The checked exception-disabled driver passed
+CTest and Memcheck with zero bytes in use at exit and zero errors.
+Five seeded independent comparisons covered 2,000 operations, including
+duplicate/self/other claims, selection absence and exact ordering. Tests
+also exercised lost receipts, foreign/stale generations, shared borrowed
+context, existing worker adapter threads, actual SQLite catalog binding and
+a private actual Native Bootstrap. Focused suite 98 passed, including
+two real-local-HTTP dialogue/restore cases. The new facade passes focused
+mypy; changed existing files have 84 baseline diagnostics compared with
+88 on the exact parent, no new diagnostics. Core CTest registration includes
+the new suite. No activation and no remote CI.

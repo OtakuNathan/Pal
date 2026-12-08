@@ -1088,6 +1088,31 @@ BEGIN_CLASS(pal_live, ModuleRoster)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, L3Directory)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleClaim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleRelease)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(validate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::ProviderSelectionReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(adopt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::ProviderSelectionReceipt, ::pal::native_v1::memory::ProviderSelection)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleView)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, PortRoster)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(declare)

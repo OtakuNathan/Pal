@@ -1,4 +1,5 @@
 #include "module_roster.hpp"
+#include "../history/l3_directory.hpp"
 #include <cassert>
 #include <thread>
 
@@ -73,4 +74,28 @@ int main() {
   assert(foreign && owner.background({newer.ticket, W::inspect}).active == 1);
   assert(owner.background({newer.ticket, W::close, active.token}).active == 0);
   assert(owner.release({"work", newer.ticket}).code == ModuleCode::ok);
+
+  // L3 uses the identical generated ownership mechanism with a separately
+  // owned selection value; deletion of a mount is not a selection fallback.
+  pal::native_v1::memory::ResidentL3Directory providers;
+  assert(providers.selection().id == "null_l3");
+  assert(providers.validate("bad id").code == ModuleCode::invalid);
+  assert(providers.claim({".bad", 1}).code == ModuleCode::invalid);
+  auto l3 = providers.claim({"one-v1", 1});
+  assert(l3.code == ModuleCode::ok && providers.validate("one-v1").code == ModuleCode::duplicate);
+  assert(providers.adopt({"one-v1", true}).id == "one-v1");
+  assert(providers.adopt({"replacement", true}).id == "one-v1");
+  assert(providers.release({"one-v1", l3.ticket}).payload == 1);
+  assert(providers.selection().id == "one-v1" && !providers.lookup("one-v1").payload);
+  auto l3_new = providers.claim({"one-v1", 2});
+  assert(l3_new.ticket > l3.ticket);
+  assert(!providers.release({"one-v1", l3.ticket}).payload);
+  assert(providers.lookup("one-v1").payload == 2);
+  assert(providers.adopt({"replacement", false}).id == "replacement");
+  std::thread foreign_selection([&] { foreign = providers.adopt({"foreign", false}).code == ModuleCode::foreign_owner; });
+  foreign_selection.join();
+  assert(foreign && providers.selection().id == "replacement");
+  assert(providers.adopt({"null_l3", false}).id == "null_l3");
+  assert(providers.adopt({"null_l3", true}).id == "null_l3");
+  assert(providers.adopt({"replacement", true}).id == "replacement");
 }

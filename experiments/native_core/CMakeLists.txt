@@ -861,7 +861,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_owner_bridge
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_live_bridge.py tests/test_native_module_roster.py tests/test_native_port_roster.py tests/test_native_module_publication.py tests/test_module_publication_cleanup.py tests/test_native_module_lifecycle.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_live_bridge.py tests/test_native_module_roster.py tests/test_native_port_roster.py tests/test_native_module_publication.py tests/test_module_publication_cleanup.py tests/test_native_module_lifecycle.py tests/test_native_l3_directory.py)
         set_tests_properties(native_live_owner_bridge PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_timers

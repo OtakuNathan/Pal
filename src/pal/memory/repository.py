@@ -42,6 +42,10 @@ class L3ProviderSelector:
         """Memory installs a startup binding or a committed catalog identity."""
         self._active_provider_id = provider_id
 
+    def adopt_default(self, provider_id: str) -> None:
+        if self.active_provider_id == "null_l3" and provider_id != "null_l3":
+            self._adopt(provider_id)
+
     def resolve(self) -> L3ProviderPort:
         return self.resolver(self.active_provider_id)
 

@@ -45,6 +45,8 @@ from pal.memory.contracts import (
     L2HeatState,
     L2Store,
     L3CommitRequest,
+    L3BatchCommitRequest,
+    L3BatchCommitResult,
     L3CorrectRequest,
     L3DeleteRequest,
     L3MutationResult,
@@ -68,6 +70,7 @@ from pal.memory.compact import (
     normalize_l1_transcript,
 )
 from pal.memory.providers import L3PluginRegistry
+from pal.memory.native_providers import NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
@@ -128,6 +131,10 @@ class DetachedL3Provider:
     def commit(self, request: L3CommitRequest) -> L3MutationResult:
         _ = request
         return L3MutationResult(status=RuntimeStatus.SKIPPED, document_id="")
+
+    def commit_batch(self, request: L3BatchCommitRequest) -> L3BatchCommitResult:
+        _ = request
+        return L3BatchCommitResult(status=RuntimeStatus.SKIPPED)
 
     def correct(self, request: L3CorrectRequest) -> L3MutationResult:
         _ = request
@@ -331,7 +338,7 @@ class InMemoryL2Store(L2Store):
 class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeControlHistoryOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
     l2_store: InMemoryL2Store | None = field(default_factory=InMemoryL2Store)
-    providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)
+    providers: L3PluginRegistry | NativeL3PluginRegistry = field(default_factory=L3PluginRegistry)
     l3_selector: L3ProviderSelector | None = None
     failed_commits: list[MemoryCommitRequest] = field(default_factory=list)
     failed_retirements: list[L2Entry] = field(default_factory=list)
@@ -388,7 +395,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         if self.providers.get("null_l3") is None:
             self.providers.register(DetachedL3Provider())
         if self.l3_selector is None:
-            self.l3_selector = L3ProviderSelector(resolver=self.providers.require)
+            self.l3_selector = (self.providers.selector() if isinstance(self.providers, NativeL3PluginRegistry)
+                                else L3ProviderSelector(resolver=self.providers.require))
         self._history_root: Any = None
 
     @property
@@ -409,15 +417,18 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
 
     def register_l3_provider(self, provider: L3ProviderPort) -> None:
+        selector = self.l3_selector
+        if selector is None:
+            raise RuntimeError("L3 provider selector is unavailable")
         self.validate_l3_provider(provider, module_id=f"l3.{provider.provider_id}")
         self.providers.register(provider)
         port = provider.generation_port
         if port is not None:
             self._l3_catalog = port.repository.catalog.catalog_path
             generation = port.repository.generation_id if port.repository.read_only else port.repository.catalog.current()
-            self.l3_selector._adopt(port.repository.catalog.provider_for_generation(generation))
-        elif self.l3_selector.active_provider_id == "null_l3" and provider.provider_id != "null_l3":
-            self.l3_selector._adopt(provider.provider_id)
+            selector._adopt(port.repository.catalog.provider_for_generation(generation))
+        else:
+            selector.adopt_default(provider.provider_id)
         if self.on_generation_work is not None:
             self.on_generation_work()
 
