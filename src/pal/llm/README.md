@@ -25,6 +25,17 @@ Owns:
 Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
+The internal `LLM_SETTINGS` port includes ordered coherent snapshots and
+atomic fixed-key patches. Model-host ABI 145
+(`MODEL_SETTINGS_SNAPSHOT_ENABLED=1`) owns both the transaction and its
+actual before/after observations on the existing native FF storage lane.
+An unsuccessful write or readback returns a typed storage/cleanup extent,
+never fabricated values from the proposed patch. Native composition
+requires the contract at startup and explicitly refuses an independent
+snapshot nested inside a staged compatibility transaction. The portable
+repository implements the same value contract. Plugin-specific key names
+and value interpretation remain with their owning modules.
+
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding
 policy, not a second model-name/URL preset table in Python. The facade

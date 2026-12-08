@@ -6974,3 +6974,51 @@ same three unrelated diagnostics in native_logical_state and
 native_file_registry. This does not claim that the full plugin graph
 or production resident entry has been migrated; no live activation or
 remote CI.
+
+### Coherent native settings snapshot and atomic patch receipt
+
+Model-host ABI 145 adds a generic fixed-key settings snapshot/patch
+contract on the existing FF storage lane. The existing Settings Store
+validates the ordered unique key set and unique write subset before
+opening a transaction, captures the actual prior values, applies the
+patch, reads the actual resulting values (including SQLite trigger
+effects), and settles COMMIT before returning either snapshot. Reads
+observe one SQLite transaction. Invalid stored text or readback
+triggers a refusal/rollback with the existing typed storage and cleanup
+extent; no proposed patch is reported as stored data. The shared UTF-8
+validator was extracted without changing its wire-validation behavior.
+The model port definition and Portal conversion both carry the new
+typed command/receipt, and the extension and independent executable
+link the exact new model-host SONAME.
+
+The LLM_SETTINGS facade now exposes that generic snapshot/patch
+contract. Native composition requires it, without a per-key or Python
+transaction fallback; an independent snapshot nested into an
+explicit staged plugin batch refuses rather than silently committing
+outside that batch. Portable owners implement the same detached value
+contract. Cache Reminder remains the optional plugin and owns its
+private keys, policy interpretation and transient presentation/timer
+behavior. It reads all four settings through one owner call and
+consumes the exact before/after patch receipt, removing the previous
+separate pre-patch read and post-patch settings materialization. The
+native storage owner does not know cache reminder key names.
+
+Actual rebuilt rich Portal image advertises snapshot capability and
+links libpal_native_model_host.so.145. 335 focused native model,
+configuration, cache reminder, control and port regressions pass,
+including single-call evidence, concurrent committed snapshots,
+exact before/after trigger effects, invalid storage readback rollback
+and independent pinned legacy cache CLI comparison including wide
+decimal and Unicode values. Final direct cache/settings suite 85
+passed. The rebuilt exception-disabled standalone executable and
+complete bundle also link ABI 145; 57 private focused independent
+endpoint/identity/control/human cases and nine CTests pass. The
+standalone settings driver under unsuppressed Memcheck frees all
+blocks with zero access errors and three standard descriptors; the
+actual private identity/configuration socket resident dogfood also
+passes under Memcheck. No new state-machine topology; this is a
+synchronous SQLite transaction on the existing owner lane. Contract
+mypy retains the same three unrelated diagnostics in
+native_logical_state and native_file_registry. No live activation or
+remote CI, and the full production ownership/source gates remain
+incomplete.

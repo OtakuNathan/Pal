@@ -202,3 +202,207 @@ def test_native_settings_port_preserves_plugin_batch_contract(native_module, tmp
         assert rows(path)["test-a"] == "external" and rows(path)["test-b"] == "two"
     finally:
         host.close()
+
+
+def test_native_settings_snapshot_is_one_owner_call_and_exact_before_after(native_module, tmp_path, monkeypatch):
+    from pal.cache_reminder.settings import (
+        CACHE_REMINDER_KEYS, configure_cache_reminder_settings_change, read_cache_reminder_settings,
+    )
+
+    host = NativeModelHost(native_module)
+    path = prepare_database(tmp_path / "settings.sqlite")
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        original = host.snapshot_settings
+        calls = []
+
+        def observe(command):
+            calls.append(command)
+            return original(command)
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("cache settings crossed the generic per-key or staged transaction path")
+
+        monkeypatch.setattr(host, "snapshot_settings", observe)
+        monkeypatch.setattr(store, "get", forbidden)
+        monkeypatch.setattr(store, "set", forbidden)
+        monkeypatch.setattr(store, "selection_transaction", forbidden)
+
+        initial = read_cache_reminder_settings(store)
+        assert initial.mode == "reminder" and initial.enabled and initial.lead_seconds == 300
+        assert calls == [(CACHE_REMINDER_KEYS, (), "")]
+        change = configure_cache_reminder_settings_change(store, mode="keep-alive", enabled=False, lead_seconds=90)
+        assert len(calls) == 2 and calls[1][0] == CACHE_REMINDER_KEYS and calls[1][2]
+        assert change.previous == initial
+        assert change.current.mode == "keep-alive" and not change.current.enabled
+        assert change.current.lead_seconds == 90
+        assert rows(path) == {"cache_policy_mode": "keep-alive", "cache_warm_deadline_enabled": "false",
+                              "cache_warm_deadline_lead_seconds": "90"}
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TRIGGER adjust_lead AFTER UPDATE ON pal_runtime_settings "
+                         "WHEN NEW.setting_key='cache_warm_deadline_lead_seconds' "
+                         "BEGIN UPDATE pal_runtime_settings SET setting_value='180' WHERE setting_key=NEW.setting_key; END")
+        changed = configure_cache_reminder_settings_change(store, lead_seconds=60)
+        assert len(calls) == 3
+        assert changed.previous.lead_seconds == 90 and changed.current.lead_seconds == 180
+        assert rows(path)["cache_warm_deadline_lead_seconds"] == "180"
+    finally:
+        host.close()
+
+
+def test_native_settings_snapshot_rolls_back_and_refuses_invalid_input(native_module, tmp_path):
+    host = NativeModelHost(native_module)
+    path = prepare_database(tmp_path / "settings.sqlite")
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        keys = ("second", "first", "missing")
+        first = store.patch_snapshot(keys, (("first", "old"), ("second", "other")))
+        assert first.previous == (("second", None), ("first", None), ("missing", None))
+        assert first.current == (("second", "other"), ("first", "old"), ("missing", None))
+        assert store.snapshot(keys) == first.current
+        before = rows(path)
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TRIGGER refuse_second BEFORE UPDATE ON pal_runtime_settings "
+                         "WHEN NEW.setting_key='second' BEGIN SELECT RAISE(ABORT,'refuse second'); END")
+        for command in (
+            ((), (), ""),
+            (("first", "first"), (), ""),
+            (("first",), (("outside", "new"),), "stamp"),
+            (("first",), (("first", "new"), ("first", "changed")), "stamp"),
+            (("first",), (("first", "new"),), ""),
+            (("first",), (), "unexpected stamp"),
+        ):
+            receipt, previous, current = host.snapshot_settings(command)
+            assert receipt[0] == SettingsCode.INVALID and receipt[3] == SettingsExtent.NOT_APPLIED
+            assert not previous and not current
+            assert rows(path) == before
+        with pytest.raises(NativeSettingsError) as failure:
+            store.patch_snapshot(keys, (("first", "lost"), ("second", "refused")))
+        assert failure.value.status is SettingsCode.STORAGE
+        assert failure.value.extent is SettingsExtent.NOT_APPLIED
+        assert rows(path) == before and store.snapshot(keys) == first.current
+        with store.selection_transaction():
+            store.set("first", "staged")
+            with pytest.raises(RuntimeError, match="independent settings snapshot"):
+                store.snapshot(keys)
+            with pytest.raises(RuntimeError, match="independent settings snapshot"):
+                store.patch_snapshot(keys, (("first", "independent"),))
+            assert rows(path) == before
+        assert store.snapshot(keys)[1] == ("first", "staged")
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("bad_value", ["CAST(X'FF' AS TEXT)", "X'6162'"])
+def test_native_settings_snapshot_invalid_storage_value_refuses_before_commit(native_module, tmp_path, bad_value):
+    host = NativeModelHost(native_module)
+    path = prepare_database(tmp_path / "settings.sqlite")
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        store.patch_snapshot(("first", "second"), (("first", "old"), ("second", "valid")))
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TRIGGER corrupt_after_write AFTER UPDATE ON pal_runtime_settings "
+                         "WHEN NEW.setting_key='second' BEGIN UPDATE pal_runtime_settings "
+                         f"SET setting_value={bad_value} WHERE setting_key='second'; END")
+        before = rows(path)
+        with pytest.raises(NativeSettingsError) as failure:
+            store.patch_snapshot(("first", "second"), (("first", "not committed"), ("second", "attempt")))
+        assert failure.value.status is SettingsCode.INVALID
+        assert failure.value.extent is SettingsExtent.NOT_APPLIED
+        assert rows(path) == before
+        assert store.snapshot(("first", "second")) == (("first", "old"), ("second", "valid"))
+    finally:
+        host.close()
+
+
+def test_native_settings_snapshot_matches_independent_legacy_cache_cli(native_module, tmp_path):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from dataclasses import asdict
+    from pal.cache_reminder.settings import configure_cache_reminder_settings, read_cache_reminder_settings
+
+    legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not legacy:
+        pytest.skip("independent legacy oracle root not supplied")
+    legacy = Path(legacy).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    root = tmp_path / "portable"
+    root.mkdir()
+    reference = prepare_database(root / "pal.sqlite3")
+    path = prepare_database(tmp_path / "native.sqlite")
+    initial = [
+        ("cache_policy_mode", "not-recognized", "fixture"),
+        ("cache_warm_deadline_enabled", " YES ", "fixture"),
+        ("cache_warm_deadline_lead_seconds", " ١_٢٠ ", "fixture"),
+        ("cache_warm_deadline_min_prefix_tokens", str(2**140 + 17), "fixture"),
+        ("unrelated-setting", "untouched", "fixture"),
+    ]
+    for database in (reference, path):
+        with sqlite3.connect(database) as conn:
+            conn.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)", initial)
+    env = dict(os.environ, PYTHONPATH=str(legacy / "src"))
+
+    def oracle(operation, *args):
+        result = subprocess.run([sys.executable, "-m", "pal.main", "core", "cache-reminder", operation,
+                                 "--runtime-root", str(root), "--json", *args],
+                                cwd=legacy, env=env, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["state"]
+
+    host = NativeModelHost(native_module)
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        assert asdict(read_cache_reminder_settings(store)) == oracle("show")
+        for patch, flags in (
+            ({"mode": "keep-alive", "enabled": False, "lead_seconds": 45},
+             ("--mode", "keep-alive", "--no-enabled", "--lead-seconds", "45")),
+            ({"enabled": True, "min_prefix_tokens": 2048},
+             ("--enabled", "--min-prefix-tokens", "2048")),
+            ({"lead_seconds": 100}, ("--lead-seconds", "100")),
+        ):
+            assert asdict(configure_cache_reminder_settings(store, **patch)) == oracle("configure", *flags)
+            assert rows(path) == rows(reference)
+    finally:
+        host.close()
+
+
+def test_native_settings_snapshots_never_mix_concurrent_committed_epochs(native_module, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    host = NativeModelHost(native_module)
+    path = prepare_database(tmp_path / "settings.sqlite")
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        keys = ("mode", "epoch")
+        store.patch_snapshot(keys, (("mode", "0"), ("epoch", "0")))
+        ready = threading.Event()
+        finished = threading.Event()
+
+        def writer():
+            try:
+                with sqlite3.connect(path, timeout=5) as conn:
+                    ready.set()
+                    for index in range(1, 81):
+                        value = str(index)
+                        with conn:
+                            conn.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='mode'", (value,))
+                            conn.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='epoch'", (value,))
+            finally:
+                finished.set()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            writing = pool.submit(writer)
+            assert ready.wait(3)
+            observations = []
+            while not finished.is_set() or len(observations) < 30:
+                snapshot = store.snapshot(keys)
+                assert snapshot[0][1] == snapshot[1][1]
+                observations.append(snapshot)
+            writing.result(timeout=5)
+        assert store.snapshot(keys) == (("mode", "80"), ("epoch", "80"))
+    finally:
+        host.close()

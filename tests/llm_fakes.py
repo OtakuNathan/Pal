@@ -1,11 +1,12 @@
 """Explicit minimal LLM test implementation; individual tests supply outcomes."""
 from __future__ import annotations
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 
 from pal.llm.contracts import LLMPreflightAdvice
 
 
-class MemoryRuntimeSettings:
+class MemoryRuntimeSettings(PortableSettingsSnapshots):
     def __init__(self, active_endpoint_id):
         self.values = {'active_llm_endpoint_id': active_endpoint_id}
 

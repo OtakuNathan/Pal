@@ -1066,6 +1066,7 @@ public:
     return endpoint_configuration_.compact_route(std::move(binding));
   }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
+  settings::SnapshotReceipt snapshot_settings(settings::SnapshotCommand value) noexcept { return settings_.snapshot(std::move(value)); }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(pending_catalog_) return {};
@@ -4285,6 +4286,11 @@ public:
   settings::Reply apply_settings(settings::Command value) noexcept {
     return wait<settings::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.apply_settings(std::move(value))); },
                                  {settings::Code::unavailable}, {settings::Code::busy});
+  }
+  settings::SnapshotReceipt snapshot_settings(settings::SnapshotCommand value) noexcept {
+    return wait<settings::SnapshotReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.snapshot_settings(std::move(value))); },
+        {{settings::Code::unavailable}}, {{settings::Code::busy}});
   }
   HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
     return wait<HostTypedBindingPolicyReply>(

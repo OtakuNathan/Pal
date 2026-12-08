@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Protocol
 
 from pal.foundation import utc_now
+from pal.llm.settings_contracts import SettingsChange, SettingsKeys, SettingsSnapshot, SettingsWrites
 
 
 class SettingsCode(IntEnum):
@@ -38,6 +39,8 @@ SettingsCommand = (
     | tuple[int, tuple[tuple[str, str | None], ...], tuple[tuple[str, str], ...], str]
 )
 SettingsReceipt = tuple[int, int, int, int, str | None]
+SettingsSnapshotCommand = tuple[SettingsKeys, SettingsWrites, str]
+SettingsSnapshotReceipt = tuple[SettingsReceipt, SettingsSnapshot, SettingsSnapshot]
 EffortQuery = tuple[str, tuple[str, ...], tuple[str, ...] | None, str, bool, str]
 EffortReceipt = tuple[SettingsReceipt, bool, str | None, bool]
 EffortDeclaration = tuple[str, tuple[str, ...], tuple[str, ...] | None, str]
@@ -59,6 +62,7 @@ CatalogueEffortReceipt = tuple[int, str | None, tuple[str, ...], SelectionReceip
 
 class ModelSettingsHost(Protocol):
     owns_settings_store: bool
+    owns_settings_snapshot: bool
     owns_effort_resolution: bool
     owns_effort_batch: bool
     owns_selection_settings: bool
@@ -66,6 +70,7 @@ class ModelSettingsHost(Protocol):
     def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
@@ -95,6 +100,8 @@ class NativeRuntimeSettingsRepository:
     def __init__(self, host: ModelSettingsHost, database: Path) -> None:
         if not host.owns_settings_store:
             raise RuntimeError("native model settings store contract unavailable")
+        if not host.owns_settings_snapshot:
+            raise RuntimeError("native model settings snapshot contract unavailable")
         self._host = host
         self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
         self.owns_effort_batch = getattr(host, "owns_effort_batch", False)
@@ -143,6 +150,28 @@ class NativeRuntimeSettingsRepository:
         key, value = str(setting_key), str(setting_value)
         self._write(key, SettingsKind.LITERAL, key, value)
         return value
+
+    def _snapshot(self, keys: SettingsKeys, writes: SettingsWrites) -> SettingsChange:
+        if self._batches.get():
+            raise RuntimeError("Cannot capture an independent settings snapshot inside a plugin settings batch.")
+        receipt, previous, current = self._host.snapshot_settings((keys, writes, utc_now() if writes else ""))
+        code, sqlite_code, cleanup, applied, value = receipt
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent)
+        if (extent is not (SettingsExtent.COMMITTED if writes else SettingsExtent.NOT_APPLIED)
+                or value is not None or tuple(key for key, _ in current) != keys
+                or tuple(key for key, _ in previous) != (keys if writes else ())):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        return SettingsChange(previous, current)
+
+    def snapshot(self, keys: SettingsKeys, /) -> SettingsSnapshot:
+        return self._snapshot(keys, ()).current
+
+    def patch_snapshot(self, keys: SettingsKeys, writes: SettingsWrites, /) -> SettingsChange:
+        if not writes:
+            raise ValueError("settings patch must contain at least one write")
+        return self._snapshot(keys, writes)
 
     @contextmanager
     def selection_transaction(self) -> Iterator[None]:

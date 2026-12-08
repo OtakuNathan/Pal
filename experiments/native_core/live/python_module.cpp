@@ -1589,6 +1589,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_TYPED_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SWITCH_ASSESSMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SETTINGS_STORE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_SETTINGS_SNAPSHOT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SELECTION_SETTINGS_ENABLED", model_enabled) != 0 ||

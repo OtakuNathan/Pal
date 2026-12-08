@@ -179,6 +179,19 @@ The old explicit mount/edge entry points remain for the separately
 existing compatibility composition; startup of the full production
 Resident remains a separate gate.
 
+Model-host ABI 145 adds `SnapshotCommand` / `SnapshotReceipt` to the
+typed host port. The existing settings Store validates a unique nonempty
+key set and an optional unique subset of writes before opening SQLite.
+A read observes a single transaction. A patch captures the original
+values, applies all writes, reads the actual resulting values (including
+trigger effects) and settles the commit before returning either snapshot.
+It refuses invalid storage text before committing; errors expose the
+existing rollback/cleanup extent and no successful partial snapshot.
+The same FF lane and Portal conversion serve the Python plugin facade.
+The command is generic literal settings storage, not a model, tool or
+plugin-specific policy. No independent transaction can escape from a
+staged compatibility batch.
+
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is
 not evidence of the full independent resident graph.

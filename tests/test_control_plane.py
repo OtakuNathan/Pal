@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from pathlib import Path
 from unittest.mock import patch
 
@@ -83,7 +84,7 @@ class _StubEndpoint(ChannelEndpointQueueBase):
 
 
 @dataclass
-class _FakeSettingsRepository:
+class _FakeSettingsRepository(PortableSettingsSnapshots):
     think_levels: dict[str, str] = field(default_factory=lambda: {"stub": "balanced"})
     active_llm_endpoint_id: str | None = "stub"
 

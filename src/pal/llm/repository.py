@@ -6,6 +6,7 @@ from pal.foundation import utc_now
 from pal.llm.endpoint_spec import LLMEndpointSpec, merge_endpoint_spec_payload
 from pal.llm.endpoint_identity import bind_endpoint_identity, canonical_endpoint_id
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.portable_settings import PortableSettingsSnapshots
 
 
 ACTIVE_LLM_ENDPOINT_SETTING_KEY = "active_llm_endpoint_id"
@@ -74,7 +75,7 @@ class LLMEndpointRepository:
         )
         return bool(deleted)
 
-class RuntimeSettingRepository:
+class RuntimeSettingRepository(PortableSettingsSnapshots):
     def selection_transaction(self):
         return PalRuntimeSettingModel._meta.database.atomic()
 
@@ -134,7 +135,7 @@ class RuntimeSettingRepository:
 
 
 @dataclass
-class RuntimeSettingSnapshot:
+class RuntimeSettingSnapshot(PortableSettingsSnapshots):
     """Read-through snapshot whose mutations remain local to one LLM runtime."""
 
     source: RuntimeSettingRepository

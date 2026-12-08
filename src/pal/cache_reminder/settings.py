@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
-from pal.llm.settings_contracts import RuntimeSettingsPort
+from pal.llm.settings_contracts import RuntimeSettingsPort, SettingsSnapshot
 
 
 class CacheReminderPatch(BaseModel):
@@ -22,6 +22,11 @@ CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS_KEY = (
     "cache_warm_deadline_min_prefix_tokens"
 )
 
+CACHE_REMINDER_KEYS = (
+    CACHE_POLICY_MODE_KEY, CACHE_WARM_DEADLINE_ENABLED_KEY,
+    CACHE_WARM_DEADLINE_LEAD_SECONDS_KEY, CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS_KEY,
+)
+
 DEFAULT_CACHE_WARM_DEADLINE_ENABLED = True
 DEFAULT_CACHE_WARM_DEADLINE_LEAD_SECONDS = 5 * 60
 DEFAULT_CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS = 32_768
@@ -35,21 +40,30 @@ class CacheWarmDeadlineSettings:
     min_prefix_tokens: int = DEFAULT_CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS
 
 
-def read_cache_reminder_settings(repository: RuntimeSettingsPort | None) -> CacheWarmDeadlineSettings:
-    if repository is None:
-        return CacheWarmDeadlineSettings()
+def _project(snapshot: SettingsSnapshot) -> CacheWarmDeadlineSettings:
+    values = dict(snapshot)
     return CacheWarmDeadlineSettings(
-        mode="keep-alive" if repository.get(CACHE_POLICY_MODE_KEY) == "keep-alive" else "reminder",
-        enabled=_setting_bool(repository.get(CACHE_WARM_DEADLINE_ENABLED_KEY), DEFAULT_CACHE_WARM_DEADLINE_ENABLED),
-        lead_seconds=_setting_int(repository.get(CACHE_WARM_DEADLINE_LEAD_SECONDS_KEY), DEFAULT_CACHE_WARM_DEADLINE_LEAD_SECONDS, minimum=30),
-        min_prefix_tokens=_setting_int(repository.get(CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS_KEY), DEFAULT_CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS, minimum=1024),
+        mode="keep-alive" if values[CACHE_POLICY_MODE_KEY] == "keep-alive" else "reminder",
+        enabled=_setting_bool(values[CACHE_WARM_DEADLINE_ENABLED_KEY], DEFAULT_CACHE_WARM_DEADLINE_ENABLED),
+        lead_seconds=_setting_int(values[CACHE_WARM_DEADLINE_LEAD_SECONDS_KEY], DEFAULT_CACHE_WARM_DEADLINE_LEAD_SECONDS, minimum=30),
+        min_prefix_tokens=_setting_int(values[CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS_KEY], DEFAULT_CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS, minimum=1024),
     )
 
 
-def configure_cache_reminder_settings(repository: RuntimeSettingsPort, *, enabled: bool | None = None,
-                                     mode: str | None = None,
-                                     lead_seconds: int | None = None,
-                                     min_prefix_tokens: int | None = None) -> CacheWarmDeadlineSettings:
+def read_cache_reminder_settings(repository: RuntimeSettingsPort | None) -> CacheWarmDeadlineSettings:
+    return CacheWarmDeadlineSettings() if repository is None else _project(repository.snapshot(CACHE_REMINDER_KEYS))
+
+
+@dataclass(frozen=True, slots=True)
+class CacheReminderSettingsChange:
+    previous: CacheWarmDeadlineSettings
+    current: CacheWarmDeadlineSettings
+
+
+def configure_cache_reminder_settings_change(repository: RuntimeSettingsPort, *, enabled: bool | None = None,
+                                            mode: str | None = None,
+                                            lead_seconds: int | None = None,
+                                            min_prefix_tokens: int | None = None) -> CacheReminderSettingsChange:
     # Validate the entire patch before storing any value, including enabled.
     updates = {}
     if mode is not None:
@@ -66,10 +80,19 @@ def configure_cache_reminder_settings(repository: RuntimeSettingsPort, *, enable
         updates[CACHE_WARM_DEADLINE_MIN_PREFIX_TOKENS_KEY] = str(int(min_prefix_tokens))
     if enabled is not None:
         updates[CACHE_WARM_DEADLINE_ENABLED_KEY] = "true" if bool(enabled) else "false"
-    with repository.selection_transaction():
-        for key, value in updates.items():
-            repository.set(key, value)
-    return read_cache_reminder_settings(repository)
+    if not updates:
+        current = read_cache_reminder_settings(repository)
+        return CacheReminderSettingsChange(current, current)
+    change = repository.patch_snapshot(CACHE_REMINDER_KEYS, tuple(updates.items()))
+    return CacheReminderSettingsChange(_project(change.previous), _project(change.current))
+
+
+def configure_cache_reminder_settings(repository: RuntimeSettingsPort, *, enabled: bool | None = None,
+                                     mode: str | None = None,
+                                     lead_seconds: int | None = None,
+                                     min_prefix_tokens: int | None = None) -> CacheWarmDeadlineSettings:
+    return configure_cache_reminder_settings_change(repository, enabled=enabled, mode=mode,
+        lead_seconds=lead_seconds, min_prefix_tokens=min_prefix_tokens).current
 
 
 def _setting_bool(value: str | None, default: bool) -> bool:

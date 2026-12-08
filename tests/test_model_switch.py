@@ -5,6 +5,7 @@ import asyncio
 import json
 import tempfile
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -46,7 +47,7 @@ def endpoint(name="a", model="gpt-5.6-sol", **changes):
     })
 
 
-class Settings:
+class Settings(PortableSettingsSnapshots):
     def __init__(self, active="a"):
         self.active = active
         self.think = {}

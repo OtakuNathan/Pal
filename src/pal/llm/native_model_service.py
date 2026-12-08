@@ -20,7 +20,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1328,6 +1328,7 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
@@ -1823,6 +1824,7 @@ class NativeModelHost:
         except AttributeError:
             self.compile_retry_policy = None
         self.owns_settings_store = getattr(binding_module, "MODEL_SETTINGS_STORE_ENABLED", 0) == 1
+        self.owns_settings_snapshot = getattr(binding_module, "MODEL_SETTINGS_SNAPSHOT_ENABLED", 0) == 1
         self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
         self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
         try:
@@ -3562,6 +3564,11 @@ class NativeModelHost:
         if not self.owns_settings_store:
             raise LLMTransportError("native model settings store unavailable")
         return self._require().apply_settings(value)
+
+    def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt:
+        if not self.owns_settings_snapshot:
+            raise LLMTransportError("native model settings snapshot unavailable")
+        return self._require().snapshot_settings(value)
 
     def assess_catalogue_switch(self, endpoint: str, digest: str, generation: int, history: LLMRequestIR,
                                 fixed: LLMRequestIR | None, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,

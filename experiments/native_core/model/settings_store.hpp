@@ -3,6 +3,8 @@
 #include "endpoint_catalog.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/text_trim.hpp"
+#include "pal_native/utf8_validate.hpp"
+#include <set>
 #include <type_traits>
 #include <utility>
 
@@ -159,6 +161,55 @@ public:
       if(!result) return rollback(std::move(result));
     }
     return finish_transaction();
+  }
+  [[nodiscard]] SnapshotReceipt snapshot(SnapshotCommand value) {
+    if(!database_) return {{Code::unavailable}};
+    bool writing = !value.writes.empty();
+    if(value.keys.empty() || (writing && (value.timestamp.empty() || !utf8::valid_utf8(value.timestamp))) || (!writing && !value.timestamp.empty()))
+      return {{Code::invalid}};
+    {
+      std::set<std::string_view> keys, writes;
+      for(auto const& key : value.keys)
+        if(key.empty() || key.find('\0') != key.npos || !utf8::valid_utf8(key) || !keys.insert(key).second) return {{Code::invalid}};
+      for(auto const& entry : value.writes)
+        if(!keys.contains(entry.key) || !writes.insert(entry.key).second || !utf8::valid_utf8(entry.value)) return {{Code::invalid}};
+    }
+    auto code = sqlite3_exec(database_.get(), writing ? "BEGIN IMMEDIATE" : "BEGIN", nullptr, nullptr, nullptr);
+    if(code != SQLITE_OK) return {detail::sqlite_failure(sqlite3_extended_errcode(database_.get()))};
+    auto refuse = [&](Reply cause) -> SnapshotReceipt {
+      auto result = rollback(std::move(cause));
+      if(!writing) result.extent = Extent::not_applied;
+      return {std::move(result)};
+    };
+    auto capture = [&]() -> std::variant<Reply, std::vector<Expectation>> {
+      std::vector<Expectation> rows;
+      rows.reserve(value.keys.size());
+      for(auto const& key : value.keys) {
+        auto read = read_key(key);
+        if(!read) return read;
+        if(read.value && !utf8::valid_utf8(*read.value)) return Reply{Code::invalid};
+        rows.push_back({key, std::move(read.value)});
+      }
+      return rows;
+    };
+    auto observed = capture();
+    if(auto* failed = std::get_if<Reply>(&observed)) return refuse(std::move(*failed));
+    auto current = std::get<std::vector<Expectation>>(std::move(observed));
+    std::vector<Expectation> previous;
+    if(writing) {
+      previous = std::move(current);
+      for(auto& entry : value.writes) {
+        auto result = write_key(std::move(entry.key), std::move(entry.value), value.timestamp);
+        if(!result) return refuse(std::move(result));
+      }
+      auto updated = capture();
+      if(auto* failed = std::get_if<Reply>(&updated)) return refuse(std::move(*failed));
+      current = std::get<std::vector<Expectation>>(std::move(updated));
+    }
+    auto settled = finish_transaction();
+    if(!writing) settled.extent = Extent::not_applied;
+    if(!settled) return {std::move(settled)};
+    return {std::move(settled), std::move(previous), std::move(current)};
   }
   [[nodiscard]] Reply apply(Command value) {
     return std::visit(

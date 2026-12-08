@@ -49,6 +49,18 @@ struct Batch {
   std::vector<Entry> writes;
   std::string timestamp;
 };
+// An explicit coherent observation and optional fixed-key patch. The
+// storage owner returns the actual before/after values, including effects
+// of SQLite constraints and triggers, not the caller's proposed writes.
+struct SnapshotCommand {
+  std::vector<std::string> keys;
+  std::vector<Entry> writes;
+  std::string timestamp;
+};
+struct SnapshotReceipt {
+  Reply storage;
+  std::vector<Expectation> previous{}, current{};
+};
 // Cold settings facts; model strategy supplies the admitted vocabulary.
 struct EffortQuery {
   std::string endpoint;

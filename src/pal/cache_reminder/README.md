@@ -8,6 +8,11 @@ has no dependency on this package and works without the plugin.
 LLM publishes cache facts through `LLMService` and persisted settings through
 `LLM_SETTINGS`. The plugin observes those ports once and uses `CORE_CONTROL` for
 lifecycle notifications, timers, queries, delivery and context-change leases.
+Its persistent configuration reads one coherent four-key snapshot. A patch
+is validated by this plugin, then submitted as one generic settings-owner
+transaction returning the actual before/after values. Timer transitions
+consume that receipt instead of separately rereading each field; the
+generic Native settings lane does not know these plugin-private keys.
 
 A settled user turn registers two independent timer events: one to show the
 reminder, another to withdraw it at expiry. The Core main loop executes the

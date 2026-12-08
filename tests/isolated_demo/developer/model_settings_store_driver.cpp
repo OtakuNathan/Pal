@@ -47,6 +47,47 @@ int main() {
   if(batch.extent != Extent::committed || store.read({{Kind::literal, "lead"}}).value != "90") return 12;
   auto conflict = store.batch({{{"reminder", std::string("off")}}, {{"lead", "30"}}, "stamp"});
   if(conflict.code != Code::stale || store.read({{Kind::literal, "lead"}}).value != "90") return 13;
+  auto snapshot = store.snapshot({{"missing", "lead", "reminder"}, {}, {}});
+  if(!snapshot.storage || snapshot.storage.extent != Extent::not_applied || !snapshot.previous.empty() || snapshot.current.size() != 3 ||
+     snapshot.current[0].key != "missing" || snapshot.current[0].value || snapshot.current[1].value != "90" || snapshot.current[2].value != "on")
+    return 34;
+  auto changed_settings = store.snapshot({{"lead", "reminder", "missing"}, {{"lead", "120"}, {"reminder", "off"}}, "change"});
+  if(!changed_settings.storage || changed_settings.storage.extent != Extent::committed || changed_settings.previous.size() != 3 ||
+     changed_settings.current.size() != 3 || changed_settings.previous[0].value != "90" || changed_settings.current[0].value != "120" ||
+     changed_settings.previous[1].value != "on" || changed_settings.current[1].value != "off" || changed_settings.current[2].value)
+    return 35;
+  if(store.snapshot({{"lead", "lead"}, {}, {}}).storage.code != Code::invalid ||
+     store.snapshot({{"lead"}, {{"missing", "value"}}, "change"}).storage.code != Code::invalid ||
+     store.snapshot({{"lead"}, {{"lead", "60"}, {"lead", "70"}}, "change"}).storage.code != Code::invalid ||
+     store.snapshot({{"lead"}, {{"lead", "60"}}, ""}).storage.code != Code::invalid)
+    return 36;
+  if(sqlite3_exec(db.get(),
+                  "CREATE TRIGGER snapshot_refuse BEFORE UPDATE ON pal_runtime_settings WHEN NEW.setting_key='reminder' "
+                  "BEGIN SELECT RAISE(ABORT,'refused patch'); END",
+                  nullptr, nullptr, nullptr) != SQLITE_OK)
+    return 37;
+  auto refused_patch = store.snapshot({{"lead", "reminder"}, {{"lead", "30"}, {"reminder", "on"}}, "change"});
+  if(refused_patch.storage.code != Code::storage || refused_patch.storage.extent != Extent::not_applied || !refused_patch.previous.empty() ||
+     !refused_patch.current.empty() || store.read({{Kind::literal, "lead"}}).value != "120")
+    return 38;
+  if(sqlite3_exec(db.get(),
+                  "CREATE TRIGGER snapshot_transform AFTER UPDATE ON pal_runtime_settings WHEN NEW.setting_key='lead' "
+                  "BEGIN UPDATE pal_runtime_settings SET setting_value='180' WHERE setting_key='lead'; END",
+                  nullptr, nullptr, nullptr) != SQLITE_OK)
+    return 39;
+  auto transformed = store.snapshot({{"lead"}, {{"lead", "60"}}, "change"});
+  if(!transformed.storage || transformed.current.size() != 1 || transformed.current[0].value != "180" || transformed.previous[0].value != "120") return 40;
+  if(sqlite3_exec(db.get(),
+                  "CREATE TRIGGER snapshot_invalid AFTER UPDATE ON pal_runtime_settings WHEN NEW.setting_key='missing' "
+                  "BEGIN UPDATE pal_runtime_settings SET setting_value=CAST(X'FF' AS TEXT) WHERE setting_key='missing'; END;"
+                  "INSERT INTO pal_runtime_settings VALUES('missing','valid','stamp')",
+                  nullptr, nullptr, nullptr) != SQLITE_OK)
+    return 41;
+  auto invalid_patch = store.snapshot({{"missing"}, {{"missing", "candidate"}}, "change"});
+  if(invalid_patch.storage.code != Code::invalid || invalid_patch.storage.extent != Extent::not_applied || !invalid_patch.current.empty() ||
+     store.read({{Kind::literal, "missing"}}).value != "valid")
+    return 42;
+
   if(sqlite3_exec(db.get(),
                   "CREATE TABLE llm_endpoints(endpoint_id TEXT PRIMARY KEY,provider TEXT,model_id TEXT,display_name TEXT,wire_shape TEXT,transport TEXT,"
                   "base_url TEXT,auth_kind TEXT,credential_ref TEXT,context_window INTEGER,max_output_tokens INTEGER,thinking_levels_blob TEXT,"

@@ -255,6 +255,10 @@ public:
     Unlock unlock;
     return lane_->apply_settings(std::move(value));
   }
+  auto snapshot_settings(::pal::native_v1::model::settings::SnapshotCommand value) noexcept {
+    Unlock unlock;
+    return lane_->snapshot_settings(std::move(value));
+  }
   auto typed_binding_policy(::pal::native_v1::model::HostBindingPolicyQuery value) noexcept {
     Unlock unlock;
     return lane_->typed_binding_policy(std::move(value));

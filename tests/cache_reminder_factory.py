@@ -1,5 +1,6 @@
 """Explicit composition of the optional cache-reminder module in tests."""
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from dataclasses import dataclass, field
 
 from pal.cache_reminder.runtime import register_with_core
@@ -8,7 +9,7 @@ from tests.llm_fakes import NonStreamingLLM
 
 
 @dataclass
-class _Settings:
+class _Settings(PortableSettingsSnapshots):
     values: dict[str, str] = field(default_factory=lambda: {
         "cache_warm_deadline_enabled": "true",
         "cache_warm_deadline_lead_seconds": "30",

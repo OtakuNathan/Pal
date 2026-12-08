@@ -1,5 +1,6 @@
 from __future__ import annotations
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from tests.core_factory import build_core
 
 import asyncio
@@ -27,7 +28,7 @@ from pal.shared import EventKind, IntrospectionCall, SourceKind
 
 
 @dataclass
-class _Settings:
+class _Settings(PortableSettingsSnapshots):
     active_endpoint_id: str | None = "primary"
     think_level: str = "balanced"
 

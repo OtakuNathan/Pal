@@ -1,5 +1,6 @@
 from __future__ import annotations
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from pal.llm.contracts import collect_generation
 from tests.core_factory import build_core
 
@@ -61,7 +62,7 @@ def _fake_endpoint(endpoint_id: str, model_id: str):
     )
 
 
-class _MemorySettingsRepository:
+class _MemorySettingsRepository(PortableSettingsSnapshots):
     def __init__(self, active: str | None = None) -> None:
         self.think_levels: dict[str, str] = {}
         self.active_endpoint_id: str | None = active
