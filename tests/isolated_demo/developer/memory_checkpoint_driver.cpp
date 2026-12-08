@@ -1,4 +1,5 @@
 #include "memory_checkpoint.hpp"
+#include "../../../experiments/native_core/checklist/owner.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #endif
 
 namespace b = pal::native_v1::bootstrap;
+namespace c = pal::native_v1::checklist;
 namespace h = pal::native_v1::history;
 namespace p = pal::native_v1::persistence;
 namespace ir = pal::native_v1::ir;
@@ -86,13 +88,73 @@ void epoch(b::ColdMemory& state, std::uint64_t value) {
   auto result = state.metadata->apply({p::memory_metadata::MutationKind::epoch, std::move(input), ""});
   check(result.code == p::memory_metadata::Code::ok);
 }
+template <class T> T checklist_value(c::Outcome<T> value) {
+  check(std::holds_alternative<T>(value));
+  return std::get<T>(std::move(value));
+}
+p::Json checklist_snapshot(c::Snapshot value) {
+  auto plan = p::Json::array();
+  for(auto const& item : value.plan) plan.push_back({{"step", item.step}, {"status", c::spelling(item.status)}});
+  return {{"plan", std::move(plan)}, {"done", value.done}, {"total", value.plan.size()}, {"markdown", value.markdown}, {"active", value.active}};
+}
+p::Json checklist_view(c::Owner& owner) {
+  auto view = checklist_value(owner.show());
+  return view ? checklist_snapshot(std::move(*view)) : p::Json(nullptr);
+}
+void checklist_fixture() {
+  c::Owner owner;
+  auto output = p::Json::array();
+  output.push_back(checklist_view(owner));
+  output.push_back(checklist_snapshot(checklist_value(owner.replace({{"　第一项 ", "pending"}, {"second", "in_progress"}}))));
+  auto first = checklist_value(owner.mark(" 第一项 "));
+  check(first.changed && first.found && !first.cleared && first.snapshot);
+  output.push_back(checklist_snapshot(std::move(*first.snapshot)));
+  auto duplicate_mark = checklist_value(owner.mark("第一项"));
+  check(!duplicate_mark.changed && duplicate_mark.found && !duplicate_mark.cleared);
+  auto missing = checklist_value(owner.mark("missing"));
+  check(!missing.changed && !missing.found && !missing.cleared);
+  auto invalid = owner.replace({{" duplicate ", "pending"}, {"duplicate", "pending"}});
+  check(std::get<c::Failure>(invalid).code == c::Code::duplicate);
+  auto invalid_status = owner.replace({{"valid", " "}});
+  check(std::get<c::Failure>(invalid_status).code == c::Code::invalid_status);
+  auto before = checklist_view(owner);
+  auto input = checklist_value(owner.capture());
+  auto prepared = checklist_value(c::Owner::prepare_restore(std::move(input)));
+  c::Owner restored;
+  check(checklist_value(restored.install(std::move(prepared))));
+  check(std::get<c::Failure>(restored.install(std::move(prepared))).code == c::Code::stale_prepared);
+  check(checklist_view(restored) == before);
+  auto complete = checklist_value(restored.mark("second"));
+  check(complete.cleared && complete.changed && complete.snapshot && !complete.snapshot->active);
+  output.push_back(checklist_snapshot(std::move(*complete.snapshot)));
+  output.push_back(checklist_view(restored));
+  check(!checklist_value(restored.clear()));
+  auto all_done = checklist_value(restored.replace({{"ready", "completed"}}));
+  output.push_back(checklist_snapshot(std::move(all_done)));
+  output.push_back(checklist_view(restored));
+  std::string thousand;
+  for(unsigned i = 0; i < 1000; ++i) thousand += "中";
+  check(std::holds_alternative<c::Snapshot>(owner.replace({{thousand, ""}})));
+  check(std::get<c::Failure>(owner.replace({{thousand + "中", ""}})).code == c::Code::step_too_long);
+  check(std::get<c::Failure>(owner.replace(std::vector<c::ProposedItem>(65, {"step", ""}))).code == c::Code::too_many);
+  check(std::get<c::Failure>(owner.replace({{"\xff", ""}})).code == c::Code::invalid_step);
+  auto wrong = p::encode_value(p::Json{{"plan", p::Json::array()}});
+  check(wrong.failure.ok());
+  check(std::get<c::Failure>(c::Owner::prepare_restore({"checklist", "1", {std::move(wrong.value)}})).code == c::Code::empty_plan);
+  check(checklist_value(owner.show())->plan.front().step == thousand);
+  std::thread foreign([&] { check(std::get<c::Failure>(owner.show()).code == c::Code::wrong_owner); });
+  foreign.join();
+  std::cout << output.dump() << '\n';
+}
 void multi_module_checkpoint() {
   std::error_code error;
   auto directory = (std::filesystem::temp_directory_path(error) / "pal-native-multi-checkpoint-XXXXXX").string();
   check(!error && ::mkdtemp(directory.data()));
   auto deployment = descriptors();
   deployment.descriptors.current.insert(deployment.descriptors.current.begin(), {"fixture-profile", "2", {"1", "2"}, 50});
-  deployment.descriptors.current.push_back({"fixture-notes", "1", {"1"}, 150});
+  deployment.descriptors.current.push_back({"checklist", "1", {"1"}, 150});
+  auto checklist = std::make_unique<c::Owner>();
+  check(checklist_value(checklist->replace({{"private note", "pending"}, {"second note", "in_progress"}})).active);
   auto contribution = [](std::string id, std::string schema, p::Json payload) {
     auto packed = p::encode_value(std::move(payload));
     check(packed.failure.ok());
@@ -100,7 +162,7 @@ void multi_module_checkpoint() {
   };
   auto parts = [&](unsigned revision) {
     return std::vector<p::ModuleContribution>{contribution("fixture-profile", "2", {{"revision", revision}, {"value", "private profile"}}),
-                                              contribution("fixture-notes", "1", {{"notes", p::Json::array({"private note"})}})};
+                                              checklist_value(checklist->capture())};
   };
   auto contains = [](b::ColdRestoreResult const& result, unsigned revision) {
     auto shell = p::decode_value(result.module_shell);
@@ -108,7 +170,8 @@ void multi_module_checkpoint() {
     auto const& modules = shell.value["modules"];
     check(modules["fixture-profile"]["schema_version"] == "2" && modules["fixture-profile"]["payload"]["revision"] == revision &&
           modules["fixture-profile"]["payload"]["value"] == "private profile");
-    check(modules["fixture-notes"]["schema_version"] == "1" && modules["fixture-notes"]["payload"]["notes"] == p::Json::array({"private note"}));
+    check(modules["checklist"]["schema_version"] == "1" && modules["checklist"]["payload"]["plan"][0]["step"] == "private note" &&
+          modules["checklist"]["payload"]["plan"][0]["status"] == (revision == 3 ? "completed" : "pending"));
   };
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
@@ -141,7 +204,7 @@ void multi_module_checkpoint() {
     rejected({}, p::manifest::Code::module_set, "fixture-profile");
     auto missing = parts(1);
     missing.pop_back();
-    rejected(std::move(missing), p::manifest::Code::module_set, "fixture-notes");
+    rejected(std::move(missing), p::manifest::Code::module_set, "checklist");
     auto wrong_schema = parts(1);
     wrong_schema.front().schema_version = "1"; // readable for restore, not current for save
     rejected(std::move(wrong_schema), p::manifest::Code::unsupported_schema, "fixture-profile");
@@ -156,7 +219,7 @@ void multi_module_checkpoint() {
     rejected(std::move(memory_override), p::manifest::Code::module_set, "memory");
     auto empty = parts(1);
     empty.back().payload.bytes.clear();
-    rejected(std::move(empty), p::manifest::Code::invalid_payload, "fixture-notes");
+    rejected(std::move(empty), p::manifest::Code::invalid_payload, "checklist");
 
     auto submit = [&](std::vector<p::ModuleContribution> offered) {
       auto admitted = memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint", std::move(offered)); });
@@ -181,6 +244,13 @@ void multi_module_checkpoint() {
     auto restored = restore(writer);
     check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 2 && restored.memory);
     contains(restored, 2);
+    auto shell = p::decode_value(restored.module_shell);
+    check(shell.failure.ok());
+    auto detached = contribution("checklist", "1", shell.value["modules"]["checklist"]["payload"]);
+    auto prepared = checklist_value(c::Owner::prepare_restore(std::move(detached)));
+    checklist = std::make_unique<c::Owner>();
+    check(checklist_value(checklist->install(std::move(prepared))));
+    check(checklist_value(checklist->mark("private note")).changed);
     check(restored.memory->records->index().keys.size() == 1 && restored.memory->metadata->read().context_epoch == 9);
     e::OwnerCell<b::ColdMemory> recovered(std::move(*restored.memory));
     auto omitted = recovered.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
@@ -207,6 +277,10 @@ void multi_module_checkpoint() {
   check(!error);
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--checklist") {
+    checklist_fixture();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--multi-module") {
     multi_module_checkpoint();
     return 0;

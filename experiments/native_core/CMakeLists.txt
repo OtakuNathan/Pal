@@ -962,12 +962,20 @@ if(PAL_NATIVE_BUILD_IR)
             PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
         target_link_libraries(pal_native_cold_restore PUBLIC pal_native_ir pal_native_manifest pal_native_checkpoint_read
             PRIVATE pal_native_archive_redaction pal_native_model_compile_mode OpenSSL::Crypto ${CMAKE_DL_LIBS} ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        add_library(pal_native_checklist_owner STATIC checklist/owner.cpp)
+        set_target_properties(pal_native_checklist_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_include_directories(pal_native_checklist_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/checklist
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_compile_definitions(pal_native_checklist_owner PRIVATE JSON_NOEXCEPTION)
+        target_link_libraries(pal_native_checklist_owner PUBLIC nlohmann_json::nlohmann_json
+            PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
         if(PAL_NATIVE_BUILD_TESTS)
             add_executable(native_memory_checkpoint_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_checkpoint_driver.cpp)
-            target_link_libraries(native_memory_checkpoint_driver PRIVATE pal_native_cold_restore pal_native_model_compile_mode OpenSSL::Crypto)
+            target_link_libraries(native_memory_checkpoint_driver PRIVATE pal_native_cold_restore pal_native_checklist_owner pal_native_model_compile_mode OpenSSL::Crypto)
             add_test(NAME native_memory_checkpoint_owner_test COMMAND native_memory_checkpoint_driver)
             add_test(NAME native_memory_checkpoint_multi_module_test COMMAND native_memory_checkpoint_driver --multi-module)
+            add_test(NAME native_checklist_owner_test COMMAND native_memory_checkpoint_driver --checklist)
         endif()
         if(TARGET pal-native)
             target_sources(pal-native PRIVATE bootstrap/check_restore.cpp)

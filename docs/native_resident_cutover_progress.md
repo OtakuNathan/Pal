@@ -4801,3 +4801,19 @@ silently reuse the old shell; the exact descriptor set is required.
 The independent ordinary human host still uses its Memory-only
 descriptor, and production cross-module capture/install and result
 retention remain separate open integration gates.
+
+### Native passive Checklist state and checkpoint contribution
+
+Added an actual exception-disabled Checklist value owner with typed
+statuses, existing Unicode/count/duplicate validation, detached
+snapshots and move-only prepared restore. Its schema-1 contribution
+matches the existing passive plugin checkpoint payload. The real
+multi-module checkpoint driver now captures the actual native
+Checklist owner, authenticates/decodes the recovered shell,
+prepares and installs the checklist, then mutates it alongside
+native history and another passive module in the next durable
+transaction. The independent pinned legacy oracle compares the
+rendered snapshots and terminal/restore behavior. No tool capability,
+execution routing or authorization was changed. Production Checklist
+plugin selection/Portal facade and the complete cross-module
+coordinator still require separate integration.

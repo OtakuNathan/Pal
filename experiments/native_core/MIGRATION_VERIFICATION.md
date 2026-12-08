@@ -9419,3 +9419,26 @@ SONAME 129 (additive native port symbols).
   This is native storage admission and durable recovery, not proof that
   every production module owner has been captured or installed. No
   production activation.
+
+### Native passive Checklist owner and durable snapshot
+
+- Built the actual exception-disabled native Checklist owner and
+  linked it into the existing native Memory checkpoint driver.
+  Direct fixture covers Unicode whitespace/code-point bounds,
+  duplicate and invalid status refusal, exact mark/idempotence,
+  complete-and-clear, prepared restore, moved-from prepared refusal,
+  wrong-thread read refusal and malformed plan preserving live state.
+  Independent clean pinned legacy owner snapshot comparison passed.
+- The actual multi-module journal fixture now captures native
+  Checklist state alongside Memory and a passive profile contribution.
+  On authenticated recovery installs an actual prepared Checklist,
+  changes one item, commits together with the next History delta and
+  observes the completed item in a separate cold read. The previous
+  strict module-set and corrupt-payload refusals remain tested.
+- Final focused independent build: 4 CTest, 15 pytest (one actual
+  legacy/native checklist oracle plus existing Python checkpoint
+  recovery regressions) all passed. Unsuppressed Memcheck on the
+  actual value and multi-module drivers: zero definite, indirect
+  or possible lost bytes and zero memory access errors. No new
+  transition topology or live activation. The production Python
+  Checklist facade is not yet bound to this new owner.
