@@ -705,3 +705,12 @@ loader/Python path overrides removed. Ordinary CLI fixtures can also
 test an installed image set via `PAL_NATIVE_MODEL_BUILD=<prefix>/lib/pal-native`
 and `PAL_NATIVE_DIALOGUE_CLI=<prefix>/bin/pal-native`. The native ordinary
 dialogue bundle does not replace the production `pal run` command.
+
+Multi-module Compact uses the same explicit contribution contract.
+Both semantic and opaque install accept the other owners' current
+detached contributions, validate the exact module set and packed
+objects before publishing the table/cut, and move that prepared
+set into the subsequent durable save. An omitted or malformed
+contribution does not consume the staged archive or alter live
+History. Actual storage failure after publication still fences
+the enclosing graph until authenticated recovery.

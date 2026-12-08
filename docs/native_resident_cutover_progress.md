@@ -4838,3 +4838,27 @@ portable tests and independent native owner/legacy oracle remain
 green. The architecture-cycle gate still reproduces the existing
 file-async import cycle on the pristine parent source. Full mixed
 production composition and release acceptance remain open.
+
+### Complete-module Compact publication barrier
+
+Closed the remaining multi-module storage inconsistency: semantic
+and opaque Compact install now share a prepared-module admission
+before any table/cut publication. The existing exact archive receipt,
+candidate and source guards remain. Current module identity/schema
+and packed-object validation reject missing/malformed contributions
+before publishing History, and the same prepared owning values move
+into the subsequent native save. Existing post-publication physical
+storage failure fencing is unchanged. No recovered old module value
+is silently reused.
+
+The actual multi-module driver supplies a native Checklist capture,
+tests missing and non-object contribution refusals against a real
+staged archive with unchanged cut/history and READY run, then
+completes the checklist and installs the compact candidate together
+with the exact current module values. A real encrypted join and
+archive reconciliation advance sequence 4; a separate cold read
+observes the compact seed, new metadata epoch and cleared Checklist.
+The abstract DialogueCompactSafety model now additionally requires
+prepared module evidence before installation; a deliberate mutant
+without this guard is detected. Payload validity remains a runtime
+obligation tested by the actual driver.

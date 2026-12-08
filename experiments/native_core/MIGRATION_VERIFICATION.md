@@ -9475,3 +9475,28 @@ SONAME 129 (additive native port symbols).
   native_logical_state / native_file_async cycle. Independently
   reproduced the same cycle against a clean archived parent source.
   Full production build/graph and release gates remain open.
+
+### Complete-module Compact publication barrier
+
+- Fixed semantic and opaque Compact's shared native install path to
+  prepare the exact complete current module set before table/cut
+  publication. The same typed prepared values are consumed by the
+  durable save. Individual malformed packed module objects and
+  missing/foreign/wrong-schema contributions refuse before mutation;
+  physical journal failure still uses the existing fencing contract.
+- Actual multi-module encrypted journal driver stages a real native
+  archive, rejects missing and malformed module contributions with
+  no ticket, unchanged cut/history/READY run and sequence 3, then
+  installs with the actual completed/cleared native Checklist and
+  new passive profile. Exact save and archive reconciliation join
+  sequence 4; independent cold recovery sees the compact seed,
+  updated metadata epoch and cleared Checklist. No fabricated
+  successful receipts.
+- Final independent exception-disabled build: 14 focused CTest and
+  29 actual dialogue/legacy-oracle pytest passed. Full pinned
+  dialogue generated-relation checker: 18 safe models and 47
+  expected counterexamples, including new InstallAfterModules
+  mutant. This is abstract guard evidence, not arbitrary payload
+  validation proof. Unsuppressed Memcheck of actual multi-module
+  compact driver found zero definite, indirect or possible losses
+  and zero memory access errors. No live activation.

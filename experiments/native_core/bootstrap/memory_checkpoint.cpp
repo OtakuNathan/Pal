@@ -104,23 +104,28 @@ MemoryRestoreJoin MemoryCheckpoint::take_restore(std::uint64_t ticket) noexcept 
 MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, bool rebase) noexcept {
   return begin_save(memory, std::move(stage), std::vector<ModuleContribution>{}, rebase);
 }
-MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions,
-                                                       bool rebase) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::save_admission() const noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
   if(!sequence_) return {MemoryCheckpointCode::unobserved};
   if(*sequence_ == std::numeric_limits<std::uint64_t>::max()) return {MemoryCheckpointCode::overflow};
+  return admitted;
+}
+std::variant<MemoryCheckpoint::PreparedModules, MemoryCheckpointAdmission> MemoryCheckpoint::prepare_modules(std::vector<ModuleContribution> contributions,
+                                                                                                             bool validate_payloads) const noexcept {
   // Validate only the declared module inventory/schema here. Payload
   // decoding and aggregate packed bounds remain with the journal lane.
   // Neither owner-local failure nor omitted state produces a submission.
   const auto& descriptors = restore_.descriptors.current;
-  auto refuse = [](manifest::Code code, std::string module) {
+  auto refuse = [](manifest::Code code, std::string module, Failure storage = {}) {
     MemoryCheckpointAdmission result{MemoryCheckpointCode::manifest};
+    result.storage = storage;
     result.contribution_failure.emplace(MemoryContributionFailure{code, std::move(module)});
     return result;
   };
   std::vector<std::string> seen;
+  std::size_t total = 0;
   seen.reserve(descriptors.size());
   for(auto const& part : contributions) {
     auto declaration = std::find_if(descriptors.begin(), descriptors.end(), [&](auto const& item) { return item.id == part.module_id; });
@@ -128,11 +133,33 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::
     if(std::find(seen.begin(), seen.end(), part.module_id) != seen.end()) return refuse(manifest::Code::duplicate_module, part.module_id);
     if(declaration->schema != part.schema_version) return refuse(manifest::Code::unsupported_schema, part.module_id);
     if(part.payload.bytes.empty()) return refuse(manifest::Code::invalid_payload, part.module_id);
+    if(part.payload.bytes.size() > max_record - total) return refuse(manifest::Code::invalid_payload, part.module_id, {Code::overflow});
+    total += part.payload.bytes.size();
+    if(validate_payloads) {
+      auto decoded = decode_value(part.payload.bytes);
+      if(!decoded.failure.ok()) return refuse(manifest::Code::invalid_payload, part.module_id, decoded.failure);
+      if(!decoded.value.is_object()) return refuse(manifest::Code::invalid_payload, part.module_id, {Code::invalid});
+    }
     seen.push_back(part.module_id);
   }
   for(auto const& declaration : descriptors)
     if(declaration.id != "memory" && std::find(seen.begin(), seen.end(), declaration.id) == seen.end())
       return refuse(manifest::Code::module_set, declaration.id);
+  return PreparedModules{std::move(contributions)};
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions,
+                                                       bool rebase) noexcept {
+  auto admitted = save_admission();
+  if(admitted.code != MemoryCheckpointCode::ok) return admitted;
+  auto prepared = prepare_modules(std::move(contributions), false);
+  if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&prepared)) return std::move(*failure);
+  return begin_save_prepared(memory, std::move(stage), std::get<PreparedModules>(std::move(prepared)), rebase);
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage, PreparedModules prepared, bool rebase) noexcept {
+  auto admitted = save_admission();
+  if(admitted.code != MemoryCheckpointCode::ok) return admitted;
+  auto contributions = std::move(prepared.values);
+  auto const& descriptors = restore_.descriptors.current;
   if(!memory.records || !memory.metadata || !memory.cut) return {MemoryCheckpointCode::unavailable};
   auto table = memory.records->identity();
   if(!table.outcome || !table.table) {
@@ -281,15 +308,20 @@ MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) n
   return {value.transport, true, *receipt, std::move(staged)};
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                                  std::string document, std::string timestamp) noexcept {
-  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp));
+                                                                  std::string document, std::string timestamp,
+                                                                  std::vector<ModuleContribution> contributions) noexcept {
+  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
+                               std::move(contributions));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_opaque(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                                    CompactOpaqueCandidate document, std::string timestamp) noexcept {
-  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp));
+                                                                    CompactOpaqueCandidate document, std::string timestamp,
+                                                                    std::vector<ModuleContribution> contributions) noexcept {
+  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
+                               std::move(contributions));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                             CompactDocument document, std::string timestamp) noexcept {
+                                                             CompactDocument document, std::string timestamp,
+                                                             std::vector<ModuleContribution> contributions) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
   if(pending_) return {{MemoryCheckpointCode::busy}};
@@ -301,6 +333,11 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   if(!staged_ || staged_->table != table.table || staged_->checkpoint_sequence != *sequence_ || staged_->cut != source.stamp || staged_->run != run ||
      staged_->candidate != candidate || staged_->source_stamp != source.pin.stamp)
     return {{MemoryCheckpointCode::archive}};
+  // The enclosing graph must supply its complete snapshot before any
+  // table/cut publication. Known malformed passive module objects are
+  // refused here while the staged archive and original graph remain intact.
+  auto modules = prepare_modules(std::move(contributions), true);
+  if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&modules)) return {std::move(*failure)};
   auto facts = memory.cut->checkpoint_facts();
   if(facts.status != Status::ok || !facts.stamp || *facts.stamp != source.stamp || !facts.abandoned || facts.abandoned->run_id != run ||
      facts.abandoned->phase != RunPhase::ready)
@@ -423,7 +460,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   staged_.reset();
   result.cut = std::move(next);
   result.retired = std::move(prepared.retired);
-  result.admission = begin_save(memory, "resident_checkpoint");
+  result.admission = begin_save_prepared(memory, "resident_checkpoint", std::get<PreparedModules>(std::move(modules)), false);
   return result;
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& memory) noexcept {

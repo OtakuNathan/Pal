@@ -121,9 +121,16 @@ class MemoryCheckpoint final {
 
   [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   void invalidate() noexcept;
+  struct PreparedModules {
+    std::vector<persistence::ModuleContribution> values;
+  };
+  [[nodiscard]] MemoryCheckpointAdmission save_admission() const noexcept;
+  [[nodiscard]] std::variant<PreparedModules, MemoryCheckpointAdmission> prepare_modules(std::vector<persistence::ModuleContribution>,
+                                                                                         bool validate_payloads) const noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory&, std::string stage, PreparedModules, bool rebase) noexcept;
   using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
   [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
-                                                           std::string timestamp) noexcept;
+                                                           std::string timestamp, std::vector<persistence::ModuleContribution>) noexcept;
 
 public:
   // The key has already been resolved by the existing deployment-key owner.
@@ -154,9 +161,11 @@ public:
   // The candidate document is independently revalidated and identity-
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
-                                                                std::string timestamp) noexcept;
+                                                                std::string timestamp,
+                                                                std::vector<persistence::ModuleContribution> contributions = {}) noexcept;
   [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate,
-                                                                  CompactOpaqueCandidate, std::string timestamp) noexcept;
+                                                                  CompactOpaqueCandidate, std::string timestamp,
+                                                                  std::vector<persistence::ModuleContribution> contributions = {}) noexcept;
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.

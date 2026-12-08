@@ -170,8 +170,10 @@ void multi_module_checkpoint() {
     auto const& modules = shell.value["modules"];
     check(modules["fixture-profile"]["schema_version"] == "2" && modules["fixture-profile"]["payload"]["revision"] == revision &&
           modules["fixture-profile"]["payload"]["value"] == "private profile");
-    check(modules["checklist"]["schema_version"] == "1" && modules["checklist"]["payload"]["plan"][0]["step"] == "private note" &&
-          modules["checklist"]["payload"]["plan"][0]["status"] == (revision == 3 ? "completed" : "pending"));
+    check(modules["checklist"]["schema_version"] == "1");
+    auto const& plan = modules["checklist"]["payload"]["plan"];
+    if(revision == 4) check(plan.is_null());
+    else check(plan[0]["step"] == "private note" && plan[0]["status"] == (revision == 3 ? "completed" : "pending"));
   };
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
@@ -265,12 +267,72 @@ void multi_module_checkpoint() {
     wait_ready(admitted);
     auto third = writer.take_save(admitted.ticket);
     check(third.ready && third.transport.ok() && third.reply.failure.ok() && third.reply.changed && third.reply.sequence == 3);
+    // Compact must capture the complete passive module set before
+    // publishing the new History, including the actual Checklist owner.
+    auto source = recovered.read([](b::ColdMemory const& state) {
+      auto stamp = state.cut->read();
+      check(stamp.status == h::Status::ok && stamp.stamp);
+      auto frozen = state.records->capture_owned_compact_source(*stamp.stamp);
+      check(bool(frozen.outcome) && frozen.pin.value && !frozen.summary_only);
+      return b::MemoryArchiveSource{*stamp.stamp, std::move(frozen.pin)};
+    });
+    auto before_compact = recovered.read([](b::ColdMemory const& state) { return state.records->index().keys; });
+    std::string run = "private-multi-compact";
+    std::string timestamp = "2026-12-07T00:00:10+00:00";
+    std::string document =
+        R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private history summarized."},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})";
+    auto candidate = std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
+    recovered.write([&](b::ColdMemory& state) {
+      check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+      check(state.cut->ready_run(run, candidate) == h::Status::ok);
+      return true;
+    });
+    auto stage = recovered.read([&](b::ColdMemory const& state) { return writer.begin_compact_archive(state, source, run, candidate, "UTC"); });
+    wait_ready(stage);
+    auto staged = writer.take_compact_archive(stage.ticket);
+    check(staged.ready && staged.transport.ok() && staged.staged);
+    auto try_install = [&](std::vector<p::ModuleContribution> offered) {
+      return recovered.write(
+          [&](b::ColdMemory& state) { return writer.begin_install_compact_text(state, source, run, candidate, document, timestamp, std::move(offered)); });
+    };
+    auto validate_untouched = [&] {
+      check(writer.view().sequence == 3);
+      recovered.read([&](b::ColdMemory const& state) {
+        auto observed = state.cut->read_run(run);
+        check(observed.status == h::Status::ok && observed.run && observed.run->phase == h::RunPhase::ready);
+        check(state.cut->read().stamp == source.stamp && state.records->index().keys == before_compact);
+        return true;
+      });
+    };
+    auto missing_install = try_install({});
+    check(!missing_install.installed && !missing_install.history_published && missing_install.admission.code == Code::manifest &&
+          !missing_install.admission.ticket);
+    validate_untouched();
+    auto malformed_install = parts(4);
+    malformed_install.front().payload.bytes = {0xc0};
+    auto failed_install = try_install(std::move(malformed_install));
+    check(!failed_install.installed && !failed_install.history_published && failed_install.admission.code == Code::manifest &&
+          failed_install.admission.contribution_failure && failed_install.admission.contribution_failure->module == "fixture-profile" &&
+          failed_install.admission.contribution_failure->code == p::manifest::Code::invalid_payload && !failed_install.admission.ticket);
+    validate_untouched();
+    check(checklist_value(checklist->mark("second note")).cleared);
+    auto installed = try_install(parts(4));
+    check(installed.installed && installed.history_published && installed.admission.code == Code::ok && installed.cut && installed.cut->whole == 1);
+    wait_ready(installed.admission);
+    auto fourth = writer.take_save(installed.admission.ticket);
+    check(fourth.ready && fourth.transport.ok() && fourth.reply.failure.ok() && fourth.reply.sequence == 4 && writer.view().sequence == 4);
+    auto reconcile = recovered.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+    wait_ready(reconcile);
+    auto reconciled = writer.take_archive_reconcile(reconcile.ticket);
+    check(reconciled.ready && reconciled.transport.ok() && reconciled.checkpoint.ok() && reconciled.archive &&
+          reconciled.archive->stage == p::archive_outbox::ReconcileStage::complete && reconciled.archive->receipt.code == p::archive_outbox::Code::ok);
     check(writer.close().ok());
   }
   auto recovered = b::read_cold_restore(directory, deployment);
-  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 3 && recovered.memory);
-  contains(recovered, 3);
-  check(recovered.memory->records->index().keys.size() == 2 && recovered.memory->metadata->read().context_epoch == 10);
+  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 4 && recovered.memory);
+  contains(recovered, 4);
+  check(recovered.memory->records->index().keys.size() == 1 && recovered.memory->records->index().keys.front().id == "compact-summary" &&
+        recovered.memory->metadata->read().context_epoch == 11);
   auto wrong = b::read_cold_restore(directory, descriptors());
   check(wrong.code == b::ColdRestoreCode::manifest && !wrong.memory);
   std::filesystem::remove_all(directory, error);

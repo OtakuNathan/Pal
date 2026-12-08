@@ -91,6 +91,7 @@ def main() -> int:
             ("compact_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
             ("compact_archive_before_join", r"/\ joined /\ terminal /\ candidate", r"/\ TRUE", "ArchiveAfterJoin"),
             ("compact_install_without_stage", r"/\ staged /\ candidate /\ joined", r"/\ candidate /\ joined", "InstallAfterStage"),
+            ("compact_install_without_modules", r"/\ staged /\ candidate /\ joined /\ modulesPrepared", r"/\ staged /\ candidate /\ joined", "InstallAfterModules"),
             ("compact_reconcile_without_save", r"/\ installed /\ durable", r"/\ installed", "ReconcileAfterSave"),
             ("compact_early_ready", r'/\ (state="CompactReconciling" => reconciled)', r"/\ TRUE", "NoPrematureReady"),
         ):
