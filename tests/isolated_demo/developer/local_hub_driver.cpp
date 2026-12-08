@@ -1,0 +1,150 @@
+#include "../../../experiments/native_core/bootstrap/local_socket.hpp"
+#include "../../../experiments/native_core/channel/hub_lifecycle.hpp"
+#include <cassert>
+#include <cstdlib>
+#include <filesystem>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Local hub driver requires exception-disabled compilation
+#endif
+
+namespace b = pal::native_v1::bootstrap;
+namespace c = pal::native_v1::channel;
+namespace ir = pal::native_v1::ir;
+namespace {
+class Root {
+  char path_[32] = "/tmp/pal-local-hub-XXXXXX";
+
+public:
+  Root() { assert(::mkdtemp(path_)); }
+  ~Root() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+    assert(!error);
+  }
+  std::string path() const { return path_; }
+  std::string socket() const { return path() + "/pal.sock"; }
+};
+class Loop {
+public:
+  uv_loop_t loop{};
+  Loop() { assert(!uv_loop_init(&loop)); }
+  ~Loop() { assert(!uv_loop_close(&loop)); }
+};
+int send_human(std::string path) {
+  auto fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  assert(fd >= 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  assert(path.size() < sizeof(address.sun_path));
+  std::copy(path.begin(), path.end(), address.sun_path);
+  assert(!::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+  auto message = ir::Json::to_msgpack(ir::Json{{"type", "user_message"}, {"request_id", "fixture"}, {"text", "hello"}});
+  std::vector<std::uint8_t> wire;
+  for(int shift = 24; shift >= 0; shift -= 8) wire.push_back(static_cast<std::uint8_t>(message.size() >> shift));
+  wire.insert(wire.end(), message.begin(), message.end());
+  std::size_t offset = 0;
+  while(offset < wire.size()) {
+    auto count = ::write(fd, wire.data() + offset, wire.size() - offset);
+    assert(count > 0);
+    offset += static_cast<std::size_t>(count);
+  }
+  return fd;
+}
+b::LocalSocketMessage opening(uv_loop_t* loop, b::LocalHumanSocket& owner) {
+  for(unsigned trial = 0; trial < 1000; ++trial) {
+    uv_run(loop, UV_RUN_NOWAIT);
+    auto next = owner.take();
+    if(auto* message = std::get_if<b::LocalSocketMessage>(&next)) return std::move(*message);
+    auto* error = std::get_if<b::LocalSocketError>(&next);
+    assert(error && (*error == b::LocalSocketError::again || *error == b::LocalSocketError::pending));
+    ::usleep(1000);
+  }
+  std::abort();
+}
+void attached_and_retired() {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  assert(owner.lifecycle().value == c::HubSnapshot{});
+  assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
+  std::thread foreign([&] {
+    assert(owner.lifecycle().code == c::HubCode::foreign_owner);
+    assert(owner.start(root.path())->hub == c::HubCode::foreign_owner);
+    assert(owner.close()->hub == c::HubCode::foreign_owner);
+  });
+  foreign.join();
+  assert(!owner.start(root.path()));
+  auto attached = owner.lifecycle();
+  assert(attached.code == c::HubCode::ok && !attached.ticket && attached.epoch == 1);
+  assert((attached.value == c::HubSnapshot{c::HubState::Attached, true, true, true, true}));
+  assert(owner.start(root.path())->hub == c::HubCode::busy);
+  auto fd = send_human(root.socket());
+  auto request = opening(&loop.loop, owner);
+  assert(request.envelope.text == "hello" && request.request_id == "fixture");
+  auto route = request.envelope.route;
+  assert(owner.deliver({route.scope, route.request + 1}, "fixture", {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
+  auto accepted = owner.deliver(route, "fixture", {{{"type", "message_end"}}});
+  assert(accepted.accepted() && owner.output_pending());
+  bool received = false;
+  for(unsigned trial = 0; owner.output_pending() && trial < 1000; ++trial) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    if(auto receipt = owner.take_delivery()) {
+      assert(receipt->code == b::LocalDeliveryCode::ok && receipt->route == route && receipt->written == accepted.total);
+      assert(!received);
+      received = true;
+    }
+  }
+  assert(received && !owner.output_pending());
+  assert(!owner.close());
+  assert(owner.lifecycle().value == c::HubSnapshot{} && !std::filesystem::exists(root.socket()));
+  assert(!owner.close());
+  assert(owner.start(root.path())->hub == c::HubCode::busy);
+  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
+  assert(!::close(fd));
+}
+void refused_bind() {
+  Root root;
+  Loop loop;
+  auto* file = std::fopen(root.socket().c_str(), "w");
+  assert(file);
+  assert(std::fputs("private fixture", file) >= 0 && !std::fclose(file));
+  b::LocalHumanSocket owner(&loop.loop);
+  auto refused = owner.start(root.path());
+  assert(refused && refused->stage == b::LocalHubStage::transport_setup);
+  auto facts = owner.lifecycle();
+  assert(facts.code == c::HubCode::ok && facts.value.state == c::HubState::Degraded && !facts.value.transport && !facts.value.published);
+  assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
+  assert(!owner.close() && owner.lifecycle().value == c::HubSnapshot{});
+  assert(std::filesystem::is_regular_file(root.socket()));
+}
+void unresolved_delivery() {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  assert(!owner.start(root.path()));
+  auto fd = send_human(root.socket());
+  auto request = opening(&loop.loop, owner);
+  auto route = request.envelope.route;
+  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
+  // The accepted batch still owns a physical delivery receipt. Losing it
+  // cannot produce a successful retirement, even if handles are joined.
+  assert(owner.output_pending());
+  auto refused = owner.close();
+  assert(refused && refused->stage == b::LocalHubStage::transport_cleanup);
+  auto facts = owner.lifecycle();
+  assert(facts.code == c::HubCode::ok && facts.value.state == c::HubState::Degraded && !facts.value.published && !facts.value.intent);
+  assert(owner.close()->stage == refused->stage);
+  assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
+  assert(!std::filesystem::exists(root.socket()));
+  assert(!::close(fd));
+}
+}
+int main() {
+  attached_and_retired();
+  refused_bind();
+  unresolved_delivery();
+}

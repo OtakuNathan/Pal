@@ -1564,3 +1564,15 @@ branch. The present independent executable explicitly refuses production
 release remains separate, and the development tree retains explicit
 `--python-core` rollback. The transitional mixed comparison fixture is
 invoked explicitly by its isolated test entry, not the public launcher.
+
+### Native local human hub publication
+
+The local human socket is composed through the shared native
+`pal_native_local_channel` library and the common channel HubDirectory.
+Physical setup and reply delivery remain in the scoped framed adapter;
+the directory owns publication and retirement of the exact local
+endpoint generation. Startup reports a typed hub-stage refusal if
+physical setup or publication fails. On close, publication is withdrawn
+before joining OS handles; a failed join/pending delivery receipt
+cannot erase the generation or reopen admission. The distinct
+configuration socket still serves only its closed typed query contract.

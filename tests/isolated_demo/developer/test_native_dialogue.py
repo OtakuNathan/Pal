@@ -1002,7 +1002,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 socket_path.write_text("do not replace")
                 blocked = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
                 assert blocked.returncode == 1
-                assert json.loads(blocked.stdout.splitlines()[0]) == {"event": "error", "stage": "socket"}
+                assert json.loads(blocked.stdout.splitlines()[0]) == {"event": "error", "stage": "socket", "hub_stage": 2}
                 assert socket_path.read_text() == "do not replace"
                 return
             if mode == "cli-mailbox":

@@ -143,3 +143,29 @@ the TLC harness checks mount freshness, exact mutation pins,
 committed epoch and protected recovery facts with rejection mutants.
 Python integration tests cover actual bootstrap, owner-loop
 operations, failure rollback and existing native delivery buffers.
+
+## Independent local-human channel composition
+
+The independent native socket host uses the same `HubDirectory` in the
+actual `pal_native_local_channel` owner library. One concrete local
+listener generation is declared before physical setup, registered only
+after the successful libuv/socket setup, and published through the
+generated hub relation and exact publication ticket. Human ingress and
+presentation check that committed generation with the non-allocating
+`observe(endpoint, mount)` receipt. The framed peer transport continues
+to own the physical ingress/outbox state and exact reply correlation;
+the separate configuration socket is not a channel endpoint.
+
+Shutdown first withdraws publication. Only a successful physical close
+with all delivery receipts accounted for can detach and erase the
+generation. A failed close retains its typed failure (including on a
+second close), refuses further ingress and does not report retirement.
+An occupied path is neither published nor removed by a failed bind.
+No network transport or new operation permission is introduced.
+
+The standalone actual-local-socket driver covers attach, real framed
+input/reply join, exact route refusal, owner affinity, failed bind and
+unsettled delivery cleanup. `LocalChannelCompositionSafety` checks the
+bounded physical-receipt/publication guards using the existing generated
+HubPhase; the existing exact publication and directory models remain
+the separate ticket conformance evidence.

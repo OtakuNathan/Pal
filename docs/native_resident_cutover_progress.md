@@ -8667,3 +8667,45 @@ sites (down from 20), no changed/missing probes, and
 remains inventoried until the final separate-branch removal. This is
 only retirement of an incorrect production selection path, not
 completion of the independent graph. No deployment, push or remote CI.
+
+### Actual local-human channel hub composition
+
+The independent local socket host now links the reusable
+`pal_native_local_channel` library. Its real Human listener publishes
+one exact generation through the existing native HubDirectory and
+Jacquard hub/publication relations. Discovery precedes actual physical
+setup; RegisterTransport/Publish follow successful setup and an empty
+initial outbox. Ingress and presentation observe the exact committed
+generation without copying its identity row. The existing libuv
+framing, per-peer reply correlation, outbox and separate closed
+configuration socket remain unchanged.
+
+Close withdraws publication before joining physical handles. Only a
+successful physical close permits the existing logical detach/remove
+edges and generation erasure. A failed physical or unsettled-delivery
+join retains a typed failure and refuses admission/repeated clean-close
+claims. Setup refusal on an occupied path never publishes or removes
+that path. No new transport or execution capability.
+
+The actual independent library and driver were rebuilt with exception
+disabled and Lease checks. Three CTests passed (new real local hub,
+common hub directory, relocated bundle); the local driver exercises
+real AF_UNIX input/reply receipt, stale route refusal, foreign owner
+refusal, bind collision and unresolved output teardown. Nine actual
+socket/mailbox/control focused cases passed. Fifty channel buffer,
+hub, route and bundle regressions passed (existing mixed binding
+parity plus actual native bundle). Re-ran the generated ChannelHub
+relations and TLC: five positive models and twelve expected mutant
+counterexamples, including the new bounded physical-composition guard
+model (54 distinct states) and four specific guard mutants. It abstracts
+physical facts rather than claiming proof of OS behavior.
+
+Final direct driver Memcheck freed every allocation, held only the
+three standard FDs, and had zero memory errors. Two actual rebuilt
+socket process Memcheck cases (stream failure and interrupt) had zero
+definite, indirect or possible losses, zero errors and 2,548 bytes
+still reachable in dependency allocations. No suppressions. The
+source audit still reports 18 old production/legacy construction
+and effect sites and no implemented production run. This closes the
+local physical hub slice, not the complete plugin/channel graph.
+No deployment, push or remote CI.

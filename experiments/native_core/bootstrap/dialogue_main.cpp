@@ -44,6 +44,13 @@ int error(std::string stage) {
   emit({{"event", "error"}, {"stage", std::move(stage)}});
   return 1;
 }
+int local_hub_error(std::string stage, LocalHubFailure failure) {
+  Json value{{"event", "error"}, {"stage", std::move(stage)}, {"hub_stage", static_cast<unsigned>(failure.stage)}};
+  if(failure.hub) value["hub_code"] = static_cast<unsigned>(*failure.hub);
+  if(failure.compensation) value["hub_compensation"] = static_cast<unsigned>(*failure.compensation);
+  emit(std::move(value));
+  return 1;
+}
 Json fault_json(std::optional<DialogueFault> const& fault) {
   if(!fault) return nullptr;
   Json result = {{"code", static_cast<int>(fault->code)}};
@@ -329,6 +336,7 @@ class Consumer final : public DialogueJoiner {
   bool ready_ = uv_loop_init(&loop_) == 0;
   std::optional<DialogueIngress> ingress_;
   std::unique_ptr<LocalHumanSocket> socket_;
+  std::optional<LocalHubFailure> human_hub_start_, human_hub_close_;
   std::unique_ptr<LocalConfigurationSocket> configuration_;
   bool configuration_ok_ = true;
   struct StopWatch {
@@ -513,13 +521,14 @@ public:
     return ingress_->start(STDIN_FILENO);
   }
   bool close_input() noexcept {
-    bool ok = configuration_ok_;
+    bool ok = configuration_ok_ && !human_hub_close_;
     if(configuration_) {
       ok = configuration_->close() && ok;
       configuration_.reset();
     }
     if(socket_) {
-      ok = socket_->close() && ok;
+      human_hub_close_ = socket_->close();
+      ok = !human_hub_close_ && ok;
       socket_.reset();
     }
     if(ingress_) {
@@ -543,7 +552,8 @@ public:
   SocketStartCode start_socket(std::string root) {
     if(!ready_ || ingress_ || socket_) return SocketStartCode::human_socket;
     socket_ = std::make_unique<LocalHumanSocket>(&loop_);
-    if(!socket_->start(root)) return SocketStartCode::human_socket;
+    human_hub_start_ = socket_->start(root);
+    if(human_hub_start_) return SocketStartCode::human_socket;
     configuration_ = std::make_unique<LocalConfigurationSocket>(&loop_);
     if(!configuration_->start(std::move(root))) return SocketStartCode::configuration_socket;
     constexpr std::array<int, 2> kinds{SIGINT, SIGTERM};
@@ -557,6 +567,8 @@ public:
     }
     return SocketStartCode::ok;
   }
+  [[nodiscard]] std::optional<LocalHubFailure> human_hub_start() const noexcept { return human_hub_start_; }
+  [[nodiscard]] std::optional<LocalHubFailure> human_hub_close() const noexcept { return human_hub_close_; }
   LocalSocketInput next_socket(ConfigurationPort& owner) {
     if(!socket_) return LocalSocketError::listener_failed;
     for(;;) {
@@ -1202,6 +1214,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
       case SocketStartCode::ok:
         break;
       case SocketStartCode::human_socket:
+        if(auto fault = consumer.human_hub_start()) return local_hub_error("socket", *fault);
         return error("socket");
       case SocketStartCode::configuration_socket:
         return error("configuration_socket");
@@ -1295,7 +1308,10 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
     emit({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", closed.lease.package}, {"root_cleanup", closed.lease.root}});
     return 1;
   }
-  if(!input_closed) return error(socket ? "socket_close" : "stdin_close");
+  if(!input_closed) {
+    if(auto fault = consumer.human_hub_close()) return local_hub_error("socket_close", *fault);
+    return error(socket ? "socket_close" : "stdin_close");
+  }
   if(!output_drained) return error("socket_output_join");
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;

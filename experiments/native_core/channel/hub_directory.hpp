@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -113,6 +114,14 @@ public:
     auto at = rows_.find(pin.endpoint);
     if(at == rows_.end() || at->second.mount != pin.mount) return {HubCode::stale};
     return {HubCode::ok, at->second.view()};
+  }
+  // Observe an exact generation without copying the detached identity row.
+  // The endpoint view is a synchronous, non-retained lookup key.
+  [[nodiscard]] HubReceipt observe(std::string_view endpoint, std::uint64_t mount) const noexcept {
+    if(!on_owner()) return {HubCode::foreign_owner};
+    auto at = rows_.find(endpoint);
+    if(at == rows_.end() || at->second.mount != mount) return {HubCode::stale};
+    return at->second.lifecycle.read();
   }
   [[nodiscard]] HubDirectoryView list(bool published_only) const {
     if(!on_owner()) return {HubCode::foreign_owner};

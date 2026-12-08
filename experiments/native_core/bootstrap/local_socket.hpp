@@ -2,6 +2,10 @@
 #include "dialogue_host.hpp"
 #include <uv.h>
 
+namespace pal::native_v1::channel {
+enum class HubCode;
+struct HubReceipt;
+}
 namespace pal::native_v1::bootstrap {
 // Local human channel only. No network discovery, remote endpoints, tool
 // callbacks, active sends or model-controlled messages enter this adapter.
@@ -32,15 +36,22 @@ struct LocalDeliveryReceipt {
   std::size_t preview_bytes{};
 };
 using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
+enum class LocalHubStage { discover, transition, transport_setup, register_transport, publish, withdraw, transport_cleanup, retire };
+struct LocalHubFailure {
+  LocalHubStage stage;
+  std::optional<channel::HubCode> hub{}, compensation{};
+};
 class LocalFramedSocket;
 class LocalHumanSocket final {
-  std::unique_ptr<LocalFramedSocket> impl_;
+  class Impl;
+  std::unique_ptr<Impl> impl_;
 
 public:
   explicit LocalHumanSocket(uv_loop_t*);
   ~LocalHumanSocket();
   LocalHumanSocket(LocalHumanSocket const&) = delete;
-  [[nodiscard]] bool start(std::string root);
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root);
+  [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;
   // Explicit human controls and one independent side question may use
@@ -55,7 +66,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;
-  [[nodiscard]] bool close() noexcept;
+  [[nodiscard]] std::optional<LocalHubFailure> close() noexcept;
 };
 // The separate local configuration protocol has no human-message or
 // arbitrary method route. It reuses only the framed socket machinery.

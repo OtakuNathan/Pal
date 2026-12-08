@@ -44,6 +44,8 @@ int main() {
   auto origin = directory.ensure({"origin", "provider-a", "z-kind", "binding-a"});
   assert(origin.code == HubCode::ok && origin.created && origin.row && origin.row->lifecycle.value.state == S::Discovered);
   auto pin = origin.row->pin;
+  assert(directory.observe(pin.endpoint, pin.mount).value == origin.row->lifecycle.value);
+  assert(directory.observe(pin.endpoint, pin.mount + 1).code == HubCode::stale);
   auto recovery = directory.ensure({"recovery", "provider-r", "a-kind", "binding-r"});
   assert(recovery.code == HubCode::ok && recovery.created && recovery.row);
   auto recovery_pin = recovery.row->pin;
@@ -89,4 +91,8 @@ int main() {
   assert(directory.read(pin).code == HubCode::stale && directory.update({pin, "wrong", "", ""}).code == HubCode::stale &&
          directory.diagnostic({pin, "wrong"}).code == HubCode::stale && directory.erase(pin).code == HubCode::stale);
   assert(directory.read(again.row->pin).row->identity.provider == "provider-b");
+  assert(directory.observe(pin.endpoint, pin.mount).code == HubCode::stale);
+  assert(directory.observe(again.row->pin.endpoint, again.row->pin.mount).value.state == S::Discovered);
+  std::thread foreign_observation([&] { assert(directory.observe(again.row->pin.endpoint, again.row->pin.mount).code == HubCode::foreign_owner); });
+  foreign_observation.join();
 }

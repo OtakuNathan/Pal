@@ -103,6 +103,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, supports, invariant)
+        local = SPEC / "LocalChannelCompositionSafety.tla"
+        support = SPEC / "ChannelHubPhase.tla"
+        check(local, "local_channel_composition", support)
+        source = local.read_text()
+        for name, old, new, invariant in (
+            ("local_register_early", r'/\ physical="ready" /\ ~registered', r'/\ ~registered', "PublishedReady"),
+            ("local_admit_unpublished", r'/\ published /\ physical="ready" /\ ~pending',
+             r'/\ physical="ready" /\ ~pending', "NoPrematureAdmission"),
+            ("local_join_pending", r"""/\ (physical'="joined" => ~pending)""", "", "CleanJoin"),
+            ("local_remove_unjoined", r'/\ physical="joined" /\ ~registered /\ ~published /\ ~intent',
+             r'/\ ~registered /\ ~published /\ ~intent', "RetirementJoined"),
+        ):
+            assert source.count(old) == 1, (name, old)
+            path = work / name
+            path.mkdir()
+            module = path / local.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, support, invariant)
     return 0
 
 

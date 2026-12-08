@@ -1,6 +1,7 @@
 #include "local_socket.hpp"
 #include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
+#include "../channel/hub_directory.hpp"
 #include "../persistence/values.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include <array>
@@ -422,6 +423,7 @@ public:
   ~LocalFramedSocket() {
     if(!close()) std::fputs("native local socket cleanup failed\n", stderr);
   }
+  [[nodiscard]] bool fresh() const noexcept { return phase_.state() == S::Fresh; }
   bool start(std::string root) {
     if(phase_.state() != S::Fresh || !loop_) return false;
     std::error_code ec;
@@ -743,32 +745,144 @@ public:
     return ok;
   }
 };
-LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::human)) {}
+// Logical endpoint membership and transport readiness are distinct.
+// The same HubDirectory used by the resident's channel contract owns the
+// actual local-human listener generation. The framed transport owns only
+// OS handles, peer ingress, and physical delivery receipts.
+class LocalHumanSocket::Impl {
+  friend class LocalHumanSocket;
+  using A = channel::HubAction;
+  using C = channel::HubCode;
+  using S = channel::HubState;
+  const std::thread::id owner_ = std::this_thread::get_id();
+  channel::HubDirectory directory_;
+  std::optional<channel::HubPin> pin_;
+  std::optional<LocalHubFailure> close_failure_;
+  LocalFramedSocket transport;
+  static constexpr std::string_view endpoint = "pal:local-human";
+  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  bool empty() const noexcept { return !transport.output_pending(); }
+  std::optional<LocalHubFailure> step(LocalHubStage stage, A action) {
+    if(!pin_) return LocalHubFailure{stage, C::stale};
+    const auto drained = empty();
+    auto candidate = directory_.prepare({*pin_, {action, drained}});
+    if(candidate.code != C::ok) return LocalHubFailure{stage, candidate.code};
+    if(!candidate.row || !candidate.row->lifecycle.ticket) return LocalHubFailure{stage, C::unavailable};
+    auto ticket = candidate.row->lifecycle.ticket;
+    auto committed = directory_.commit({*pin_, {ticket, drained}});
+    if(committed.code != C::ok) {
+      auto reverted = directory_.abort({*pin_, {ticket, drained}});
+      return LocalHubFailure{stage, committed.code, reverted.code};
+    }
+    if(!committed.row || committed.row->lifecycle.ticket) return LocalHubFailure{stage, C::unavailable};
+    return {};
+  }
+  std::optional<LocalHubFailure> cleanup() {
+    if(!on_owner()) return LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner};
+    if(close_failure_) return close_failure_;
+    auto observed = lifecycle();
+    if(observed.code != C::ok || observed.ticket) return LocalHubFailure{LocalHubStage::withdraw, observed.code == C::ok ? C::busy : observed.code};
+    if(pin_ && (observed.value.published || observed.value.intent))
+      if(auto fault = step(LocalHubStage::withdraw, A::Withdraw)) return fault;
+    // The logical generation is no longer admitted. Only after the
+    // actual physical close receipt may it lose its transport/identity.
+    if(pin_ && observed.value.transport)
+      if(auto fault = step(LocalHubStage::withdraw, A::BeginTransition)) return fault;
+    if(!transport.close()) {
+      auto fault = LocalHubFailure{LocalHubStage::transport_cleanup};
+      if(pin_ && lifecycle().value.state == S::Transitioning)
+        if(auto transition = step(LocalHubStage::transport_cleanup, A::TransitionFailed)) fault.compensation = transition->hub;
+      // A second close must not erase a failed physical receipt.
+      close_failure_ = fault;
+      return fault;
+    }
+    if(!pin_) return {};
+    if(lifecycle().value.transport)
+      if(auto fault = step(LocalHubStage::retire, A::TransportRemoved)) return fault;
+    if(auto fault = step(LocalHubStage::retire, A::BeginRemove)) return fault;
+    if(auto fault = step(LocalHubStage::retire, A::RemoveComplete)) return fault;
+    auto erased = directory_.erase(*pin_);
+    if(erased.code != C::ok) return LocalHubFailure{LocalHubStage::retire, erased.code};
+    pin_.reset();
+    return {};
+  }
+
+public:
+  explicit Impl(uv_loop_t* loop) : transport(loop, SocketProfile::human) {}
+  ~Impl() {
+    if(auto fault = cleanup()) std::fprintf(stderr, "native local channel cleanup refused at stage %u\n", static_cast<unsigned>(fault->stage));
+  }
+  [[nodiscard]] channel::HubReceipt lifecycle() const noexcept {
+    if(!on_owner()) return {C::foreign_owner};
+    if(!pin_) return {};
+    return directory_.observe(endpoint, pin_->mount);
+  }
+  [[nodiscard]] bool admitted() const noexcept {
+    if(!on_owner() || close_failure_) return false;
+    auto facts = lifecycle();
+    return facts.code == C::ok && !facts.ticket && facts.value.state == S::Attached && facts.value.transport && facts.value.published;
+  }
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root) {
+    if(!on_owner()) return LocalHubFailure{LocalHubStage::discover, C::foreign_owner};
+    if(pin_ || !transport.fresh()) return LocalHubFailure{LocalHubStage::discover, C::busy};
+    auto claimed = directory_.ensure({std::string(endpoint), "local-socket", "local", "pal.sock"});
+    if(claimed.code != C::ok) return LocalHubFailure{LocalHubStage::discover, claimed.code};
+    if(!claimed.created || !claimed.row || !claimed.row->pin.mount) return LocalHubFailure{LocalHubStage::discover, C::unavailable};
+    pin_ = std::move(claimed.row->pin);
+    if(auto fault = step(LocalHubStage::transition, A::BeginTransition)) return fault;
+    if(!transport.start(std::move(root))) {
+      auto failed = step(LocalHubStage::transport_setup, A::TransitionFailed);
+      return LocalHubFailure{LocalHubStage::transport_setup, {}, failed ? failed->hub : std::nullopt};
+    }
+    if(auto fault = step(LocalHubStage::register_transport, A::RegisterTransport)) return fault;
+    if(auto fault = step(LocalHubStage::publish, A::RequestPublish)) return fault;
+    if(auto fault = step(LocalHubStage::publish, A::BeginDrain)) return fault;
+    if(auto fault = step(LocalHubStage::publish, A::DrainComplete)) return fault;
+    if(!admitted()) return LocalHubFailure{LocalHubStage::publish, C::unavailable};
+    return {};
+  }
+  [[nodiscard]] std::optional<LocalHubFailure> close() noexcept {
+    auto failure = cleanup();
+    if(failure && on_owner()) close_failure_ = failure;
+    return failure;
+  }
+};
+LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Impl>(loop)) {}
 LocalHumanSocket::~LocalHumanSocket() = default;
-bool LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
-bool LocalHumanSocket::ready() const noexcept { return impl_->ready(); }
+std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
+channel::HubReceipt LocalHumanSocket::lifecycle() const noexcept { return impl_->lifecycle(); }
+bool LocalHumanSocket::ready() const noexcept { return !impl_->admitted() || impl_->transport.ready(); }
 LocalSocketInput LocalHumanSocket::take() {
+  if(!impl_->admitted()) return LocalSocketError::listener_failed;
   return std::visit(
       [](auto value) -> LocalSocketInput {
         if constexpr(std::is_same_v<decltype(value), LocalConfigurationMessage>) return LocalSocketError::listener_failed;
         else return value;
       },
-      impl_->take());
+      impl_->transport.take());
 }
-std::size_t LocalHumanSocket::buffered_messages() const { return impl_->buffered_messages(); }
+std::size_t LocalHumanSocket::buffered_messages() const { return impl_->admitted() ? impl_->transport.buffered_messages() : 0; }
 std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed) {
-  return impl_->take_immediate(interrupt_allowed, side_allowed);
+  return impl_->admitted() ? impl_->transport.take_immediate(interrupt_allowed, side_allowed) : std::nullopt;
 }
 LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
-  return impl_->deliver_immediate(route, std::move(id), std::move(frames));
+  if(!impl_->admitted()) return {LocalDeliveryCode::wrong_route, route};
+  return impl_->transport.deliver_immediate(route, std::move(id), std::move(frames));
 }
-LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, std::string text) { return impl_->present_delta(route, std::move(text)); }
+LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, std::string text) {
+  if(!impl_->admitted()) return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
+  return impl_->transport.present_delta(route, std::move(text));
+}
 LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
-  return impl_->deliver(route, std::move(id), std::move(frames));
+  if(!impl_->admitted()) return {LocalDeliveryCode::wrong_route, route};
+  return impl_->transport.deliver(route, std::move(id), std::move(frames));
 }
-std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
-bool LocalHumanSocket::output_pending() const noexcept { return impl_->output_pending(); }
-bool LocalHumanSocket::close() noexcept { return impl_->close(); }
+std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() {
+  if(impl_->lifecycle().code != channel::HubCode::ok) return {};
+  return impl_->transport.take_delivery();
+}
+bool LocalHumanSocket::output_pending() const noexcept { return impl_->lifecycle().code == channel::HubCode::ok && impl_->transport.output_pending(); }
+std::optional<LocalHubFailure> LocalHumanSocket::close() noexcept { return impl_->close(); }
 LocalConfigurationSocket::LocalConfigurationSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::configuration)) {}
 LocalConfigurationSocket::~LocalConfigurationSocket() = default;
 bool LocalConfigurationSocket::start(std::string root) { return impl_->start(std::move(root)); }
