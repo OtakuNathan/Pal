@@ -9382,3 +9382,46 @@ and alias normalization, malformed command refusal, selection and
 reset permit invalidation, and absence of provider submissions for
 the panel. The remaining private common-loop work is side question
 and configuration socket; production composition remains open.
+
+### Concurrent native human side question on the common Resident
+
+The common socket now binds `/btw` to the actual native DialogueOwner's
+read-only transient projection and SideQuestionPhase. One ordinary
+route and one distinct side route may each own an asynchronous model
+receipt; libuv wakes are dispatched by the exact retained receipt FD
+and corresponding DialogueTicket, not by whichever operation happens
+to be pending globally. The channel keeps distinct binding, request
+identity and accepted preview prefixes and reuses the actual side
+terminal formatter. No ordinary History record, checkpoint write,
+tool surface or automatic model-generated side request is introduced.
+
+Ordinary interruption retains priority while the ordinary turn can
+accept interruption. A stop offered during its finalization waits for
+the ordinary route to retire; a remaining side question can then be
+interrupted independently. An idle side question also works, and a
+new ordinary turn or mutable control cannot overtake its settlement.
+On shutdown the physical side receipt and terminal outbox drain before
+the host loan and root lease are returned. A failed receipt watch is
+an explicit unresolved fault, never an invented joined success.
+The full command catalogue now advertises the actual connected route.
+
+Actual localhost SSE regression holds both first previews, releases the
+side before the main and then in reverse order, observes distinct
+active-turn counts, interrupts the remaining side, rejects a malformed
+side SSE terminal, and sends SIGTERM while an idle side stream is
+still in flight. A cold restart replays ordinary messages only.
+No-model side refusal incurs no provider submission.
+
+Exception-disabled focused build and 12 dialogue regressions passed.
+Generated LocalResidentTextPhase and SideQuestionPhase relation
+conformance, LocalResidentSideSafety and existing parallel-domain
+model checks: six safe models and nineteen expected counterexamples
+across the focused checks. The new companion checks normal exact
+receipt/terminal ordering, exclusion of mutable controls, no overtaking,
+interrupt precedence and close after physical output; it does not
+claim to prove every failure guard. Two actual process Memchecks
+reported zero definite, indirect or possible loss and zero errors,
+2,676 bytes reachable in dependencies each.
+
+The private common-loop Configuration Socket and wider production
+composition/acceptance remain open. No live activation or push.

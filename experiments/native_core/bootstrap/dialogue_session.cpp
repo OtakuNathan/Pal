@@ -296,6 +296,7 @@ HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::option
   }
   return HumanFailed{HumanError::not_ready, std::move(exchange)};
 }
+std::optional<std::string> human_side_question(std::string text) { return side_question(std::move(text)); }
 std::optional<HumanImmediateControl> human_immediate_candidate(std::string text) {
   if(!control::slash_candidate(text, false)) return {};
   auto command = control::lex_command(std::move(text));
@@ -754,7 +755,7 @@ public:
   bool abandon_resident_control() {
     return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
   }
-  HumanReply command_catalogue(bool admits_side) {
+  HumanReply command_catalogue() {
     auto snapshot = routes_.command_catalogue();
     if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size()) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
@@ -767,7 +768,6 @@ public:
         if(!alias.empty()) aliases.emplace_back(alias);
       if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name || route.aliases != aliases)
         return HumanFailed{HumanError::not_ready};
-      if(!admits_side && declaration.command == Command::btw) continue;
       catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
     }
     return catalog;
@@ -822,7 +822,7 @@ public:
     }
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
-    if(kind == Command::control && args.empty()) return resident_finish(command_catalogue(false));
+    if(kind == Command::control && args.empty()) return resident_finish(command_catalogue());
     if((kind == Command::model && args.size() == 1 && args[0] == "refresh") || (kind == Command::refresh_model && args.empty())) {
       if(!refresh_source_) return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable});
       if(!resident_phase_.dispatch<RE::RefreshQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
@@ -1132,7 +1132,7 @@ private:
         break;
       }
       case Command::control:
-        if(args.empty()) { return command_catalogue(true); }
+        if(args.empty()) { return command_catalogue(); }
         break;
       case Command::status:
         if(args.empty()) {

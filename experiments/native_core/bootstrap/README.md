@@ -1113,8 +1113,8 @@ list of model tools or a plugin discovery API.
 The existing session scope and pending-confirmation retirement semantics are
 unchanged. Both the private stdin and local socket presentation paths consume
 the typed receipt. The common Resident uses the same native declaration
-and validates the same route catalogue; its current private composition
-omits the not-yet-connected side question rather than advertising it.
+and validates the same route catalogue, including the connected native
+side-question route.
 The synchronous panel also retires the domain reset offer before delivery.
 Displaying the catalogue does not submit a model request,
 change selection or add a message to History. Production plugin command
@@ -1824,8 +1824,21 @@ separate, including a terminal appended to an in-flight preview.
 Status uses the actual owner model, effort, usage and activity
 joined with the common admission/queue view.
 
+The common socket also admits an explicitly authored `/btw` side
+question in idle state or from a distinct exact peer during ordinary
+generation. It captures the existing read-only transient projection
+on the actual DialogueOwner and consumes SideQuestionPhase's separate
+model receipts on the same libuv loop. Side and main receipt FDs,
+reply routes and accepted preview prefixes do not share authority;
+the same terminal formatter verifies each canonical prefix. When
+both are active, human interruption targets the ordinary turn, and
+after ordinary settlement it targets the side question. A side question
+never opens History or submits tools. A different ordinary request or
+mutable control waits until the side receipt has joined. Shutdown
+stops admission, latches a side stop and waits for the actual side
+terminal before domain and physical output retirement.
+
 The independent `dialogue-socket` remains a diagnostic comparison
-path, including remaining side question and configuration
-operations. Missing capabilities are explicitly refused, not
+path, including the remaining configuration operations. Missing capabilities are explicitly refused, not
 silently redirected to Python. This is not a production `run`
 selection.

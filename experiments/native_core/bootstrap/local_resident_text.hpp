@@ -21,6 +21,14 @@ struct LocalStatusFacts {
   std::size_t queued;
 };
 using LocalStatusPort = std::function<std::vector<ir::Json>(LocalStatusFacts)>;
+// Terminal rendering is synchronous: it consumes the exact accepted
+// preview prefix and returns detached wire frames, not a provider pin.
+using LocalSideRender = std::function<std::vector<ir::Json>(std::string)>;
+using LocalSideDone = std::function<void(LocalSideRender)>;
+struct LocalSidePort {
+  std::function<Enqueue(DialogueTextDelivery, LocalSideDone)> begin;
+  std::function<bool(std::string, std::string)> interrupt;
+};
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -29,7 +37,7 @@ public:
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
-  [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress, LocalCataloguePort, LocalHumanBoundary, LocalStatusPort) noexcept;
+  [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress, LocalCataloguePort, LocalHumanBoundary, LocalStatusPort, LocalSidePort) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;

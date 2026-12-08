@@ -30,6 +30,7 @@ struct HumanCommandCatalog {
 // Only a normalized, trusted human input may enter this control path.
 enum class HumanImmediateControl { interrupt, status, side_question };
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
+[[nodiscard]] std::optional<std::string> human_side_question(std::string text);
 enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice, no_active_model };
 enum class HumanError {
   not_ready,

@@ -93,6 +93,27 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, local_text_phase, invariant)
 
+        side = SPEC / "LocalResidentSideSafety.tla"
+        check(side, "local_text_side", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_side_wrong_main", r"observed=main /\ claimed'=observed", r"claimed'=observed", "ExactMain"),
+            ("local_side_wrong_side", r"observed=side /\ claimed'=observed", r"claimed'=observed", "ExactSide"),
+            ("local_side_overtake", r'/\ state="Serving" /\ main=0 /\ side=0', r'/\ state="Serving" /\ main=0', "NoOvertake"),
+            ("local_side_control_overlap", r'/\ side=0 /\ kind#"control"', r'/\ side=0', "Exclusive"),
+            ("local_side_early_terminal", r'/\ side#0 /\ side \notin awaits', r'/\ side#0', "JoinedBeforeTerminal"),
+            ("local_side_interrupt_precedence", r"claimed'=(IF main#0 THEN main ELSE side)", r"claimed'=(IF side#0 THEN side ELSE main)", "InterruptMainFirst"),
+            ("local_side_early_close", r'/\ main=0 /\ side=0 /\ physical={} /\ Next', r'/\ main=0 /\ physical={} /\ Next', "DrainBeforeClose"),
+        ):
+            source = side.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / side.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
+
     def check_resident_control(work):
         phase = SPEC / "HumanResidentControlPhase.tla"
         emitter = work / "resident-control-phase"

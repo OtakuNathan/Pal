@@ -159,6 +159,14 @@ class DialogueTextEffects::Impl {
   std::optional<Effect> pending_;
   std::optional<DialogueWait> waiting_;
   std::optional<IdentityPromptWait> identity_wait_;
+  struct Side {
+    std::string binding, message;
+    DialogueSideDone done;
+    std::optional<Fault> stop_failure;
+  };
+  std::optional<Side> side_;
+  std::optional<DialogueWait> side_wait_;
+  bool side_watch_failed_ = false;
   CatalogueControlDone catalogue_done_;
   std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
@@ -242,45 +250,85 @@ class DialogueTextEffects::Impl {
     if(catalogue_done_) return control_result(std::move(fault));
     fault_pending(std::move(fault));
   }
-  void watch_failed(int status) {
-    if(identity_wait_) {
+  void finish_side(DialogueSideReceipt result) {
+    auto side = std::exchange(side_, {});
+    if(!side) return;
+    side_wait_.reset();
+    if(side->stop_failure) result = std::move(*side->stop_failure);
+    side->done(std::move(result));
+    if(catalogue_join_) {
+      auto joined = std::exchange(catalogue_join_, {});
+      joined();
+    }
+  }
+  void watch_failed(int fd, int status) {
+    if(side_wait_ && side_wait_->fd == fd) {
+      // No fabricated join. A failed receipt watch leaves the domain
+      // logically unresolved and its producer joins during owner retirement.
+      side_watch_failed_ = true;
+      poisoned_ = true;
+      (void)owner_->stop(side_wait_->ticket);
+      return finish_side(Fault{FaultKind::transport, Extent::uncertain, "native side receipt watch: " + std::to_string(status)});
+    }
+    if(identity_wait_ && identity_wait_->fd == fd) {
       auto wait = std::exchange(identity_wait_, {});
       return control_result(IdentityPromptWake{*wait, status});
     }
     io_fault(status);
   }
+  void consume_side(DialogueStep step) {
+    if(auto* wait = std::get_if<DialogueWait>(&step)) {
+      if(!side_) return;
+      if(wait->delta) {
+        sink_->preview({side_->binding, side_->message, std::move(wait->delta->text)});
+        wait->delta.reset();
+      }
+      side_wait_ = std::move(*wait);
+      if((waiting_ && waiting_->fd == side_wait_->fd) || (identity_wait_ && identity_wait_->fd == side_wait_->fd))
+        return watch_failed(side_wait_->fd, UV_EBUSY);
+      return watch_fd(side_wait_->fd);
+    }
+    finish_side(std::move(step));
+  }
   void watch(DialogueWait wait) {
     waiting_ = std::move(wait);
+    if(side_wait_ && side_wait_->fd == waiting_->fd) return io_fault(UV_EBUSY);
     watch_fd(waiting_->fd);
   }
   void watch_fd(int fd) {
     auto existing = std::find_if(watches_.begin(), watches_.end(), [fd](auto const& item) { return item && item->fd == fd; });
     if(existing == watches_.end()) {
       existing = std::find_if(watches_.begin(), watches_.end(), [](auto const& item) { return !item; });
-      if(existing == watches_.end()) return watch_failed(UV_ENOSPC);
+      if(existing == watches_.end()) return watch_failed(fd, UV_ENOSPC);
       auto slot = std::unique_ptr<Watch>(new(std::nothrow) Watch);
-      if(!slot) return watch_failed(UV_ENOMEM);
+      if(!slot) return watch_failed(fd, UV_ENOMEM);
       slot->owner = this;
       slot->fd = fd;
       int status = uv_poll_init(loop_, &slot->handle, fd);
-      if(status) return watch_failed(status);
+      if(status) return watch_failed(fd, status);
       slot->handle.data = slot.get();
       *existing = std::move(slot);
     }
     auto status = uv_poll_start(&(*existing)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
-      auto& self = *static_cast<Watch*>(handle->data)->owner;
-      if(auto stopped = uv_poll_stop(handle); stopped) return self.watch_failed(stopped);
-      if(status) return self.watch_failed(status);
-      if(self.identity_wait_) {
+      auto* watch = static_cast<Watch*>(handle->data);
+      auto& self = *watch->owner;
+      const auto fd = watch->fd;
+      if(auto stopped = uv_poll_stop(handle); stopped) return self.watch_failed(fd, stopped);
+      if(status) return self.watch_failed(fd, status);
+      if(self.identity_wait_ && self.identity_wait_->fd == fd) {
         auto wait = std::exchange(self.identity_wait_, {});
         return self.control_result(IdentityPromptWake{*wait});
       }
-      if(!self.waiting_) return self.watch_failed(UV_EINVAL);
+      if(self.side_wait_ && self.side_wait_->fd == fd) {
+        auto wait = std::exchange(self.side_wait_, {});
+        return self.consume_side(self.owner_->advance(wait->ticket));
+      }
+      if(!self.waiting_ || self.waiting_->fd != fd) return self.watch_failed(fd, UV_EINVAL);
       auto ticket = self.waiting_->ticket;
       self.waiting_.reset();
       self.consume(self.owner_->advance(ticket));
     });
-    if(status) watch_failed(status);
+    if(status) watch_failed(fd, status);
   }
   void save_boundary(DialogueStep step) {
     if(auto* opened = std::get_if<DialogueOpened>(&step)) active_->boundary = std::move(*opened);
@@ -540,7 +588,7 @@ public:
   }
   Enqueue catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
-    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_) return Enqueue::full;
+    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_) return Enqueue::full;
     if(!done || !std::visit(
                     [this](auto const& value) {
                       using T = std::decay_t<decltype(value)>;
@@ -574,12 +622,49 @@ public:
     return result;
   }
   bool retire_reset_offer() noexcept {
-    return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !owner_->cancel_reset_offer();
+    return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !side_ && !owner_->cancel_reset_offer();
+  }
+  Enqueue begin_side(DialogueTextDelivery input, DialogueSideDone done) noexcept {
+    if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
+    if(catalogue_done_ || identity_wait_ || side_) return Enqueue::full;
+    if(!done || input.binding.empty() || input.message.empty() || input.text.empty()) return Enqueue::invalid;
+    if(!recipe_) {
+      if(selection_absent_) done(DialogueSideNoModel{});
+      else done(DialogueStep{DialogueFault{DialogueCode::settings_unobserved}});
+      return Enqueue::queued;
+    }
+    auto now = dialogue_timestamp();
+    if(!now) {
+      done(DialogueStep{DialogueFault{DialogueCode::invariant}});
+      return Enqueue::queued;
+    }
+    auto epoch = owner_->side_epoch();
+    if(auto* error = std::get_if<DialogueFault>(&epoch)) {
+      done(DialogueStep{std::move(*error)});
+      return Enqueue::queued;
+    }
+    auto observed = std::get<prompt::EpochObservation>(std::move(epoch));
+    auto policy = recipe_->policy;
+    policy.timestamp = *now;
+    auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
+    side_.emplace(Side{std::move(input.binding), input.message, std::move(done)});
+    auto turn = input.message;
+    auto response = turn + "-assistant";
+    consume_side(owner_->begin({std::move(turn), std::move(input.message), std::move(input.text), std::move(*now), std::move(response), "resident-human-side",
+                                std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), recipe_->surface,
+                                recipe_->limits, recipe_->timeout_ms, recipe_->stream, true}));
+    return Enqueue::queued;
+  }
+  bool stop_side(std::string binding, std::string message) noexcept {
+    return on_owner() && side_ && side_wait_ && side_->binding == binding && side_->message == message && !owner_->stop(side_wait_->ticket);
   }
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
     sink_->quiesce();
-    if(catalogue_done_) catalogue_join_ = std::move(joined);
+    if(side_ && side_wait_) {
+      catalogue_join_ = std::move(joined);
+      if(auto error = owner_->stop(side_wait_->ticket)) side_->stop_failure = failure(*error, Extent::uncertain);
+    } else if(catalogue_done_) catalogue_join_ = std::move(joined);
     else joined();
   }
   Enqueue submit(Effect effect) noexcept {
@@ -644,7 +729,7 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
+    if(catalogue_done_ || identity_wait_ || side_ || side_wait_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
     for(auto& watch : watches_) {
@@ -660,7 +745,7 @@ public:
     waiting_.reset();
     pending_.reset();
     auto receipt = owner_->close();
-    if(watch_failure && receipt.closed) receipt = {false, DialogueFault{DialogueCode::invariant}};
+    if((watch_failure || side_watch_failed_) && receipt.closed) receipt = {false, DialogueFault{DialogueCode::invariant}};
     std::optional<DialogueTextDiagnostic> detached;
     if(receipt.failure) {
       detached = diagnostic(*receipt.failure);
@@ -690,6 +775,10 @@ Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueContr
 }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }
+Enqueue DialogueTextEffects::begin_side(DialogueTextDelivery input, DialogueSideDone done) noexcept {
+  return impl_->begin_side(std::move(input), std::move(done));
+}
+bool DialogueTextEffects::stop_side(std::string binding, std::string message) noexcept { return impl_->stop_side(std::move(binding), std::move(message)); }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }

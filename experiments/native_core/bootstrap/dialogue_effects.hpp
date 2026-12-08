@@ -50,6 +50,11 @@ public:
   virtual void quiesce() noexcept {}
   virtual ~DialogueTextSink() = default;
 };
+// A side question is a separate, read-only native text transaction.
+// Its actual terminal value is consumed synchronously on the owner lane.
+struct DialogueSideNoModel {};
+using DialogueSideReceipt = std::variant<DialogueStep, Fault, DialogueSideNoModel>;
+using DialogueSideDone = std::function<void(DialogueSideReceipt)>;
 // The common Resident drives each effect on its actual FF/libuv owner.
 // An already restored/configured owner is transferred on that same loop.
 // No Python effect bridge, second reducer, implicit tool route or fallback.
@@ -126,6 +131,8 @@ public:
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
+  [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;
+  [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.

@@ -82,6 +82,12 @@ class LocalResidentTextChannel::Impl {
   std::optional<HumanLoopIngress> ingress_;
   std::string session_;
   std::optional<Pending> pending_;
+  struct SideRoute {
+    Pending presentation;
+    bool immediate;
+  };
+  std::optional<SideRoute> side_route_;
+  LocalSidePort side_port_;
   struct ControlRoute {
     HumanReplyRoute route;
     std::string external;
@@ -139,12 +145,44 @@ class LocalResidentTextChannel::Impl {
   }
   std::vector<Json> interrupt() {
     auto current = ingress_->current();
-    if(!current || !pending_ || current->turn_id != pending_->message) return control_reply("No active turn.");
+    if(!current || !pending_ || current->turn_id != pending_->message) {
+      if(!side_route_) return control_reply("No active turn.");
+      auto& side = side_route_->presentation;
+      if(!side_port_.interrupt(side.binding, side.message)) return error_reply("Native side question interrupt refused.");
+      side.preview_paused = true;
+      return control_reply("Interrupt requested for the current turn.");
+    }
     if(ingress_->interrupt(*current) != Enqueue::queued) return error_reply("Native interrupt admission refused.");
     pending_->preview_paused = true;
     return control_reply("Interrupt requested for the current turn.");
   }
+  void side_reply(HumanReplyRoute route, LocalSideRender render) {
+    if(!on_owner() || !socket_ || !side_route_ || side_route_->presentation.route != route) return;
+    auto exact = std::exchange(side_route_, {});
+    auto& value = exact->presentation;
+    collect_deliveries();
+    auto frames = render(std::move(value.preview_prefix));
+    if(exact->immediate) admission(socket_->deliver_immediate(route, std::move(value.external), std::move(frames)));
+    else admission(socket_->deliver(route, std::move(value.external), std::move(frames)));
+    wake();
+  }
+  void begin_side(LocalSocketMessage value, std::string text, bool immediate) {
+    auto route = value.envelope.route;
+    auto message = identity(route);
+    auto binding = "binding:" + message;
+    side_route_.emplace(SideRoute{Pending{route, std::move(value.request_id), message, binding}, immediate});
+    auto admitted = side_port_.begin({std::move(binding), std::move(message), std::move(text)},
+                                     [this, route](LocalSideRender render) { side_reply(route, std::move(render)); });
+    if(admitted != Enqueue::queued) side_reply(route, [](std::string) { return error_reply("Native side question admission refused."); });
+  }
   void immediate(LocalImmediateRequest request) {
+    if(request.command == HumanImmediateControl::side_question) {
+      auto text = human_side_question(std::move(request.message.envelope.text));
+      if(text) return begin_side(std::move(request.message), std::move(*text), true);
+      admission(
+          socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), error_reply("Invalid native side question.")));
+      return;
+    }
     auto frames = request.command == HumanImmediateControl::interrupt ? interrupt() : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
   }
@@ -170,7 +208,15 @@ class LocalResidentTextChannel::Impl {
       auto command = control::lex_command(std::move(text));
       std::vector<Json> frames;
       bool quit = false;
-      if(command.arguments.empty() && (command.name == "status" || command.name == "interrupt" || command.name == "quit")) {
+      if(command.name == "btw") {
+        if(auto question = human_side_question(std::move(command.raw))) {
+          if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(*question), false);
+          frames = error_reply("Native human control boundary refused.");
+        } else {
+          (void)retire_advice_(route.scope);
+          frames = error_reply("Invalid native side question.");
+        }
+      } else if(command.arguments.empty() && (command.name == "status" || command.name == "interrupt" || command.name == "quit")) {
         if(!retire_advice_(route.scope)) frames = error_reply("Native human control boundary refused.");
         else if(command.name == "status") frames = status();
         else if(command.name == "interrupt") frames = interrupt();
@@ -224,6 +270,7 @@ class LocalResidentTextChannel::Impl {
     catalogue_ = {};
     retire_advice_ = {};
     status_ = {};
+    side_port_ = {};
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -247,22 +294,26 @@ class LocalResidentTextChannel::Impl {
     constexpr unsigned budget = 16;
     collect_deliveries();
     if(phase_.state() == S::Draining) {
-      if(pending_ || control_route_ || socket_->output_pending()) return; // exact route or physical output wakes the loop
+      if(pending_ || control_route_ || side_route_ || socket_->output_pending()) return; // exact route or physical output wakes the loop
       advance<E::Close>();
       finish_shutdown(socket_->begin_close());
       return;
     }
     if(phase_.state() != S::Serving) return;
-    if(pending_ || control_route_) {
+    if(pending_ || control_route_ || side_route_) {
       auto current = ingress_->current();
-      if(auto request = socket_->take_immediate(pending_ && current && current->turn_id == pending_->message, false)) immediate(std::move(*request));
+      bool main = pending_ && current && current->turn_id == pending_->message && std::holds_alternative<Running>(ingress_->view().phase);
+      // A finalizing ordinary turn retains its route but no longer
+      // accepts interruption. Do not redirect its queued stop to a
+      // side question until the ordinary settlement has retired.
+      if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_)) immediate(std::move(*request));
       return;
     }
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
     if(!facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
-    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !pending_ && !control_route_ && socket_->ready(); ++i) {
+    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
       if(auto* request = std::get_if<LocalSocketMessage>(&item)) ordinary(std::move(*request));
       else if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&item)) delivery(std::move(*receipt));
@@ -282,9 +333,9 @@ class LocalResidentTextChannel::Impl {
 
 public:
   bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
-             LocalStatusPort status) noexcept {
+             LocalStatusPort status, LocalSidePort side_port) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !retire_advice || !status) {
+       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -298,6 +349,7 @@ public:
     catalogue_ = std::move(catalogue);
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
+    side_port_ = std::move(side_port);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -332,20 +384,23 @@ public:
     return true;
   }
   void preview(DialogueTextDelivery value) noexcept {
-    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->preview_paused || pending_->message != value.message ||
-       pending_->binding != value.binding || value.text.empty())
-      return;
+    if(!on_owner() || !socket_ || value.text.empty()) return;
+    auto* target = pending_ && pending_->message == value.message && pending_->binding == value.binding ? &*pending_
+                   : side_route_ && side_route_->presentation.message == value.message && side_route_->presentation.binding == value.binding
+                       ? &side_route_->presentation
+                       : nullptr;
+    if(!target || target->terminal || target->preview_paused) return;
     constexpr std::size_t limit = 16 * 1024 * 1024;
-    if(value.text.size() > limit - pending_->preview_prefix.size()) {
-      pending_->preview_paused = true;
+    if(value.text.size() > limit - target->preview_prefix.size()) {
+      target->preview_paused = true;
       ++report_.preview_refused;
       return;
     }
     collect_deliveries();
-    auto admitted = socket_->present_delta(pending_->route, value.text);
+    auto admitted = socket_->present_delta(target->route, value.text);
     admission(admitted);
-    if(admitted.accepted()) pending_->preview_prefix += value.text;
-    else pending_->preview_paused = true;
+    if(admitted.accepted()) target->preview_prefix += value.text;
+    else target->preview_paused = true;
   }
   Reply::Result enqueue(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding)
@@ -401,6 +456,11 @@ public:
       }
       pending_.reset();
     }
+    if(side_route_) {
+      auto route = side_route_->presentation.route;
+      side_reply(route, [](std::string) { return error_reply("Native resident stopped with unresolved side question."); });
+      if(!report_.system) report_.system = UV_EBUSY;
+    }
     if(control_route_) {
       auto route = std::exchange(control_route_, {});
       admission(socket_->deliver(route->route, std::move(route->external), error_reply("Native resident stopped with unresolved catalogue control.")));
@@ -413,8 +473,8 @@ public:
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
-                                     LocalHumanBoundary retire_advice, LocalStatusPort status) noexcept {
-  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status));
+                                     LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port) noexcept {
+  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

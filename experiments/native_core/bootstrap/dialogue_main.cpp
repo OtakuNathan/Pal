@@ -1424,6 +1424,32 @@ class CommonTextService final : public LoopService {
     value.queued_messages = facts.queued;
     return {{{"type", "text_delta"}, {"text", status_json(std::move(value)).dump()}}, {{"type", "done"}, {"finish_reason", "stop"}}};
   }
+  Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
+    if(!done) return Enqueue::invalid;
+    return effects_.begin_side(std::move(input), [done = std::move(done)](DialogueSideReceipt receipt) mutable {
+      std::vector<DisplayEvent> events;
+      DisplayResult shown;
+      if(auto* fault = std::get_if<Fault>(&receipt)) {
+        events.push_back({DisplayKind::failure,
+                          {{"event", "side_receipt_fault"},
+                           {"kind", static_cast<int>(fault->kind)},
+                           {"extent", static_cast<int>(fault->extent)},
+                           {"diagnostic", std::move(fault->diagnostic)}}});
+        shown = DisplayResult::failed;
+      } else {
+        shown = present(
+            [&events](DisplayKind kind, Json event) {
+              events.push_back({kind, std::move(event)});
+              return true;
+            },
+            std::holds_alternative<DialogueSideNoModel>(receipt) ? HumanReply{HumanRefused{HumanRefusal::no_active_model}}
+                                                                 : human_text_result(std::get<DialogueStep>(std::move(receipt))));
+      }
+      // All domain and DSO-backed values are consumed above. The local
+      // channel applies its own accepted prefix to these detached events.
+      done([events = std::move(events), shown](std::string prefix) mutable { return socket_frames(std::move(events), shown, std::move(prefix)); });
+    });
+  }
   Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
     if(continuation_) return Enqueue::full;
@@ -1518,7 +1544,9 @@ public:
     if(!socket->start(
            loop, root_, std::move(ingress), [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
            [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
-           [this](LocalStatusFacts facts) { return status(facts); })) {
+           [this](LocalStatusFacts facts) { return status(facts); },
+           LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
+                         [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }})) {
       emit({{"event", "error"}, {"stage", "common_socket_start"}});
       return false;
     }
