@@ -5890,3 +5890,37 @@ This retires the duplicate Python name-membership authority, not
 the entire ModuleHandle lifecycle or PluginHost cleanup/publication
 owner. Existing extension callbacks and external authorization are
 unchanged. No release or live activation.
+
+### Native authoritative root service-port roster
+
+Root mixed Bootstrap now binds NativePortRegistry rather than the
+Python PortRegistry value/contract dictionaries. Native owns
+insertion-ordered service names, immutable declaration tokens,
+atomic batch publication and exact expected-token withdrawals. The
+Python adapter binds opaque extension values and protocol declarations
+by detached token only. It retains the existing Protocol validation
+and direct ServiceRef presentation cache. The exact native receipt
+advances or clears that cache; missing conversion receipts are
+reconciled against the actual committed binding and failures remain
+visible. The serialized adapter keeps its Python binding lock only
+at the existing cross-thread lifecycle boundary. The independent
+resident roster has thread affinity and no lock.
+
+The generated PortNameRelation and bounded two-name safety model
+passed actual TLC, including three expected counterexamples for
+foreign withdrawal, partial batch and conflicting declaration.
+The standalone exception-disabled driver passed CTest and Memcheck
+with zero bytes in use at exit and zero memory errors. Rich Portal
+tests passed 3,000 random batch operations against the independent
+legacy registry, exact stale withdrawal, declaration/atomic refusal,
+lost-receipt reconciliation, cross-thread adapter work and actual
+bootstrap service registration/subscription/withdrawal/shutdown.
+Final related suite: 173 passed, including both real-local-HTTP
+dialogue and portable-restore cases. Focused mypy passed.
+
+This retires the duplicate Python name/contract authority in the
+root context. Python extension validation, presentation bindings,
+temporary/legacy contexts, underlying service implementations and
+full resident lifecycle composition remain distinct migration work.
+No changes to external permissions or tool invocation, no release
+or live runtime activation.

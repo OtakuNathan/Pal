@@ -34,3 +34,25 @@ formal relations.
 `maintenance.py` declares the opaque maintenance owner token and the identity
 predicate used by Core admission and generated Memory ownership models. Absence
 is never ownership, and copying a token's diagnostic identifier grants no authority.
+
+### Native service port roster
+
+The root Native composition selects `NativePortRegistry`. The C++
+roster owns ordered service-name bindings, immutable declared contract
+identity, atomic batch publication, and exact withdrawal receipts.
+The adapter retains Python values by opaque binding token and validates
+Python Protocol contracts before admission. No duplicate Python
+name-to-service or name-to-contract table is maintained. A replacement
+keeps the published name's position; a retired owner cannot withdraw
+another binding; a declared contract remains after its value is
+withdrawn.
+
+`ServiceRef` continues to read its cached extension value without a
+registry lookup. The adapter updates it only from the exact native
+publication receipt. Missing converter receipts are reconciled with
+the committed native binding and reported rather than silently
+succeeding. Existing Python lifecycle workers serialize the receipt
+and callback-binding transaction at the language boundary; the
+independent C++ roster is thread-affine and has no lock. This does not
+change the underlying services or grant new permissions.
+Temporary/legacy context composition is separate migration work.
