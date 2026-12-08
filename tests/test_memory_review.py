@@ -35,7 +35,7 @@ def setup_review(tmp_path, request):
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
         if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1
-                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 2):
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 3):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
         options["review_state_policy"] = NativeReviewStatePolicy(module)
@@ -176,6 +176,15 @@ def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setu
             reviews.commit(state["batch_id"])
     restored = MemoryReviewService(reviews.memory, storage)
     try:
+        db = provider.repository.database
+        digest = db.execute_sql("SELECT request_hash FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()[0]
+        db.execute_sql("UPDATE memory_batch_receipts SET request_hash=? WHERE batch_id=?", ("b" * 64, state["batch_id"]))
+        with pytest.raises(ValueError, match="receipt does not match the draft"):
+            restored.get(state["batch_id"], ROUTE)
+        with restored.store.transaction() as transaction:
+            assert restored._read(transaction, state["batch_id"])["status"] == "authorized"
+        assert len(provider.repository.list_projection_rows()) == 1
+        db.execute_sql("UPDATE memory_batch_receipts SET request_hash=? WHERE batch_id=?", (digest, state["batch_id"]))
         recovered = restored.get(state["batch_id"], ROUTE)
         assert recovered["status"] == "completed"
         assert len(provider.repository.list_projection_rows()) == 1

@@ -6,31 +6,14 @@ import threading
 from contextlib import nullcontext
 from dataclasses import asdict
 
-from pal.control.contracts import (ControlRoute, InteractionButtonSpec, InteractionInputSpec,
-    InteractionItemSpec, InteractionMessageSpec)
-from pal.control.interactions import delivery_for_interaction, delivery_for_reply
+from pal.control.contracts import ControlRoute
 from pal.foundation import utc_now
-from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.contracts import L3BatchCommitRequest
 from pal.memory.mutations import content_hash
-from pal.memory.proposals import MemoryProposalBatch, STAR_FIELDS
+from pal.memory.proposals import MemoryProposalBatch
 from pal.memory.review_store import ReviewRecord
-from pal.memory.review_state import ReviewState, ReviewStatePolicy, editable_fields
-
-FIELD_LABELS = {"title": "Title", "summary": "Body", "search_text": "Search text", "topics": "Topics",
-    "situation": "Situation", "task": "Task", "action": "Action", "result": "Result"}
-
-
-def _batch_failure_notice(result: dict) -> str:
-    reasons = []
-    for receipt in (result, *result.get("results", ())):
-        metadata = receipt.get("metadata") or {}
-        reason = metadata.get("error") or metadata.get("backend_error") or metadata.get("reason")
-        if reason:
-            reasons.append(diagnostic_reason(reason))
-    cause = diagnostic_reason("; ".join(dict.fromkeys(reasons)))
-    return (f"Batch returned {result.get('status', 'error')}. " + (cause + "\n" if cause else "")
-            + "Review decisions are saved. Inspect the provider result before retrying.")
+from pal.memory.review_presentation import _batch_failure_notice, editable_fields
+from pal.memory.review_state import ReviewState, ReviewStatePolicy
 
 
 class MemoryReviewService:
@@ -101,17 +84,16 @@ class MemoryReviewService:
         return self.state_policy.requests(state)
 
     def _reconcile(self, state):
-        if state["status"] == "completed" or not state.get("authorization"):
+        if not self.state_policy.should_reconcile(state):
             return state
         provider = self.memory._resolve_l3_provider()
         repo = getattr(provider, "repository", None)
-        if repo is None or getattr(provider, "provider_id", None) != state["provider_id"]:
+        if repo is None or not self.state_policy.matches_provider(state, getattr(provider, "provider_id", None)):
             return state
         receipt = repo.database.execute_sql("SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()
         if receipt is not None:
-            if receipt[0] != content_hash([asdict(item) for item in self._requests(state)]):
-                raise ValueError("The batch commit receipt does not match the draft.")
-            return self.state_policy.finish(state, json.loads(receipt[1]))
+            digest = content_hash([asdict(item) for item in self._requests(state)])
+            return self.state_policy.reconcile(state, digest, receipt[0], receipt[1])
         return state
 
     def apply(self, batch_id, args, route):
@@ -143,7 +125,7 @@ class MemoryReviewService:
                 self.state_policy.check_submission(state, digest)
             provider = self.memory._resolve_l3_provider()
             commit = getattr(provider, "commit_batch", None)
-            if not callable(commit) or getattr(provider, "provider_id", None) != state["provider_id"]:
+            if not callable(commit) or not self.state_policy.matches_provider(state, getattr(provider, "provider_id", None)):
                 raise ValueError("The original memory provider is unavailable or does not support atomic batch commits.")
             repository = getattr(provider, "repository", None)
             if "source_dependencies" in state["source"]:
@@ -170,87 +152,5 @@ class MemoryReviewService:
         return editable_fields(draft)
 
     def delivery(self, state, route, *, view="overview", candidate_id="", field="", banner="", opening=False):
-        batch_id = state["batch_id"]
-        revision = str(state["revision"])
-
-        def button(label, operation, candidate="", key=""):
-            return InteractionButtonSpec(label, "control.action.dispatch", {
-                "action_kind": "memory_candidate_decision", "target_scope": "memory", "target_id": batch_id,
-                "args": {"decision": operation, "revision": revision, "candidate_id": candidate, "field": key}})
-
-        if state["status"] == "completed":
-            result = state["result"]
-            text = "This proposal was invalidated by explicit forgetting; it was not submitted." if result.get("invalidated") else f"Memory review complete: {result.get('accepted', 0)} accepted, {result.get('skipped', 0)} skipped."
-            if state["diagnostics"]:
-                text += f"\nExtraction normalized or skipped {len(state['diagnostics'])} format issues."
-            if opening:
-                # A fresh client may have no card to resolve (including when
-                # every optional candidate was rejected during normalization).
-                return delivery_for_reply(route, text)
-            spec = InteractionMessageSpec(batch_id, "memory_candidate_approval", route, text, revision=revision)
-            return delivery_for_interaction(route, "interactive_resolve", spec)
-        drafts = state["drafts"]
-        counts = {key: sum(item["decision"] == key for item in drafts) for key in ("pending", "accepted", "skipped")}
-        text = f"Memory proposals: {counts['pending']} pending · {counts['accepted']} accepted · {counts['skipped']} rejected\nReview one candidate at a time. Nothing is saved until final submission."
-        text += "\nBatch: " + batch_id
-        text += "\nReopen: /memory_review " + batch_id
-        if state["source"].get("source_label"):
-            text += "\nSource: " + str(state["source"]["source_label"])
-        if state["diagnostics"]:
-            text += f"\nExtraction normalized or skipped {len(state['diagnostics'])} format issues."
-        error = state["error"]
-        provider_result = state.get("result", {}).get("provider_result")
-        if error and isinstance(provider_result, dict):
-            # Reopened cards may contain an older full diagnostic dump.
-            error = _batch_failure_notice(provider_result)
-        text += ("\n" + (banner or diagnostic_reason(error))) if banner or error else ""
-        selected = next((item for item in drafts if item["candidate_id"] == candidate_id), None)
-        if view not in {"view", "edit", "field"} or selected is None:
-            selected = next((item for item in drafts if item["decision"] == "pending"), None)
-        if selected:
-            text += f"\nCandidate {drafts.index(selected) + 1} of {len(drafts)}"
-        inputs = ()
-        items = []
-        rows = []
-        if view in {"edit", "field"} and selected:
-            content = selected["content"]
-            if view == "field" and field in self.fields(selected):
-                value = content.get("star", {}).get(field, "") if field in STAR_FIELDS else content.get(field, "")
-                if field == "topics":
-                    value = "\n".join(value)
-                inputs = (InteractionInputSpec("value", FIELD_LABELS[field], value,
-                    button("Save changes", "save", candidate_id, field)),)
-            else:
-                rows.extend((button(FIELD_LABELS[key], "field", candidate_id, key),) for key in self.fields(selected))
-            rows.append((button("Back", "view", candidate_id),))
-            text += "\nEditing: " + content["title"]
-        elif selected:
-            visible = [selected]
-            for draft in visible:
-                item = draft["content"]
-                label = {"pending": "Pending", "accepted": "Accepted", "skipped": "Rejected"}[draft["decision"]]
-                if draft["edited"]:
-                    label += " · Edited"
-                task_id = state["source"].get("task_id") or item.get("task_id")
-                detail = ("Scope: task · " + str(task_id) if task_id else "Scope: system") + "\n\n" + item["summary"]
-                detail += "\n\nTopics: " + ", ".join(item["topics"])
-                if item.get("star"):
-                    detail += "\n\n" + "\n\n".join(f"{FIELD_LABELS[key]}:\n{value}" for key, value in item["star"].items())
-                if item.get("why_durable"):
-                    detail += "\n\nReason to retain: " + item["why_durable"]
-                detail += "\n\nSearch text:\n" + item["search_text"] + "\n\nSource excerpt / retrieval context:\n" + item["source_excerpt"]
-                cid = draft["candidate_id"]
-                items.append(InteractionItemSpec(cid, f"{cid} · {item['kind']} · {item['title']}", detail, label,
-                    ((button("Accept", "accept", cid), button("Reject", "skip", cid), button("Edit", "edit", cid)),)))
-            if not counts["pending"]:
-                rows.append((button("Back to final review", "overview"),))
-        else:
-            text += "\n\nFinal review — submit the accepted items together, or revisit a candidate."
-            for draft in drafts:
-                label = "Accepted" if draft["decision"] == "accepted" else "Rejected"
-                text += f"\n{draft['candidate_id']} · {label} · {draft['content']['title']}"
-            rows.append((button("Submit accepted items" if counts["accepted"] else "Finish without saving", "submit"),))
-            rows.extend((button(f"Review {draft['candidate_id']}", "view", draft["candidate_id"]),) for draft in drafts)
-        spec = InteractionMessageSpec(batch_id, "memory_candidate_approval", route, text,
-            tuple(rows), revision=revision, items=tuple(items), inputs=inputs)
-        return delivery_for_interaction(route, "interactive_open" if opening else "interactive_update", spec)
+        return self.state_policy.delivery(state, route, view=view, candidate_id=candidate_id,
+                                          field=field, banner=banner, opening=opening)

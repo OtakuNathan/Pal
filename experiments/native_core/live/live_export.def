@@ -864,6 +864,18 @@ BEGIN_CLASS(pal_live, MemoryReviewState)
     BEGIN_MEMBER_CALLABLE_GROUP(check_submission)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(should_reconcile)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(matches_provider)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reconcile)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_panel)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::PanelFacts)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(finish)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string)
     END_MEMBER_CALLABLE_GROUP

@@ -5,10 +5,13 @@ import json
 from dataclasses import asdict
 from typing import Any, Protocol, cast
 
-from pal.control.contracts import ControlRoute
+from pal.control.contracts import (ControlDelivery, ControlDeliveryKind, ControlRoute, InteractionButtonSpec,
+                                   InteractionInputSpec, InteractionItemSpec, InteractionMessageSpec)
+from pal.control.interactions import delivery_for_interaction, delivery_for_reply
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.native_proposals import encode_json_value
 from pal.memory.proposals import MemoryCandidateNormalizer
+from pal.memory.review_presentation import panel_notice
 from pal.memory.review_state import ReviewAction, ReviewState
 
 
@@ -16,6 +19,7 @@ Receipt = tuple[int, str, str, bool]
 Identity = tuple[bool, str, str, str, str, bool]
 Action = tuple[str, str, str, str, str | None]
 PendingQuery = tuple[Identity, tuple[tuple[bool, Identity], ...]]
+PanelFacts = tuple[str, str, str, str, str, str, bool, bool]
 
 
 class _Owner(Protocol):
@@ -27,6 +31,10 @@ class _Owner(Protocol):
     def apply(self, state: str, value: Action) -> Receipt: ...
     def submit(self, state: str, value: Action, requests: int, digest: str) -> Receipt: ...
     def check_submission(self, state: str, digest: str) -> Receipt: ...
+    def should_reconcile(self, state: str) -> Receipt: ...
+    def matches_provider(self, state: str, provider: str, available: bool) -> Receipt: ...
+    def reconcile(self, state: str, digest: str, receipt_digest: str, refs_json: str) -> Receipt: ...
+    def project_panel(self, state: str, facts: PanelFacts) -> Receipt: ...
     def finish(self, state: str, refs: str, result: str) -> Receipt: ...
     def fail(self, state: str, error: str, result: str) -> Receipt: ...
 
@@ -76,6 +84,14 @@ def _state(receipt: Receipt) -> ReviewState:
     return cast(ReviewState, json.loads(raw))
 
 
+def _boolean(receipt: Receipt) -> bool:
+    _check(receipt)
+    _, _, raw, submit = receipt
+    if submit or raw not in {"true", "false"}:
+        raise RuntimeError("native memory review boolean receipt mismatch")
+    return raw == "true"
+
+
 class NativeReviewStatePolicy:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
@@ -83,9 +99,9 @@ class NativeReviewStatePolicy:
             enabled, factory = native.MEMORY_REVIEW_STATE_ENABLED, native.MemoryReviewState
         except AttributeError as error:
             raise RuntimeError("native memory review state contract unavailable") from error
-        if enabled != 2 or not callable(factory):
+        if enabled != 3 or not callable(factory):
             raise RuntimeError("native memory review state contract unavailable")
-        self._owner = factory(2)
+        self._owner = factory(3)
 
     def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
                candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState:
@@ -141,6 +157,47 @@ class NativeReviewStatePolicy:
         _check(receipt)
         if receipt[2] or receipt[3]:
             raise RuntimeError("native memory review submission receipt mismatch")
+
+    def should_reconcile(self, state: ReviewState) -> bool:
+        return _boolean(self._owner.should_reconcile(_json(state)))
+
+    def matches_provider(self, state: ReviewState, provider_id: str | None) -> bool:
+        return _boolean(self._owner.matches_provider(_json(state), provider_id or "", provider_id is not None))
+
+    def reconcile(self, state: ReviewState, digest: str, receipt_digest: str, refs_json: str) -> ReviewState:
+        return _state(self._owner.reconcile(_json(state), digest, receipt_digest, refs_json))
+
+    def delivery(self, state: ReviewState, route: ControlRoute | None, *, view: str = "overview",
+                 candidate_id: str = "", field: str = "", banner: str = "", opening: bool = False) -> ControlDelivery:
+        # Keep the platform's public diagnostic redaction at its existing
+        # external failure boundary; the native projector receives safe text.
+        append_notice, notice = (False, "") if state["status"] == "completed" else panel_notice(state, banner)
+        source = state["source"]
+        panel = _state(self._owner.project_panel(_json(state), (
+            view, candidate_id, field, str(source.get("source_label") or ""), str(source.get("task_id") or ""),
+            notice, append_notice, opening)))
+        mode, batch_id, revision = panel["mode"], panel["batch_id"], panel["revision"]
+        if mode == "reply":
+            return delivery_for_reply(route, panel["text"])
+        if mode not in {"interactive_open", "interactive_update", "interactive_resolve"}:
+            raise RuntimeError("native memory review delivery receipt mismatch")
+
+        def button(value: dict[str, Any]) -> InteractionButtonSpec:
+            return InteractionButtonSpec(value["label"], "control.action.dispatch", {
+                "action_kind": "memory_candidate_decision", "target_scope": "memory", "target_id": batch_id,
+                "args": {"decision": value["decision"], "revision": revision, "candidate_id": value["candidate"],
+                         "field": value["field"]}})
+
+        def rows(values: list[list[dict[str, Any]]]) -> tuple[tuple[InteractionButtonSpec, ...], ...]:
+            return tuple(tuple(button(item) for item in row) for row in values)
+
+        spec = InteractionMessageSpec(batch_id, "memory_candidate_approval", route, panel["text"],
+            rows(panel["buttons"]), revision=revision,
+            items=tuple(InteractionItemSpec(item["item_id"], item["title"], item["text"], item["state"],
+                                            rows(item["buttons"])) for item in panel["items"]),
+            inputs=tuple(InteractionInputSpec(item["input_id"], item["label"], item["value"], button(item["submit"]))
+                         for item in panel["inputs"]))
+        return delivery_for_interaction(route, cast(ControlDeliveryKind, mode), spec)
 
     def finish(self, state: ReviewState, refs: list[str], provider_result: dict[str, Any] | None = None) -> ReviewState:
         return _state(self._owner.finish(_json(state), _json(refs), _json(provider_result)))

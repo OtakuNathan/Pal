@@ -61,6 +61,23 @@ template <> struct py_backend::converter<::pal::native_v1::memory::review_state:
     return Value{std::move(*revision), std::move(*operation), std::move(*candidate), std::move(*field), std::move(text)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::memory::review_state::PanelFacts> {
+  using Value = ::pal::native_v1::memory::review_state::PanelFacts;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 8)) return {};
+    std::array<std::string, 6> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto value = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, static_cast<Py_ssize_t>(i)));
+      if(!value) return {};
+      fields[i] = std::move(*value);
+    }
+    auto* notice = PyTuple_GET_ITEM(raw, 6);
+    auto* opening = PyTuple_GET_ITEM(raw, 7);
+    if(!PyBool_Check(notice) || !PyBool_Check(opening)) return {};
+    return Value{std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]),
+                 std::move(fields[4]), std::move(fields[5]), notice == Py_True,    opening == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::memory::review_state::Reply> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::memory::review_state::Reply value) {
     return history_py_detail::checked(Py_BuildValue("(iNNO)", static_cast<int>(value.code), converter<std::string>::to(ctx, std::move(value.diagnostic)),

@@ -6356,3 +6356,39 @@ file_edit -> native_file_text -> native_logical_state -> native_file_async
 -> file_edit import cycle fails identically in a freshly archived exact
 parent checkout. This known remaining gate is not changed or waived here.
 No remote CI or live activation.
+
+
+### Native Memory review receipt resolution and human presentation
+
+The actual state policy now requires Portal contract v3. It makes the
+provider-receipt admission and exact original-provider identity decisions
+natively. The receipt digest comparison happens before decoding references
+and the existing Jacquard CompleteReceipt transition settles only the
+matching draft; this never invokes provider commit again. The opaque
+provider's receipt query, canonical hash encoder, source validation and
+forgetting serialization stay at the existing external boundaries.
+The native human review projector owns complete card content, candidate
+navigation, decision counts, permitted edit fields, final review and
+resolved/reply modes. The Python converter attaches the existing
+revision-bound human callback envelope and channel route. No new model
+tool, callback authority, or plugin access has been introduced. External
+failure redaction remains in the shared diagnostic boundary; only the
+public notice is passed to the projector.
+
+The actual private Native Bootstrap uses this policy; the portable
+presentation and receipt decisions serve as the detached oracle.
+336 full card comparisons include exact callback arguments, Unicode,
+candidate/field selection, failed diagnostics, completed and invalidated
+records, and opening/update delivery. The real SQLite crash-after-commit
+test now also injects a mismatching durable receipt hash, verifies the
+authorized draft is unchanged and no extra provider mutation occurs, and
+then restores the legitimate receipt to check recovery. Focused rich
+profile regression passed **183 tests**, including both private local-HTTP
+dialogue/restore cases. The three state/presentation contract modules
+pass mypy. Independent exception-disabled CTest and Valgrind passed
+(0 definite/indirect/possible loss, 0 errors; 200 reachable registry
+bytes); generated relation conformance and actual TLC passed two
+positive models and all seven expected counterexamples again. No new
+state machine or phase topology. No remote CI or live activation.
+Memory Review's remaining Python lifetime/transaction coordination is
+not counted as a native executable cutover; the full plan remains open.

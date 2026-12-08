@@ -143,10 +143,16 @@ mutation identity, STAR fields and edited provenance; skipped/pending
 drafts never enter the provider batch. The provider-facing dataclass and
 canonical JSON encoder retain the original cross-version digest contract;
 the Native submission gate checks the exact supplied digest and
-authorized phase. Actual provider mutation, external receipt
-reconciliation and forgetting remain separate domain operations. The
-existing review facade still coordinates those callbacks and the storage
-transaction.
+authorized phase. Native also decides whether a durable provider receipt
+can be consulted, matches the original provider identity, checks the exact
+request hash, and settles the recovered result without replaying the
+provider. Review card text, candidate selection, final-review buttons,
+revision-bound action arguments and edit fields are projected in C++;
+the facade attaches the existing human reply route and control envelopes.
+External diagnostic redaction remains at the provider boundary. Actual
+provider mutation, receipt I/O, source verification, forgetting, and
+storage transaction coordination retain their existing callbacks and
+authorization boundaries.
 
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and

@@ -1,5 +1,5 @@
 #pragma once
-#include "../history/review_state.hpp"
+#include "../history/review_presentation.hpp"
 
 namespace portal::pal_live {
 class MemoryReviewState {
@@ -11,7 +11,7 @@ class MemoryReviewState {
   }
 
 public:
-  explicit MemoryReviewState(unsigned version) : valid_(version == 2) {}
+  explicit MemoryReviewState(unsigned version) : valid_(version == 3) {}
   Reply create(std::string batch, std::string provider, std::string source, std::string route, std::string candidates, bool legacy) const {
     return invoke(::pal::native_v1::memory::review_state::create, std::move(batch), std::move(provider), std::move(source), std::move(route),
                   std::move(candidates), legacy);
@@ -36,6 +36,16 @@ public:
   }
   Reply check_submission(std::string state, std::string digest) const {
     return invoke(::pal::native_v1::memory::review_state::check_submission, std::move(state), std::move(digest));
+  }
+  Reply should_reconcile(std::string raw) const { return invoke(::pal::native_v1::memory::review_state::should_reconcile, std::move(raw)); }
+  Reply matches_provider(std::string raw, std::string provider, bool available) const {
+    return invoke(::pal::native_v1::memory::review_state::matches_provider, std::move(raw), std::move(provider), available);
+  }
+  Reply reconcile(std::string raw, std::string digest, std::string receipt_digest, std::string refs) const {
+    return invoke(::pal::native_v1::memory::review_state::reconcile, std::move(raw), std::move(digest), std::move(receipt_digest), std::move(refs));
+  }
+  Reply project_panel(std::string raw, ::pal::native_v1::memory::review_state::PanelFacts facts) const {
+    return invoke(::pal::native_v1::memory::review_state::project_panel, std::move(raw), std::move(facts));
   }
   Reply finish(std::string state, std::string refs, std::string result) const {
     return invoke(::pal::native_v1::memory::review_state::finish, std::move(state), std::move(refs), std::move(result));

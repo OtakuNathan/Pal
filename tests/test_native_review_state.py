@@ -23,7 +23,7 @@ DIGEST = "a" * 64
 
 @pytest.fixture
 def native_policy(native_module):
-    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 2:
+    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 3:
         pytest.skip("native review state requires the full history image")
     return NativeReviewStatePolicy(native_module)
 
@@ -209,3 +209,46 @@ def test_native_review_pending_selection_preserves_durable_order(native_policy):
                     native_policy.select_pending(order, incoming)
             else:
                 assert native_policy.select_pending(order, incoming) is expected
+
+
+def test_native_review_panel_and_callback_payloads_match_portable(native_policy):
+    portable = PortableReviewStatePolicy()
+    review = stage(portable, {"source_label": "中文 source 🌈", "task_id": "parent"}, [
+        None, {**FACT, "why_durable": "Durable", "topics": ["a", "二"], "task_id": "local"}, CASE])
+    accepted = portable.apply(copy.deepcopy(review), {"revision": 1, "decision": "accept", "candidate_id": "c1"}).state
+    marked = portable.apply(copy.deepcopy(accepted), {"revision": 2, "decision": "skip", "candidate_id": "c2"}).state
+    authorized = portable.submit(copy.deepcopy(marked), {"revision": 3, "decision": "submit"}, 1, DIGEST)
+    failed = portable.fail(copy.deepcopy(authorized), "old diagnostic", {
+        "status": "error", "metadata": {"error": "PermissionError: rejected", "token": "not-for-display"}})
+    completed = portable.finish(copy.deepcopy(authorized), ["ref"])
+    invalidated = {**completed, "result": {"invalidated": True}}
+    for state in [review, accepted, marked, authorized, failed, completed, invalidated]:
+        for view, candidate, field in [
+            ("overview", "", ""), ("view", "c1", ""), ("view", "c2", ""),
+            ("edit", "c1", ""), ("edit", "c2", ""), ("field", "c1", "topics"),
+            ("field", "c2", "situation"), ("field", "c2", "title"),
+            ("field", "c1", "result"), ("field", "missing", "summary"),
+            ("unknown", "c2", ""), ("view", "missing", ""),
+        ]:
+            for opening in (True, False):
+                for banner in ("", "User-facing banner"):
+                    kwargs = dict(view=view, candidate_id=candidate, field=field, opening=opening, banner=banner)
+                    assert native_policy.delivery(state, ROUTE, **kwargs) == portable.delivery(state, ROUTE, **kwargs)
+
+
+def test_native_review_receipt_recovery_checks_exact_digest(native_policy):
+    portable = PortableReviewStatePolicy()
+    state = stage(portable, candidates=[FACT])
+    assert not native_policy.should_reconcile(state)
+    state = portable.apply(state, {"revision": 1, "decision": "accept", "candidate_id": "c1"}).state
+    state = portable.submit(state, {"revision": 2, "decision": "submit"}, 1, DIGEST)
+    for value in (state, portable.fail(copy.deepcopy(state), "unknown outcome", {"status": "error"})):
+        assert native_policy.should_reconcile(value)
+        assert native_policy.matches_provider(value, "provider")
+        assert not native_policy.matches_provider(value, None)
+        assert not native_policy.matches_provider(value, "replacement")
+        with pytest.raises(ValueError, match="receipt does not match"):
+            native_policy.reconcile(value, DIGEST, "b" * 64, "not json")
+        result = native_policy.reconcile(value, DIGEST, DIGEST, '["ref"]')
+        assert result == portable.reconcile(copy.deepcopy(value), DIGEST, DIGEST, '["ref"]')
+        assert not native_policy.should_reconcile(result)

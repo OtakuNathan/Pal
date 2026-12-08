@@ -1,4 +1,4 @@
-#include "review_state.hpp"
+#include "review_presentation.hpp"
 #include <cassert>
 
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -61,7 +61,20 @@ int main() {
   auto cleared_state = decode(cleared.state);
   assert(cleared_state && cleared_state->phase == S::Reviewing && cleared_state->value.at("authorization") == "");
   assert(finish(cleared.state, R"(["id"])", "null").code == Code::malformed);
-  auto completed = finish(failed.state, R"(["id"])", "null");
+  assert(should_reconcile(failed.state).state == "true");
+  assert(should_reconcile(initial.state).state == "false");
+  assert(matches_provider(failed.state, "provider", true).state == "true");
+  assert(matches_provider(failed.state, "provider", false).state == "false");
+  assert(matches_provider(failed.state, "replacement", true).state == "false");
+  assert(reconcile(failed.state, digest, std::string(64, 'b'), "invalid").code == Code::refused);
+  assert(reconcile(failed.state, digest, digest, "invalid").code == Code::malformed);
+  auto completed = reconcile(failed.state, digest, digest, R"(["id"])");
+  auto review_panel = project_panel(initial.state, {"overview", "", "", "", "", "", false, true});
+  auto panel = parsed(review_panel.state);
+  assert(panel && panel->at("mode") == "interactive_open" && panel->at("items").size() == 1);
+  assert(panel->at("items").at(0).at("buttons").at(0).at(0).at("decision") == "accept");
+  auto end_panel = parsed(project_panel(completed.state, {"overview", "", "", "", "", "", false, true}).state);
+  assert(end_panel && end_panel->at("mode") == "reply" && end_panel->at("buttons").empty());
   auto done = decode(completed.state);
   assert(done && done->phase == S::Completed && done->revision == 8 && done->value.at("drafts").empty());
   assert(done->value.at("result").dump() == R"({"references":["id"],"accepted":1,"skipped":1})");

@@ -358,6 +358,16 @@ inline Reply check_submission(std::string raw, std::string digest) {
     return refused("This batch has not received final submission authorization.");
   return {};
 }
+inline Reply should_reconcile(std::string raw) {
+  auto state = decode(std::move(raw));
+  if(!state) return malformed();
+  return {Code::ok, {}, state->phase != S::Completed && state->value.at("authorization") != "" ? "true" : "false"};
+}
+inline Reply matches_provider(std::string raw, std::string provider, bool available) {
+  auto state = decode(std::move(raw));
+  if(!state) return malformed();
+  return {Code::ok, {}, available && state->value.at("provider_id") == provider ? "true" : "false"};
+}
 inline Reply finish(std::string raw, std::string refs_raw, std::string provider_raw) {
   auto state = decode(std::move(raw));
   auto refs = parsed(std::move(refs_raw)), provider = parsed(std::move(provider_raw));
@@ -366,6 +376,11 @@ inline Reply finish(std::string raw, std::string refs_raw, std::string provider_
     return malformed();
   if(!complete(*state, E::CompleteReceipt, std::move(*refs), std::move(provider))) return malformed();
   return output(std::move(*state));
+}
+inline Reply reconcile(std::string raw, std::string digest, std::string receipt_digest, std::string refs) {
+  if(!digest_string(digest) || digest != receipt_digest) return refused("The batch commit receipt does not match the draft.");
+  // A receipt can settle an authorized or failed batch; never replay the provider.
+  return finish(std::move(raw), std::move(refs), "null");
 }
 inline Reply fail(std::string raw, std::string diagnostic, std::string provider_raw) {
   auto state = decode(std::move(raw));
