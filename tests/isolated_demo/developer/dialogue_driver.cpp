@@ -15,6 +15,7 @@
 #include <uv.h>
 
 namespace b = pal::native_v1::bootstrap;
+namespace c = pal::native_v1::checklist;
 namespace m = pal::native_v1::model;
 namespace p = pal::native_v1::persistence;
 namespace pr = pal::native_v1::prompt;
@@ -31,6 +32,11 @@ template <class T, class V> T take(V value, std::source_location where = std::so
   return std::get<T>(std::move(value));
 }
 b::ColdRestoreInput descriptors() { return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {"openai_completion"}, ""}; }
+b::ColdRestoreInput passive_descriptors() {
+  auto value = descriptors();
+  value.descriptors.current.push_back({"checklist", "1", {"1"}, 150});
+  return value;
+}
 m::MountInput mount(std::string image, std::string url) {
   auto root = std::filesystem::path(image).parent_path();
   return {std::move(image),
@@ -186,10 +192,10 @@ void rejected(b::DialogueTurn value, std::uint64_t sequence, bool cancelled, m::
 }
 // Write an independent, actual authenticated journal head for the cold
 // refusal and concurrent-writer tests. This is private fixture setup.
-void private_head(std::string directory, bool active) {
+void private_head(std::string directory, bool active, bool checklist = false, bool malformed = false) {
   auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
   check(key.failure.ok() && key.key);
-  b::MemoryCheckpoint writer(directory, std::move(*key.key), descriptors());
+  b::MemoryCheckpoint writer(directory, std::move(*key.key), checklist ? passive_descriptors() : descriptors());
   auto wait = [](b::MemoryCheckpointAdmission receipt) {
     check(receipt.code == b::MemoryCheckpointCode::ok && receipt.fd >= 0);
     pollfd poller{receipt.fd, POLLIN, 0};
@@ -205,7 +211,20 @@ void private_head(std::string directory, bool active) {
         "unfinished", {"{}", h::IngressText{"unfinished-user", "private unfinished", "{}", "user_request"}, {}, std::string{}}, false);
     check(opening.changed && bool(opening.outcome) && bool(memory->records->publish(opening.ticket)));
   }
-  auto saved = writer.begin_save(*memory, "resident_checkpoint");
+  std::vector<p::ModuleContribution> modules;
+  if(checklist) {
+    if(malformed) {
+      // Authenticated envelope with an object that is not a valid Checklist.
+      auto packed = p::encode_value(p::Json{{"plan", p::Json::array()}});
+      check(packed.failure.ok());
+      modules.push_back({"checklist", "1", {std::move(packed.value)}});
+    } else {
+      c::Owner notes;
+      check(take<c::Snapshot>(notes.replace({{"private checklist note", "pending"}, {"second note", "in_progress"}})).active);
+      modules.push_back(take<p::ModuleContribution>(notes.capture()));
+    }
+  }
+  auto saved = writer.begin_save(*memory, "resident_checkpoint", std::move(modules));
   wait(saved);
   auto joined = writer.take_save(saved.ticket);
   check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == 1 && writer.close().ok());
@@ -1022,9 +1041,25 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 5, "private third answer");
   check(owner.close().closed);
 }
-void owner_compact_recovery(std::string directory, std::string db, std::string image) {
+void owner_compact_recovery(std::string directory, std::string db, std::string image, bool checklist = false) {
   namespace archive = p::archive_outbox;
   Consumer consumer;
+  auto roster = checklist ? passive_descriptors() : descriptors();
+  const std::uint64_t base = checklist ? 1 : 0;
+  if(checklist) {
+    auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(created.failure.ok() && created.key);
+    private_head(directory, false, true);
+  }
+  auto verify_modules = [&](std::uint64_t sequence) {
+    if(!checklist) return;
+    auto result = b::read_cold_restore(directory, roster);
+    check(result.code == b::ColdRestoreCode::prepared && result.sequence == sequence);
+    auto packed = p::decode_value(std::move(result.module_shell));
+    check(packed.failure.ok());
+    auto plan = packed.value["modules"]["checklist"]["payload"]["plan"];
+    check(plan == p::Json::array({{{"step", "private checklist note"}, {"status", "pending"}}, {{"step", "second note"}, {"status", "in_progress"}}}));
+  };
   auto root = std::filesystem::path(image).parent_path();
   auto artifact = [&](std::string name) { return m::ColdImageArtifact{name, (root / ("pal_model_" + name + ".so")).string(), "fixture-v1"}; };
   m::HostEndpointPolicyQuery query;
@@ -1046,14 +1081,15 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(key.failure.ok() && key.key);
-    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == base);
     auto route = configure(owner);
     check(bool(route.binding));
     auto request = input(owner, 1, "first", "first question", false);
     request.policy.endpoint = route.binding->endpoint;
     request.policy.digest = route.binding->digest;
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 1, "private first answer");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), base + 1, "private first answer");
+    verify_modules(base + 1);
     auto step = owner.compact({"owner-compact-recovery",
                                std::string(when),
                                "UTC",
@@ -1077,17 +1113,18 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
     }
     auto receipt = take<b::DialogueCompactReport>(std::move(step));
     check(obstructed && receipt.installed && !receipt.ready && receipt.failure && !receipt.cleanup && receipt.joined && receipt.checkpoint &&
-          receipt.checkpoint->transport.ok() && receipt.checkpoint->reply.failure.ok() && receipt.checkpoint->reply.sequence == 2 && receipt.reconciliation &&
-          receipt.reconciliation->archive && receipt.reconciliation->archive->stage != archive::ReconcileStage::complete);
+          receipt.checkpoint->transport.ok() && receipt.checkpoint->reply.failure.ok() && receipt.checkpoint->reply.sequence == base + 2 &&
+          receipt.reconciliation && receipt.reconciliation->archive && receipt.reconciliation->archive->stage != archive::ReconcileStage::complete);
     check(archive::inventory(directory).names.size() == 1);
     check(owner.close().closed);
+    verify_modules(base + 2);
   }
   // The first restart cannot report Ready while the actual archive debt
   // remains blocked. Its structured startup fault retains reconciliation.
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
     check(key.failure.ok() && key.key);
-    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
     auto blocked = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
     auto* evidence = std::get_if<b::MemoryArchiveReconcileJoin>(&blocked.evidence);
     check(blocked.code == b::DialogueCode::storage && evidence && evidence->archive && evidence->archive->stage != archive::ReconcileStage::complete &&
@@ -1099,9 +1136,9 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
     check(key.failure.ok() && key.key);
-    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
     auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
-    check(started.restored && started.sequence == 2 && started.reconciliation && started.reconciliation->archive &&
+    check(started.restored && started.sequence == base + 2 && started.reconciliation && started.reconciliation->archive &&
           started.reconciliation->archive->stage == archive::ReconcileStage::complete && started.reconciliation->archive->joined.size() == 1);
     check(archive::inventory(directory).names.empty());
     auto route = configure(owner);
@@ -1109,9 +1146,10 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
     auto request = input(owner, 1, "second", "second question", false);
     request.policy.endpoint = route.binding->endpoint;
     request.policy.digest = route.binding->digest;
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 3, "private second answer");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), base + 3, "private second answer");
     check(owner.close().closed);
   }
+  verify_modules(base + 3);
   auto days = std::filesystem::directory_iterator(calendar, ec);
   check(!ec);
   std::set<std::string> message_ids;
@@ -1198,8 +1236,46 @@ int main(int argc, char** argv) {
     std::cout << "native dialogue host passed\n";
     return 0;
   }
+  if(argc == 2 && std::string_view(argv[1]) == "--passive-module-restore") {
+    std::error_code ec;
+    auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-passive-XXXXXX").string();
+    check(!ec && ::mkdtemp(directory.data()));
+    Consumer consumer;
+    auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(created.failure.ok() && created.key);
+    auto key = [&] {
+      auto resolved = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+      check(resolved.failure.ok() && resolved.key);
+      return std::move(*resolved.key);
+    };
+    {
+      auto roster = passive_descriptors();
+      roster.descriptors.current.push_back({"unbound", "1", {"1"}, 200});
+      b::DialogueOwner owner(directory, key(), std::move(roster), 4);
+      auto failed = take<b::DialogueFault>(owner.start());
+      auto evidence = std::get<b::MemoryContributionFailure>(failed.evidence);
+      check(failed.code == b::DialogueCode::module_state && evidence.module == "unbound" && owner.close().closed);
+    }
+    {
+      b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
+      auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+      check(!started.restored && started.sequence == 0 && owner.close().closed);
+    }
+    private_head(directory, false, true, true);
+    {
+      b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
+      auto failed = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
+      check(failed.code == b::DialogueCode::module_state && std::get<c::Failure>(failed.evidence).code == c::Code::empty_plan);
+      check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy && owner.close().closed);
+    }
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    return 0;
+  }
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
-  check(active_fixture || argc == 4 || (argc == 5 && (std::string_view(argv[3]) == "persisted" || std::string_view(argv[3]) == "owner-compact")));
+  check(active_fixture || argc == 4 ||
+        (argc == 5 &&
+         (std::string_view(argv[3]) == "persisted" || (std::string_view(argv[3]) == "owner-compact" || std::string_view(argv[3]) == "owner-compact-modules"))));
   auto mode = active_fixture ? std::string_view("active") : std::string_view(argv[3]);
   bool stream = mode == "stream";
   bool failures = mode == "failures";
@@ -1207,10 +1283,10 @@ int main(int argc, char** argv) {
   auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-dialogue-XXXXXX").string();
   check(!ec && ::mkdtemp(directory.data()));
   Consumer consumer;
-  if(mode == "persisted" || mode == "owner-compact") {
+  if(mode == "persisted" || mode == "owner-compact" || mode == "owner-compact-modules") {
     check(argc == 5);
     if(mode == "persisted") persisted_dialogue(directory, argv[4], argv[1]);
-    else owner_compact_recovery(directory, argv[4], argv[1]);
+    else owner_compact_recovery(directory, argv[4], argv[1], mode == "owner-compact-modules");
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

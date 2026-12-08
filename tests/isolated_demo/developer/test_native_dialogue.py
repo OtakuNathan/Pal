@@ -30,7 +30,7 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
@@ -87,7 +87,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if number == 6:
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE pal_personas SET core_policy='invalid'")
-            if mode == "owner-compact":
+            if mode in ("owner-compact", "owner-compact-modules"):
                 answer = {1: "private first answer", 2: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
                     "summary": {"summary": "Private fixture dialogue was summarized."},
@@ -139,7 +139,7 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "owner-compact", "human-host"):
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
             db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
@@ -476,7 +476,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return
-        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact") else 2)
+        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
@@ -505,13 +505,14 @@ def test_native_dialogue_owner(mode, tmp_path):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return
-        if mode == "owner-compact":
+        if mode in ("owner-compact", "owner-compact-modules"):
             first, compact, resumed = [rows(body) for _, body in seen]
             assert compact[:len(first)] == first and compact[len(first)] == ("assistant", "private first answer")
             assert compact[-1][0] == "user" and "Produce a bounded continuity checkpoint" in compact[-1][1]
             assert "Private fixture dialogue was summarized." in resumed[-1][1]
             assert "first question" not in str(resumed) and resumed[-1][1].endswith("second question")
             assert authorizations == ["Bearer private-fixture-key"] * 3
+            assert "private checklist note" not in str(seen)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return

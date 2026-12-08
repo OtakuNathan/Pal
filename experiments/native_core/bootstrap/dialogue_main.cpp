@@ -32,6 +32,16 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["system"] = journal->system;
     result["storage_cleanup"] = journal->cleanup;
   }
+  if(auto* module = std::get_if<MemoryContributionFailure>(&fault->evidence)) {
+    result["module"] = module->module;
+    result["manifest_code"] = static_cast<int>(module->code);
+  }
+  if(auto* checklist = std::get_if<checklist::Failure>(&fault->evidence)) {
+    result["module"] = "checklist";
+    result["module_code"] = static_cast<int>(checklist->code);
+    result["module_item"] = checklist->index;
+    result["storage_code"] = static_cast<int>(checklist->storage.code);
+  }
   if(auto* archive = std::get_if<MemoryArchiveReconcileJoin>(&fault->evidence)) {
     result["archive_transport"] = static_cast<int>(archive->transport.code);
     result["archive_checkpoint"] = static_cast<int>(archive->checkpoint.code);

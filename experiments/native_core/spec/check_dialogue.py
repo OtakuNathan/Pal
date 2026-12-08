@@ -110,6 +110,8 @@ def main() -> int:
             ("restore_archive_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
             ("restore_archive_legacy", r"/\ observed /\ current /\ Arm", r"/\ observed /\ Arm", "ArchiveFromCurrent"),
             ("restore_archive_skip_current", r"/\ observed /\ ~current", r"/\ observed", "ReadyAfterRecovery"),
+            ("restore_archive_unprepared_direct", r"/\ observed /\ ~current /\ modulesPrepared", r"/\ observed /\ ~current", "ReadyAfterRecovery"),
+            ("restore_archive_unprepared_reconcile", r"/\ modulesPrepared /\ observed /\ current /\ Arm", r"/\ observed /\ current /\ Arm", "ArchiveFromCurrent"),
             ("restore_archive_early_ready", r"/\ pending=0 /\ reconciled", r"/\ pending=0", "ReadyAfterRecovery"),
         ):
             assert source.count(before) == 1

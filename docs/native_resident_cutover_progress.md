@@ -4862,3 +4862,37 @@ The abstract DialogueCompactSafety model now additionally requires
 prepared module evidence before installation; a deliberate mutant
 without this guard is detected. Payload validity remains a runtime
 obligation tested by the actual driver.
+
+### Native dialogue mounts passive checkpoint owners
+
+The independent DialogueOwner now composes an actual resident-affine native
+Checklist owner when its declared module roster contains Checklist schema 1.
+It refuses unbound non-Memory modules, a second Checklist declaration or a
+wrong current Checklist schema. It does not start those incomplete owner
+graphs. A recovered authenticated shell is only transport evidence: the
+Checklist domain owner independently prepares and installs its detached
+candidate before either Memory or Checklist is published. Authenticated
+absence prepares a fresh owner instead. Restore failures preserve typed
+module evidence; ingress stays fenced during archive reconciliation.
+
+Both ordinary closure and semantic/opaque Compact now capture actual current
+module state on the resident lane and move the complete contributions to the
+native journal. No recovered opaque module payload is recycled. Checklist state
+is not added to the model request or used to initiate operations. The Python
+plugin adapter is unchanged by this independent composition. The executable's
+existing HumanDialogueHost deployment still selects the Memory-only roster;
+production module mounting and the complete extension graph remain open.
+
+Exception-disabled independent source-overlay build succeeded. Real private
+DialogueOwner ordinary turn, semantic Compact, archive obstruction, failed
+restart, debt reconciliation and resumed turn preserve a nonempty Checklist
+from authenticated sequence 1 through sequence 4; the provider sees none of
+that local state. Cold owner tests check authenticated absence, unbound module
+and authenticated but domain-invalid Checklist rejection. The existing
+RestoreArchiveSafety model now requires complete domain preparation before
+direct Ready or archive reconciliation. Both missing-guard mutants fail as
+expected. Verification: 30 dialogue/legacy oracle pytest, 10 focused CTest,
+18 safe TLC models and 49 expected counterexamples. Native multi-module
+dialogue lifecycle Memcheck: zero definite, indirect or possible loss,
+zero memory errors, 3,532 bytes still reachable in loader/library allocations.
+No production service was activated.
