@@ -195,13 +195,65 @@ constexpr std::array human_commands{
     CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session."}};
 
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
-HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
-  auto step = joiner.finish(owner, owner.control(std::move(input)));
+HumanControlEvidence evidence(std::optional<DialogueStep> step) {
   if(!step) return {};
   if(auto* value = std::get_if<DialogueControlReceipt>(&*step)) return {std::move(*value), {}};
   if(auto* fault = std::get_if<DialogueFault>(&*step)) return {{}, std::move(*fault)};
   return {};
 }
+HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
+  return evidence(joiner.finish(owner, owner.control(std::move(input))));
+}
+HumanReply catalogue_exchange(DialogueOwner& owner, DialogueJoiner& joiner, HumanCatalogueOperation operation) {
+  return human_catalogue_reply(std::move(operation.expected), joiner.finish(owner, owner.control(std::move(operation.input))));
+}
+}
+HumanCatalogueOperation human_catalogue_view(std::uint64_t generation) {
+  return {m::HostCatalogueViewQuery{generation}, {HumanCatalogueCommand::list_models, {}}};
+}
+HumanCatalogueOperation human_target_effort(std::uint64_t generation, std::string endpoint, std::string timestamp) {
+  auto expected = endpoint;
+  return {m::HostCatalogueEffortRead{generation, std::move(endpoint), false, std::move(timestamp)},
+          {HumanCatalogueCommand::target_effort, std::move(expected)}};
+}
+HumanCatalogueOperation human_current_effort(std::uint64_t generation, std::string timestamp) {
+  return {m::HostCatalogueEffortRead{generation, {}, false, std::move(timestamp)}, {HumanCatalogueCommand::current_effort, {}}};
+}
+HumanCatalogueOperation human_commit_effort(std::uint64_t generation, std::string level, std::string timestamp) {
+  return {m::HostCatalogueEffortCommit{generation, {}, std::move(level), std::move(timestamp)}, {HumanCatalogueCommand::commit_effort, {}}};
+}
+HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::optional<DialogueStep> step) {
+  auto exchange = evidence(std::move(step));
+  switch(expected.command) {
+  case HumanCatalogueCommand::list_models: {
+    auto* value = receipt<m::HostCatalogueViewReceipt>(exchange);
+    if(!value || value->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::catalogue_view, std::move(exchange)};
+    return std::move(*value);
+  }
+  case HumanCatalogueCommand::target_effort: {
+    auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
+    if(!value || value->code != m::HostCatalogCode::ok || !value->storage || value->storage.extent != m::settings::Extent::not_applied)
+      return HumanFailed{HumanError::effort_read, std::move(exchange)};
+    if(value->rejected) return HumanRefused{HumanRefusal::effort, std::move(exchange)};
+    if(value->entries.empty()) return HumanRefused{HumanRefusal::unknown_endpoint, std::move(exchange)};
+    if(value->entries.size() != 1 || value->entries.front().endpoint != expected.endpoint) return HumanFailed{HumanError::effort_read, std::move(exchange)};
+    return std::move(*value);
+  }
+  case HumanCatalogueCommand::current_effort: {
+    auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
+    if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
+    if(value->entries.empty() && !value->rejected) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
+    return std::move(*value);
+  }
+  case HumanCatalogueCommand::commit_effort: {
+    auto* value = receipt<m::HostCatalogueEffortReceipt>(exchange);
+    if(!value || value->code != m::HostCatalogCode::ok || !value->setting.storage || !value->setting.view ||
+       value->setting.storage.extent != m::settings::Extent::committed)
+      return HumanRefused{HumanRefusal::effort, std::move(exchange)};
+    return std::move(*value);
+  }
+  }
+  return HumanFailed{HumanError::not_ready, std::move(exchange)};
 }
 std::optional<HumanImmediateControl> human_immediate_candidate(std::string text) {
   if(!control::slash_candidate(text, false)) return {};
@@ -442,38 +494,13 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   }
 
   HumanReply think(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
-    if(args.empty()) {
-      auto exchange = control(owner, joiner, m::HostCatalogueEffortRead{generation_, {}, false, std::move(now)});
-      auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
-      if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
-      if(value->entries.empty() && !value->rejected) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
-      return std::move(*value);
-    }
-    auto exchange = control(owner, joiner, m::HostCatalogueEffortCommit{generation_, {}, std::move(args[0]), std::move(now)});
-    auto* value = receipt<m::HostCatalogueEffortReceipt>(exchange);
-    if(!value || value->code != m::HostCatalogCode::ok || !value->setting.storage || !value->setting.view ||
-       value->setting.storage.extent != m::settings::Extent::committed)
-      return HumanRefused{HumanRefusal::effort, std::move(exchange)};
-    return std::move(*value);
+    return catalogue_exchange(
+        owner, joiner, args.empty() ? human_current_effort(generation_, std::move(now)) : human_commit_effort(generation_, std::move(args[0]), std::move(now)));
   }
 
   HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
-    if(args.empty()) {
-      auto exchange = control(owner, joiner, m::HostCatalogueViewQuery{generation_});
-      auto* value = receipt<m::HostCatalogueViewReceipt>(exchange);
-      if(!value || value->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::catalogue_view, std::move(exchange)};
-      return std::move(*value);
-    }
-    if(args.size() == 1) {
-      auto exchange = control(owner, joiner, m::HostCatalogueEffortRead{generation_, args[0], false, std::move(now)});
-      auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
-      if(!value || value->code != m::HostCatalogCode::ok || !value->storage || value->storage.extent != m::settings::Extent::not_applied)
-        return HumanFailed{HumanError::effort_read, std::move(exchange)};
-      if(value->rejected) return HumanRefused{HumanRefusal::effort, std::move(exchange)};
-      if(value->entries.empty()) return HumanRefused{HumanRefusal::unknown_endpoint, std::move(exchange)};
-      if(value->entries.size() != 1 || value->entries.front().endpoint != args[0]) return HumanFailed{HumanError::effort_read, std::move(exchange)};
-      return std::move(*value);
-    }
+    if(args.empty()) return catalogue_exchange(owner, joiner, human_catalogue_view(generation_));
+    if(args.size() == 1) return catalogue_exchange(owner, joiner, human_target_effort(generation_, std::move(args[0]), std::move(now)));
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, args[0], false});
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
     auto observed = owner.epoch();

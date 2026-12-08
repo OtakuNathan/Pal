@@ -97,6 +97,24 @@ using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, Human
                                 model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused,
                                 DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
 
+// A one-receipt human catalogue operation separates request preparation
+// from receipt interpretation. The owner-loop adapter may suspend on the
+// existing DialogueWait without retaining a command stack or user buffer.
+enum class HumanCatalogueCommand { list_models, target_effort, current_effort, commit_effort };
+struct HumanCatalogueExpectation {
+  HumanCatalogueCommand command;
+  std::string endpoint;
+};
+struct HumanCatalogueOperation {
+  DialogueControlInput input;
+  HumanCatalogueExpectation expected;
+};
+[[nodiscard]] HumanCatalogueOperation human_catalogue_view(std::uint64_t generation);
+[[nodiscard]] HumanCatalogueOperation human_target_effort(std::uint64_t generation, std::string endpoint, std::string timestamp);
+[[nodiscard]] HumanCatalogueOperation human_current_effort(std::uint64_t generation, std::string timestamp);
+[[nodiscard]] HumanCatalogueOperation human_commit_effort(std::uint64_t generation, std::string level, std::string timestamp);
+[[nodiscard]] HumanReply human_catalogue_reply(HumanCatalogueExpectation, std::optional<DialogueStep>);
+
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;
   std::uint32_t request_ms, compact_ms;

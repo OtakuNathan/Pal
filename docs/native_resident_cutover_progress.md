@@ -9060,3 +9060,22 @@ diagnostics remain only as comparison paths; the source gate still
 refuses release (18 old construction/effect sites, six remaining
 acceptance gates), and production run is not admitted.
 No deployment, push or remote CI.
+
+### Shared native catalogue control receipt boundary
+
+Extracted the existing actual human model-list, target-effort read,
+current-effort read and effort-commit request preparation and terminal
+receipt interpretation into owning typed values. The existing session
+uses precisely these operations, not a second implementation. Each
+operation can now be split at the existing DialogueWait boundary for a
+future common-loop caller. Storage extent, target identity, refusals
+and fault evidence retain their prior semantics. No change to the
+generated lifecycle topology or provider strategy. The common socket
+does not yet admit these controls; asynchronous admission and shutdown
+join remain to be wired before claiming their cutover.
+
+Rebuilt pal-native and native_dialogue_driver; eight focused dialogue
+regressions passed, including real model switching, effort changes,
+unselected startup, catalogue refresh, common socket generation and
+the additional model catalogue / target effort / unknown endpoint
+checks. No full gate, deployment or push.

@@ -405,12 +405,15 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert current() == "mirror-offline" and len(seen) == 2
                 return
             if mode == "cli-human-session":
-                panel = invoke("/model mirror-offline low\n/CONTROL@Pal\n/confirm\n/control unexpected\n/status\n/quit\n")
-                assert [item["event"] for item in panel] == ["ready", "advice", "control_panel", "refused", "refused", "status", "closed"], panel
+                panel = invoke("/model mirror-offline low\n/CONTROL@Pal\n/confirm\n/control unexpected\n/status\n/model\n/model mirror-offline\n/model non-existing-endpoint\n/quit\n")
+                assert [item["event"] for item in panel] == ["ready", "advice", "control_panel", "refused", "refused", "status", "models", "effort_view", "refused", "closed"], panel
                 assert_native_control_panel(panel[2])
                 assert panel[3]["reason"] == "no_confirmation" and panel[4]["reason"] == "unknown_command"
                 assert panel[5]["endpoint"] == "fixture-offline" and panel[5]["effort"] == "off"
                 assert panel[5]["usage"]["total"]["request_count"] == 0 and not seen
+                assert panel[6]["selected"] == "fixture-offline"
+                assert panel[7]["entries"][0]["endpoint"] == "mirror-offline"
+                assert panel[8]["reason"] == "unknown_endpoint"
                 events = invoke("/MODEL@Pal mirror-offline low\n/confirm\n/confirm\n/model fixture-offline high\nfirst question\n/confirm\n/think\n/think nonexistent\n/quit extra\n/status\n/quit\n")
                 assert [event["event"] for event in events] == ["ready", "advice", "selected", "refused", "advice", "reply", "refused", "effort_view", "refused", "refused", "status", "closed"], events
                 assert events[2]["endpoint"] == "mirror-offline" and events[2]["effort"] == "low"
