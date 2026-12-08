@@ -332,3 +332,18 @@ and independent differential profiles; they are not fallbacks for the
 complete native resident. The remainder of this README describes both the
 shared observable contract and the portable oracle; SDK and Python-hook
 implementation details apply only to the latter.
+
+### Default Native model data admission
+
+The Native bootstrap binds the exact ModelHost constructor and persisted
+settings, effort, selection, endpoint catalogue, public catalogue metadata
+and usage ABI declarations before memory storage reconciliation. The
+default profile requires the already-declared complete model service and
+these data contracts; missing versions no longer select the Python data
+repositories. Explicit experimental pilots retain their declared selection.
+Actual model-host construction consumes that bound contract and checks
+required data methods before model settings or catalogue configuration
+transactions. A method refusal joins the newly constructed lane and
+reports any cleanup failure. The same host supplies the native settings,
+endpoint and usage adapters. No access protocol, provider shape,
+transport, model strategy or request admission semantics change here.

@@ -16,6 +16,7 @@ import weakref
 from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation import utc_now
+from pal.foundation.native_contracts import bind_native_factory
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
@@ -1486,6 +1487,9 @@ class NativeModelModule(Protocol):
     MODEL_SELECTION_TRANSACTION_ENABLED: int
     MODEL_ENDPOINT_CONFIGURATION_ENABLED: int
     MODEL_SETTINGS_STORE_ENABLED: int
+    MODEL_SETTINGS_SNAPSHOT_ENABLED: int
+    MODEL_EFFORT_SETTINGS_OWNER_ENABLED: int
+    MODEL_EFFORT_SETTINGS_BATCH_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_CATALOGUE_VIEW_ENABLED: int
     MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED: int
@@ -1619,16 +1623,104 @@ class NativeCompactFinished:
 NativeCompactProgramResult = NativeStreamReceipt | NativeCompactNeedPending | NativeCompactSubmitReady | NativeCompactFinished
 
 
+@dataclass(frozen=True, slots=True)
+class NativeModelDataContract:
+    """Cold model data declarations; no endpoint, access or transport is opened."""
+
+    module: NativeModelModule
+    constructor: Callable[[int], NativeModelBinding]
+    required: bool
+    settings_store: bool
+    settings_snapshot: bool
+    effort_resolution: bool
+    effort_batch: bool
+    selection_settings: bool
+    selection_transaction: bool
+    endpoint_configuration: bool
+    endpoint_catalog: bool
+    endpoint_catalog_revision: bool
+    usage_ledger: bool
+    catalogue_view: bool
+    catalogue_cache_snapshot: bool
+    catalogue_metadata: bool
+
+    @classmethod
+    def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
+        native = cast(NativeModelModule, module)
+        factory = bind_native_factory(lambda: ((native.MODEL_SERVICE_ENABLED,), native.ModelHost),
+                                      (1,), "native model service requires a model-enabled extension")
+
+        def declared(read: Callable[[], int], version: int, name: str) -> bool:
+            try:
+                available = read() == version
+            except AttributeError:
+                available = False
+            if required and not available:
+                raise RuntimeError(f"native model data contract unavailable: {name}")
+            return available
+
+        return cls(native, factory, required,
+                   settings_store=declared(lambda: native.MODEL_SETTINGS_STORE_ENABLED, 1, "settings_store"),
+                   settings_snapshot=declared(lambda: native.MODEL_SETTINGS_SNAPSHOT_ENABLED, 1, "settings_snapshot"),
+                   effort_resolution=declared(lambda: native.MODEL_EFFORT_SETTINGS_OWNER_ENABLED, 1, "effort_resolution"),
+                   effort_batch=declared(lambda: native.MODEL_EFFORT_SETTINGS_BATCH_ENABLED, 1, "effort_batch"),
+                   selection_settings=declared(lambda: native.MODEL_SELECTION_SETTINGS_ENABLED, 1, "selection_settings"),
+                   selection_transaction=declared(lambda: native.MODEL_SELECTION_TRANSACTION_ENABLED, 1, "selection_transaction"),
+                   endpoint_configuration=declared(lambda: native.MODEL_ENDPOINT_CONFIGURATION_ENABLED, 1, "endpoint_configuration"),
+                   endpoint_catalog=declared(lambda: native.MODEL_ENDPOINT_CATALOG_ENABLED, 1, "endpoint_catalog"),
+                   endpoint_catalog_revision=declared(lambda: native.MODEL_ENDPOINT_CATALOG_REVISION_ENABLED, 1, "endpoint_catalog_revision"),
+                   usage_ledger=declared(lambda: native.MODEL_USAGE_LEDGER_ENABLED, 1, "usage_ledger"),
+                   catalogue_view=declared(lambda: native.MODEL_CATALOGUE_VIEW_ENABLED, 2, "catalogue_view"),
+                   catalogue_cache_snapshot=declared(lambda: native.MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED, 1, "catalogue_cache_snapshot"),
+                   catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"))
+
+    @staticmethod
+    def _callable(read: Callable[[], object]) -> bool:
+        try:
+            return callable(read())
+        except AttributeError:
+            return False
+
+    def validate(self, binding: NativeModelBinding) -> None:
+        if not self.required:
+            return
+        for name, read in (
+            ("apply_settings", lambda: binding.apply_settings),
+            ("snapshot_settings", lambda: binding.snapshot_settings),
+            ("resolve_configured_effort", lambda: binding.resolve_configured_effort),
+            ("resolve_configured_effort_batch", lambda: binding.resolve_configured_effort_batch),
+            ("selection_settings", lambda: binding.selection_settings),
+            ("prepare_selection", lambda: binding.prepare_selection),
+            ("commit_selection", lambda: binding.commit_selection),
+            ("configure_catalog", lambda: binding.configure_catalog),
+            ("catalog_replay_policy", lambda: binding.catalog_replay_policy),
+            ("read_endpoint_catalog", lambda: binding.read_endpoint_catalog),
+            ("read_endpoint_catalog_revision", lambda: binding.read_endpoint_catalog_revision),
+            ("apply_usage", lambda: binding.apply_usage),
+            ("read_catalogue_view", lambda: binding.read_catalogue_view),
+            ("read_catalogue_cache_snapshot", lambda: binding.read_catalogue_cache_snapshot),
+            ("read_catalogue_metadata", lambda: binding.read_catalogue_metadata),
+            ("write_catalogue_effort", lambda: binding.write_catalogue_effort),
+            ("read_catalogue_effort", lambda: binding.read_catalogue_effort),
+            ("read_catalogue_output", lambda: binding.read_catalogue_output),
+            ("capture_catalogue_settings", lambda: binding.capture_catalogue_settings),
+            ("assess_catalogue_switch", lambda: binding.assess_catalogue_switch),
+        ):
+            if not self._callable(read):
+                raise RuntimeError(f"native model data method unavailable: {name}")
+
+    def supports(self, read: Callable[[], object]) -> bool:
+        return self.required or self._callable(read)
+
+
 class NativeModelHost:
-    def __init__(self, module: object, *, capacity: int = 16, image_root: Path | None = None):
+    def __init__(self, module: object, *, capacity: int = 16, image_root: Path | None = None,
+                 data_contract: NativeModelDataContract | None = None):
         binding_module = cast(NativeModelModule, module)
         self._binding_module = binding_module
-        try:
-            enabled = binding_module.MODEL_SERVICE_ENABLED
-        except AttributeError as exc:
-            raise RuntimeError("native model service requires a model-enabled extension") from exc
-        if enabled != 1:
-            raise RuntimeError("native model service requires a model-enabled extension")
+        contract = data_contract if data_contract is not None else NativeModelDataContract.bind(module)
+        if contract.module is not binding_module:
+            raise RuntimeError("native model data contract belongs to another extension")
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -1738,7 +1830,20 @@ class NativeModelHost:
         except AttributeError:
             self.shares_marker_aux_mount = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
-        self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
+        native_binding = contract.constructor(capacity)
+        try:
+            contract.validate(native_binding)
+        except BaseException as primary:
+            # No endpoint or settings transaction has started. Join the
+            # constructed lane on ABI refusal before returning the error.
+            try:
+                code, system, joined = native_binding.shutdown()
+                if code != RegistryCode.OK or not joined:
+                    raise NativeModelMountError(RegistryCode(code) if code != RegistryCode.OK else RegistryCode.BOUND_WITH_WORK, system)
+            except BaseException as cleanup:
+                primary.add_note(f"native model data admission cleanup failed: {cleanup}")
+            raise
+        self._binding: NativeModelBinding | None = native_binding
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
         self._cache_lifetimes: dict[CacheLifetimeCommand, NativeCacheLifetime] = {}
         self._binding_policies: dict[BindingPolicyCommand, NativeBindingPolicy] = {}
@@ -1823,38 +1928,28 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
-        self.owns_settings_store = getattr(binding_module, "MODEL_SETTINGS_STORE_ENABLED", 0) == 1
-        self.owns_settings_snapshot = getattr(binding_module, "MODEL_SETTINGS_SNAPSHOT_ENABLED", 0) == 1
-        self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
-        self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
-        try:
-            self.owns_selection_settings = binding_module.MODEL_SELECTION_SETTINGS_ENABLED == 1
-        except AttributeError:
-            self.owns_selection_settings = False
-        try:
-            self.owns_selection_transaction = binding_module.MODEL_SELECTION_TRANSACTION_ENABLED == 1
-        except AttributeError:
-            self.owns_selection_transaction = False
+        self.owns_settings_store = contract.settings_store
+        self.owns_settings_snapshot = contract.settings_snapshot
+        self.owns_effort_resolution = contract.effort_resolution
+        self.owns_effort_batch = contract.effort_batch
+        self.owns_selection_settings = contract.selection_settings
+        self.owns_selection_transaction = contract.selection_transaction
         self.owns_terminal_selection = (self.owns_selection_transaction
-            and callable(getattr(self._binding, "commit_selection", None)))
-        self.owns_catalogue_effort = self.owns_selection_settings and callable(getattr(self._binding, "write_catalogue_effort", None))
-        self.owns_catalogue_effort_read = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_effort", None))
-        self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
-        self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
-        self.owns_catalogue_view = (getattr(binding_module, "MODEL_CATALOGUE_VIEW_ENABLED", 0) == 2
-                                    and callable(getattr(self._binding, "read_catalogue_view", None)))
-        self.owns_catalogue_cache_snapshot = (getattr(binding_module, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", 0) == 1
-            and callable(getattr(self._binding, "read_catalogue_cache_snapshot", None)))
-        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 3
-            and callable(getattr(self._binding, "read_catalogue_metadata", None)))
-        self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
-        try:
-            self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
-        except AttributeError:
-            self.owns_endpoint_configuration = False
-        self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
-        self.owns_endpoint_catalog_revision = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0) == 1
-        self.owns_usage_ledger = getattr(binding_module, "MODEL_USAGE_LEDGER_ENABLED", 0) == 1
+            and contract.supports(lambda: native_binding.commit_selection))
+        self.owns_catalogue_effort = self.owns_selection_settings and contract.supports(lambda: native_binding.write_catalogue_effort)
+        self.owns_catalogue_effort_read = self.owns_selection_settings and contract.supports(lambda: native_binding.read_catalogue_effort)
+        self.owns_catalogue_output = self.owns_selection_settings and contract.supports(lambda: native_binding.read_catalogue_output)
+        self.owns_catalogue_settings = self.owns_selection_settings and contract.supports(lambda: native_binding.capture_catalogue_settings)
+        self.owns_catalogue_view = (contract.catalogue_view and contract.supports(lambda: native_binding.read_catalogue_view))
+        self.owns_catalogue_cache_snapshot = (contract.catalogue_cache_snapshot
+            and contract.supports(lambda: native_binding.read_catalogue_cache_snapshot))
+        self.owns_catalogue_metadata = (contract.catalogue_metadata
+            and contract.supports(lambda: native_binding.read_catalogue_metadata))
+        self.owns_catalogue_switch = self.owns_selection_settings and contract.supports(lambda: native_binding.assess_catalogue_switch)
+        self.owns_endpoint_configuration = contract.endpoint_configuration
+        self.owns_endpoint_catalog = contract.endpoint_catalog
+        self.owns_endpoint_catalog_revision = contract.endpoint_catalog_revision
+        self.owns_usage_ledger = contract.usage_ledger
         try:
             self.owns_switch_assessment = binding_module.MODEL_SWITCH_ASSESSMENT_ENABLED == 1
         except AttributeError:

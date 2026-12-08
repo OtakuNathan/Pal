@@ -101,6 +101,10 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     from pal.bootstrap import compose_runtime
     from pal.bootstrap.native_passive import NativePassiveOwners
     from pal.bootstrap.native_history import NativeHistoryBindings
+    from pal.llm.native_model_service import NativeModelDataContract, NativeModelHost
+    from pal.llm.native_settings import NativeRuntimeSettingsRepository
+    from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+    from pal.llm.native_usage import NativeUsageLedger
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 
@@ -125,6 +129,22 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
         return history
 
     monkeypatch.setattr(NativeHistoryBindings, "bind", staticmethod(capture_history))
+    model_contracts = []
+    bind_model = NativeModelDataContract.bind
+    host_contracts = []
+    construct_host = NativeModelHost.__init__
+
+    def capture_model(module, *, required=False):
+        contract = bind_model(module, required=required)
+        model_contracts.append(contract)
+        return contract
+
+    def capture_host(self, module, **kwargs):
+        host_contracts.append(kwargs["data_contract"])
+        construct_host(self, module, **kwargs)
+
+    monkeypatch.setattr(NativeModelDataContract, "bind", staticmethod(capture_model))
+    monkeypatch.setattr(NativeModelHost, "__init__", capture_host)
 
     async def run():
         wizard = WizardService()
@@ -148,6 +168,16 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.memory_service.l1_store.turns is history.turns
             assert handle.memory_service.history_owner_factory is history.history_owner_factory
             assert handle.core.context.module_registry.require("memory").runtime_state_port.native_checkpoint_metadata is history.checkpoint_metadata
+            assert len(model_contracts) == 1 and model_contracts[0].required
+            assert len(host_contracts) == 1 and host_contracts[0] is model_contracts[0]
+            settings = handle.llm_runtime.settings_repository
+            catalogue = handle.llm_runtime.endpoint_resolver.repository
+            usage = handle.llm_runtime.usage_ledger
+            assert isinstance(settings, NativeRuntimeSettingsRepository)
+            assert isinstance(catalogue, NativeLLMEndpointRepository)
+            assert isinstance(usage, NativeUsageLedger)
+            assert settings._host is catalogue._host
+            assert usage.belongs_to(settings._host)
             assert handle.core.context.port_registry is bundle.ports
             assert handle.core.context.configuration_operations is bundle.configuration_operations
             assert handle.configuration_service.operations is bundle.configuration_operations

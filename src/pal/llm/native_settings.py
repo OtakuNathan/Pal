@@ -103,8 +103,14 @@ class NativeRuntimeSettingsRepository:
         if not host.owns_settings_snapshot:
             raise RuntimeError("native model settings snapshot contract unavailable")
         self._host = host
-        self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
-        self.owns_effort_batch = getattr(host, "owns_effort_batch", False)
+        try:
+            self.owns_effort_resolution = host.owns_effort_resolution
+        except AttributeError:
+            self.owns_effort_resolution = False
+        try:
+            self.owns_effort_batch = host.owns_effort_batch
+        except AttributeError:
+            self.owns_effort_batch = False
         try:
             self.owns_selection_settings = host.owns_selection_settings
         except AttributeError:

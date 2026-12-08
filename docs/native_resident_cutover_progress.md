@@ -7649,3 +7649,38 @@ without changing the whitelist. No new C++ or state machine was required.
 The existing 20-site source refusal and full independent Native Memory/
 Resident orchestration remain outstanding; no production activation or
 remote CI.
+
+### Require the default Native Model data contract at cold startup
+
+Default Native-profile bootstrap now refuses an incomplete model-service
+declaration instead of selecting Python settings/catalogue/usage owners.
+It binds the exact ModelHost constructor and the current settings snapshot,
+effort, selection, endpoint configuration/catalogue revision, usage and
+public catalogue ABI declarations before MemoryStorage recovery/migration.
+NativeModelHost consumes the admitted constructor and data declaration
+record. The actual constructed binding is checked for the required data
+methods, before any model settings transaction; a missing method joins
+the newly constructed lane, retaining cleanup evidence on failure. This
+actual-method check occurs at host construction, not in the earlier
+declaration-only binding. Ordinary explicit experimental pilot selections
+retain the prior optional-feature behavior. The existing access,
+generation, tool surface, provider/transport strategy and request
+admission semantics are unchanged.
+
+Ten deliberately incompatible model declarations refuse actual bootstrap
+before memory reconciliation. Other regressions establish that declaration
+inspection invokes no constructor, a frozen contract retains its
+constructor and versions even after private module attribute replacement,
+missing actual methods join the constructed lane, and a contract cannot
+be reused for another extension. A real private bootstrap verifies the
+same admitted contract reaches ModelHost and the actual native settings,
+endpoint catalogue and usage adapters share that host.
+
+91 focused model data/settings/selection/inventory/accounting, native
+Memory/Channel/configuration bootstrap, private runtime and architecture
+tests passed. Contract mypy passed all 120 files. The unreviewed dynamic
+access inventory drops from 76 to 55 without new occurrences or changing
+the whitelist. No native state machine or C++ implementation changed.
+The 20 old Python construction/call sites remain in the source gate,
+including LLMRuntime orchestration; this is not whole native service
+or release acceptance. No live activation or remote CI.

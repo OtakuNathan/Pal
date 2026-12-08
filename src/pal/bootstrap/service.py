@@ -150,6 +150,14 @@ def compose_runtime(
     if native_module is not None:
         from pal.bootstrap.native_history import NativeHistoryBindings
         history_bindings = NativeHistoryBindings.bind(native_module, native_profile)
+    model_data_contract = None
+    if native_module is not None:
+        from pal.llm.native_model_service import NativeModelDataContract
+        if native_profile.mode == "default" and not native_profile.model_required:
+            raise RuntimeError("native resident requires the complete model service declaration")
+        if native_profile.model:
+            model_data_contract = NativeModelDataContract.bind(
+                native_module, required=native_profile.mode == "default")
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():
@@ -273,9 +281,9 @@ def compose_runtime(
         native_ws = NativeWebSocketTransport(cast(WebSocketSessionPort, core.bridge.transport))
     native_model_host = None
     if native_model_requested:
-        from pal.core.native_backend import load_native_extension
         from pal.llm.native_model_service import NativeModelHost
-        native_model_host = NativeModelHost(load_native_extension())
+        assert native_module is not None and model_data_contract is not None
+        native_model_host = NativeModelHost(native_module, data_contract=model_data_contract)
         if native_model_host.supports_secret_store:
             native_model_host.configure_secrets(registration.runtime.runtime_root)
     if native_profile.model_required:

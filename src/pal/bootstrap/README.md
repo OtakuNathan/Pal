@@ -40,3 +40,11 @@ native history cut/payload and declared passive data contracts; only the
 explicit experimental pilot retains its requested portable L1 selection.
 The consuming Memory facade receives the exact admitted store and
 factories, not a second table constructed later.
+
+The default Native profile also binds `NativeModelDataContract` before
+memory storage recovery/migration. It requires the native model service and
+the persisted data ABI declarations rather than selecting portable settings,
+endpoint catalogue or usage owners. The constructed ModelHost subsequently
+validates the actual required data methods before opening model settings
+transactions. Explicit experimental pilots retain their declared selection;
+this is not yet independent Native LLM or resident composition.
