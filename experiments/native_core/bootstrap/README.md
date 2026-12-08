@@ -1596,3 +1596,24 @@ flow; it can observe one already-buffered human immediate control before
 submission. Side-question handling and model-private strategy remain
 separate. This is an actual domain effect boundary, not yet the complete
 common Resident TurnProgram integration.
+
+### Ordinary draft acceptance and closure receipts
+
+A successfully joined ordinary human text generation returns an exact
+`DialogueDraft` ticket, with the response still private in the
+DialogueOwner. `accept(ticket)` validates and consumes that receipt,
+reobserves the retained History projection, then publishes the sealed text
+to the active record. A stop latched before acceptance discards the draft;
+the already submitted provider/usage receipt remains true. Failure and
+cancellation paths also return an explicit `DialogueCloseReady` receipt,
+but without accepted text. After successful acceptance that receipt carries
+the owning immutable response (actual RAM publication), not a checkpoint
+claim. Only `close_turn(ticket)` closes the record, promotes the closed
+prefix and admits the actual FF journal save. Its physical save ticket is
+joined independently. An accepted answer cannot be cancelled or accepted
+again at this close boundary. Terminal failure diagnostics preserve
+`history_accepted` independently of persistence and provider extent.
+The actual human consumer follows these distinct domain boundaries;
+none of the draft/close operations is reachable from model-authored
+commands. The common full Resident TurnProgram consumer is still separate
+integration work.

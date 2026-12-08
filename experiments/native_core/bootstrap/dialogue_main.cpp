@@ -415,8 +415,8 @@ class Consumer final : public DialogueJoiner {
   bool service_immediate(DialogueOwner& owner, DialogueTicket ticket, HumanSideIngress* ingress, bool side_only) {
     if(stopping_ || !socket_ || (!presentation_route_ && !side_)) return false;
     auto interrupt_allowed = ticket.operation == DialogueOperation::prepare || ticket.operation == DialogueOperation::submit_generation ||
-                             ticket.operation == DialogueOperation::open || ticket.operation == DialogueOperation::observe ||
-                             ticket.operation == DialogueOperation::join;
+                             ticket.operation == DialogueOperation::accept_draft || ticket.operation == DialogueOperation::open ||
+                             ticket.operation == DialogueOperation::observe || ticket.operation == DialogueOperation::join;
     if(auto request = socket_->take_immediate(interrupt_allowed, ingress && !side_ && !side_only)) {
       if(request->command == HumanImmediateControl::side_question) {
         // The mailbox has admitted a distinct, exact peer route. Only
@@ -689,6 +689,15 @@ public:
         step = owner.submit(prepared->ticket);
         continue;
       }
+      if(auto* draft = std::get_if<DialogueDraft>(&step)) {
+        if(!side_only) (void)service_immediate(owner, draft->ticket, ingress, false);
+        step = owner.accept(draft->ticket);
+        continue;
+      }
+      if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
+        step = owner.close_turn(closing->ticket);
+        continue;
+      }
       auto* wait = std::get_if<DialogueWait>(&step);
       if(!wait) break;
       if(!main_watch.active()) {
@@ -771,11 +780,12 @@ bool turn_result(EventSink const& output, DialogueTurn value) {
     return output(DisplayKind::interrupted,
                   {{"event", "turn_interrupted"}, {"extent", static_cast<int>(value.extent)}, {"checkpoint", value.checkpoint->sequence}});
   if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
-     !value.checkpoint || !value.response || value.extent != m::Extent::submitted) {
+     !value.checkpoint || !value.response || !value.history_accepted || value.extent != m::Extent::submitted) {
     auto reported =
         output(DisplayKind::failure, {{"event", "turn_failed"},
                                       {"extent", static_cast<int>(value.extent)},
                                       {"cancelled", value.cancelled},
+                                      {"history_accepted", value.history_accepted},
                                       {"failure", fault_json(value.failure)},
                                       {"cleanup", fault_json(value.cleanup)},
                                       {"persistence", fault_json(value.persistence)},

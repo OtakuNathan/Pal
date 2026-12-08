@@ -58,6 +58,6 @@ SafetyNext == Edit \/ Restore \/ Restored \/ Bind \/ Progress \/ Stage \/ Instal
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 StagedExact == staged#0 => staged=candidate
 InstalledExact == state \in {"CompactSaving","CompactReconciling"} => live=staged /\ staged#0
-BeforeInstall == state \in {"Ready","Preparing","Prepared","CompactBinding","CompactPreparing","CompactOpening","CompactObserving","CompactJoining","CompactArchiving"} => live=durable
+BeforeInstall == state \in {"Ready","Preparing","Prepared","Draft","ClosingRecord","CompactBinding","CompactPreparing","CompactOpening","CompactObserving","CompactJoining","CompactArchiving"} => live=durable
 GenerationExact == used#0 => used=durable
 ====

@@ -80,7 +80,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             status = 200
             answer = ("private first answer" if number == 1 else "private second answer")
             if mode == "failures":
-                answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
+                answer = {3: "cancelled answer", 4: "discarded staged answer", 5: "private first answer", 6: "private second answer"}.get(number, "")
             if mode in ("human-session", "cli-human-session"):
                 answer = "/think high"
             if mode == "cli-reset":
@@ -1570,7 +1570,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return
-        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules") else 2)
+        assert len(seen) == (6 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
@@ -1641,7 +1641,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         assert "private later clarification" in "".join(text for _, text in before)
         assert after[:len(before)] == before
         assert after[len(before):] == [("assistant", "private first answer"), ("user", "second question")]
-        assert "fixture_noop" not in json.dumps(after) and "cancelled answer" not in json.dumps(after)
+        assert "fixture_noop" not in json.dumps(after) and "cancelled answer" not in json.dumps(after) and "discarded staged answer" not in json.dumps(after)
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             print(result.stderr)
     finally:

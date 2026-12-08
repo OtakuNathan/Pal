@@ -75,7 +75,9 @@ enum class DialogueOperation {
   handoff_select,
   reset_offer,
   reset_commit,
-  submit_generation
+  submit_generation,
+  accept_draft,
+  close_record
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -92,6 +94,16 @@ struct DialogueWait {
 // Only the same owner's explicit submit() consumes this exact receipt.
 struct DialoguePrepared {
   DialogueTicket ticket;
+};
+// Joined text-only response, still private to the round owner.
+struct DialogueDraft {
+  DialogueTicket ticket;
+};
+// The ordinary record needs explicit closure. An accepted response
+// is an owning receipt of RAM publication, not durable checkpoint proof.
+struct DialogueCloseReady {
+  DialogueTicket ticket;
+  ir::ResponseRef accepted;
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -124,6 +136,8 @@ struct DialogueTurn {
   std::optional<model::HostNumber> outstanding_stream;
   std::optional<model::usage::Code> accounting_failure;
   bool transient = false;
+  // Actual assistant RAM publication, independently of closure/save.
+  bool history_accepted = false;
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -213,7 +227,7 @@ struct DialogueResetReport {
   std::optional<persistence::ResetStorageReceipt> storage;
 };
 using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
-                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared>;
+                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -260,6 +274,8 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
+  [[nodiscard]] DialogueStep accept(DialogueTicket);
+  [[nodiscard]] DialogueStep close_turn(DialogueTicket);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();

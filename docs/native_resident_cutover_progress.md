@@ -8755,3 +8755,48 @@ Source audit remains 18 old construction/effect sites and no production
 run. This is the actual preflight/submit portion of the common Turn
 effect boundary; the remaining direct TurnProgram effects and full
 graph gates are still open. No deployment, push or remote CI.
+
+### Separate actual model draft acceptance from ordinary record closure
+
+After the real ModelHost stream has physically joined, an ordinary
+text-only round now returns an exact private `DialogueDraft` ticket.
+The actual History mutation is a separate `accept(ticket)` operation.
+Only its successful publication transfers the immutable accepted answer
+in `DialogueCloseReady`. Before that publication, an explicit stop can
+discard the draft without inventing a provider rollback; after it, the
+same answer cannot be cancelled or accepted again. Both accepted and
+failed/cancelled rounds use the exact `close_turn(ticket)` operation to
+close the active record, promote the prefix and admit the FF journal
+save. The save still returns its real independently joined storage
+receipt. Typed terminal diagnostics retain the actual `history_accepted`
+fact even on later persistence/closure failure. The actual human
+consumer uses these boundaries, not an additional parallel owner or a
+compatibility selection.
+
+Actual native driver coverage now observes the authenticated durable
+head unchanged both after model join and after RAM acceptance but
+before closure/save. It tests foreign, stale, wrong-operation and
+duplicate draft/close receipts, rejects interrupt after acceptance,
+and explicitly stops a physically joined draft before acceptance.
+The local provider fixture proves the discarded staged response never
+enters subsequent wire history, while the provider submission extent
+remains submitted. Persistence conflict retains actual accepted RAM
+evidence. The rebuilt exception-disabled, Lease-checked dialogue and
+side suites passed 57/57, four-shape stream and independent pinned
+legacy oracle 18 passed with one intentionally skipped performance
+benchmark. Five focused CTests passed.
+
+Regenerated and checked DialoguePhase and extended the exact domain
+receipt, private draft/acceptance, closure and parallel-side guards.
+Full affected check_dialogue.py: 29 safe models, 94 expected mutant
+counterexamples, including newly separated draft-after-join and
+accept-after-stop checks. DialogueSafety explored 6,239 distinct
+states under its increased finite ticket bound; runtime I/O and
+payload assertions remain separate. Three actual native Memcheck
+cases (failures, storage conflict, host) had zero definite, indirect
+or possible loss and zero errors; still-reachable dependency bytes
+896, 528, 2,548 respectively. Source audit remains 18 old
+construction/effect sites and no implemented production run. This
+separates actual Generate/Accept/Close effect boundaries; common
+Resident TurnProgram integration and complete graph remain open.
+No deployment, push or remote CI.

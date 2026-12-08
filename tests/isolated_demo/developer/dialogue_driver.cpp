@@ -117,6 +117,16 @@ int wait_identity_fixture(int fd) {
   if(status > 0 && (waiter.revents & (POLLIN | POLLHUP))) return 0;
   return status == 0 ? ETIMEDOUT : status < 0 ? errno : EIO;
 }
+// The fixture can either explicitly inspect a boundary, or follow the
+// same ordinary sequence as the actual local human consumer.
+b::DialogueStep consume_boundaries(b::DialogueOwner& owner, b::DialogueStep step) {
+  for(;;) {
+    if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) step = owner.submit(prepared->ticket);
+    else if(auto* draft = std::get_if<b::DialogueDraft>(&step)) step = owner.accept(draft->ticket);
+    else if(auto* closing = std::get_if<b::DialogueCloseReady>(&step)) step = owner.close_turn(closing->ticket);
+    else return step;
+  }
+}
 class Consumer {
   uv_loop_t loop_{};
   struct Waiter {
@@ -165,13 +175,23 @@ public:
     }
     std::abort();
   }
-  b::DialogueStep finish(b::DialogueOwner& owner, b::DialogueStep step, std::string* preview = nullptr, bool stop_after_open = false) {
-    bool stopped = false;
+  b::DialogueDraft draft(b::DialogueOwner& owner, b::DialogueStep step, std::string* preview = nullptr) {
     for(unsigned i = 0; i < 1000; ++i) {
       if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) {
         step = owner.submit(prepared->ticket);
         continue;
       }
+      if(auto* draft = std::get_if<b::DialogueDraft>(&step)) return *draft;
+      auto waiting = take<b::DialogueWait>(std::move(step));
+      if(preview && waiting.delta) *preview += waiting.delta->text;
+      step = next(owner, std::move(waiting));
+    }
+    std::abort();
+  }
+  b::DialogueStep finish(b::DialogueOwner& owner, b::DialogueStep step, std::string* preview = nullptr, bool stop_after_open = false) {
+    bool stopped = false;
+    for(unsigned i = 0; i < 1000; ++i) {
+      step = consume_boundaries(owner, std::move(step));
       auto* waiting = std::get_if<b::DialogueWait>(&step);
       if(!waiting) return step;
       if(stop_after_open && !stopped && waiting->ticket.operation == b::DialogueOperation::open) {
@@ -203,13 +223,13 @@ void successful(b::DialogueTurn value, std::uint64_t sequence, std::string expec
       }
     }
   }
-  check(!value.failure && !value.cleanup && !value.persistence && !value.cancelled && value.memory_closed && value.joined && !value.outstanding_stream &&
-        value.extent == m::Extent::submitted && value.checkpoint && value.checkpoint->sequence == sequence && value.response);
+  check(!value.failure && !value.cleanup && !value.persistence && !value.cancelled && value.memory_closed && value.history_accepted && value.joined &&
+        !value.outstanding_stream && value.extent == m::Extent::submitted && value.checkpoint && value.checkpoint->sequence == sequence && value.response);
   check(std::get<ir::Text>(value.response->message.parts.front()).text == expected);
 }
 void rejected(b::DialogueTurn value, std::uint64_t sequence, bool cancelled, m::Extent extent) {
-  check(!value.cleanup && !value.persistence && !value.response && value.memory_closed && value.cancelled == cancelled && value.extent == extent &&
-        value.checkpoint && value.checkpoint->sequence == sequence && !value.outstanding_stream);
+  check(!value.cleanup && !value.persistence && !value.response && !value.history_accepted && value.memory_closed && value.cancelled == cancelled &&
+        value.extent == extent && value.checkpoint && value.checkpoint->sequence == sequence && !value.outstanding_stream);
   if(!cancelled) check(bool(value.failure));
 }
 // Write an independent, actual authenticated journal head for the cold
@@ -424,10 +444,7 @@ void human_parallel_side(std::string directory, m::MountInput config) {
           if(count == 3 && a) z = nullptr;
           pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
           check(::poll(waits, 2, 10000) > 0);
-          if(a && waits[0].revents) {
-            main = owner.advance(a->ticket);
-            if(auto* prepared = std::get_if<b::DialoguePrepared>(&main)) main = owner.submit(prepared->ticket);
-          }
+          if(a && waits[0].revents) { main = consume_boundaries(owner, owner.advance(a->ticket)); }
           if(z && waits[1].revents) side = owner.advance(z->ticket);
         }
         auto result = take<b::DialogueTurn>(std::move(side));
@@ -471,7 +488,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'a', "baseline", "baseline question")))), 1,
                "baseline answer");
     auto next = [&](b::DialogueStep step) {
-      if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) return owner.submit(prepared->ticket);
+      step = consume_boundaries(owner, std::move(step));
       auto* wait = std::get_if<b::DialogueWait>(&step);
       if(!wait) return step;
       pollfd item{wait->fd, POLLIN, 0};
@@ -506,10 +523,7 @@ void parallel_side(std::string directory, m::MountInput config) {
       auto* z = std::get_if<b::DialogueWait>(&side);
       pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
       check(::poll(waits, 2, 10000) > 0);
-      if(a && waits[0].revents) {
-        main = owner.advance(a->ticket);
-        if(auto* prepared = std::get_if<b::DialoguePrepared>(&main)) main = owner.submit(prepared->ticket);
-      }
+      if(a && waits[0].revents) { main = consume_boundaries(owner, owner.advance(a->ticket)); }
       if(z && waits[1].revents) side = owner.advance(z->ticket);
     }
     successful(take<b::DialogueTurn>(std::move(main)), 2, "parallel main answer");
@@ -524,7 +538,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
     side = owner.begin(std::move(late_side));
     check(std::holds_alternative<b::DialogueWait>(side));
-    while(std::holds_alternative<b::DialogueWait>(main) || std::holds_alternative<b::DialoguePrepared>(main)) main = next(std::move(main));
+    while(std::holds_alternative<b::DialogueWait>(main)) main = consume_boundaries(owner, next(std::move(main)));
     successful(take<b::DialogueTurn>(std::move(main)), 3, "late main answer");
     check(take<b::DialogueStatus>(owner.status()).active_turns == 1);
     check(!owner.close().closed && take<b::DialogueFault>(owner.offer_reset()).code == b::DialogueCode::busy);
@@ -1687,8 +1701,8 @@ int main(int argc, char** argv) {
     auto generation = configure(owner, mount(argv[1], argv[2]));
     private_head(directory, false);
     auto value = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "first", "first question", false))));
-    check(value.memory_closed && value.response && value.joined && !value.failure && !value.cleanup && !value.checkpoint && value.persistence &&
-          std::get<p::Failure>(value.persistence->evidence).code == p::Code::stale &&
+    check(value.memory_closed && value.history_accepted && value.response && value.joined && !value.failure && !value.cleanup && !value.checkpoint &&
+          value.persistence && std::get<p::Failure>(value.persistence->evidence).code == p::Code::stale &&
           std::get<p::Failure>(value.persistence->evidence).extent == p::Extent::not_applied);
     check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy && owner.close().closed);
     auto original = b::read_cold_restore(directory, descriptors());
@@ -1743,6 +1757,17 @@ int main(int argc, char** argv) {
       rejected(std::move(unsupported), ++sequence, false, m::Extent::submitted);
       auto stop = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "cancel-after", "cancel after", false)), nullptr, true));
       rejected(std::move(stop), ++sequence, true, m::Extent::submitted);
+      auto draft = consumer.draft(owner, owner.begin(input(owner, generation, "cancel-draft", "cancel joined draft", false)));
+      check(draft.ticket.operation == b::DialogueOperation::accept_draft);
+      auto wrong_draft = draft.ticket;
+      wrong_draft.operation = b::DialogueOperation::close_record;
+      check(take<b::DialogueFault>(owner.accept(wrong_draft)).code == b::DialogueCode::stale);
+      check(!owner.stop(draft.ticket));
+      auto closure = take<b::DialogueCloseReady>(owner.accept(draft.ticket));
+      check(!closure.accepted && take<b::DialogueFault>(owner.accept(draft.ticket)).code == b::DialogueCode::stale);
+      auto canceled = take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(closure.ticket)));
+      check(canceled.joined.has_value());
+      rejected(std::move(canceled), ++sequence, true, m::Extent::submitted);
     }
     auto outdated = input(owner, generation, "old-epoch", "must not be sent", stream);
     auto first = take<b::DialogueWait>(owner.begin(input(owner, generation, "first", "first question", stream)));
@@ -1765,7 +1790,33 @@ int main(int argc, char** argv) {
     check(opened.ticket.operation == b::DialogueOperation::open);
     check(take<b::DialogueFault>(owner.submit(successor.ticket)).code == b::DialogueCode::stale);
     std::string preview;
-    successful(take<b::DialogueTurn>(consumer.finish(owner, opened, &preview)), ++sequence, "private first answer");
+    auto draft = consumer.draft(owner, opened, &preview);
+    auto durable_unchanged = [&] {
+      auto observed = b::read_cold_restore(directory, descriptors());
+      check(observed.sequence == sequence);
+      check(sequence ? observed.code == b::ColdRestoreCode::prepared : observed.code == b::ColdRestoreCode::absent);
+    };
+    durable_unchanged();
+    auto busy = owner.close_refusal();
+    check(draft.ticket.operation == b::DialogueOperation::accept_draft && busy && busy->code == b::DialogueCode::busy);
+    check(take<b::DialogueFault>(owner.close_turn(draft.ticket)).code == b::DialogueCode::stale);
+    check(take<b::DialogueFault>(owner.advance(draft.ticket)).code == b::DialogueCode::stale);
+    std::thread foreign_draft([&] { check(take<b::DialogueFault>(owner.accept(draft.ticket)).code == b::DialogueCode::wrong_owner); });
+    foreign_draft.join();
+    auto closing = take<b::DialogueCloseReady>(owner.accept(draft.ticket));
+    check(closing.ticket.operation == b::DialogueOperation::close_record && closing.accepted);
+    check(std::get<ir::Text>(closing.accepted->message.parts.front()).text == "private first answer");
+    durable_unchanged();
+    check(take<b::DialogueFault>(owner.accept(draft.ticket)).code == b::DialogueCode::stale);
+    auto refused_stop = owner.stop(closing.ticket);
+    check(refused_stop && refused_stop->code == b::DialogueCode::busy);
+    auto foreign_close = closing.ticket;
+    ++foreign_close.session;
+    check(take<b::DialogueFault>(owner.close_turn(foreign_close)).code == b::DialogueCode::stale);
+    auto save = take<b::DialogueWait>(owner.close_turn(closing.ticket));
+    check(save.ticket.operation == b::DialogueOperation::save);
+    check(take<b::DialogueFault>(owner.close_turn(closing.ticket)).code == b::DialogueCode::stale);
+    successful(take<b::DialogueTurn>(consumer.finish(owner, save, &preview)), ++sequence, "private first answer");
     if(stream) check(preview == "private first answer");
     // The first cold pin supersedes the previously observed absent epoch.
     // In the failure fixture the pin already exists; explicitly alter the

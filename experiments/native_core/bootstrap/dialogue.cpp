@@ -352,7 +352,9 @@ class DialogueOwner::Impl {
     };
     std::optional<ReadyGeneration> ready;
     std::optional<m::HostNumber> stream;
-    ir::ResponseRef staged;
+    ir::ResponseRef staged, accepted;
+    // The generated phase distinguishes Draft from ClosingRecord.
+    std::optional<DialogueTicket> completion;
   };
   std::optional<Current> turn_;
   struct CompactCurrent {
@@ -400,6 +402,9 @@ class DialogueOwner::Impl {
   bool exact_preparation(DialogueTicket value) const noexcept {
     return turn_ && turn_->ready && turn_->ready->ticket == value && phase_.state() == S::Prepared && !pending_;
   }
+  bool exact_completion(DialogueTicket value, S phase) const noexcept {
+    return turn_ && turn_->completion && *turn_->completion == value && phase_.state() == phase && !pending_;
+  }
 
   template <E Event, class Ticket> std::variant<DialogueWait, DialogueFault> arm(DialogueOperation operation, Ticket ticket, int fd) {
     // Only an actual accepted producer operation creates an outer ticket.
@@ -427,29 +432,67 @@ class DialogueOwner::Impl {
     turn_.reset();
     return report;
   }
-  DialogueStep finish_record() {
+  template <E Event = E::CloseRecord> DialogueStep request_close() {
     auto& turn = *turn_;
-    if(turn.stream) return fault(DialogueCode::invariant);
+    if(turn.stream || pending_ || turn.completion) return fault(DialogueCode::invariant);
     if(turn.stop) turn.report.cancelled = true;
     if(turn.report.cleanup) return report_terminal(false);
     if(!turn.record) return report_terminal(true);
+    turn.staged = {};
+    if(!available_ticket()) {
+      turn.report.cleanup = fault(DialogueCode::exhausted);
+      return report_terminal(false);
+    }
+    if(!phase_.dispatch<Event>()) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
+    turn.completion = ticket;
+    return DialogueCloseReady{ticket, turn.accepted};
+  }
+  DialogueStep accept_ready(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::Draft)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    turn.completion.reset();
+    if(turn.stop || turn.report.cancelled || turn.report.failure || turn.report.cleanup) {
+      turn.staged = {};
+      return request_close();
+    }
+    if(!turn.staged || !turn.projection || !turn.report.joined || turn.stream) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return request_close();
+    }
+    // Do not publish an answer if the owner cannot issue its exact
+    // subsequent close receipt.
+    if(!available_ticket()) {
+      turn.report.cleanup = fault(DialogueCode::exhausted);
+      return request_close();
+    }
+    auto published = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
+      auto& table = *state.records;
+      auto current = turn.projection->current(table);
+      if(!current) return current;
+      return table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp).outcome;
+    });
+    if(!published) {
+      turn.report.failure = history_fault(published);
+      turn.staged = {};
+      return request_close();
+    }
+    turn.accepted = std::move(turn.staged);
+    turn.report.history_accepted = true;
+    return request_close<E::AcceptDraft>();
+  }
+  DialogueStep settle_ready(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::ClosingRecord)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    turn.completion.reset();
     auto closure = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
       auto& table = *state.records;
-      bool accept = turn.staged && !turn.report.failure && !turn.report.cancelled && !turn.stop;
-      if(accept) {
-        auto observed = turn.projection->current(table);
-        if(!observed) {
-          turn.report.failure = history_fault(observed);
-          accept = false;
-        } else {
-          auto accepted = table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp);
-          if(!accepted.outcome) {
-            turn.report.failure = history_fault(accepted.outcome);
-            accept = false;
-          }
-        }
-      }
-      auto kind = accept ? h::CloseKind::settle : turn.report.cancelled || turn.stop ? h::CloseKind::interrupt : h::CloseKind::abort;
+      auto kind = turn.accepted ? h::CloseKind::settle : turn.report.cancelled || turn.stop ? h::CloseKind::interrupt : h::CloseKind::abort;
       h::CloseAction action{kind};
       if(kind != h::CloseKind::settle) action.reason = kind == h::CloseKind::interrupt ? "explicit turn interruption" : "native dialogue failure";
       auto prepared = table.prepare_record_action(turn.input.turn, std::move(action), false);
@@ -460,7 +503,7 @@ class DialogueOwner::Impl {
         auto aborted = table.abort(prepared.ticket);
         if(!aborted) turn.report.cleanup = history_fault(aborted);
       }
-      if(published && accept) turn.report.response = std::move(turn.staged);
+      if(published && turn.accepted) turn.report.response = std::move(turn.accepted);
       return published;
     });
     if(!closure) {
@@ -495,7 +538,7 @@ class DialogueOwner::Impl {
   }
   DialogueStep fail_before_stream(DialogueFault error) {
     turn_->report.failure = std::move(error);
-    return finish_record();
+    return request_close();
   }
   DialogueStep schedule_measure() {
     auto& turn = *turn_;
@@ -545,7 +588,7 @@ class DialogueOwner::Impl {
     if(turn.report.cleanup) return report_terminal(false);
     if(turn.stop) {
       turn.report.cancelled = true;
-      return finish_record();
+      return request_close();
     }
     if(turn.clarified) {
       // The old read-only result was actually consumed. The new explicit
@@ -572,7 +615,7 @@ class DialogueOwner::Impl {
     if(turn.report.cleanup) return report_terminal(false);
     if(turn.stop) {
       turn.report.cancelled = true;
-      return finish_record();
+      return request_close();
     }
     // An explicit clarification can arrive after measurement but before
     // submission. Consume the old receipt and remeasure the new R only;
@@ -627,7 +670,18 @@ class DialogueOwner::Impl {
     turn.stream.reset();
     observe_accounting(turn.report, std::move(value.accounting));
     if(turn.stop) turn.report.cancelled = true;
-    return finish_record();
+    if(turn.report.failure || turn.report.cancelled || !turn.staged) return request_close();
+    if(!available_ticket()) {
+      turn.report.cleanup = fault(DialogueCode::exhausted);
+      return report_terminal(false);
+    }
+    if(!phase_.dispatch<E::DraftReady>()) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    DialogueTicket ticket{session_, next_++, DialogueOperation::accept_draft};
+    turn.completion = ticket;
+    return DialogueDraft{ticket};
   }
   // Compact has its own explicit human admission and one live producer
   // credit. No model observation can select this entry, change route,
@@ -1104,7 +1158,7 @@ public:
     else if(phase == S::Faulted) activity = "faulted";
     else if(phase == S::Closed) activity = "closed";
     else if(phase == S::Boot || phase == S::Restoring || phase == S::RestoreReconciling) activity = "starting";
-    else if(phase == S::Saving) activity = "finalizing (finishing a turn)";
+    else if(phase == S::Saving || phase == S::ClosingRecord) activity = "finalizing (finishing a turn)";
     else if(turn_) activity = "in_turn (processing a turn)";
     else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
     else activity = "control";
@@ -1307,7 +1361,7 @@ public:
     auto phase = phase_.state();
     return model_ && memory_ && !side_.faulted() &&
            (phase == S::Ready || phase == S::Preparing || phase == S::Prepared || phase == S::Opening || phase == S::Observing || phase == S::Joining ||
-            phase == S::Saving);
+            phase == S::Draft || phase == S::ClosingRecord || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
@@ -1413,6 +1467,8 @@ public:
     return schedule_measure();
   }
   DialogueStep submit(DialogueTicket ticket) { return submit_ready(ticket); }
+  DialogueStep accept(DialogueTicket ticket) { return accept_ready(ticket); }
+  DialogueStep close_turn(DialogueTicket ticket) { return settle_ready(ticket); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket) && !exact_preparation(ticket)) return fault(DialogueCode::stale);
@@ -1446,9 +1502,10 @@ public:
   std::optional<DialogueFault> stop(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.owns(ticket)) return side_.stop(ticket);
-    if(!exact(ticket) && !exact_preparation(ticket)) return fault(DialogueCode::stale);
+    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord))
+      return fault(DialogueCode::stale);
     auto phase = phase_.state();
-    if(!turn_ || (phase != S::Preparing && phase != S::Prepared && phase != S::Opening && phase != S::Observing && phase != S::Joining))
+    if(!turn_ || (phase != S::Preparing && phase != S::Prepared && phase != S::Opening && phase != S::Observing && phase != S::Joining && phase != S::Draft))
       return fault(DialogueCode::busy);
     turn_->stop = true;
     return {};
@@ -1905,6 +1962,8 @@ std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_-
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
+DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
+DialogueStep DialogueOwner::close_turn(DialogueTicket ticket) { return impl_->close_turn(ticket); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
 bool DialogueOwner::side_waiting(DialogueTicket ticket, int fd) const noexcept { return impl_->side_waiting(ticket, fd); }
