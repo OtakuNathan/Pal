@@ -810,6 +810,15 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_channel_buffer_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_channel_buffer_test COMMAND native_channel_buffer_driver)
+        add_executable(native_module_roster_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/module_roster_driver.cpp)
+        target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_module_roster_driver PRIVATE pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_module_roster_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_module_roster_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_module_roster_test COMMAND native_module_roster_driver)
     endif()
     if(TARGET pal_native_channel_route_owner)
         add_executable(native_channel_route_driver
@@ -825,7 +834,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_owner_bridge
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_live_bridge.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_live_bridge.py tests/test_native_module_roster.py)
         set_tests_properties(native_live_owner_bridge PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_timers

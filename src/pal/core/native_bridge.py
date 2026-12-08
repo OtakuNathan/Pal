@@ -31,7 +31,7 @@ from pal.shared.timers import TimerScopePort
 
 if TYPE_CHECKING:
     from pal.shared.agent_io import ChannelEnvelope
-    from pal.core.module_registry import ModuleHandle, ModuleRegistry
+    from pal.core.module_registry import ModuleHandle, ModuleRegistryPort
 
 
 OwnerResult = OwnerEventBatch | OwnerDispatchResult | None
@@ -125,7 +125,7 @@ class NativeResidentBridge:
     """One owner-loop adapter borrowing the real Python effect owner until join."""
 
     def __init__(self, owner: NativeBusinessOwner, *, queued_users: int = 64,
-                 queued_events: int = 128, module_registry: ModuleRegistry | None = None,
+                 queued_events: int = 128, module_registry: ModuleRegistryPort | None = None,
                  on_changed: Callable[[], None] | None = None,
                  record_diagnostic: Callable[[str, dict[str, str]], None] | None = None,
                  event_owner: NativeEventOwner | None = None,

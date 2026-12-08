@@ -5859,3 +5859,34 @@ all the remaining wire, history, restore and no-materialization
 assertions still enabled. This updates the integration oracle to
 the existing native implementation; it does not change business
 behavior or prove the remaining resident graph has migrated.
+
+### Native authoritative module-name roster
+
+The actual mixed Bootstrap now constructs the native ModuleRoster
+for MainContext. Native owns ordered membership, exact generation
+tickets, duplicate claims, lookup and withdrawal. Python keeps only
+the opaque ModuleHandle payload bindings behind separately issued
+adapter tokens. Views are materialized from the native ordered
+inventory, not a parallel Python name index. The existing serialized
+Python lifecycle worker can access the adapter through an explicitly
+shared Lease under the owning interpreter; the adapter lock joins
+its callback binding with each receipt. The independent resident
+roster is thread-affine and has no mutex. Missing conversion receipts
+reconcile the exact generation or retain an explicit cleanup error.
+
+Jacquard generates the relative vacant/self/other ownership
+relation. Its actual emitted edges exactly match the independent
+legacy reducer. TLC: two positive models, three expected mutants
+(foreign withdrawal, duplicate overwrite, ticket reuse). Checked
+standalone exception-disabled driver passed CTest and Memcheck
+with zero bytes in use at exit and zero memory errors. The actual
+Portal build passed 3,000 differential registry operations, receipt
+failure/refusal, cross-thread adapter lifecycle and real Bootstrap
+register/withdraw/replacement/shutdown. Final focused suite:
+161 passed, including the two real-local-HTTP dialogue/restore
+cases; mypy passed on both registry sources.
+
+This retires the duplicate Python name-membership authority, not
+the entire ModuleHandle lifecycle or PluginHost cleanup/publication
+owner. Existing extension callbacks and external authorization are
+unchanged. No release or live activation.

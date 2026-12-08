@@ -7,7 +7,7 @@ from pal.core.event_handler_registry import EventHandlerRegistry
 from pal.core.event_source_registry import EventSourceRegistry
 from pal.core.control_action_registry import ControlActionHandlerRegistry
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
-from pal.core.module_registry import ModuleHandle, ModuleRegistry
+from pal.core.module_registry import ModuleHandle, ModuleRegistry, ModuleRegistryPort
 from pal.core.module_publication import ModulePublications
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry, PromptFragmentRegistryPort
 from pal.core.native_prompt_layout import PromptLayoutPort
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 @dataclass
 class MainContext:
     execution_runtime: ExecutionRuntimePort
-    module_registry: ModuleRegistry = field(default_factory=ModuleRegistry)
+    module_registry: ModuleRegistryPort = field(default_factory=ModuleRegistry)
     module_publications: ModulePublications = field(default_factory=ModulePublications)
     event_source_registry: EventSourceRegistry = field(default_factory=EventSourceRegistry)
     event_handler_registry: EventHandlerRegistry = field(default_factory=EventHandlerRegistry)

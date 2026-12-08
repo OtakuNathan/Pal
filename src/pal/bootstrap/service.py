@@ -214,7 +214,10 @@ def compose_runtime(
         from pal.core.native_prompt_layout import NativePromptLayout
         prompt_layout = NativePromptLayout(native_module)
     from pal.core.prompt_fragment_registry import NativePromptFragmentRegistry, PromptFragmentRegistry
+    from pal.core.module_registry import ModuleRegistry
+    from pal.core.native_module_roster import NativeModuleRegistry
     context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout,
+                          module_registry=NativeModuleRegistry(native_module) if native_core else ModuleRegistry(),
                           prompt_fragment_registry=(NativePromptFragmentRegistry(native_module) if native_core
                                                     else PromptFragmentRegistry()),
                           native_model_service=native_profile.model_required)

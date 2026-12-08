@@ -259,3 +259,23 @@ frozen startup value, not a second mutable authority. The owner preserves
 the TOML load receipt, default policy and field diagnostics. A new
 resident reads a new configuration revision; changing the file does
 not mutate an existing owner's values.
+
+### Native module name roster
+
+Native bootstrap selects `NativeModuleRegistry`, which binds the native
+ordered roster through Portal. The C++ owner issues monotonically
+increasing generation tickets and decides all name claims, duplicate
+refusals, membership and exact withdrawals. The language adapter owns
+opaque ModuleHandle payloads keyed by separate binding tokens, not a
+second module-name index. Its `modules` projection is a detached,
+insertion-ordered view of the native receipt.
+
+The serialized Python boundary retains a lock only for the receipt and
+opaque callback binding transaction while the existing plugin lifecycle
+worker is still Python; no mutex is part of the native resident roster.
+Name-release does not revoke or acquire external execution permissions.
+ModuleHandle lifecycle state and plugin cleanup/projection logic remain
+separate owners to migrate. The Jacquard relative ownership relation
+matches the independent legacy ownership reducer, and the native
+formal verifier covers duplicate claim, stale withdrawal and ticket
+reuse.
