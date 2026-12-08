@@ -5555,3 +5555,40 @@ Execution snapshot ownership and the enclosing production graph
 are not present in the independent native entry. The existing
 ordinary-dialogue performance and shape acceptance must not be
 substituted for a successful old-root production handoff.
+
+### Native read-only human status control
+
+The ordinary human host now exposes the built-in `/status` command
+through its Native command registry. DialogueOwner returns a detached
+read-only phase/activity and active ordinary-turn count, with observed
+selection and effort from the existing valid settings receipts. No
+second settings authority, provider call, transition or history
+materialization is introduced. Invalidated settings evidence is
+unavailable instead of reported as current.
+
+During an actual outstanding ordinary/maintenance receipt a separate
+private human peer can obtain status on the existing independent
+manual reply route (only explicitly recognized status and the existing
+interrupt). The status branch cannot call stop or suppress preview.
+The adapter reports the count of complete valid ordinary input frames
+currently buffered, including deferred decoded heads, not a fabricated
+global mailbox count. Stdin reports queue count unobserved. Full
+resident usage accounting is explicitly unavailable in this composition,
+not zero. Existing per-scope idle confirmation retirement is unchanged.
+
+Actual socket fixture holds the first provider response and queues a
+second ordinary message, receives status with one active turn and one
+buffered message before releasing the provider, then receives both
+original replies. It verifies idle state, selection/effort change
+receipts and zero extra provider requests from status. Stdin also
+verifies status and its unobserved queue. Final checked-Lease,
+exception-disabled build and focused dialogue/shape/endpoint
+regressions: 43/43. Both actual status-bearing processes pass Memcheck
+with zero definite/indirect/possible loss and zero memory errors
+(2,676 and 2,548 reachable bytes). Existing generated lifecycle
+relation checker passed 23 safe models and 74 expected mutants.
+The route topology is unchanged; the read-only branch and exact
+buffered counts are runtime integration evidence, not a new TLA
+proof of business payloads. This does not establish full production
+status providers, usage ledger or plugin/Execution composition.
+No production activation or new remote operation capability.

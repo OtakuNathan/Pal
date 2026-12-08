@@ -902,6 +902,30 @@ overlapping peer output; FIFO and actual model settlement are tested
 through the production-shaped private local adapter.
 
 
+### Read-only native human status
+
+The built-in human `/status` command observes the actual DialogueOwner
+phase and active ordinary-turn count without transitioning the owner,
+starting a model operation or reading private history. Endpoint and
+effort are the last valid observations from the native settings
+receipts, never a second settings authority. If that evidence is
+invalidated, the fields are unavailable. The independent host has no
+complete resident usage ledger presentation; it reports unavailable
+rather than an invented zero.
+
+A distinct private TTY peer may query status while a receipt is
+outstanding. It shares the existing bounded independent human reply
+route with the explicitly allowed interrupt command; the read-only
+branch neither calls stop nor changes the active presentation.
+Other input stays FIFO. Status counts complete valid ordinary input
+frames already buffered by the local adapter (including each retained
+decoded head), excluding control frames and unreceived kernel bytes.
+This is an observed local queue, not a global production mailbox.
+Stdin has no decoded queue count and reports it as unobserved. The
+existing per-scope confirmation retirement policy for idle control
+admission remains unchanged. No model output can trigger status.
+
+
 ### Native human catalogue refresh
 
 The actual owning HumanDialogueHost retains a typed model deployment

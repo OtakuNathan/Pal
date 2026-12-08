@@ -115,6 +115,17 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
   }
   return result;
 }
+Json status_json(DialogueStatus value) {
+  return {{"event", "status"},
+          {"activity", std::move(value.activity)},
+          {"active_turns", value.active_turns},
+          {"endpoint", value.endpoint ? Json(std::move(*value.endpoint)) : Json(nullptr)},
+          {"effort", value.effort ? Json(std::move(*value.effort)) : Json(nullptr)},
+          {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
+          {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
+          {"usage", nullptr},
+          {"usage_status", "not_available_in_ordinary_host"}};
+}
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
 class Consumer final : public DialogueJoiner {
@@ -154,29 +165,33 @@ class Consumer final : public DialogueJoiner {
     int status = 0;
     bool closed = false;
   };
-  void service_interrupt(DialogueOwner& owner, DialogueTicket ticket) {
+  void service_immediate(DialogueOwner& owner, DialogueTicket ticket) {
     if(stopping_ || !socket_ || !presentation_route_) return;
-    switch(ticket.operation) {
-    case DialogueOperation::prepare:
-    case DialogueOperation::open:
-    case DialogueOperation::observe:
-    case DialogueOperation::join:
-      break;
-    default:
-      return;
-    }
-    if(auto request = socket_->take_interrupt()) {
-      auto stopped = owner.stop(ticket);
+    auto interrupt_allowed = ticket.operation == DialogueOperation::prepare || ticket.operation == DialogueOperation::open ||
+                             ticket.operation == DialogueOperation::observe || ticket.operation == DialogueOperation::join;
+    if(auto request = socket_->take_immediate(interrupt_allowed)) {
       std::vector<Json> frames;
-      if(stopped) {
-        frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(stopped).dump()}});
+      if(request->command == HumanImmediateControl::status) {
+        auto result = owner.status();
+        if(auto* refused = std::get_if<DialogueFault>(&result))
+          frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(*refused).dump()}});
+        else {
+          auto view = std::get<DialogueStatus>(std::move(result));
+          view.queued_messages = socket_->buffered_messages();
+          frames.push_back({{"type", "text_delta"}, {"text", status_json(std::move(view)).dump()}});
+          frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+        }
       } else {
-        frames.push_back({{"type", "text_delta"}, {"text", "Interrupt requested for the current turn."}});
-        frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+        auto stopped = owner.stop(ticket);
+        if(stopped) frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(stopped).dump()}});
+        else {
+          frames.push_back({{"type", "text_delta"}, {"text", "Interrupt requested for the current turn."}});
+          frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+          preview_paused_ = true;
+        }
       }
-      auto admission = socket_->deliver_interrupt(request->envelope.route, std::move(request->request_id), std::move(frames));
+      auto admission = socket_->deliver_immediate(request->message.envelope.route, std::move(request->message.request_id), std::move(frames));
       presentation_ok_ = delivery_diagnostic(std::move(admission)) && presentation_ok_;
-      if(!stopped) preview_paused_ = true;
     }
   }
   static void receipt_closed(uv_handle_t* handle) noexcept { static_cast<Waiter*>(handle->data)->closed = true; }
@@ -257,6 +272,7 @@ public:
       }
     }
   }
+  std::optional<std::size_t> buffered_messages() const { return socket_ ? std::optional<std::size_t>(socket_->buffered_messages()) : std::nullopt; }
   bool begin_presentation(HumanReplyRoute route) {
     if(!socket_ || presentation_route_ || !route.scope || !route.request) return false;
     presentation_route_ = route;
@@ -323,7 +339,7 @@ public:
           std::terminate();
         }
         collect_socket_receipts();
-        if(!code && !pending.status) service_interrupt(owner, wait->ticket);
+        if(!code && !pending.status) service_immediate(owner, wait->ticket);
       }
       if(code || pending.status) return {};
       step = owner.advance(wait->ticket);
@@ -478,6 +494,8 @@ std::string_view refusal_name(HumanRefusal value) noexcept {
 }
 std::string_view error_stage(HumanError value) noexcept {
   switch(value) {
+  case HumanError::status:
+    return "status";
   case HumanError::not_ready:
     return "control_routes";
   case HumanError::invalid_input:
@@ -529,6 +547,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         using T = decltype(item);
         if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
         else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
+        else if constexpr(std::is_same_v<T, DialogueStatus>) return rendered(output(DisplayKind::control, status_json(std::move(item))));
         else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
           return rendered(output(DisplayKind::control, {{"event", "interrupt_idle"}, {"message", "No active turn to interrupt."}}));
         else if constexpr(std::is_same_v<T, HumanRefused>) {
@@ -731,6 +750,7 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
         if(!consumer.begin_presentation(message->envelope.route)) return error("socket_presentation");
         auto delivery = ready.host->consume(consumer, std::move(message->envelope));
         auto [prefix, presentation_ok] = consumer.finish_presentation();
+        if(auto* status = std::get_if<DialogueStatus>(&delivery.reply)) status->queued_messages = consumer.buffered_messages();
         std::vector<DisplayEvent> events;
         auto shown = present(
             [&events](DisplayKind kind, Json event) {

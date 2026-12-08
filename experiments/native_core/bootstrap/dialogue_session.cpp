@@ -95,7 +95,7 @@ std::optional<std::string> identifier() {
   return result;
 }
 
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status };
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
   auto step = joiner.finish(owner, owner.control(std::move(input)));
@@ -105,10 +105,13 @@ HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, Dialo
   return {};
 }
 }
-bool human_interrupt_candidate(std::string text) {
-  if(!control::slash_candidate(text, false)) return false;
+std::optional<HumanImmediateControl> human_immediate_candidate(std::string text) {
+  if(!control::slash_candidate(text, false)) return {};
   auto command = control::lex_command(std::move(text));
-  return command.name == "interrupt" && command.arguments.empty();
+  if(!command.arguments.empty()) return {};
+  if(command.name == "interrupt") return HumanImmediateControl::interrupt;
+  if(command.name == "status") return HumanImmediateControl::status;
+  return {};
 }
 
 class HumanDialogueSession::Impl {
@@ -350,7 +353,8 @@ public:
                                      {K::command, "think", static_cast<std::uint64_t>(Command::think)},
                                      {K::command, "model", static_cast<std::uint64_t>(Command::model)},
                                      {K::command, "reset", static_cast<std::uint64_t>(Command::reset)},
-                                     {K::command, "interrupt", static_cast<std::uint64_t>(Command::interrupt)}}});
+                                     {K::command, "interrupt", static_cast<std::uint64_t>(Command::interrupt)},
+                                     {K::command, "status", static_cast<std::uint64_t>(Command::status)}}});
     if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
     mount_ = mounted.mount;
     generation_ = generation;
@@ -409,6 +413,13 @@ private:
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
       confirmation_.reset();
       switch(kind) {
+      case Command::status:
+        if(args.empty()) {
+          auto result = owner.status();
+          if(auto* error = std::get_if<DialogueFault>(&result)) return HumanFailed{HumanError::status, {}, std::move(*error)};
+          return std::get<DialogueStatus>(std::move(result));
+        }
+        break;
       case Command::interrupt:
         if(args.empty()) return HumanInterruptIdle{};
         break;

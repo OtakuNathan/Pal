@@ -184,6 +184,21 @@ public:
   }
   // Local socket protocol: 4-byte unsigned big-endian size and MessagePack body.
   // Reuse the same bounded buffer, read backpressure and physical join.
+  // Cold, read-only inspection of complete frames already buffered on
+  // this lane. No bytes are consumed, no I/O is issued.
+  [[nodiscard]] std::vector<std::string> buffered_frames() const {
+    std::vector<std::string> result;
+    if(format_ != InputFormat::frames || phase_.state() == S::Failed) return result;
+    auto offset = consumed_;
+    while(bytes_.size() - offset >= 4) {
+      std::size_t length = 0;
+      for(std::size_t i = 0; i < 4; ++i) length = (length << 8) | static_cast<unsigned char>(bytes_[offset + i]);
+      if(!length || length > frame_limit || length > bytes_.size() - offset - 4) break;
+      result.emplace_back(bytes_.substr(offset + 4, length));
+      offset += length + 4;
+    }
+    return result;
+  }
   [[nodiscard]] InputLine take_frame() {
     if(format_ != InputFormat::frames || phase_.state() == S::Fresh || phase_.state() == S::Closing || phase_.state() == S::Closed ||
        phase_.state() == S::Failed)

@@ -266,13 +266,16 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert "first question" in str(seen[1][1]) and "second question" in str(seen[1][1])
                 return
             if mode == "cli-human-session":
-                events = invoke("/MODEL@Pal mirror-offline low\n/confirm\n/confirm\n/model fixture-offline high\nfirst question\n/confirm\n/think\n/think nonexistent\n/quit extra\n/quit\n")
-                assert [event["event"] for event in events] == ["ready", "advice", "selected", "refused", "advice", "reply", "refused", "effort_view", "refused", "refused", "closed"], events
+                events = invoke("/MODEL@Pal mirror-offline low\n/confirm\n/confirm\n/model fixture-offline high\nfirst question\n/confirm\n/think\n/think nonexistent\n/quit extra\n/status\n/quit\n")
+                assert [event["event"] for event in events] == ["ready", "advice", "selected", "refused", "advice", "reply", "refused", "effort_view", "refused", "refused", "status", "closed"], events
                 assert events[2]["endpoint"] == "mirror-offline" and events[2]["effort"] == "low"
                 assert events[3]["reason"] == events[6]["reason"] == "no_confirmation"
                 assert events[5] == {"event": "reply", "text": "/think high", "checkpoint": 1}
                 assert events[7]["entries"][0]["level"] == "low"
                 assert events[8]["reason"] == "effort" and events[9]["reason"] == "unknown_command"
+                assert events[10]["event"] == "status" and events[10]["activity"] == "idle"
+                assert events[10]["endpoint"] == "mirror-offline" and events[10]["effort"] == "low"
+                assert events[10]["queued_messages"] is None and events[10]["usage"] is None
                 assert len(seen) == 1 and not seen[0][1].get("tools")
                 with sqlite3.connect(db) as connection:
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
@@ -430,6 +433,16 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert r1 == r2
                         await asyncio.sleep(0.05)
                         assert len(seen) == 1
+                        observer = await connect()
+                        status = await asyncio.wait_for(send(observer, "/STATUS"), 10)
+                        assert status[-1]["type"] == "done"
+                        snapshot = json.loads(status[0]["text"])
+                        assert snapshot["activity"] == "in_turn (processing a turn)"
+                        assert snapshot["active_turns"] == 1 and snapshot["queued_messages"] == 1
+                        assert snapshot["queue_scope"] == "buffered_local_messages"
+                        assert snapshot["endpoint"] == "fixture-offline" and snapshot["effort"] == "off"
+                        assert snapshot["usage"] is None
+                        assert not mailbox_release.is_set() and len(seen) == 1
                         mailbox_release.set()
                         iterator = first.stream_response(r1)
                         preview = await asyncio.wait_for(iterator.__anext__(), 30)
@@ -449,6 +462,15 @@ def test_native_dialogue_owner(mode, tmp_path):
                         await send(first, "/model mirror-offline low")
                         selected = await send(first, "/confirm")
                         assert '"endpoint":"mirror-offline"' in selected[0]["text"]
+                        status = await send(first, "/status")
+                        snapshot = json.loads(status[0]["text"])
+                        assert snapshot["activity"] == "idle" and snapshot["active_turns"] == 0
+                        assert snapshot["endpoint"] == "mirror-offline" and snapshot["effort"] == "low"
+                        assert snapshot["queued_messages"] == 0 and len(seen) == 2
+                        changed = await send(first, "/think high")
+                        assert changed[-1]["type"] == "done"
+                        snapshot = json.loads((await send(first, "/status"))[0]["text"])
+                        assert snapshot["effort"] == "high" and len(seen) == 2
                         offered = await send(first, "/reset")
                         confirmation = offered[0]["text"].splitlines()[-1]
                         assert confirmation.startswith("/reset confirm ")

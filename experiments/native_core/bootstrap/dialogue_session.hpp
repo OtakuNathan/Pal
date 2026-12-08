@@ -13,7 +13,8 @@ struct HumanEmpty {};
 struct HumanQuit {};
 struct HumanInterruptIdle {};
 // Only a normalized, trusted human input may enter this control path.
-[[nodiscard]] bool human_interrupt_candidate(std::string text);
+enum class HumanImmediateControl { interrupt, status };
+[[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
 enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice };
 enum class HumanError {
   not_ready,
@@ -34,7 +35,8 @@ enum class HumanError {
   turn,
   reset_prepare,
   reset_wait,
-  refresh_wait
+  refresh_wait,
+  status
 };
 struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
@@ -73,10 +75,10 @@ public:
   virtual ~HumanModelRefreshSource() = default;
   [[nodiscard]] virtual HumanRefreshSourceRead read() = 0;
 };
-using HumanReply =
-    std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
-                 model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport,
-                 DialogueTurn, HumanResetOffered, HumanResetRefused, DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
+using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, DialogueStatus, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice,
+                                model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
+                                model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused,
+                                DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
 
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;

@@ -84,6 +84,14 @@ struct DialogueWait {
   int fd = -1;
   std::optional<model::TextDelta> delta;
 };
+// Read-only observation of the actual owner; no lifecycle transition or
+// generation admission. Queue occupancy belongs to the human adapter.
+struct DialogueStatus {
+  std::string activity;
+  std::uint64_t active_turns;
+  std::optional<std::string> endpoint, effort;
+  std::optional<std::size_t> queued_messages;
+};
 struct DialogueStarted {
   std::uint64_t sequence;
   bool restored;
@@ -227,6 +235,7 @@ public:
   ~DialogueOwner();
   DialogueOwner(DialogueOwner const&) = delete;
   DialogueOwner& operator=(DialogueOwner const&) = delete;
+  [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   [[nodiscard]] DialogueStep start();
   [[nodiscard]] std::variant<model::HostCatalogReceipt, DialogueFault> configure(model::HostCatalogUpdate);
   [[nodiscard]] std::variant<model::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(model::HostPersistedCatalogueQuery);

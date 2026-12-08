@@ -131,7 +131,7 @@ class DialogueOwner::Impl {
   std::optional<CompactCurrent> compact_;
 
   bool settings_bound_ = false, settings_observed_ = false;
-  std::optional<std::string> observed_active_;
+  std::optional<std::string> observed_active_, observed_effort_;
   struct SwitchIntent {
     DialogueSwitchRequest request;
     std::optional<std::string> expected_active;
@@ -853,6 +853,21 @@ public:
     journal_ = std::make_unique<MemoryCheckpoint>(std::move(root), std::move(key), std::move(descriptors));
     model_ = std::make_unique<m::ModelHostPort>(capacity);
   }
+  std::variant<DialogueStatus, DialogueFault> status() const {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    auto phase = phase_.state();
+    std::string activity;
+    if(phase == S::Ready) activity = "idle";
+    else if(phase == S::Faulted) activity = "faulted";
+    else if(phase == S::Closed) activity = "closed";
+    else if(phase == S::Boot || phase == S::Restoring || phase == S::RestoreReconciling) activity = "starting";
+    else if(phase == S::Saving) activity = "finalizing (finishing a turn)";
+    else if(turn_) activity = "in_turn (processing a turn)";
+    else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
+    else activity = "control";
+    return DialogueStatus{
+        std::move(activity), turn_ ? 1u : 0u, settings_observed_ ? observed_active_ : std::nullopt, settings_observed_ ? observed_effort_ : std::nullopt, {}};
+  }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Boot || pending_) return fault(DialogueCode::busy);
@@ -1305,6 +1320,7 @@ public:
                          selected.transport_retired && selected.settings_committed && selected.published && selected.setting.storage &&
                          selected.setting.storage.extent == m::settings::Extent::committed && selected.setting.view;
     observed_active_ = settings_observed_ ? selected.setting.view->observed : std::nullopt;
+    observed_effort_ = settings_observed_ ? std::optional<std::string>(selected.setting.view->effort) : std::nullopt;
   }
   DialogueStep controlled(DialogueTicket ticket, m::ModelControlResult result) {
     bool confirmable = false, compact_confirmable = false;
@@ -1317,12 +1333,22 @@ public:
       settings_observed_ =
           captured->code == m::HostCatalogCode::ok && captured->setting.storage && captured->setting.view && !captured->setting.rejected_declaration;
       observed_active_ = settings_observed_ ? captured->setting.view->observed : std::nullopt;
+      observed_effort_ = settings_observed_ ? std::optional<std::string>(captured->setting.view->effort) : std::nullopt;
     } else if(auto* effort = std::get_if<m::HostCatalogueEffortReceipt>(&result)) {
       if((effort->code == m::HostCatalogCode::ok && (!effort->setting.storage || effort->setting.storage.extent != m::settings::Extent::committed)) ||
          effort->setting.storage.extent == m::settings::Extent::unknown)
         settings_observed_ = false;
+      if(settings_observed_ && effort->code == m::HostCatalogCode::ok) {
+        if(effort->setting.view && effort->setting.view->active == observed_active_ && effort->setting.view->observed == observed_active_)
+          observed_effort_ = effort->setting.view->effort;
+        else observed_effort_.reset();
+      }
     } else if(auto* effort = std::get_if<m::HostCatalogueEffortReadReceipt>(&result)) {
       if(!effort->storage) settings_observed_ = false;
+      else if(settings_observed_ && effort->code == m::HostCatalogCode::ok && observed_active_) {
+        for(auto const& entry : effort->entries)
+          if(entry.endpoint == *observed_active_) observed_effort_ = entry.effective;
+      }
     } else if(auto* refreshed = std::get_if<m::HostCatalogueRefreshReceipt>(&result)) {
       if(!refreshed->ready || !refreshed->selection || refreshed->selection->active != observed_active_ || refreshed->selection->observed != observed_active_) {
         settings_observed_ = false;
@@ -1331,7 +1357,7 @@ public:
           refreshed->ready = false;
           refreshed->code = refreshed->published ? m::HostCatalogueRefreshCode::post_commit : m::HostCatalogueRefreshCode::settings;
         }
-      }
+      } else if(settings_observed_) observed_effort_ = refreshed->selection->effort;
     } else if(auto* selected = std::get_if<m::HostSelectionReceipt>(&result)) {
       // Preserve the actual model/settings commit receipt.
       observe_selection(*selected);
@@ -1533,6 +1559,7 @@ public:
 DialogueOwner::DialogueOwner(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity)
     : impl_(std::make_unique<Impl>(std::move(root), std::move(key), std::move(descriptors), capacity)) {}
 DialogueOwner::~DialogueOwner() = default;
+std::variant<DialogueStatus, DialogueFault> DialogueOwner::status() const { return impl_->status(); }
 DialogueStep DialogueOwner::start() { return impl_->start(); }
 std::variant<m::HostCatalogReceipt, DialogueFault> DialogueOwner::configure(m::HostCatalogUpdate input) { return impl_->configure(std::move(input)); }
 std::variant<m::HostPersistedCatalogueReceipt, DialogueFault> DialogueOwner::configure_persisted(m::HostPersistedCatalogueQuery input) {

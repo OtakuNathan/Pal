@@ -9,6 +9,10 @@ struct LocalSocketMessage {
   HumanEnvelope envelope;
   std::string request_id;
 };
+struct LocalImmediateRequest {
+  LocalSocketMessage message;
+  HumanImmediateControl command;
+};
 enum class LocalSocketError { pending, again, stopped, listener_failed };
 enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
 enum class LocalDeliveryKind { terminal, preview };
@@ -38,10 +42,11 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] bool start(std::string root);
   [[nodiscard]] LocalSocketInput take();
-  // A separate private human peer can request interruption of the one
-  // active ordinary turn. Other FIFO input remains deferred.
-  [[nodiscard]] std::optional<LocalSocketMessage> take_interrupt();
-  [[nodiscard]] LocalDeliveryAdmission deliver_interrupt(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  // Only the two explicitly admitted human controls may use the
+  // separate peer reply route. Ordinary FIFO input remains deferred.
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed);
+  [[nodiscard]] std::size_t buffered_messages() const;
+  [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   // Admission transfers one bounded batch into the exact peer outbox.
   // Physical send/completion is independent; no provider operation retries.
   // A preview is optional local presentation, not terminal admission.
