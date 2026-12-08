@@ -12,6 +12,31 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(reduce_channel_hub)
     DECL_CALLABLE(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubReduce)
 END_CALLABLE_GROUP
+BEGIN_CLASS(pal_live, ChannelDeliveryBuffer)
+    DECL_CONSTRUCTOR(unsigned, ::pal::native_v1::channel::DeliveryLimits)
+    BEGIN_MEMBER_CALLABLE_GROUP(tail)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryTail)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(peek)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryView, ::pal::native_v1::channel::DeliveryIndex)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryView)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(append)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryAppend)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(pop)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryPop)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(discard_streams)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryDiscard)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reset_pressure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, ChannelHubLifecycle)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(read)

@@ -190,3 +190,11 @@ ticket and restores the committed observation. A stale or foreign-owner
 operation is refused. This does not change provider transport callback,
 buffer or external access policy. The Python reducer remains the
 independent legacy comparator.
+
+Native physical hubs also select the native delivery buffer. Ordered slot
+membership, sequence/slot version, UTF-8 text and reasoning, byte budget,
+adjacent merge/replacement and selected stream removal are C++ owned.
+Provider-specific payloads remain detached in the Python adapter by exact
+payload ticket. The native receipt drives their retirement; no second
+Python order list is maintained. Buffer pressure remains a soft bound,
+and ordinary reply/transport behavior and provider ownership are unchanged.

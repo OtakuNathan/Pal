@@ -791,6 +791,15 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_channel_hub_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_channel_hub_test COMMAND native_channel_hub_driver)
+        add_executable(native_channel_buffer_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/channel_buffer_driver.cpp)
+        target_include_directories(native_channel_buffer_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/channel)
+        target_link_libraries(native_channel_buffer_driver PRIVATE pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_channel_buffer_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_channel_buffer_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_channel_buffer_test COMMAND native_channel_buffer_driver)
     endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_test(NAME native_live_owner_bridge
@@ -820,7 +829,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_control
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py tests/test_native_event_owner.py tests/test_native_channel_hub.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py tests/test_native_event_owner.py tests/test_native_channel_hub.py tests/test_native_channel_buffer.py)
         set_tests_properties(native_live_control PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_core_host

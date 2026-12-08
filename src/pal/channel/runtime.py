@@ -28,6 +28,7 @@ from pal.channel.contracts import (
     QueuedReply,
     QueuedStatus,
     QueuedStreamUpdate,
+    ResponseHandle,
     TurnDeliveryBinding,
 )
 from pal.channel.channel_endpoint_queue_base import (
@@ -39,6 +40,10 @@ from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.native_hub import NativeEndpointHubLifecycle
+from pal.channel.native_buffer import NativeDeliveryBuffer
+from pal.channel.delivery_buffer import (
+    BufferedChannelDelivery, ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
+)
 
 if TYPE_CHECKING:
     from pal.control.contracts import ControlRoute
@@ -51,31 +56,6 @@ from pal.channel.lifecycle import (
     reduce_endpoint_hub,
     validate_endpoint_hub_snapshot,
 )
-
-
-ENDPOINT_HUB_BUFFER_MAX_ITEMS = 1024
-ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES = 4 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class BufferedChannelDelivery:
-    sequence: int
-    delivery_kind: Literal["reply", "stream", "status", "attachment"]
-    delivery_id: str
-    item: QueuedReply | QueuedStreamUpdate | QueuedStatus | QueuedAttachment
-    queued_at: float = field(default_factory=time.monotonic)
-
-    @property
-    def text_bytes(self) -> int:
-        item = self.item
-        if isinstance(item, QueuedReply):
-            return len(item.text.encode("utf-8"))
-        if isinstance(item, QueuedStreamUpdate):
-            update = item.update
-            return len(update.text.encode("utf-8")) + len(update.reasoning_text.encode("utf-8"))
-        if isinstance(item, QueuedStatus):
-            return len(str(item.payload).encode("utf-8"))
-        return 0
 
 
 @dataclass
@@ -98,7 +78,7 @@ class ChannelEndpointHub:
     state: EndpointHubState = EndpointHubState.ABSENT
     transition_epoch: int = 0
     next_sequence: int = 1
-    buffer: deque[BufferedChannelDelivery] = field(default_factory=deque)
+    buffer: deque[BufferedChannelDelivery] | NativeDeliveryBuffer = field(default_factory=deque)
     transport_backlog: deque[dict[str, Any]] = field(default_factory=deque)
     buffered_text_bytes: int = 0
     overflowed: bool = False
@@ -150,12 +130,20 @@ class ChannelEndpointHub:
             validate_endpoint_hub_snapshot(snapshot, buffer_empty=not self.buffer)
         self._observe_snapshot(snapshot)
 
+    def _observe_buffer(self) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            _, self.next_sequence, _, self.buffered_text_bytes, self.overflowed = self.buffer.stats
+
     def append(
         self,
         delivery_kind: Literal["reply", "stream", "status", "attachment"],
         delivery_id: str,
         item: QueuedReply | QueuedStreamUpdate | QueuedStatus | QueuedAttachment,
     ) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            self.buffer.append(delivery_kind, delivery_id, item)
+            self._observe_buffer()
+            return
         delivery = BufferedChannelDelivery(
             sequence=self.next_sequence,
             delivery_kind=delivery_kind,
@@ -173,12 +161,44 @@ class ChannelEndpointHub:
         ):
             self.overflowed = True
 
-    def popleft(self) -> BufferedChannelDelivery:
+    def popleft(self, *, expected: BufferedChannelDelivery | None = None) -> BufferedChannelDelivery:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            delivery = self.buffer.popleft(expected=expected)
+            self._observe_buffer()
+            return delivery
         delivery = self.buffer.popleft()
         self.buffered_text_bytes = max(0, self.buffered_text_bytes - delivery.text_bytes)
         return delivery
 
+    def reset_buffer_pressure(self) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            self.buffer.reset_pressure()
+            self._observe_buffer()
+            return
+        self.overflowed = (
+            len(self.buffer) > ENDPOINT_HUB_BUFFER_MAX_ITEMS
+            or self.buffered_text_bytes > ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES
+        )
+
+    def discard_streams(self, response_handle: ResponseHandle) -> None:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            self.buffer.discard_streams(response_handle)
+            self._observe_buffer()
+            return
+        retained: deque[BufferedChannelDelivery] = deque()
+        while self.buffer:
+            delivery = self.popleft()
+            item = delivery.item
+            if (delivery.delivery_kind == "stream" and isinstance(item, QueuedStreamUpdate)
+                    and item.response_handle == response_handle):
+                continue
+            retained.append(delivery)
+            self.buffered_text_bytes += delivery.text_bytes
+        self.buffer = retained
+
     def _coalesce(self, delivery: BufferedChannelDelivery) -> bool:
+        if isinstance(self.buffer, NativeDeliveryBuffer):
+            raise EndpointHubInvariantError("legacy coalescing cannot own native delivery slots")
         if not self.buffer:
             return False
         previous = self.buffer[-1]
@@ -300,6 +320,7 @@ class ChannelRuntime(ChannelRuntimePort):
     stream_update_outbox: deque[QueuedStreamUpdate] = field(default_factory=deque)
     endpoint_hubs: dict[str, ChannelEndpointHub] = field(default_factory=dict)
     hub_lifecycle_factory: Callable[[], NativeEndpointHubLifecycle] | None = field(default=None, repr=False)
+    hub_buffer_factory: Callable[[], NativeDeliveryBuffer] | None = field(default=None, repr=False)
     recovery_endpoint_id: str = ""
     on_hub_visibility_changed: Callable[[], None] | None = None
     on_ready: Callable[[], None] | None = None
@@ -449,6 +470,7 @@ class ChannelRuntime(ChannelRuntimePort):
                 channel_kind=str(channel_kind or ""),
                 binding_key=str(binding_key or ""),
                 native_lifecycle=self.hub_lifecycle_factory() if self.hub_lifecycle_factory is not None else None,
+                buffer=self.hub_buffer_factory() if self.hub_buffer_factory is not None else deque(),
             )
             if hub.snapshot != ABSENT_ENDPOINT_HUB_SNAPSHOT:
                 raise EndpointHubInvariantError("new endpoint hub did not start absent")
@@ -689,10 +711,7 @@ class ChannelRuntime(ChannelRuntimePort):
         self._apply_hub_action(hub, EndpointHubAction.BEGIN_TRANSITION)
         if advance_epoch:
             hub.transition_epoch += 1
-        hub.overflowed = (
-            len(hub.buffer) > ENDPOINT_HUB_BUFFER_MAX_ITEMS
-            or hub.buffered_text_bytes > ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES
-        )
+        hub.reset_buffer_pressure()
         hub.last_error = ""
         endpoint = self.get_endpoint(endpoint_id)
         if endpoint is not None:
@@ -1398,19 +1417,7 @@ class ChannelRuntime(ChannelRuntimePort):
         # an endpoint may enqueue terminal notifications for later retry.
         hub = self.endpoint_hubs.get(str(response_handle.endpoint_id or ""))
         if hub is not None and hub.buffer:
-            retained: deque[BufferedChannelDelivery] = deque()
-            while hub.buffer:
-                delivery = hub.popleft()
-                item = delivery.item
-                if (
-                    delivery.delivery_kind == "stream"
-                    and isinstance(item, QueuedStreamUpdate)
-                    and item.response_handle == response_handle
-                ):
-                    continue
-                retained.append(delivery)
-                hub.buffered_text_bytes += delivery.text_bytes
-            hub.buffer = retained
+            hub.discard_streams(response_handle)
         remaining: deque[QueuedStreamUpdate] = deque()
         while self.stream_update_outbox:
             queued = self.stream_update_outbox.popleft()
@@ -1620,10 +1627,10 @@ class ChannelRuntime(ChannelRuntimePort):
                     expected_lifecycle=False,
                 )
                 if permanent:
-                    hub.popleft()
+                    hub.popleft(expected=delivery)
                     continue
                 return
-            hub.popleft()
+            hub.popleft(expected=delivery)
             hub.last_error = ""
             if confirmed and delivery.delivery_kind != "status":
                 self.mailbox.put(

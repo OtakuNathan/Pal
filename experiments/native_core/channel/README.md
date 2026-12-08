@@ -28,3 +28,31 @@ Validation:
 
 This is the lifecycle component, not the complete independent native
 Channel Runtime. Ingress/outbox and provider composition remain separate.
+
+## Physical hub delivery queue
+
+The native DeliveryBuffer is the sole sequence, byte accounting, text and
+coalescing owner for native physical hubs. It retains adjacent text deltas
+and exact status replacement, including original sequence/time, attempts,
+and delivery identity. Status/attachment provider metadata remains opaque
+in the language adapter; it supplies the legacy response-handle equality
+and status-owner equality facts and the admitted opaque display size.
+The adapter owns only payload tickets, never queue order or merged text.
+
+Slot versions distinguish an old delivery observation from a coalesced
+replacement with the same sequence. Pop and selected stream cancellation
+require the exact observed revision; invalid selections are atomic
+refusals. A successful receipt identifies only the payload tickets that
+may be retired. An unproven mutation receipt retains the payloads and
+refuses subsequent use instead of guessing a rollback. This is not yet a
+general asynchronous transport receipt protocol.
+
+The buffer has soft pressure thresholds, preserving critical deliveries
+instead of dropping them. The overflow indicator remains latched until
+the next pressure reset. There is no new lifecycle phase machine; the
+existing Jacquard hub lifecycle consumes the actual queue emptiness fact.
+The standalone native_channel_buffer_test is exception-disabled and the
+Python differential tests exercise legacy order, coalescing, cancellation,
+bytes, recovery reroute and refusal behavior against the actual bridge.
+Global fallback outboxes and provider-local transport backlog remain
+separate ownership work.

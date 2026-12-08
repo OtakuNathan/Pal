@@ -11,6 +11,7 @@ from pal.channel.lifecycle import (
     EndpointHubState, reduce_endpoint_hub,
 )
 from pal.channel.native_hub import native_endpoint_hub_factory, reduce_native_endpoint_hub
+from pal.channel.native_buffer import native_delivery_buffer_factory
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.contracts import EndpointConfig, QueuedReply, ResponseHandle
 from tests.test_channel_lifecycle import _endpoint, _FailingStartEndpoint
@@ -54,7 +55,8 @@ def test_native_hub_exact_candidate_ticket_and_abort(native_module):
 
 
 def test_native_channel_runtime_drains_preserves_publication_and_rolls_back(native_module):
-    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module))
+    runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+                                 hub_buffer_factory=native_delivery_buffer_factory(native_module))
     hub = runtime.ensure_endpoint_hub("origin", provider_id="demo")
     assert hub.native_lifecycle is not None
     endpoint = _endpoint("origin")
@@ -92,7 +94,8 @@ def test_native_channel_runtime_drains_preserves_publication_and_rolls_back(nati
 
 def test_native_channel_runtime_async_start_refusal_keeps_degraded_hub(native_module):
     async def exercise():
-        runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module))
+        runtime = ChannelRuntime(hub_lifecycle_factory=native_endpoint_hub_factory(native_module),
+                                 hub_buffer_factory=native_delivery_buffer_factory(native_module))
         hub = runtime.ensure_endpoint_hub("origin", provider_id="demo")
         await runtime.start_async()
         endpoint = _FailingStartEndpoint(endpoint=EndpointConfig(
