@@ -278,6 +278,7 @@ struct Peer {
   SocketReplyOutbox outbox;
   bool retire_after_output = false;
   std::optional<Parsed> deferred;
+  std::optional<HumanImmediateControl> deferred_control;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
   [[nodiscard]] bool close() noexcept {
     bool ok = outbox.close();
@@ -322,6 +323,8 @@ class LocalFramedSocket {
   std::string external_id_;
   std::optional<HumanReplyRoute> immediate_route_;
   std::string immediate_id_;
+  std::optional<HumanReplyRoute> side_route_;
+  std::string side_id_;
   template <E event> void move() noexcept {
     if(!phase_.dispatch<event>()) std::terminate();
   }
@@ -470,12 +473,13 @@ public:
   }
   LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) {
     constexpr auto kind = LocalDeliveryKind::preview;
-    if(!outstanding_ || route != *outstanding_) return {LocalDeliveryCode::wrong_route, route, 0, kind};
+    auto* id = outstanding_ && route == *outstanding_ ? &external_id_ : side_route_ && route == *side_route_ ? &side_id_ : nullptr;
+    if(!id) return {LocalDeliveryCode::wrong_route, route, 0, kind};
     if(text.empty() || text.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
     for(auto& peer : peers_) {
       if(!peer || peer->scope != route.scope) continue;
       if(!peer->outbox.available()) return {LocalDeliveryCode::busy, route, 0, kind};
-      auto packed = encode_batch(profile_, external_id_, {{{"type", "text_delta"}, {"text", std::move(text)}}});
+      auto packed = encode_batch(profile_, *id, {{{"type", "text_delta"}, {"text", std::move(text)}}});
       if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route, 0, kind};
       auto bytes = std::get<WireBatch>(std::move(packed));
       if(bytes.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
@@ -483,32 +487,44 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
-  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed) {
-    if(!outstanding_ || immediate_route_) return {};
+  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed) {
+    if((!outstanding_ && !side_route_) || immediate_route_) return {};
     accept_ready();
     if(phase_.state() == S::Failed) return {};
+    auto eligible = [interrupt_allowed, side_allowed, this](HumanImmediateControl command) {
+      if(command == HumanImmediateControl::interrupt) return interrupt_allowed;
+      if(command == HumanImmediateControl::side_question) return side_allowed && !side_route_;
+      return true;
+    };
     for(std::size_t i = 0; i < max_peers; ++i) {
       auto index = (cursor_ + i) % max_peers;
       auto& peer = peers_[index];
-      // The active reply's scope owns its only output wave. Do not
-      // overlap it with a second request on that same connection.
-      if(!peer || peer->scope == outstanding_->scope || !peer->outbox.available() || peer->deferred) continue;
+      // Each active reply has an exclusive peer outbox. A deferred peer
+      // head may become eligible at the next lifecycle boundary, but no
+      // subsequent frame can overtake it.
+      if(!peer || (outstanding_ && peer->scope == outstanding_->scope) || (side_route_ && peer->scope == side_route_->scope) || !peer->outbox.available())
+        continue;
+      if(peer->deferred && (!peer->deferred_control || !eligible(*peer->deferred_control))) continue;
       for(unsigned budget = 0; budget < 16; ++budget) {
-        auto frame = peer->ingress.take_frame();
-        if(std::holds_alternative<InputPending>(frame)) break;
-        if(auto* end = std::get_if<InputEnd>(&frame)) {
-          if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
-          retire(index);
-          break;
+        auto next = std::exchange(peer->deferred, {});
+        auto command = std::exchange(peer->deferred_control, {});
+        if(!next) {
+          auto frame = peer->ingress.take_frame();
+          if(std::holds_alternative<InputPending>(frame)) break;
+          if(auto* end = std::get_if<InputEnd>(&frame)) {
+            if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
+            retire(index);
+            break;
+          }
+          next.emplace(parse(std::get<std::string>(std::move(frame))));
+          if(auto* request = std::get_if<Request>(&*next)) command = human_immediate_candidate(request->text);
         }
-        auto parsed = parse(std::get<std::string>(std::move(frame)));
+        auto parsed = std::move(*next);
         if(std::holds_alternative<SessionReady>(parsed)) continue;
         auto* request = std::get_if<Request>(&parsed);
-        auto command = request ? human_immediate_candidate(request->text) : std::nullopt;
-        if(!command || (*command == HumanImmediateControl::interrupt && !interrupt_allowed)) {
-          // At most one decoded head per peer; a normal request cannot
-          // be overtaken by a later interrupt on the same connection.
+        if(!request || !command || !eligible(*command)) {
           peer->deferred.emplace(std::move(parsed));
+          peer->deferred_control = command;
           break;
         }
         if(++request_ == 0) {
@@ -516,8 +532,14 @@ public:
           return {};
         }
         HumanReplyRoute route{peer->scope, request_};
-        immediate_route_ = route;
-        immediate_id_ = request->id;
+        if(*command == HumanImmediateControl::side_question) {
+          side_route_ = route;
+          side_id_ = request->id;
+        } else {
+          immediate_route_ = route;
+          immediate_id_ = request->id;
+        }
+        cursor_ = (index + 1) % max_peers;
         return LocalImmediateRequest{{{route, std::move(request->text)}, std::move(request->id)}, *command};
       }
     }
@@ -542,14 +564,21 @@ public:
     return result;
   }
   LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
-    if(!immediate_route_ || route != *immediate_route_ || id != immediate_id_) return {LocalDeliveryCode::wrong_route, route};
-    immediate_route_.reset();
-    immediate_id_.clear();
+    if(immediate_route_ && route == *immediate_route_ && id == immediate_id_) {
+      immediate_route_.reset();
+      immediate_id_.clear();
+    } else if(side_route_ && route == *side_route_ && id == side_id_) {
+      side_route_.reset();
+      side_id_.clear();
+    } else return {LocalDeliveryCode::wrong_route, route};
     for(std::size_t index = 0; index < max_peers; ++index) {
       auto& peer = peers_[index];
       if(!peer || peer->scope != route.scope) continue;
       auto admitted = enqueue(*peer, route, std::move(id), std::move(frames));
-      if(!admitted.accepted()) retire(index);
+      if(!admitted.accepted()) {
+        if(peer->outbox.pending()) peer->retire_after_output = true;
+        else retire(index);
+      }
       return admitted;
     }
     return {LocalDeliveryCode::wrong_route, route};
@@ -564,7 +593,7 @@ public:
   SocketInput take() {
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
-    if(outstanding_ || immediate_route_) return LocalSocketError::listener_failed;
+    if(outstanding_ || immediate_route_ || side_route_) return LocalSocketError::listener_failed;
     accept_ready();
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
     bool again = false;
@@ -575,6 +604,7 @@ public:
       // Bound administrative frames per peer per scan.
       for(unsigned budget = 0; budget < 16; ++budget) {
         std::optional<Parsed> next = std::exchange(peer->deferred, {});
+        peer->deferred_control.reset();
         if(!next) {
           auto frame = peer->ingress.take_frame();
           if(std::holds_alternative<InputPending>(frame)) break;
@@ -668,7 +698,7 @@ public:
         if(!uv_run(loop_, UV_RUN_ONCE) && !joined_) std::terminate();
     }
     for(std::size_t index = 0; index < peers_.size(); ++index) retire(index);
-    bool ok = !outstanding_ && cleanup_ok_;
+    bool ok = !outstanding_ && !immediate_route_ && !side_route_ && cleanup_ok_;
     if(fd_ >= 0) {
       if(::close(fd_)) ok = false;
       fd_ = -1;
@@ -698,7 +728,9 @@ LocalSocketInput LocalHumanSocket::take() {
       impl_->take());
 }
 std::size_t LocalHumanSocket::buffered_messages() const { return impl_->buffered_messages(); }
-std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed) { return impl_->take_immediate(interrupt_allowed); }
+std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed) {
+  return impl_->take_immediate(interrupt_allowed, side_allowed);
+}
 LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
   return impl_->deliver_immediate(route, std::move(id), std::move(frames));
 }

@@ -7371,3 +7371,55 @@ This exposes the exact typed receipt path to a native adapter;
 the actual local socket scheduler still needs independent
 presentation and receipt watches. No live activation or remote CI;
 the complete native production source gate remains open.
+
+### Actual private local socket concurrent side replies
+
+The existing local human mailbox now recognizes a valid side-command
+head only while the ordinary text receipt supplies its scoped ingress.
+A distinct peer holds one exact side route/id and outbox credit;
+status and interrupt retain their own short-lived third-peer route.
+Deferred heads retain their classification and remain FIFO. No
+model output or tool route participates in this admission.
+
+The local adapter watches ordinary and side native receipt fds
+independently using one physically joined libuv watch type. Callbacks
+only report readiness; both operation slots advance on the owner
+thread. Each reply has its own optional streaming prefix and terminal
+frame batch. If the ordinary terminal arrives first, its durable reply
+is delivered without waiting for the side. The side's still-owned
+exact ticket and fd are rejoined after the ordinary human call returns;
+the local watch may detach but never consumes provider operation
+credit. The host validates the outstanding side ticket and fd before
+resuming it. If the side finishes first, its peer receives the
+terminal while the ordinary provider is still open. An explicit
+interrupt targets the current ordinary receipt when present, or the
+remaining side receipt. Disconnect/delivery failure never retargets
+or resubmits a provider request. New ordinary requests and exclusive
+control remain FIFO until the outstanding side settles.
+
+On the final exception-disabled, Lease-checked independent bundle,
+79 focused dialogue/endpoint/four-shape/relocation regressions passed
+with no skips; ten focused CTest cases passed. Five actual private
+Unix-socket/SSE scenarios passed unsuppressed Valgrind Memcheck:
+ordinary-first and side-first terminal barriers, interruption of the
+remaining side only, disappeared side peer, and queued ordinary
+input on the side peer. Tests check physical concurrent provider
+entry, correct per-peer preview/request correlation, active-slot
+counts and actual accounting, exact cold restart history, and no
+side text or response in subsequent ordinary projections.
+
+Actual formal harness passed 29 positive models and 92 expected
+mutant counterexamples (121 checked reports). The new
+LocalParallelReplySafety guard model explored 299927 distinct
+states and rejected same-scope credit, foreign terminal, lost
+detached credit, wrong stop target and ordinary overtaking mutants.
+Existing generated listener, outbox, ordinary and side operation
+phase checks still pass; the adapter proof supplements rather than
+replaces actual physical receipt tests. Model and IR ABI unchanged.
+
+This is the independent private human text socket composition; the
+original plugin-supplied side context and complete production
+composition remain outstanding. The source gate was rerun against
+the rebuilt artifact and still identifies the 20 old Python
+construction/call sites; no complete production run command. No
+live activation or remote CI.

@@ -211,6 +211,11 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope i
   if(!route.scope || !route.request) return {route, HumanFailed{HumanError::invalid_input}};
   return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope})};
 }
+HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait wait) {
+  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return HumanFailed{HumanError::not_ready};
+  if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
+  return human_text_result(joiner.finish_side_with_configuration(*impl_->owner, DialogueStep(std::move(wait)), *this));
+}
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {
   if(!impl_->on_owner() || !impl_->human || !impl_->owner) return ConfigurationUnavailable{};

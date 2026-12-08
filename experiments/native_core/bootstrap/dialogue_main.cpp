@@ -252,6 +252,15 @@ class Consumer final : public DialogueJoiner {
   std::optional<HumanReplyRoute> presentation_route_;
   std::string preview_prefix_;
   bool preview_paused_ = false, presentation_ok_ = true;
+  struct SidePresentation {
+    HumanReplyRoute route;
+    std::string request;
+    std::string prefix;
+    bool paused = false;
+    std::optional<DialogueWait> wait;
+  };
+  std::optional<SidePresentation> side_;
+  void complete_side(HumanReply);
 
   void collect_socket_receipts() {
     if(!socket_) return;
@@ -283,29 +292,46 @@ class Consumer final : public DialogueJoiner {
     }
     return true;
   }
-  void preview(std::string text) {
-    if(!socket_ || !presentation_route_ || preview_paused_ || text.empty()) return;
+  void preview_at(HumanReplyRoute route, std::string& prefix, bool& paused, std::string text) {
+    if(!socket_ || paused || text.empty()) return;
     collect_socket_receipts();
     constexpr std::size_t limit = 16 * 1024 * 1024;
-    if(text.size() > limit - preview_prefix_.size()) {
-      preview_paused_ = true;
+    if(text.size() > limit - prefix.size()) {
+      paused = true;
       return;
     }
-    auto admitted = socket_->present_delta(*presentation_route_, text);
-    if(admitted.accepted()) preview_prefix_ += text;
+    auto admitted = socket_->present_delta(route, text);
+    if(admitted.accepted()) prefix += text;
     // Optional previews stop at the first unavailable slice. The exact
-    // canonical remainder is delivered only after the durable terminal.
-    else preview_paused_ = true;
+    // canonical remainder is delivered only after the terminal.
+    else paused = true;
+  }
+  void preview(std::string text, bool side) {
+    if(side) {
+      if(side_) preview_at(side_->route, side_->prefix, side_->paused, std::move(text));
+    } else if(presentation_route_) preview_at(*presentation_route_, preview_prefix_, preview_paused_, std::move(text));
   }
   struct Waiter {
     int status = 0;
     bool closed = false;
   };
-  void service_immediate(DialogueOwner& owner, DialogueTicket ticket) {
-    if(stopping_ || !socket_ || !presentation_route_) return;
+  bool service_immediate(DialogueOwner& owner, DialogueTicket ticket, HumanSideIngress* ingress, bool side_only) {
+    if(stopping_ || !socket_ || (!presentation_route_ && !side_)) return false;
     auto interrupt_allowed = ticket.operation == DialogueOperation::prepare || ticket.operation == DialogueOperation::open ||
                              ticket.operation == DialogueOperation::observe || ticket.operation == DialogueOperation::join;
-    if(auto request = socket_->take_immediate(interrupt_allowed)) {
+    if(auto request = socket_->take_immediate(interrupt_allowed, ingress && !side_ && !side_only)) {
+      if(request->command == HumanImmediateControl::side_question) {
+        // The mailbox has admitted a distinct, exact peer route. Only
+        // the scoped human text contract can start this operation.
+        side_.emplace(SidePresentation{request->message.envelope.route, std::move(request->message.request_id)});
+        auto opening = ingress->begin(owner, {std::move(request->message.envelope.text), side_->route.scope});
+        if(auto* step = std::get_if<DialogueStep>(&opening)) {
+          if(auto* wait = std::get_if<DialogueWait>(step)) side_->wait.emplace(std::move(*wait));
+          else complete_side(human_text_result(std::move(*step)));
+        } else if(auto* failure = std::get_if<HumanFailed>(&opening)) complete_side(std::move(*failure));
+        else complete_side(std::get<HumanRefused>(std::move(opening)));
+        return true;
+      }
       std::vector<Json> frames;
       if(request->command == HumanImmediateControl::status) {
         auto result = owner.status();
@@ -323,14 +349,64 @@ class Consumer final : public DialogueJoiner {
         else {
           frames.push_back({{"type", "text_delta"}, {"text", "Interrupt requested for the current turn."}});
           frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
-          preview_paused_ = true;
+          if(side_only && side_) side_->paused = true;
+          else preview_paused_ = true;
         }
       }
       auto admission = socket_->deliver_immediate(request->message.envelope.route, std::move(request->message.request_id), std::move(frames));
       presentation_ok_ = delivery_diagnostic(std::move(admission)) && presentation_ok_;
+      return true;
     }
+    return false;
   }
   static void receipt_closed(uv_handle_t* handle) noexcept { static_cast<Waiter*>(handle->data)->closed = true; }
+  // One physical watch per independent exact receipt. Releasing a local
+  // watch does not consume or cancel the owner ticket; a later join may
+  // rearm it, including if its eventfd became readable in the meantime.
+  class ReceiptWatch {
+    uv_loop_t* loop_;
+    uv_poll_t handle_{};
+    Waiter waiter_{};
+    bool initialized_ = false;
+
+  public:
+    explicit ReceiptWatch(uv_loop_t* loop) : loop_(loop) {}
+    ReceiptWatch(ReceiptWatch const&) = delete;
+    ~ReceiptWatch() {
+      if(!initialized_) return;
+      if(!uv_is_closing(reinterpret_cast<uv_handle_t*>(&handle_))) {
+        if(uv_poll_stop(&handle_)) std::terminate();
+        uv_close(reinterpret_cast<uv_handle_t*>(&handle_), receipt_closed);
+      }
+      while(!waiter_.closed)
+        if(!uv_run(loop_, UV_RUN_ONCE) && !waiter_.closed) std::terminate();
+    }
+    [[nodiscard]] bool active() const noexcept { return initialized_; }
+    [[nodiscard]] bool ready() const noexcept { return initialized_ && waiter_.closed; }
+    [[nodiscard]] int arm(int fd) {
+      if(initialized_ || fd < 0) return UV_EINVAL;
+      waiter_ = {};
+      if(auto code = uv_poll_init(loop_, &handle_, fd)) return code;
+      initialized_ = true;
+      handle_.data = &waiter_;
+      auto code = uv_poll_start(&handle_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+        auto* waiter = static_cast<Waiter*>(handle->data);
+        auto stopped = uv_poll_stop(handle);
+        waiter->status = status ? status : stopped;
+        uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
+      });
+      if(code) {
+        waiter_.status = code;
+        uv_close(reinterpret_cast<uv_handle_t*>(&handle_), receipt_closed);
+      }
+      return code;
+    }
+    [[nodiscard]] int take() {
+      if(!ready()) return UV_EINVAL;
+      initialized_ = false;
+      return waiter_.status;
+    }
+  };
 
 public:
   Consumer() = default;
@@ -466,62 +542,90 @@ public:
   }
   int wait_identity(int fd) override {
     if(!ready_ || fd < 0) return UV_EINVAL;
-    uv_poll_t watch{};
-    Waiter pending{};
-    if(auto code = uv_poll_init(&loop_, &watch, fd)) return code;
-    watch.data = &pending;
-    auto code = uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
-      auto* pending = static_cast<Waiter*>(handle->data);
-      auto stopped = uv_poll_stop(handle);
-      pending->status = status ? status : stopped;
-      uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
-    });
-    if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), receipt_closed);
-    // The identity producer owns its SQLite connection. We only join
-    // this physical wake while libuv continues processing socket/model
-    // readiness. Do not reenter another identity request here.
-    while(!pending.closed) {
-      if(!uv_run(&loop_, UV_RUN_ONCE) && !pending.closed) std::terminate();
+    ReceiptWatch watch(&loop_);
+    if(auto code = watch.arm(fd)) return code;
+    // Identity owns its SQLite lane. Only join its physical wake; do
+    // not reenter identity or consume another owner's receipt here.
+    while(!watch.ready()) {
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
       collect_socket_receipts();
     }
-    return code ? code : pending.status;
+    return watch.take();
   }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override { return join(owner, std::move(step), {}); }
   std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) override {
     return join(owner, std::move(step), std::ref(configuration));
   }
-  std::optional<DialogueStep> join(DialogueOwner& owner, DialogueStep step, std::optional<std::reference_wrapper<ConfigurationPort>> configuration) {
+  std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner& owner, DialogueStep step, HumanSideIngress& ingress,
+                                                             ConfigurationPort& configuration) override {
+    return join(owner, std::move(step), std::ref(configuration), socket_ ? &ingress : nullptr);
+  }
+  std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) override {
+    return join(owner, std::move(step), std::ref(configuration), nullptr, true);
+  }
+  // After a durable ordinary terminal, the remaining side ticket is
+  // still owned by DialogueOwner, not by its now-finished human call.
+  bool drain_side(HumanDialogueHost& host) {
+    if(!side_) return true;
+    if(!side_->wait) return false;
+    auto wait = std::move(*side_->wait);
+    side_->wait.reset();
+    auto result = host.finish_side(*this, std::move(wait));
+    complete_side(std::move(result));
+    return presentation_ok_;
+  }
+  std::optional<DialogueStep> join(DialogueOwner& owner, DialogueStep step, std::optional<std::reference_wrapper<ConfigurationPort>> configuration,
+                                   HumanSideIngress* ingress = nullptr, bool side_only = false) {
     if(!ready_) return {};
+    ReceiptWatch main_watch(&loop_), side_watch(&loop_);
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
-      if(wait->fd < 0) return {};
-      if(wait->delta) preview(std::move(wait->delta->text));
-      uv_poll_t watch{};
-      Waiter pending{};
-      if(uv_poll_init(&loop_, &watch, wait->fd)) return {};
-      watch.data = &pending;
-      auto code = uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
-        auto* pending = static_cast<Waiter*>(handle->data);
-        auto stopped = uv_poll_stop(handle);
-        pending->status = status ? status : stopped;
-        uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
-      });
-      if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), receipt_closed);
-      // Other owner-local handles can remain active, including ingress.
-      // Join only this receipt's physical watch, never wait for loop idle.
-      while(!pending.closed) {
-        auto more_configuration = configuration && service_configuration(configuration->get());
-        // Closing a configuration peer can physically join the model
-        // watch during that scoped service call. Do not wait a second time.
-        if(pending.closed) break;
-        if(!uv_run(&loop_, more_configuration ? UV_RUN_NOWAIT : UV_RUN_ONCE) && !pending.closed) {
-          std::fputs("native dialogue receipt watch not joined\n", stderr);
-          std::terminate();
+      if(!main_watch.active()) {
+        if(wait->delta) {
+          preview(std::move(wait->delta->text), side_only);
+          wait->delta.reset();
         }
-        collect_socket_receipts();
-        if(!code && !pending.status) service_immediate(owner, wait->ticket);
+        if(main_watch.arm(wait->fd)) return {};
       }
-      if(code || pending.status) return {};
-      step = owner.advance(wait->ticket);
+      bool side_progress = false;
+      if(!side_only && side_ && side_->wait) {
+        auto* pending = &*side_->wait;
+        if(!side_watch.active()) {
+          if(pending->delta) {
+            preview(std::move(pending->delta->text), true);
+            pending->delta.reset();
+          }
+          if(side_watch.arm(pending->fd)) return {};
+        }
+        if(side_watch.ready()) {
+          if(side_watch.take()) return {};
+          side_progress = true;
+          auto next = owner.advance(pending->ticket);
+          if(auto* wait = std::get_if<DialogueWait>(&next)) side_->wait.emplace(std::move(*wait));
+          else complete_side(human_text_result(std::move(next)));
+        }
+      }
+      if(main_watch.ready()) {
+        if(main_watch.take()) return {};
+        step = owner.advance(wait->ticket);
+        continue;
+      }
+      if(side_progress) continue;
+      // The callbacks only mark physical readiness; owner steps are
+      // consumed here. Configuration may itself drive libuv, so
+      // recheck both watches before sleeping.
+      auto more_configuration = configuration && service_configuration(configuration->get());
+      if(main_watch.ready() || side_watch.ready()) continue;
+      auto more_human = service_immediate(owner, wait->ticket, ingress, side_only);
+      if(main_watch.ready() || side_watch.ready() || more_human) {
+        uv_run(&loop_, UV_RUN_NOWAIT);
+        collect_socket_receipts();
+        continue;
+      }
+      if(!uv_run(&loop_, more_configuration ? UV_RUN_NOWAIT : UV_RUN_ONCE) && !main_watch.ready() && !side_watch.ready()) {
+        std::fputs("native dialogue receipt watch not joined\n", stderr);
+        std::terminate();
+      }
+      collect_socket_receipts();
     }
     return step;
   }
@@ -893,6 +997,21 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
   else frames.push_back({{"type", generated || interrupted ? "llm_done" : "done"}, {"finish_reason", interrupted ? "interrupted" : "stop"}});
   return frames;
 }
+void Consumer::complete_side(HumanReply reply) {
+  if(!side_) std::terminate();
+  collect_socket_receipts();
+  auto local = std::move(*side_);
+  side_.reset();
+  std::vector<DisplayEvent> events;
+  auto shown = present(
+      [&events](DisplayKind kind, Json event) {
+        events.push_back({kind, std::move(event)});
+        return true;
+      },
+      std::move(reply));
+  auto admitted = socket_->deliver_immediate(local.route, std::move(local.request), socket_frames(std::move(events), shown, std::move(local.prefix)));
+  presentation_ok_ = delivery_diagnostic(std::move(admitted)) && presentation_ok_;
+}
 int startup_error(HumanStartupFailure failure) {
   using Stage = HumanStartupStage;
   static constexpr std::string_view stages[] = {
@@ -994,7 +1113,9 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
             },
             std::move(delivery.reply));
         auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown, std::move(prefix)));
-        if(!delivery_diagnostic(std::move(admitted)) || !presentation_ok) return 1;
+        auto delivered = delivery_diagnostic(std::move(admitted));
+        auto side_drained = consumer.drain_side(*ready.host);
+        if(!delivered || !presentation_ok || !side_drained) return 1;
         if(shown == DisplayResult::failed) return 1;
         if(shown == DisplayResult::quit) return 0;
       }

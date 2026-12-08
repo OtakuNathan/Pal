@@ -351,6 +351,34 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, ingress_phase, invariant)
+        local_parallel = SPEC / "LocalParallelReplySafety.tla"
+        check(local_parallel, "local_parallel_reply")
+        source = local_parallel.read_text()
+        for name, before, after, invariant in (
+            ("local_parallel_same_scope",
+             r"/\ Free(p) /\ seq'=seq+1" + "\n      " + r"""/\ route'=[route EXCEPT !["side"] = <<p,seq'>>]""",
+             r"/\ p \in live /\ seq'=seq+1" + "\n      " + r"""/\ route'=[route EXCEPT !["side"] = <<p,seq'>>]""",
+             "ExactCredits"),
+            ("local_parallel_wrong_terminal", r"/\ expected'=route[r] /\ delivered'=route[r]",
+             r"/\ expected'=route[r] /\ delivered'=NoRoute", "ExactOutput"),
+            ("local_parallel_lost_credit", r"""/\ last'="detach" """ .rstrip() + "\n  " +
+             r"/\ UNCHANGED <<route,ready,live,batches,seq,delivered,expected,stopTarget,expectedStop>>",
+             r"""/\ last'="detach" /\ route'=[route EXCEPT !["side"]=NoRoute]""" + "\n  " +
+             r"/\ UNCHANGED <<ready,live,batches,seq,delivered,expected,stopTarget,expectedStop>>",
+             "DetachPreservesCredit"),
+            ("local_parallel_wrong_interrupt", r"/\ stopTarget' \in {NoRoute,expectedStop'}",
+             r"""/\ stopTarget'=route["control"]""", "ExactInterrupt"),
+            ("local_parallel_overtake", r'/\ route["main"]=NoRoute /\ route["side"]=NoRoute /\ route["control"]=NoRoute /\ seq<Limit',
+             r'/\ route["main"]=NoRoute /\ route["control"]=NoRoute /\ seq<Limit', "NoOrdinaryOvertake"),
+        ):
+            assert source.count(before) == 1, (name, before)
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / local_parallel.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
         outbox_phase = SPEC / "SocketOutboxPhase.tla"
         outbox_emitter = work / "socket-outbox-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

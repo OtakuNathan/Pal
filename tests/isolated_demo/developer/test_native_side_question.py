@@ -183,3 +183,219 @@ def test_native_parallel_side_slots_overlap_and_keep_original_snapshot(tmp_path,
         server.shutdown()
         server.server_close()
         worker.join(3)
+
+
+@pytest.mark.parametrize("first", ["main", "side", "interrupt-side", "disconnect-side", "fifo"])
+def test_native_socket_parallel_side_has_independent_stream_and_terminal(first):
+    import os
+    import select
+    import socket
+    import sqlite3
+    import struct
+    import msgpack
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from pal.channel.endpoints.socket_protocol import pack_socket_message
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _environment
+
+    entered = {role: threading.Event() for role in ("main", "side")}
+    release = {role: threading.Event() for role in entered}
+    seen = {}
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            # The provider fixture examines only the last human text,
+            # not the history that both replies may legitimately share.
+            names = ("baseline", "parallel main", "parallel side", "queued", "resumed")
+            name = next(name for message in reversed(request["messages"])
+                        for name in names if f"{name} question" in json.dumps(message))
+            with lock:
+                assert name not in seen
+                seen[name] = request
+            provider_id = name.replace(" ", "-")
+            if not request.get("stream"):
+                data = json.dumps({"id":provider_id,"model":request["model"],
+                    "choices":[{"index":0,"message":{"role":"assistant","content":name+" answer"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":20,"completion_tokens":4}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            def frame(value):
+                return b"data: " + json.dumps(value).encode() + b"\n\n"
+            prefix = frame({"id":provider_id,"model":request["model"],"choices":[{"index":0,
+                            "delta":{"role":"assistant","content":name+" "}}]})
+            terminal = b"".join([
+                frame({"choices":[{"index":0,"delta":{"content":"answer"}}]}),
+                frame({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+                frame({"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":4}}),
+                b"data: [DONE]\n\n"])
+            self.send_response(200)
+            self.send_header("Content-Type","text/event-stream")
+            self.send_header("Content-Length",str(len(prefix)+len(terminal)))
+            self.end_headers()
+            self.wfile.write(prefix)
+            self.wfile.flush()
+            if name.startswith("parallel"):
+                role = name.split()[-1]
+                entered[role].set()
+                assert release[role].wait(30), f"{name} not released"
+            self.wfile.write(terminal)
+
+        def log_message(self,*args):
+            pass
+
+    def read_bytes(peer, size):
+        data = bytearray()
+        while len(data) < size:
+            piece = peer.recv(size-len(data))
+            assert piece, "native peer disconnected before an exact frame"
+            data.extend(piece)
+        return data
+
+    def read_frame(peer, identifier):
+        size = struct.unpack(">I",read_bytes(peer,4))[0]
+        frame = msgpack.unpackb(read_bytes(peer,size),raw=False)
+        assert frame["request_id"] == identifier, frame
+        return frame
+
+    def send(peer, identifier, text):
+        peer.sendall(pack_socket_message({"type":"user_message","request_id":identifier,"text":text}))
+
+    def receive(peer, identifier, prefix=""):
+        text = prefix
+        while True:
+            frame = read_frame(peer,identifier)
+            if frame["type"] in ("llm_done","done"):
+                assert frame["finish_reason"] == "stop", frame
+                return text
+            assert frame["type"] == "text_delta", frame
+            text += frame["text"]
+
+    server = ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    worker = threading.Thread(target=server.serve_forever,daemon=True)
+    worker.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="pal-side-socket-") as directory:
+            root = Path(directory)
+            database = _seed(root,f"http://127.0.0.1:{server.server_port}/v1")
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE llm_endpoints SET supports_streaming=1")
+            (root/"config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=30\n")
+            cmd = [str(app()),"dialogue-socket","--runtime-root",str(root)]
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                cmd = ["valgrind","--error-exitcode=99","--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible","--track-fds=yes",*cmd]
+            proc = subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=_environment())
+            peers = {}
+            try:
+                assert select.select([proc.stdout],[],[],45)[0], "native socket did not start"
+                ready = json.loads(proc.stdout.readline())
+                assert ready["event"] == "ready", ready
+                for role in ("main","side","control"):
+                    peer = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    peer.settimeout(20)
+                    peer.connect(str(root/"pal.sock"))
+                    peers[role] = peer
+                send(peers["main"],"baseline","baseline question")
+                assert receive(peers["main"],"baseline") == "baseline answer"
+                send(peers["main"],"main","parallel main question")
+                assert entered["main"].wait(15)
+                preview = {}
+                frame = read_frame(peers["main"],"main")
+                assert frame["type"] == "text_delta" and frame["text"] == "parallel main ",frame
+                preview["main"] = frame["text"]
+                send(peers["side"],"side","/BTW@Pal parallel side question")
+                assert entered["side"].wait(15), "side request did not physically enter while main was open"
+                frame = read_frame(peers["side"],"side")
+                assert frame["type"] == "text_delta" and frame["text"] == "parallel side ",frame
+                preview["side"] = frame["text"]
+                if first == "fifo":
+                    send(peers["side"],"queued","queued question")
+                send(peers["control"],"status-both","/status")
+                both = json.loads(receive(peers["control"],"status-both"))
+                assert both["active_turns"] == 2, both
+                first_role = "main" if first in ("interrupt-side", "disconnect-side", "fifo") else first
+                second = "side" if first_role == "main" else "main"
+                release[first_role].set()
+                assert receive(peers[first_role],first_role,preview[first_role]) == f"parallel {first_role} answer"
+                assert not release[second].is_set()
+                send(peers["control"],"status-one","/status")
+                one = json.loads(receive(peers["control"],"status-one"))
+                assert one["active_turns"] == 1, one
+                if first == "fifo":
+                    assert "queued" not in seen
+                if first == "disconnect-side":
+                    # The already submitted side request keeps its receipt
+                    # even if its own reply peer disappears. It must never
+                    # be resent or retargeted to the ordinary peer.
+                    peers["side"].close()
+                    release[second].set()
+                elif first == "interrupt-side":
+                    send(peers["control"],"stop-side","/interrupt")
+                    assert "Interrupt requested" in receive(peers["control"],"stop-side")
+                    release[second].set()
+                    interrupted = read_frame(peers["side"],"side")
+                    assert interrupted["type"] == "llm_error" and interrupted["error_text"] == "interrupted", interrupted
+                    terminal = read_frame(peers["side"],"side")
+                    assert terminal["type"] == "llm_done" and terminal["finish_reason"] == "interrupted", terminal
+                else:
+                    release[second].set()
+                    assert receive(peers[second],second,preview[second]) == f"parallel {second} answer"
+                if first == "fifo":
+                    assert receive(peers["side"],"queued") == "queued answer"
+                send(peers["control"],"status-idle","/status")
+                idle = json.loads(receive(peers["control"],"status-idle"))
+                if first == "disconnect-side" and idle["active_turns"]:
+                    # Immediate status is intentionally observational while
+                    # the side receipt is settling; no busy spin.
+                    send(peers["control"],"wait","/think")
+                    receive(peers["control"],"wait")
+                    send(peers["control"],"status-idle-after","/status")
+                    idle = json.loads(receive(peers["control"],"status-idle-after"))
+                assert idle["active_turns"] == 0, idle
+                assert idle["usage"]["total"]["request_count"] == (4 if first == "fifo" else 3)
+                send(peers["control"],"quit","/quit")
+                receive(peers["control"],"quit")
+                stdout,stderr = proc.communicate(timeout=45)
+                assert proc.returncode == 0,(stdout,stderr)
+                if first == "disconnect-side":
+                    diagnostics = [json.loads(line) for line in stdout.splitlines()]
+                    assert any(item["event"] == "delivery_failed" for item in diagnostics), diagnostics
+            finally:
+                for event in release.values():
+                    event.set()
+                for peer in peers.values():
+                    peer.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate(timeout=15)
+            result = _run(app(),root,"resumed question\n/quit\n")
+            saved = 3 if first == "fifo" else 2
+            assert result[0]["restored"] and result[0]["checkpoint"] == saved
+            assert result[1]["text"] == "resumed answer" and result[1]["checkpoint"] == saved+1
+            assert len(seen) == saved+2
+            if first == "fifo":
+                assert "parallel side question" not in json.dumps(seen["queued"])
+                assert "parallel side answer" not in json.dumps(seen["queued"])
+            assert "parallel main question" not in json.dumps(seen["parallel side"])
+            assert "baseline answer" in json.dumps(seen["parallel side"])
+            assert "parallel side question" not in json.dumps(seen["resumed"])
+            assert "parallel side answer" not in json.dumps(seen["resumed"])
+            assert "parallel main answer" in json.dumps(seen["resumed"])
+    finally:
+        for event in release.values():
+            event.set()
+        server.shutdown()
+        server.server_close()
+        worker.join(3)

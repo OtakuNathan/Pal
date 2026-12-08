@@ -261,6 +261,7 @@ class SideOwner {
 
 public:
   [[nodiscard]] bool owns(DialogueTicket ticket) const noexcept { return session_ && ticket.session == session_; }
+  [[nodiscard]] bool waiting(DialogueTicket ticket, int fd) const noexcept { return pending_ && pending_->wait.ticket == ticket && pending_->wait.fd == fd; }
   [[nodiscard]] bool busy() const noexcept { return current_.has_value() || pending_.has_value(); }
   [[nodiscard]] bool faulted() const noexcept { return phase_.state() == S::Faulted; }
   [[nodiscard]] SideStep begin(m::ModelHostPort& model, pr::TransientProjection projection, std::string turn, std::string response, std::uint32_t timeout,
@@ -1671,6 +1672,7 @@ public:
     if(!phase_.dispatch<E::Finish>()) return fault(DialogueCode::invariant);
     return DialogueControlReceipt{ticket, std::move(result), confirmable, std::move(refusal), compact_confirmable};
   }
+  bool side_waiting(DialogueTicket ticket, int fd) const noexcept { return on_owner() && side_.waiting(ticket, fd); }
   DialogueStep advance(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.owns(ticket)) return model_ ? side_result(side_.advance(*model_, ticket)) : DialogueStep(fault(DialogueCode::stale));
@@ -1856,6 +1858,7 @@ DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->rese
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
+bool DialogueOwner::side_waiting(DialogueTicket ticket, int fd) const noexcept { return impl_->side_waiting(ticket, fd); }
 std::variant<DialogueClarified, DialogueFault> DialogueOwner::clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
   return impl_->clarify(ticket, std::move(values), std::move(timestamp));
 }

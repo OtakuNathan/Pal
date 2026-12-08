@@ -260,6 +260,7 @@ public:
   // output. The existing native host executes the actual settings CAS.
   [[nodiscard]] DialogueStep control(DialogueControlInput);
   [[nodiscard]] DialogueStep advance(DialogueTicket);
+  [[nodiscard]] bool side_waiting(DialogueTicket, int fd) const noexcept;
   // Explicit user clarification while preparation is outstanding. The
   // current measurement is joined before a new read-only measurement.
   [[nodiscard]] std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket, std::vector<DialogueClarification>, std::string timestamp);

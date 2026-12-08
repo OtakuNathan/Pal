@@ -201,12 +201,19 @@ HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, Dialo
 std::optional<HumanImmediateControl> human_immediate_candidate(std::string text) {
   if(!control::slash_candidate(text, false)) return {};
   auto command = control::lex_command(std::move(text));
+  if(command.name == "btw") return side_question(std::move(command.raw)) ? std::optional{HumanImmediateControl::side_question} : std::nullopt;
   if(!command.arguments.empty()) return {};
   if(command.name == "interrupt") return HumanImmediateControl::interrupt;
   if(command.name == "status") return HumanImmediateControl::status;
   return {};
 }
 
+HumanReply human_text_result(std::optional<DialogueStep> step) {
+  if(!step) return HumanFailed{HumanError::turn_wait};
+  if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
+  if(auto* result = std::get_if<DialogueTurn>(&*step)) return std::move(*result);
+  return HumanFailed{HumanError::turn};
+}
 class HumanDialogueSession::Impl final : public ConfigurationPort {
   struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
     struct Rules {
@@ -495,13 +502,11 @@ public:
     if(auto* refusal = std::get_if<HumanRefused>(&opening)) return std::move(*refusal);
     auto initial = std::get<DialogueStep>(std::move(opening));
     auto step = transient ? joiner.finish(owner, std::move(initial)) : joiner.finish_text(owner, std::move(initial), recipe);
-    if(!step) return HumanFailed{HumanError::turn_wait};
-    if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
-    auto* result = std::get_if<DialogueTurn>(&*step);
-    if(!result) return HumanFailed{HumanError::turn};
-    if(result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
+    auto reply = human_text_result(std::move(step));
+    if(auto* result = std::get_if<DialogueTurn>(&reply);
+       result && result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
       identity_->retire_cold();
-    return std::move(*result);
+    return reply;
   }
   HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};

@@ -76,6 +76,9 @@ public:
   // the failed operation evidence and the physical cleanup result.
   [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
+  // Resume only an exact, previously admitted side receipt after the
+  // ordinary reply has been independently published.
+  [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
 };

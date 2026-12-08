@@ -43,9 +43,9 @@ public:
   [[nodiscard]] bool start(std::string root);
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;
-  // Only the two explicitly admitted human controls may use the
-  // separate peer reply route. Ordinary FIFO input remains deferred.
-  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed);
+  // Explicit human controls and one independent side question may use
+  // separate peer reply routes. Ordinary FIFO input remains deferred.
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false);
   [[nodiscard]] std::size_t buffered_messages() const;
   [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   // Admission transfers one bounded batch into the exact peer outbox.

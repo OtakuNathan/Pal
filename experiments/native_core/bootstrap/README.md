@@ -782,8 +782,22 @@ model route. Warm recipes retain no fixed author text; only a cold
 opening holds the detached author bodies. The actual DialogueOwner
 owns capture, admission, independent stream and receipt settlement.
 
-The socket adapter still serializes human requests; the independent
-native owner slots do not yet imply simultaneous socket replies.
+The private local socket now admits a side question from a distinct
+peer while an ordinary text receipt is outstanding. One exact
+route/peer outbox and preview prefix belong to each operation.
+Independent libuv receipt watches advance the two owner slots outside
+callbacks. Either terminal can be delivered first. If the ordinary
+turn completes while the side is active, its reply is published
+immediately; the adapter detaches only the side physical watch and
+then rejoins the same owner ticket and fd. No provider request is
+resubmitted. Status observes the two slots, and an explicit interrupt
+targets the ordinary ticket when present, otherwise the remaining
+side ticket. A disconnected peer does not retarget or cancel a
+submitted operation. New ordinary requests and exclusive controls
+remain queued until the side settles. Commands already behind a peer
+head cannot overtake it. LocalParallelReplySafety checks distinct
+routes, exact terminals, watch detachment and stop/queue credit.
+
 The original read-only plugin/tool context is outside this composition.
 No model output can enter the human command namespace.
 
@@ -988,7 +1002,7 @@ through the production-shaped private local adapter.
 ### Read-only native human status
 
 The built-in human `/status` command observes the actual DialogueOwner
-phase and active ordinary-turn count without transitioning the owner,
+phase and active ordinary/side turn count without transitioning the owner,
 starting a model operation or reading private history. Endpoint and
 effort are the last valid observations from the native settings
 receipts, never a second settings authority. If that evidence is

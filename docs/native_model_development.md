@@ -564,4 +564,6 @@ IR ABI 不变。
 checkpoint 影响。Host ABI 147 在 usage snapshot 增加单账本单调
 revision，消费端只接纳新的完整观测；缺失的 accounting 保持
 显式 incomplete，不能被后到的旧快照覆盖。image ABI 95 不变。
-当前独立 socket adapter 仍串行消费人工请求。
+独立本地 socket 已支持主轮次和旁路双 peer 并发流式回执；主轮次
+完成后可先发布回复，再接续同一旁路 ticket 的物理 watch，不重发
+模型请求。普通消息及独占 control 在旁路收尾前继续排队。
