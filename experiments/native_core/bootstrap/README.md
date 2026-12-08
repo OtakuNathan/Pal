@@ -1645,5 +1645,22 @@ Interrupt during the save is latched until the real join and closes
 the record without model work. The independent closure-only human
 fixture can still consume the RAM boundary directly; the common
 persistent Resident effect must select the actual admission point.
-SealRound/Reply/CloseTurn ordering and direct Resident composition
-are still separate integration obligations.
+After actual acceptance, `seal_round(ticket)` uses the same
+point-save path with stage `round`. It retains the immutable accepted
+response and the active history record until an exact native save join.
+The new close ticket carries the true round point even when persistence
+degrades; failed or cancelled unaccepted drafts cannot seal a round.
+The round ticket is one-use and does not close, promote or submit
+another model request. The intended direct Resident consumer can
+therefore present the accepted answer after sealing and close separately.
+Neither this operation nor an owning answer pin implies an actual
+channel outbox receipt.
+
+The independent closure-only human fixture does not yet execute the
+common Resident TurnProgram. Direct Reply/CloseTurn ordering and
+composition are still open. The active-checkpoint decode is working,
+but the independent dialogue startup currently explicitly refuses
+active records rather than converting them to restart-interrupted
+context. Native crash-recovery closure must be implemented before
+enabling the persistent TurnProgram path; an in-flight response or
+provider call must never be resumed by guessing from the journal.

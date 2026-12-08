@@ -79,7 +79,8 @@ enum class DialogueOperation {
   accept_draft,
   close_record,
   preflight,
-  save_opening
+  save_opening,
+  save_round
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -95,7 +96,8 @@ struct DialogueCheckpoint {
   std::uint64_t sequence;
   bool changed;
 };
-using DialogueOpeningPoint = std::variant<DialogueCheckpoint, DialogueFault>;
+using DialoguePersistencePoint = std::variant<DialogueCheckpoint, DialogueFault>;
+using DialogueOpeningPoint = DialoguePersistencePoint;
 // The actual opening record has been published, but no preparation or
 // generation was submitted. The same owner consumes this exact receipt.
 struct DialogueOpened {
@@ -118,6 +120,8 @@ struct DialogueDraft {
 struct DialogueCloseReady {
   DialogueTicket ticket;
   ir::ResponseRef accepted;
+  // A round point is distinct from eventual closed-record persistence.
+  std::optional<DialoguePersistencePoint> round_point{};
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -287,6 +291,7 @@ public:
   [[nodiscard]] DialogueStep preflight(DialogueTicket);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket);
+  [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] DialogueStep close_turn(DialogueTicket);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);

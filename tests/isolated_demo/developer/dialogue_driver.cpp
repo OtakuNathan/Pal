@@ -1742,10 +1742,36 @@ int main(int argc, char** argv) {
       auto clarified = take<b::DialogueClarified>(
           owner.clarify(persisted.ticket, {{"admission-followup", "clarification after admission", "2026-12-07T00:00:00+00:00"}}, "2026-12-07T00:00:00+00:00"));
       check(clarified.changed);
-      successful(take<b::DialogueTurn>(consumer.finish(owner, owner.preflight(persisted.ticket))), 2, "private first answer");
+      auto draft = consumer.draft(owner, owner.preflight(persisted.ticket));
+      auto accepted = take<b::DialogueCloseReady>(owner.accept(draft.ticket));
+      check(accepted.accepted && !accepted.round_point);
+      auto before = b::read_cold_restore(directory, descriptors());
+      check(before.sequence == 1 && before.memory && before.memory->records->is_active("admitted").seen);
+      auto foreign = accepted.ticket;
+      ++foreign.session;
+      check(take<b::DialogueFault>(owner.seal_round(foreign)).code == b::DialogueCode::stale);
+      std::thread outsider([&] { check(take<b::DialogueFault>(owner.seal_round(accepted.ticket)).code == b::DialogueCode::wrong_owner); });
+      outsider.join();
+      auto sealing = take<b::DialogueWait>(owner.seal_round(accepted.ticket));
+      check(sealing.ticket.operation == b::DialogueOperation::save_round);
+      check(take<b::DialogueFault>(owner.close_turn(accepted.ticket)).code == b::DialogueCode::stale);
+      check(take<b::DialogueFault>(owner.seal_round(accepted.ticket)).code == b::DialogueCode::stale);
+      check(take<b::DialogueFault>(owner.close_turn(sealing.ticket)).code == b::DialogueCode::stale);
+      auto sealed = take<b::DialogueCloseReady>(consumer.next(owner, sealing));
+      check(sealed.ticket != accepted.ticket && sealed.accepted == accepted.accepted && sealed.round_point);
+      auto round = take<b::DialogueCheckpoint>(*sealed.round_point);
+      check(round.sequence == 2 && round.changed);
+      check(take<b::DialogueFault>(owner.seal_round(sealed.ticket)).code == b::DialogueCode::stale);
+      auto observed = b::read_cold_restore(directory, descriptors());
+      check(observed.code == b::ColdRestoreCode::prepared && observed.sequence == 2 && observed.memory && observed.memory->records->is_active("admitted").seen);
+      auto messages = take<h::MessageSeries>(observed.memory->records->read_messages("admitted", observed.memory->records->lookup("admitted").token));
+      check(messages && !messages->empty() && messages->back().role == ir::Role::assistant &&
+            std::get<ir::Text>(messages->back().parts.front()).text == "private first answer");
+      successful(take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(sealed.ticket))), 3, "private first answer");
     } else {
       auto closing = take<b::DialogueCloseReady>(owner.preflight(persisted.ticket));
-      check(!closing.accepted);
+      check(!closing.accepted && !closing.round_point);
+      check(take<b::DialogueFault>(owner.seal_round(closing.ticket)).code == b::DialogueCode::invalid);
       auto report = take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(closing.ticket)));
       if(conflict) {
         check(report.cancelled && report.memory_closed && !report.history_accepted && report.persistence && !report.checkpoint);
@@ -1755,8 +1781,38 @@ int main(int argc, char** argv) {
     }
     check(owner.close().closed);
     auto final = b::read_cold_restore(directory, descriptors());
-    check(final.code == b::ColdRestoreCode::prepared && final.sequence == (conflict ? 1 : 2) && final.memory &&
-          !final.memory->records->is_active("admitted").seen);
+    check(final.code == b::ColdRestoreCode::prepared &&
+          final.sequence == (conflict  ? 1
+                             : proceed ? 3
+                                       : 2) &&
+          final.memory && !final.memory->records->is_active("admitted").seen);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
+  if(mode == "round-conflict") {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto generation = configure(owner, mount(argv[1], argv[2]));
+    auto draft = consumer.draft(owner, owner.begin(input(owner, generation, "round-conflict", "private round", false)));
+    auto accepted = take<b::DialogueCloseReady>(owner.accept(draft.ticket));
+    check(accepted.accepted && !accepted.round_point);
+    private_head(directory, false);
+    auto sealing = take<b::DialogueWait>(owner.seal_round(accepted.ticket));
+    auto sealed = take<b::DialogueCloseReady>(consumer.next(owner, sealing));
+    check(sealed.accepted == accepted.accepted && sealed.round_point);
+    auto degraded = take<b::DialogueFault>(*sealed.round_point);
+    check(degraded.code == b::DialogueCode::storage && std::get<p::Failure>(degraded.evidence).code == p::Code::stale);
+    check(take<b::DialogueFault>(owner.seal_round(sealed.ticket)).code == b::DialogueCode::stale);
+    auto report = take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(sealed.ticket)));
+    check(report.history_accepted && report.memory_closed && report.response == accepted.accepted && report.persistence && !report.checkpoint &&
+          !report.failure && !report.cleanup && report.extent == m::Extent::submitted);
+    check(owner.close().closed);
+    auto durable = b::read_cold_restore(directory, descriptors());
+    check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == 1 && durable.memory && durable.memory->records->index().keys.empty());
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

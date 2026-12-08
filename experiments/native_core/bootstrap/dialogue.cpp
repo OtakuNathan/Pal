@@ -487,7 +487,7 @@ class DialogueOwner::Impl {
   }
   DialogueStep settle_ready(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(!exact_completion(ticket, S::ClosingRecord)) return fault(DialogueCode::stale);
+    if(!exact_completion(ticket, S::ClosingRecord) && !exact_completion(ticket, S::RoundSettled)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
     turn.completion.reset();
     auto closure = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
@@ -1128,17 +1128,31 @@ class DialogueOwner::Impl {
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
     return started;
   }
+  template <E Event> std::variant<DialogueWait, DialogueFault> begin_point_save(DialogueOperation operation, std::string stage) {
+    auto modules = capture_modules();
+    if(auto* failed = std::get_if<DialogueFault>(&modules)) return std::move(*failed);
+    auto receipt =
+        memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, std::move(stage), std::get<PassiveContributions>(std::move(modules))); });
+    return storage_operation<Event>(operation, receipt);
+  }
+  static DialoguePersistencePoint persistence_point(MemorySaveJoin value) {
+    if(!value.transport.ok() || !value.reply.failure.ok()) return fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport);
+    return DialogueCheckpoint{value.reply.sequence, value.reply.changed};
+  }
   template <E Event> DialogueStep opening_point(DialogueOpeningPoint point) {
     if(pending_ || !turn_ || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
     DialogueTicket ticket{session_, next_++, DialogueOperation::preflight};
     turn_->completion = ticket;
     return DialogueOpened{ticket, std::move(point)};
   }
-  DialogueStep opening_saved(MemorySaveJoin value) {
-    if(!value.transport.ok() || !value.reply.failure.ok())
-      return opening_point<E::OpeningSaveJoined>(fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport));
-    return opening_point<E::OpeningSaveJoined>(DialogueCheckpoint{value.reply.sequence, value.reply.changed});
+  DialogueStep opening_saved(MemorySaveJoin value) { return opening_point<E::OpeningSaveJoined>(persistence_point(std::move(value))); }
+  template <E Event> DialogueStep round_point(DialoguePersistencePoint point) {
+    if(pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
+    DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
+    turn_->completion = ticket;
+    return DialogueCloseReady{ticket, turn_->accepted, std::move(point)};
   }
+  DialogueStep round_saved(MemorySaveJoin value) { return round_point<E::RoundSaveJoined>(persistence_point(std::move(value))); }
   DialogueStep saved(MemorySaveJoin value) {
     auto& report = turn_->report;
     if(!value.transport.ok() || !value.reply.failure.ok()) {
@@ -1169,7 +1183,7 @@ public:
     else if(phase == S::Faulted) activity = "faulted";
     else if(phase == S::Closed) activity = "closed";
     else if(phase == S::Boot || phase == S::Restoring || phase == S::RestoreReconciling) activity = "starting";
-    else if(phase == S::Saving || phase == S::ClosingRecord) activity = "finalizing (finishing a turn)";
+    else if(phase == S::Saving || phase == S::ClosingRecord || phase == S::SealingRound || phase == S::RoundSettled) activity = "finalizing (finishing a turn)";
     else if(turn_) activity = "in_turn (processing a turn)";
     else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
     else activity = "control";
@@ -1373,7 +1387,7 @@ public:
     return model_ && memory_ && !side_.faulted() &&
            (phase == S::Ready || phase == S::OpenedRecord || phase == S::SavingOpening || phase == S::OpeningSettled || phase == S::Preparing ||
             phase == S::Prepared || phase == S::Opening || phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord ||
-            phase == S::Saving);
+            phase == S::SealingRound || phase == S::RoundSettled || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
@@ -1465,11 +1479,7 @@ public:
     // Reserve both the actual storage wait and its successor opening receipt.
     if(!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1) return fault(DialogueCode::exhausted);
     turn_->completion.reset();
-    auto modules = capture_modules();
-    if(auto* failed = std::get_if<DialogueFault>(&modules)) return opening_point<E::OpeningSaveRefused>(std::move(*failed));
-    auto receipt =
-        memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, "admission", std::get<PassiveContributions>(std::move(modules))); });
-    auto operation = storage_operation<E::SaveOpening>(DialogueOperation::save_opening, receipt);
+    auto operation = begin_point_save<E::SaveOpening>(DialogueOperation::save_opening, "admission");
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return opening_point<E::OpeningSaveRefused>(std::move(*error));
@@ -1510,6 +1520,20 @@ public:
   }
   DialogueStep submit(DialogueTicket ticket) { return submit_ready(ticket); }
   DialogueStep accept(DialogueTicket ticket) { return accept_ready(ticket); }
+  DialogueStep seal_round(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::ClosingRecord)) return fault(DialogueCode::stale);
+    // Failed/cancelled rounds have no accepted answer to seal.
+    if(!turn_->accepted || !turn_->report.history_accepted) return fault(DialogueCode::invalid);
+    if(!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1) return fault(DialogueCode::exhausted);
+    turn_->completion.reset();
+    auto operation = begin_point_save<E::SaveRound>(DialogueOperation::save_round, "round");
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      return round_point<E::RoundSaveRefused>(std::move(*error));
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
   DialogueStep close_turn(DialogueTicket ticket) { return settle_ready(ticket); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -1548,7 +1572,7 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.owns(ticket)) return side_.stop(ticket);
     if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled) &&
-       !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord))
+       !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord) && !exact_completion(ticket, S::RoundSettled))
       return fault(DialogueCode::stale);
     auto phase = phase_.state();
     if(!turn_ || (phase != S::OpenedRecord && phase != S::SavingOpening && phase != S::OpeningSettled && phase != S::Preparing && phase != S::Prepared &&
@@ -1867,6 +1891,12 @@ public:
         pending_.reset();
         return opening_saved(std::move(value));
       }
+      if(ticket.operation == DialogueOperation::save_round) {
+        auto value = journal_->take_save(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return round_saved(std::move(value));
+      }
       if(ticket.operation == DialogueOperation::save) {
         auto value = journal_->take_save(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
@@ -2018,6 +2048,7 @@ DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return i
 DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->preflight(ticket); }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
 DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
+DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }
 DialogueStep DialogueOwner::close_turn(DialogueTicket ticket) { return impl_->close_turn(ticket); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

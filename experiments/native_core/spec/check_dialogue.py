@@ -100,6 +100,7 @@ def main() -> int:
             ("open_after_stop", r"/\ observedRevision=revision /\ ~stopped", r"/\ observedRevision=revision", "NoOpenAfterStop"),
             ("draft_without_join", r"/\ joined /\ terminal /\ ~stopped", r"/\ ~stopped", "DraftAfterJoin"),
             ("accept_after_stop", r'/\ state="Draft" /\ ~stopped /\ next<=Limit', r'/\ state="Draft" /\ next<=Limit', "AcceptedAfterJoin"),
+            ("round_save_without_accept", r'/\ state="ClosingRecord" /\ accepted /\ ~closed /\ next<Limit' + "\n" + r"  /\ ClaimPermit", r'/\ state="ClosingRecord" /\ ~closed /\ next<Limit' + "\n" + r"  /\ ClaimPermit", "RoundAfterAcceptance"),
             ("save_without_close", r"/\ closed /\ pending=0 /\ ~stream /\ Next", r"/\ pending=0 /\ ~stream /\ Next", "SaveAfterClose"),
         ):
             assert source.count(before) == 1

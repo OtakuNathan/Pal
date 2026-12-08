@@ -8858,3 +8858,34 @@ operation; the independent human fixture retains its closure-only
 driver. Separate SealRound checkpoint, actual Reply/CloseTurn order,
 and direct common TurnProgram graph composition remain open. No
 deployment, push or remote CI.
+
+### Seal accepted ordinary rounds with a real journal point
+
+An exact accepted close-ready ticket can now be consumed by
+`seal_round(ticket)`. The native owner reuses the same active-record /
+passive-state point-save path with stage `round`; after the real FF
+journal join, a fresh close-ready ticket carries the exact same sealed
+answer and a typed saved/degraded point. The accepted record is still
+active, not closed or promoted, during and after this operation.
+Foreign, repeated and wrong-operation credits cannot close or reseal
+the record. A failed or cancelled unaccepted draft cannot seal.
+A physical storage conflict preserves both actual accepted RAM evidence
+and the failed save evidence instead of reporting a false success.
+
+The actual driver now observes authenticated sequence 1 containing
+only admission, sequence 2 containing the accepted assistant text in
+active L1, and sequence 3 containing the separate closed record.
+A second fixture forces an independent writer conflict at the round
+point; neither round nor later closure reports false durability.
+Seven targeted native dialogue tests and three CTests passed on the
+rebuilt candidate. Both successful and conflicting round fixtures
+passed unsuppressed Memcheck with zero definite, indirect or possible
+loss and zero errors. Full affected generated relation/TLC checks:
+29 safe models and 96 expected mutant counterexamples, including
+round-save without acceptance; DialogueSafety explored 14,271 distinct
+states. The actual channel Reply receipt and common Resident composition
+still need wiring. The newly exposed active admission/round checkpoints
+also make native restart-interrupted closure a mandatory before-cutover
+gate: currently the independent dialogue startup refuses active history
+rather than repairing it, although active records decode correctly.
+No deployment, push or remote CI.

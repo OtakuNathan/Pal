@@ -4,7 +4,7 @@ EXTENDS DialoguePhase, Naturals
 \* companion variables describe the consumer's one exact outstanding credit.
 VARIABLES next, pending, ready, claimed, priorPending, revision, observedRevision,
           measured, stopped, stream, terminal, joined, closed, accepted, durable, last, permit, claimedPermit, priorPermit
-Limit == 15
+Limit == 17
 vars == <<state,event,next,pending,ready,claimed,priorPending,revision,observedRevision,
           measured,stopped,stream,terminal,joined,closed,accepted,durable,last,permit,claimedPermit,priorPermit>>
 SafetyInit ==
@@ -149,8 +149,22 @@ RequestClose ==
   /\ Next /\ event'="CloseRecord" /\ accepted'=FALSE
   /\ permit'=next /\ next'=next+1 /\ last'="close-ready"
   /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,durable,claimedPermit>>
+SaveRound ==
+  /\ state="ClosingRecord" /\ accepted /\ ~closed /\ next<Limit
+  /\ ClaimPermit /\ Next /\ event'="SaveRound" /\ Arm /\ last'="save-round"
+  /\ UNCHANGED <<claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
+RefuseRound ==
+  /\ state="ClosingRecord" /\ accepted /\ ~closed /\ next<Limit
+  /\ SelectPermit /\ Next /\ event'="RoundSaveRefused"
+  /\ permit'=next /\ next'=next+1 /\ last'="refuse-round"
+  /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
+TakeRound ==
+  /\ state="SealingRound" /\ next<=Limit
+  /\ SelectWait /\ Next /\ event'="RoundSaveJoined"
+  /\ permit'=next /\ next'=next+1 /\ last'="take-round"
+  /\ UNCHANGED <<revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,claimedPermit>>
 CloseRecord ==
-  /\ state="ClosingRecord" /\ ~closed /\ ~stream
+  /\ state \in {"ClosingRecord","RoundSettled"} /\ ~closed /\ ~stream
   /\ ClaimPermit /\ closed'=TRUE /\ last'="close-record"
   /\ UNCHANGED <<state,event,next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,accepted,durable>>
 Save ==
@@ -165,16 +179,17 @@ Close ==
   /\ UNCHANGED <<next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,permit,claimedPermit>>
 SafetyNext ==
   /\ (Restore \/ Complete \/ TakeRestore \/ Control \/ TakeControl \/ Begin \/ OpenRecord \/ SaveOpening \/ RefuseOpening \/ TakeOpening \/ Preflight \/ CancelOpening \/ Measure \/ TakeMeasure \/ Clarify \/ Stop \/ PreparePermit \/ Remeasure \/ CancelPrepared \/ Open \/ TakeOpen
-       \/ Observe \/ TakeObserve \/ Join \/ TakeJoin \/ DraftPermit \/ AcceptDraft \/ DiscardDraft \/ RequestClose \/ CloseRecord \/ Save \/ TakeSave \/ Close)
+       \/ Observe \/ TakeObserve \/ Join \/ TakeJoin \/ DraftPermit \/ AcceptDraft \/ DiscardDraft \/ RequestClose \/ SaveRound \/ RefuseRound \/ TakeRound \/ CloseRecord \/ Save \/ TakeSave \/ Close)
   /\ priorPending'=pending /\ priorPermit'=permit
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-ExactJoin == last \in {"take","take-opening"} => claimed=priorPending /\ priorPending#0
-ExactPermit == last \in {"save-opening","refuse-opening","preflight","cancel-opening","open","remeasure","cancel-prepared","accept","discard-draft","close-record"} => claimedPermit=priorPermit /\ priorPermit#0
+ExactJoin == last \in {"take","take-opening","take-round"} => claimed=priorPending /\ priorPending#0
+ExactPermit == last \in {"save-opening","refuse-opening","preflight","cancel-opening","open","remeasure","cancel-prepared","accept","discard-draft","save-round","refuse-round","close-record"} => claimedPermit=priorPermit /\ priorPermit#0
 NoStalePreparation == last="open" => observedRevision=revision
 NoPreflightAfterStop == last="preflight" => ~stopped
 NoOpenAfterStop == last="open" => ~stopped
 DraftAfterJoin == state="Draft" => joined /\ terminal /\ ~stream
 AcceptedAfterJoin == accepted => joined /\ terminal /\ ~stopped /\ ~stream
+RoundAfterAcceptance == state \in {"SealingRound","RoundSettled"} => accepted
 SaveAfterClose == state="Saving" \/ durable => closed
-SingleCredit == (permit#0 => state \in {"OpenedRecord","OpeningSettled","Prepared","Draft","ClosingRecord"} /\ pending=0 /\ ~stream) /\ (ready => pending#0) /\ (state \in {"Ready","Closed"} => pending=0 /\ ~stream)
+SingleCredit == (permit#0 => state \in {"OpenedRecord","OpeningSettled","Prepared","Draft","ClosingRecord","RoundSettled"} /\ pending=0 /\ ~stream) /\ (ready => pending#0) /\ (state \in {"Ready","Closed"} => pending=0 /\ ~stream)
 ====
