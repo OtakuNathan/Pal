@@ -172,6 +172,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("HISTORY_PAYLOAD_ENABLED", "requires the complete history cut and payload contract"),
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", "conversation stamp owner contract unavailable"),
     ("MODEL_SETTINGS_STORE_ENABLED", "model data contract unavailable: settings_store"),
+    ("MODEL_CACHE_CONFIGURATION_ENABLED", "model data contract unavailable: cache_configuration"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])
 def test_public_startup_rejects_incomplete_history_and_model_before_provisioning(

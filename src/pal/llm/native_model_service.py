@@ -21,7 +21,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, CacheConfigurationCommand, CacheConfigurationReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1330,6 +1330,7 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
+    def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
@@ -1488,6 +1489,7 @@ class NativeModelModule(Protocol):
     MODEL_ENDPOINT_CONFIGURATION_ENABLED: int
     MODEL_SETTINGS_STORE_ENABLED: int
     MODEL_SETTINGS_SNAPSHOT_ENABLED: int
+    MODEL_CACHE_CONFIGURATION_ENABLED: int
     MODEL_EFFORT_SETTINGS_OWNER_ENABLED: int
     MODEL_EFFORT_SETTINGS_BATCH_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
@@ -1632,6 +1634,7 @@ class NativeModelDataContract:
     required: bool
     settings_store: bool
     settings_snapshot: bool
+    cache_configuration: bool
     effort_resolution: bool
     effort_batch: bool
     selection_settings: bool
@@ -1662,6 +1665,7 @@ class NativeModelDataContract:
         return cls(native, factory, required,
                    settings_store=declared(lambda: native.MODEL_SETTINGS_STORE_ENABLED, 1, "settings_store"),
                    settings_snapshot=declared(lambda: native.MODEL_SETTINGS_SNAPSHOT_ENABLED, 1, "settings_snapshot"),
+                   cache_configuration=declared(lambda: native.MODEL_CACHE_CONFIGURATION_ENABLED, 1, "cache_configuration"),
                    effort_resolution=declared(lambda: native.MODEL_EFFORT_SETTINGS_OWNER_ENABLED, 1, "effort_resolution"),
                    effort_batch=declared(lambda: native.MODEL_EFFORT_SETTINGS_BATCH_ENABLED, 1, "effort_batch"),
                    selection_settings=declared(lambda: native.MODEL_SELECTION_SETTINGS_ENABLED, 1, "selection_settings"),
@@ -1687,6 +1691,7 @@ class NativeModelDataContract:
         for name, read in (
             ("apply_settings", lambda: binding.apply_settings),
             ("snapshot_settings", lambda: binding.snapshot_settings),
+            ("cache_configuration", lambda: binding.cache_configuration),
             ("resolve_configured_effort", lambda: binding.resolve_configured_effort),
             ("resolve_configured_effort_batch", lambda: binding.resolve_configured_effort_batch),
             ("selection_settings", lambda: binding.selection_settings),
@@ -1930,6 +1935,7 @@ class NativeModelHost:
             self.compile_retry_policy = None
         self.owns_settings_store = contract.settings_store
         self.owns_settings_snapshot = contract.settings_snapshot
+        self.owns_cache_configuration = contract.cache_configuration
         self.owns_effort_resolution = contract.effort_resolution
         self.owns_effort_batch = contract.effort_batch
         self.owns_selection_settings = contract.selection_settings
@@ -3664,6 +3670,11 @@ class NativeModelHost:
         if not self.owns_settings_snapshot:
             raise LLMTransportError("native model settings snapshot unavailable")
         return self._require().snapshot_settings(value)
+
+    def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt:
+        if not self.owns_cache_configuration:
+            raise LLMTransportError("native cache configuration unavailable")
+        return self._require().cache_configuration(value)
 
     def assess_catalogue_switch(self, endpoint: str, digest: str, generation: int, history: LLMRequestIR,
                                 fixed: LLMRequestIR | None, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,

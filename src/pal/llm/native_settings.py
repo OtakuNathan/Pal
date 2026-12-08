@@ -41,6 +41,9 @@ SettingsCommand = (
 SettingsReceipt = tuple[int, int, int, int, str | None]
 SettingsSnapshotCommand = tuple[SettingsKeys, SettingsWrites, str]
 SettingsSnapshotReceipt = tuple[SettingsReceipt, SettingsSnapshot, SettingsSnapshot]
+CacheConfigurationCommand = tuple[str | None, bool | None, str | None, str | None, str]
+CacheConfigurationView = tuple[str, bool, str, str]
+CacheConfigurationReceipt = tuple[SettingsReceipt, CacheConfigurationView | None, CacheConfigurationView | None]
 EffortQuery = tuple[str, tuple[str, ...], tuple[str, ...] | None, str, bool, str]
 EffortReceipt = tuple[SettingsReceipt, bool, str | None, bool]
 EffortDeclaration = tuple[str, tuple[str, ...], tuple[str, ...] | None, str]
@@ -71,6 +74,7 @@ class ModelSettingsHost(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
+    def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
@@ -170,6 +174,26 @@ class NativeRuntimeSettingsRepository:
                 or tuple(key for key, _ in previous) != (keys if writes else ())):
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
         return SettingsChange(previous, current)
+
+    def cache_configuration(self, *, mode: str | None = None, enabled: bool | None = None,
+                            lead_seconds: int | None = None, min_prefix_tokens: int | None = None
+                            ) -> tuple[CacheConfigurationView, CacheConfigurationView]:
+        if self._batches.get():
+            raise RuntimeError("Cannot configure cache policy inside a plugin settings batch.")
+        writing = any(value is not None for value in (mode, enabled, lead_seconds, min_prefix_tokens))
+        receipt, previous, current = self._host.cache_configuration((
+            mode, enabled, str(int(lead_seconds)) if lead_seconds is not None else None,
+            str(int(min_prefix_tokens)) if min_prefix_tokens is not None else None,
+            utc_now() if writing else "",
+        ))
+        code, sqlite_code, cleanup, applied, value = receipt
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent)
+        if (extent is not (SettingsExtent.COMMITTED if writing else SettingsExtent.NOT_APPLIED)
+                or value is not None or previous is None or current is None):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        return previous, current
 
     def snapshot(self, keys: SettingsKeys, /) -> SettingsSnapshot:
         return self._snapshot(keys, ()).current

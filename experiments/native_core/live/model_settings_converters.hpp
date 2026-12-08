@@ -117,6 +117,50 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Snap
                                                     rows_to(ctx, std::move(value.previous)), rows_to(ctx, std::move(value.current))));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::cache_configuration::Command> {
+  using Value = ::pal::native_v1::model::cache_configuration::Command;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model::cache_configuration;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    Patch patch;
+    if(auto* mode = PyTuple_GET_ITEM(raw, 0); mode != Py_None) {
+      auto text = catalog_py_detail::text(ctx, mode);
+      if(!text) return {};
+      if(*text == "reminder") patch.mode = Mode::reminder;
+      else if(*text == "keep-alive") patch.mode = Mode::keep_alive;
+      else return {};
+    }
+    if(auto* enabled = PyTuple_GET_ITEM(raw, 1); enabled != Py_None) {
+      if(!PyBool_Check(enabled)) return {};
+      patch.enabled = enabled == Py_True;
+    }
+    for(unsigned i = 2; i < 4; ++i) {
+      if(auto* field = PyTuple_GET_ITEM(raw, i); field != Py_None) {
+        auto value = catalog_py_detail::text(ctx, field);
+        if(!value) return {};
+        (i == 2 ? patch.lead_seconds : patch.min_prefix_tokens) = std::move(*value);
+      }
+    }
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
+    if(!timestamp || (patch.empty() != timestamp->empty())) return {};
+    return Value{std::move(patch), std::move(*timestamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::cache_configuration::Receipt> {
+  using Value = ::pal::native_v1::model::cache_configuration::Receipt;
+  using View = ::pal::native_v1::model::cache_configuration::View;
+  static PyObject* view_to(context_t& ctx, std::optional<View> view) {
+    if(!view) return Py_NewRef(Py_None);
+    using Mode = ::pal::native_v1::model::cache_configuration::Mode;
+    return history_py_detail::checked(Py_BuildValue("(sONN)", view->mode == Mode::keep_alive ? "keep-alive" : "reminder", view->enabled ? Py_True : Py_False,
+                                                    converter<std::string>::to(ctx, std::move(view->lead_seconds)),
+                                                    converter<std::string>::to(ctx, std::move(view->min_prefix_tokens))));
+  }
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(Py_BuildValue("(NNN)", converter<::pal::native_v1::model::settings::Reply>::to(ctx, std::move(value.storage)),
+                                                    view_to(ctx, std::move(value.previous)), view_to(ctx, std::move(value.current))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::settings::EffortQuery> {
   using Value = ::pal::native_v1::model::settings::EffortQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

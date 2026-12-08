@@ -204,16 +204,18 @@ def test_native_settings_port_preserves_plugin_batch_contract(native_module, tmp
         host.close()
 
 
-def test_native_settings_snapshot_is_one_owner_call_and_exact_before_after(native_module, tmp_path, monkeypatch):
+def test_native_cache_configuration_is_one_owner_call_and_exact_before_after(native_module, tmp_path, monkeypatch):
     from pal.cache_reminder.settings import (
-        CACHE_REMINDER_KEYS, configure_cache_reminder_settings_change, read_cache_reminder_settings,
+        configure_cache_reminder_settings_change, read_cache_reminder_settings,
     )
+
+    from pal.cache_reminder import settings
 
     host = NativeModelHost(native_module)
     path = prepare_database(tmp_path / "settings.sqlite")
     try:
         store = NativeRuntimeSettingsRepository(host, path)
-        original = host.snapshot_settings
+        original = host.cache_configuration
         calls = []
 
         def observe(command):
@@ -223,16 +225,22 @@ def test_native_settings_snapshot_is_one_owner_call_and_exact_before_after(nativ
         def forbidden(*args, **kwargs):
             pytest.fail("cache settings crossed the generic per-key or staged transaction path")
 
-        monkeypatch.setattr(host, "snapshot_settings", observe)
+        monkeypatch.setattr(host, "cache_configuration", observe)
+        monkeypatch.setattr(host, "snapshot_settings", forbidden)
+        monkeypatch.setattr(settings, "_project", forbidden)
+        monkeypatch.setattr(settings, "_setting_int", forbidden)
+        monkeypatch.setattr(settings, "_setting_bool", forbidden)
+        monkeypatch.setattr(store, "snapshot", forbidden)
+        monkeypatch.setattr(store, "patch_snapshot", forbidden)
         monkeypatch.setattr(store, "get", forbidden)
         monkeypatch.setattr(store, "set", forbidden)
         monkeypatch.setattr(store, "selection_transaction", forbidden)
 
         initial = read_cache_reminder_settings(store)
         assert initial.mode == "reminder" and initial.enabled and initial.lead_seconds == 300
-        assert calls == [(CACHE_REMINDER_KEYS, (), "")]
+        assert calls == [(None, None, None, None, "")]
         change = configure_cache_reminder_settings_change(store, mode="keep-alive", enabled=False, lead_seconds=90)
-        assert len(calls) == 2 and calls[1][0] == CACHE_REMINDER_KEYS and calls[1][2]
+        assert len(calls) == 2 and calls[1][:4] == ("keep-alive", False, "90", None) and calls[1][4]
         assert change.previous == initial
         assert change.current.mode == "keep-alive" and not change.current.enabled
         assert change.current.lead_seconds == 90
@@ -246,6 +254,11 @@ def test_native_settings_snapshot_is_one_owner_call_and_exact_before_after(nativ
         assert len(calls) == 3
         assert changed.previous.lead_seconds == 90 and changed.current.lead_seconds == 180
         assert rows(path)["cache_warm_deadline_lead_seconds"] == "180"
+        before = rows(path)
+        with pytest.raises(NativeSettingsError) as invalid:
+            configure_cache_reminder_settings_change(store, enabled=True, min_prefix_tokens=1023)
+        assert invalid.value.status is SettingsCode.INVALID and invalid.value.extent is SettingsExtent.NOT_APPLIED
+        assert rows(path) == before
     finally:
         host.close()
 
@@ -406,3 +419,49 @@ def test_native_settings_snapshots_never_mix_concurrent_committed_epochs(native_
         assert store.snapshot(keys) == (("mode", "80"), ("epoch", "80"))
     finally:
         host.close()
+
+
+def test_native_live_cache_configuration_uses_same_policy_owner(native_module, tmp_path, monkeypatch):
+    import asyncio
+
+    from pal.cache_reminder import settings
+    from pal.control.configuration import configuration_endpoint
+    from pal.core.native_profile import _PILOTS
+    from pal.foundation.sidecar import SidecarRpcClient
+    from pal.packages.process import runtime_lease
+    from pal.runtime_app import open_runtime
+
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("live native cache policy entered portable projection")
+
+    monkeypatch.setattr(settings, "_project", forbidden)
+    monkeypatch.setattr(settings, "_setting_int", forbidden)
+    monkeypatch.setattr(settings, "_setting_bool", forbidden)
+
+    async def run():
+        root = tmp_path / "runtime"
+        handle = open_runtime(root, native_core=True)
+        try:
+            assert "cache_reminder.inspect" in handle.core.context.configuration_operations
+            assert handle.configuration_service is not None
+            with runtime_lease(root):
+                await handle.configuration_service.start_async()
+                client = SidecarRpcClient(configuration_endpoint(root))
+                before = await client.request("cache_reminder.inspect", {})
+                assert before["activation"] == "live" and before["state"]["enabled"]
+                changed = await client.request("cache_reminder.configure", {"enabled": False, "lead_seconds": 45})
+                assert changed["activation"] == "live"
+                assert not changed["state"]["enabled"] and changed["state"]["lead_seconds"] == 45
+                assert not changed["state"]["timer_scheduled"]
+                after = await client.request("cache_reminder.inspect", {})
+                assert not after["state"]["enabled"] and after["state"]["lead_seconds"] == 45
+                stored = rows(root / "pal.sqlite3")
+                assert stored["cache_warm_deadline_enabled"] == "false" and stored["cache_warm_deadline_lead_seconds"] == "45"
+                await handle.configuration_service.stop_async()
+        finally:
+            await handle.stop_async()
+
+    asyncio.run(run())

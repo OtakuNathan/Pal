@@ -1,6 +1,7 @@
 #pragma once
 #include "cache_configuration_values.hpp"
-#include "settings_store.hpp"
+#include "pal_native/text_trim.hpp"
+#include "pal_native/utf8_validate.hpp"
 #include "compact_unicode_decimal.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include <array>
@@ -56,11 +57,6 @@ inline bool resolved_bool(std::optional<std::string> value) {
     if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
   return normalized != "0" && normalized != "false" && normalized != "no" && normalized != "off" && normalized != "disabled";
 }
-struct View {
-  Mode mode = Mode::reminder;
-  bool enabled = true;
-  std::string lead_seconds = "300", min_prefix_tokens = "32768";
-};
 inline std::optional<View> project(std::vector<settings::Expectation> rows) {
   if(rows.size() != keys.size()) return {};
   for(std::size_t i = 0; i < keys.size(); ++i)
@@ -85,5 +81,16 @@ inline std::optional<settings::SnapshotCommand> command(Patch patch, std::string
   if(!number(std::move(patch.lead_seconds), 2, "30") || !number(std::move(patch.min_prefix_tokens), 3, "1024")) return {};
   result.timestamp = std::move(timestamp);
   return result;
+}
+inline Receipt complete(settings::SnapshotReceipt value, bool writing) {
+  if(!value.storage) return {std::move(value.storage), {}, {}};
+  auto expected = writing ? settings::Extent::committed : settings::Extent::not_applied;
+  auto current = project(std::move(value.current));
+  auto previous = writing ? project(std::move(value.previous)) : current;
+  if(value.storage.extent != expected || !current || !previous || (!writing && !value.previous.empty())) {
+    value.storage.code = settings::Code::invalid;
+    return {std::move(value.storage), {}, {}};
+  }
+  return {std::move(value.storage), std::move(previous), std::move(current)};
 }
 }

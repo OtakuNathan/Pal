@@ -7847,3 +7847,41 @@ publication is unchanged and remains a separate integration obligation.
 The production source gate still reports 20 Python construction/call
 sites; standalone production run remains absent. No remote CI or live
 activation.
+
+### Native live cache configuration uses the same settings policy
+
+The preceding offline cache policy now has one closed typed Portal
+operation on the already-owned ModelHost. It compiles the fixed patch
+to one settings snapshot transaction, projects actual before and
+after values in C++, and returns storage extent and detached typed
+values. The Python-facing reminder plugin consumes that receipt instead
+of running its portable projection, integer/default policy or generic
+settings patch. Legacy retains its independent implementation.
+The default Native cold model data declaration and actual-method
+admission include the new operation; absent ABI refuses before
+provisioning and missing actual methods join the constructed host.
+No new persistent state or lifecycle state machine and no change to
+the existing model-host DSO command ABI, reminder timers or protected
+extension capabilities.
+
+The actual loaded Portal extension and independent no-exception
+executable were rebuilt. The shared offline suite passed 12 cases.
+126 targeted Native settings, native startup, cache reminder and
+configuration regressions passed, including independent Python
+27874658 parity and a real private Native bootstrap configuration
+socket read/patch/read with the portable projector deliberately
+disabled. 22 boundary cases and 120-file contract mypy also passed;
+zero new dynamic accesses (31 pre-existing). Eleven standalone
+cases under Memcheck gave 12 clean process reports. The unsuppressed
+whole Python pytest process Memcheck is not clean (import/interpreter
+losses). A separate minimal actual extension fixture, with site
+imports disabled, compared ModelHost initialization/configuration/
+shutdown against the same sequence plus successful/read/rejected
+cache policy operations. Both returned the same 133,308 definite,
+zero indirect and 432 possible bytes and 937 loss contexts; their
+normalized loss-record stack multisets were identical. No memory
+access error or incremental loss was observed in that differential
+fixture; this does not prove whole Python-process leak freedom.
+No deployment or remote CI. The independent resident's configuration
+listener/timer integration, 20 production Python source sites and
+the full cutover remain open.

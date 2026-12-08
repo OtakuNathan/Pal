@@ -1440,3 +1440,12 @@ the legacy offline state and on_start activation contract. A running
 resident's timer and live cache policy publication are not implemented
 by this offline command; an occupied lease is not a reason to perform
 a competing database write.
+
+The same C++ policy is also used by the loaded native ModelHost Portal
+`cache_configuration` operation. That adapter submits the fixed
+SnapshotCommand through the existing Model FF lane and projects the
+receipt without Python field-level decisions. Required default Native
+startup now admits the cache configuration declaration and actual
+method; the detached offline tool and current attached reminder plugin
+use the same policy. The independent resident's own live timer/control
+composition is still a separate obligation.

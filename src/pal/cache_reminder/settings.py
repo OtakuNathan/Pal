@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pal.llm.settings_contracts import RuntimeSettingsPort, SettingsSnapshot
+from pal.llm.native_settings import CacheConfigurationView, NativeRuntimeSettingsRepository
 
 
 class CacheReminderPatch(BaseModel):
@@ -50,7 +51,14 @@ def _project(snapshot: SettingsSnapshot) -> CacheWarmDeadlineSettings:
     )
 
 
+def _native_view(value: CacheConfigurationView) -> CacheWarmDeadlineSettings:
+    mode, enabled, lead, minimum = value
+    return CacheWarmDeadlineSettings(mode, enabled, int(lead), int(minimum))
+
+
 def read_cache_reminder_settings(repository: RuntimeSettingsPort | None) -> CacheWarmDeadlineSettings:
+    if isinstance(repository, NativeRuntimeSettingsRepository):
+        return _native_view(repository.cache_configuration()[1])
     return CacheWarmDeadlineSettings() if repository is None else _project(repository.snapshot(CACHE_REMINDER_KEYS))
 
 
@@ -64,6 +72,10 @@ def configure_cache_reminder_settings_change(repository: RuntimeSettingsPort, *,
                                             mode: str | None = None,
                                             lead_seconds: int | None = None,
                                             min_prefix_tokens: int | None = None) -> CacheReminderSettingsChange:
+    if isinstance(repository, NativeRuntimeSettingsRepository):
+        native_previous, native_current = repository.cache_configuration(
+            mode=mode, enabled=enabled, lead_seconds=lead_seconds, min_prefix_tokens=min_prefix_tokens)
+        return CacheReminderSettingsChange(_native_view(native_previous), _native_view(native_current))
     # Validate the entire patch before storing any value, including enabled.
     updates = {}
     if mode is not None:

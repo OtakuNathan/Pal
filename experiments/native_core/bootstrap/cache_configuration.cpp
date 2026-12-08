@@ -1,4 +1,5 @@
 #include "../model/cache_configuration.hpp"
+#include "../model/settings_store.hpp"
 #include "runtime_root_lease.hpp"
 #include <cstdio>
 #include <ctime>
@@ -71,9 +72,9 @@ int configure_cache_reminder(std::string root, c::Patch patch, bool json) {
   auto cleanup = lease.close();
   if(!result.storage) return failure("snapshot", std::move(result.storage), json, cleanup);
   if(!cleanup.ok()) return failure("lease_cleanup", std::move(result.storage), json, cleanup);
-  if(result.storage.extent != (writing ? s::Extent::committed : s::Extent::not_applied)) return failure("extent", std::move(result.storage), json);
-  auto view = c::project(std::move(result.current));
-  if(!view) return failure("projection", {s::Code::invalid, 0, 0, result.storage.extent}, json);
+  auto projected = c::complete(std::move(result), writing);
+  if(!projected.storage || !projected.current) return failure("projection", std::move(projected.storage), json);
+  auto view = std::move(projected.current);
   // Both numeric fields contain admitted canonical positive decimal digits.
   // Serialize them directly instead of narrowing arbitrary-width values.
   return emit(std::string("{\"status\":\"ok\",\"activation\":\"on_start\",\"state\":{\"mode\":\"") +
