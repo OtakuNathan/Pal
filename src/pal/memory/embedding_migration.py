@@ -89,18 +89,20 @@ def _identity(config):
             "configuration_fingerprint": provider.configuration_fingerprint}
 
 
-def _storage(root, *, read_only=False):
-    storage = MemoryStorage(root, read_only=read_only)
+def _storage(root, *, read_only=False, selected=None):
+    storage = selected if selected is not None else MemoryStorage(root, read_only=read_only)
+    if storage.root.parent.resolve() != Path(root).resolve() or storage.read_only != read_only:
+        raise RuntimeError("Embedding migration requires its exact admitted storage owner")
     if not storage.catalog_path.exists():
         raise RuntimeError("Memory generation storage is absent; run pal setup --upgrade with Pal stopped")
     return storage
 
 
-def inspect_offline(root, name=None):
+def inspect_offline(root, name=None, *, storage=None):
     if name not in (None, "sqlite_vec_l3"):
         raise ValueError("Offline inspection supports sqlite_vec_l3; other providers require the resident owner")
     _config_text(root)
-    storage = _storage(root, read_only=True)
+    storage = _storage(root, read_only=True, selected=storage)
     repo = storage.open(read_only=True)
     try:
         return {"status": "ok", "activation": "on_start", "state": {
@@ -154,7 +156,7 @@ def _write_config(root, patch):
         Path(temporary).unlink(missing_ok=True)
 
 
-def run_embedding_command(root, args):
+def run_embedding_command(root, args, *, storage=None):
     command = args.embedding_command
     if command in {"migrate", "resume"}:
         batch_size = args.batch_size
@@ -176,18 +178,18 @@ def run_embedding_command(root, args):
                 "reembedding_required": source_identity != target_identity,
                 "dimension_alone_establishes_compatibility": False,
                 "strategy": "rebuild unpublished generation, verify, then publish and update configuration"}}
-        state = _start(root, patch, before, target_identity)
+        state = _start(root, patch, before, target_identity, storage=storage)
     else:
         state = _read_journal(root)
         if not state:
             raise ValueError("No embedding migration to resume")
-    return _run(root, state, batch_size)
+    return _run(root, state, batch_size, storage=storage)
 
 
-def _start(root, patch, before, target_identity, *, remote_only=False):
+def _start(root, patch, before, target_identity, *, remote_only=False, storage=None):
     require_completed_migration(root)
     state = {"run_id": uuid4().hex, "stage": "creating", "patch": patch,
-             "source_generation": _storage(root).current(), "candidate_generation": None,
+             "source_generation": _storage(root, selected=storage).current(), "candidate_generation": None,
              "target_identity": target_identity, "config_before_digest": _digest(before),
              "config_target_digest": _digest(_render_config(before, patch) if patch else before),
              "refreshed": 0, "remote_only": remote_only}
@@ -234,21 +236,21 @@ def upgrade_legacy_embeddings(storage: MemoryStorage, legacy_path: Path, *, remo
         config = RuntimeConfig.load(root)
         if remote_only and not config.embedding_ollama_remote_base_urls:
             raise ValueError("Remote-only embedding requires a configured remote Ollama endpoint")
-        state = _start(root, {}, before, _identity(config), remote_only=remote_only)
+        state = _start(root, {}, before, _identity(config), remote_only=remote_only, storage=storage)
     if remote_only and not state.get("remote_only"):
         state["remote_only"] = True
         _save(root, state)
     print("  Rebuilding legacy memory embeddings with the configured model...", flush=True)
     # Legacy search texts can be long. Small batches fit the configured request
     # timeout better and checkpoint progress more often during an offline upgrade.
-    return _run(root, state, batch_size=4)
+    return _run(root, state, batch_size=4, storage=storage)
 
 
-def _run(root, state, batch_size):
+def _run(root, state, batch_size, *, storage=None):
     if state["stage"] == "completed":
         return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
     try:
-        _resume(root, state, batch_size)
+        _resume(root, state, batch_size, storage=storage)
     except Exception as exc:
         state["error"] = str(exc)
         _save(root, state)
@@ -276,8 +278,8 @@ def _pin_ollama_model(root, state, embedder):
         provider.expected_model_digest = digest
 
 
-def _resume(root, state, batch_size):
-    storage = _storage(root)
+def _resume(root, state, batch_size, *, storage=None):
+    storage = _storage(root, selected=storage)
     storage.recover_abandoned_fence()
     source = state["source_generation"]
     candidate = state["candidate_generation"]

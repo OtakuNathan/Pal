@@ -39,6 +39,18 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
         add_config_options(command)
 
 
+def _offline_storage(root, *, read_only=False):
+    # Choose one storage owner before any offline business operation.
+    # An installed Native ABI that cannot provide it is a hard failure.
+    from pal.core.native_backend import select_native_module
+    from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+    from pal.memory.storage import MemoryStorage
+
+    module = select_native_module(None)
+    catalogue = NativeMemoryCatalogueInitialization(module) if module is not None else None
+    return MemoryStorage(root, read_only=read_only, catalogue_initializer=catalogue)
+
+
 async def run_memory_cli_async(args: argparse.Namespace) -> int:
     try:
         if args.memory_command in {"swap", "swap-resume"}:
@@ -51,7 +63,8 @@ async def run_memory_cli_async(args: argparse.Namespace) -> int:
                 from pal.memory.embedding_migration import run_embedding_command
                 if target == "live":
                     raise RuntimeError("Stop Pal before planning or running an embedding migration")
-                result = run_embedding_command(root, args)
+                storage = _offline_storage(root) if args.embedding_command in {"migrate", "resume"} else None
+                result = run_embedding_command(root, args, storage=storage)
             elif target == "live":
                 params = {"name": args.name} if getattr(args, "name", None) else {}
                 if args.memory_command in {"swap-status", "swap-resume", "swap-cancel"}:
@@ -62,7 +75,7 @@ async def run_memory_cli_async(args: argparse.Namespace) -> int:
                 result = await request_owner(client, "memory." + args.memory_command, params)
             elif args.memory_command in {"providers", "inspect"}:
                 from pal.memory.embedding_migration import inspect_offline
-                result = inspect_offline(root, getattr(args, "name", None))
+                result = inspect_offline(root, getattr(args, "name", None), storage=_offline_storage(root, read_only=True))
             else:
                 raise RuntimeError("This operation requires the resident memory owner; start Pal or use offline embedding migration")
         emit_result(args, result)

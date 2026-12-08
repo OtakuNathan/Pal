@@ -577,6 +577,15 @@ class MemoryStorage:
         generation = repo.generation_id
         if generation == source_generation:
             raise ValueError("Embedding publication requires a distinct candidate")
+        if self.catalogue_initializer is not None:
+            if self.read_only or repo.read_only:
+                raise PermissionError("memory generation is read-only")
+            identity = self.native_repository_identity(repo)
+            if repo.owns_write_fence:
+                raise RuntimeError("cannot publish an owned write fence")
+            repo.close()
+            self.catalogue_initializer.reindex.publish(self.root.parent, source_generation, identity, profile)
+            return
         space = read_space(repo.database.connection())
         if space is None or space.profile != profile:
             raise RuntimeError("Embedding publication profile differs from the candidate database")

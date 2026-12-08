@@ -15,6 +15,7 @@ from pal.memory.capabilities import register_with_core as register_memory
 from pal.memory.storage import MemoryStorage
 from pal.memory import embedding_migration as migration
 from pal.shared import IntrospectionResult
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 class Embeddings:
@@ -316,3 +317,41 @@ def test_setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(
     assert run_setup_upgrade(runtime_root=root) == 0
     assert storage.current() == failed["candidate_generation"]
     assert (root / "config.toml").read_bytes() == config
+
+
+def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_receipt(
+        stored_memory, native_module, monkeypatch, capsys):
+    from pal.memory.cli import run_memory_cli_async
+    from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+    from pal.memory.native_generation_reindex import NativeGenerationReindex
+
+    root, portable, patch = stored_memory
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(native_module))
+    old = storage.current()
+    storage.pin("reader")
+    original = NativeGenerationReindex.publish
+    calls = []
+    def observe(self, root, source, candidate, profile):
+        calls.append((source, candidate))
+        return original(self, root, source, candidate, profile)
+
+    monkeypatch.setattr(NativeGenerationReindex, "publish", observe)
+    with portable.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_clear BEFORE DELETE ON memory_settings WHEN OLD.key='frozen_generation' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    capsys.readouterr()
+    state = migration._read_journal(root)
+    assert len(calls) == 1 and calls[0] == (old, state["candidate_generation"])
+    assert state["stage"] == "publishing" and storage.current() == state["candidate_generation"]
+    assert storage.is_frozen(old) and storage.pinned("reader") == old
+    with portable.connection(write=True) as db:
+        db.execute("DROP TRIGGER refuse_clear")
+    args = _build_parser().parse_args(["memory", "embedding", "resume", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    assert len(calls) == 1 and not storage.is_frozen(old)
+    assert storage.current() == state["candidate_generation"] and storage.pinned("reader") == old
+    assert migration._read_journal(root)["stage"] == "completed"
+    assert 'embedding_ollama_model_name = "new"' in (root / "config.toml").read_text()

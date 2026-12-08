@@ -377,7 +377,19 @@ performs embedding/lexical work; Native sealing uses the same locked
 guard/integrity/embedding-space validation, WAL checkpoint and fsync
 implementation as first publication. It clears change-log rows only for
 a private generation and rolls them back if verification fails. The
-portable store retains its independent oracle. No invocation or external provider authority is added.
+portable store retains its independent oracle. Offline embedding-only
+publication also uses the Native catalogue: it takes the existing source
+writer fence, excludes the private candidate, rechecks the exact registered
+head and embedding profile, proves canonical content/revision/receipt
+equality, seals the candidate and commits the generation/binding CAS.
+Confirmed non-publication settles the original source fence; committed
+publication leaves the retired source guard closed. Unknown publication
+and incomplete fence cleanup preserve recovery evidence. The receipt
+separately reports the candidate seal, catalogue extent and acquire/
+release outcomes. The offline CLI retains its selected storage owner
+through planning, publication and resume; provider-specific vector creation
+and self-retrieval checks remain the provider facet. No invocation or
+external provider authority is added.
  Provider identities are qualified by the L3 domain and validated before
 module publication. Plugin cleanup preserves the committed selection. Dreaming and
 backend migration share `GenerationMaintenance`, the production generation reducer,

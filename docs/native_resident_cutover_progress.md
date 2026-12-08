@@ -8429,3 +8429,52 @@ The original-plan source inventory still reports 20 Python construction/
 effect sites. The remaining provider/offline publication facets and
 actual independent Resident composition/acceptance are not complete.
 No activation, push or remote CI.
+
+### Native offline embedding generation publication
+
+The offline embedding-only publication now uses one actual C++ owner.
+It acquires the already verified writer-fence token on the source,
+excludes the exact private candidate, reobserves the registered current
+head and source binding, checks the candidate's declared embedding
+profile, and uses the existing canonical digest proof to compare source
+and candidate content, references, revisions and mutation/batch receipts
+under these leases. It uses the common sealed generation implementation
+without a separate Python seal, then atomically updates publication and
+retirement, binding/profile and head. The original source pin does not
+move. Successful publication retires the physical source guard. Confirmed
+non-publication restores that guard; uncertain catalogue extent or
+incomplete cleanup deliberately retains explicit abandoned-fence evidence.
+The receipt distinguishes seal, catalogue publication and both fence
+settlements, including a committed publication with refused cleanup.
+
+The actual offline memory CLI now selects its storage owner once under
+the existing runtime lease. Native ABI admission failures refuse; a
+native storage is forwarded to start/resume/configuration rather than
+recreated as a portable business owner. The upgrade helper also retains
+the storage instance supplied by its caller. The independently portable
+CLI/fixture remains an oracle. Provider-specific index/vector construction,
+coverage and self-retrieval remain the existing provider facet.
+
+The actual Portal extension and exception-disabled standalone reindex
+driver rebuilt. A 21-case initial focused run passed, including the real
+offline CLI with native admission, synthetic embedding fixture and a
+committed publication whose fence-clear was refused. Resume recovers the
+exact old fence and configures without publishing a second time. A wider
+targeted run passed 227 cases; the dynamic-access inventory check failed
+on 30 existing unreviewed sites. An independent git archive of the exact
+predecessor f8680762 has the identical set of 30 sites, so this change
+adds no dynamic-access debt. That gate remains open rather than being
+rebased or suppressed. Four further no-exception driver cases passed with
+Memcheck; seven separately logged standalone scenarios (publication,
+content/revision/profile mismatch, busy candidate, rollback and committed
+release failure) freed all heap blocks with zero unsuppressed errors.
+Generated GenerationFencePhase relation, bounded fence safety and three
+expected mutants passed actual TLC; the existing MemoryBackendSwap,
+MemorySwapRecovery and MemorySwapEarlyCollect cases passed their expected
+outcomes. The reindex owner uses the existing fence state machine and one
+catalogue transaction, not a new topology. Strict new binding and domain
+mypy passed.
+
+The independent Native production composition remains open (the 20
+known old construction/effect sites are not resolved by data-only migration).
+Do not publish the incomplete graph. No deployment, push or remote CI.

@@ -1592,6 +1592,12 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_compile_options(native_revision_archive_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_revision_archive_driver PRIVATE JSON_NOEXCEPTION)
             target_link_libraries(native_revision_archive_driver PRIVATE pal_native_ir SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json)
+            add_executable(native_generation_reindex_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/generation_reindex_driver.cpp)
+            target_include_directories(native_generation_reindex_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/history "${CMAKE_CURRENT_BINARY_DIR}/generated" ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_compile_options(native_generation_reindex_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_generation_reindex_driver PRIVATE JSON_NOEXCEPTION)
+            target_link_libraries(native_generation_reindex_driver PRIVATE SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json)
             add_executable(native_generation_retention_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/generation_retention_driver.cpp)
             target_include_directories(native_generation_retention_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/history "${CMAKE_CURRENT_BINARY_DIR}/generated" ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})

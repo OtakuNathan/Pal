@@ -187,6 +187,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("MEMORY_GENERATION_LIFECYCLE_ENABLED", "native memory generation lifecycle contract unavailable"),
     ("MEMORY_GENERATION_RETENTION_ENABLED", "native memory generation retention contract unavailable"),
     ("MEMORY_REVISION_ARCHIVE_ENABLED", "native memory revision archive contract unavailable"),
+    ("MEMORY_GENERATION_REINDEX_ENABLED", "native memory generation reindex contract unavailable"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])
 def test_public_startup_rejects_incomplete_data_owners_before_provisioning(
