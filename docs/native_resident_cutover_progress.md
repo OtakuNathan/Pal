@@ -7199,3 +7199,45 @@ translation unit uses the actual exception-disabled, Lease-checked
 model build flags. No new lifecycle topology, no activation/remote CI.
 The production source gate still identifies the same 20 old
 construction/call sites and no complete production run entry.
+
+### Independent native offline SQLite L3 inspection
+
+The standalone native executable now implements the established offline
+`memory inspect [sqlite_vec_l3]` and `memory providers` operations. A
+separate SQLite-provider read adapter (not the generic L3 directory)
+captures the committed catalogue provider and published generation
+together, holds the exact existing shared generation reader lease, and
+reads the inventory in a SQLite read-only transaction. Counts and
+recent failure records are typed owning values; only human CLI
+presentation converts them to JSON. No vector extension, credential
+owner or embedding transport is loaded. The configured embedding
+identity uses the legacy exact fingerprint, Unicode spelling,
+normalization and ordered list of configured endpoint identities. It
+does not represent mounted backend readiness.
+
+The offline runtime lease, no-follow storage observations and exact
+file identities prevent accidentally reading another generation.
+Missing, non-SQLite, retired, collected and invalid generation
+bindings refuse instead of electing another provider. Unknown schema
+or contended read lock produces no partial success. Existing public
+embedding migration journal fields retain raw wide JSON values;
+unknown private fields are not emitted. An incomplete journal can be
+observed without performing a migration; unrelated LLM configuration
+markers do not gate this read.
+
+80 focused L3, fresh storage and endpoint configuration regressions
+passed before the final typed-inventory refactor. All 27 direct L3
+cases passed on the final exception-disabled independent image under
+unsuppressed Memcheck, including actual repository-created SQLite
+generations, independent pinned legacy CLI semantic comparison of four
+embedding configurations, Unicode and arbitrary-width migration facts,
+exact failure ordering, active/retired/missing-document distinctions,
+empty generation, shared/exclusive reader lease, uncommitted SQLite
+writer read, invalid bindings, missing storage, symlink/FIFO refusal,
+malformed/duplicate journals and existing runtime lease contention.
+The tests hash the durable database bytes before/after. Nine focused
+CTest cases passed; no new state-machine topology. This is the cold
+provider inspection owner only; no claim of live L3 lifecycle, index
+mutation, embedding migration or full Memory cutover. The production
+source gate still identifies 20 old Python construction/call sites
+and no production run command. No live activation or remote CI.

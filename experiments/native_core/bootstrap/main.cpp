@@ -29,6 +29,12 @@ int add_endpoint(std::string root, std::string declaration);
 }
 #endif
 
+#ifdef PAL_NATIVE_MEMORY_INSPECT
+namespace pal::native_v1::bootstrap {
+int inspect_memory(std::string root, std::optional<std::string> provider);
+}
+#endif
+
 #ifdef PAL_NATIVE_STORAGE_INIT
 namespace pal::native_v1::bootstrap {
 int initialize_storage(std::string root);
@@ -49,6 +55,10 @@ namespace {
 using namespace pal::native_v1::config;
 constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
                          "       pal-native check-checkpoint --runtime-root <directory>\n"
+#ifdef PAL_NATIVE_MEMORY_INSPECT
+                         "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
+                         "       pal-native memory providers --runtime-root <offline-directory> [--json]\n"
+#endif
 #ifdef PAL_NATIVE_STORAGE_INIT
                          "       pal-native init-storage --runtime-root <new-private-directory>\n"
 #endif
@@ -168,6 +178,24 @@ int main(int argc, char** argv) {
         } else valid = false;
       }
       if(valid && !root.empty()) return configuration_cli(std::move(root), *query, json, timeout_ms);
+    }
+  }
+#endif
+#ifdef PAL_NATIVE_MEMORY_INSPECT
+  if(argc >= 3 && std::string_view(argv[1]) == "memory") {
+    auto operation = std::string_view(argv[2]);
+    if(operation == "inspect" || operation == "providers") {
+      std::string root;
+      std::optional<std::string> provider;
+      bool json = false, valid = true;
+      for(int i = 3; i < argc && valid; ++i) {
+        auto flag = std::string_view(argv[i]);
+        if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+        else if(flag == "--json" && !json) json = true;
+        else if(operation == "inspect" && !provider && !flag.empty() && !flag.starts_with('-')) provider = argv[i];
+        else valid = false;
+      }
+      if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_memory(std::move(root), std::move(provider));
     }
   }
 #endif

@@ -1155,6 +1155,42 @@ native data-only declaration, not the full legacy provider-policy checks
 or actual image loadability. The production Python CLI and the complete
 configuration-write/migration owner remain cutover requirements.
 
+### Independent offline L3 inventory
+
+```sh
+pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]
+pal-native memory providers --runtime-root <offline-directory> [--json]
+```
+
+The established offline SQLite Memory provider's catalogue, counts and
+configuration identity are read natively without loading Python or a
+vector extension and without contacting an embedding provider. The
+output is the existing offline JSON state (`activation=on_start`,
+`mounted=false`, `source=offline_storage`), not a claim that a
+resident has bound or checked an embedding service.
+
+The exact offline runtime lease excludes an active host. One read-only
+catalogue transaction captures the committed head, published generation
+and provider binding; a missing, retired, collected or foreign binding
+refuses rather than inferring a fallback. The generation's existing
+shared `readers.lock` is held while its SQLite read transaction
+captures the active fact/case counts, topics, embedding states,
+retryable counts and five recent active-document embedding failures.
+The catalogue and generation file identities remain scoped; symlinks,
+missing files, unexpected schema and conflicting locks refuse, with no
+partial output. No generation or index is created, repaired or
+published.
+
+The embedding identity is only the configured identity, preserving the
+legacy fingerprint's URL normalization, order, revision and Unicode
+serialization. The optional embedding migration journal retains its
+existing public field projection and exact opaque JSON number lexemes.
+Malformed or duplicate-key journals refuse. Partial migration state
+can be inspected, not resumed. An unrelated LLM configuration marker
+or irrelevant scalar does not block this read. Other providers,
+live inspection, swap/index mutation, embedding I/O and the rest of the
+Memory service lifecycle remain separate owner contracts.
+
 ### Fresh native storage initialization
 
 For a new private directory containing no runtime state:

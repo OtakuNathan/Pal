@@ -52,6 +52,17 @@ I/O and does not replay provider effects upon missing receipts.
 Concrete SQLite catalog transactions, repository access and L3 callbacks
 remain with the provider; the directory does not implement them.
 
+The independent native `memory inspect` / `memory providers` cold
+commands use a separate read-only SQLite-provider inventory adapter, not
+the generic L3 directory. It captures the committed binding, holds the
+existing generation reader lease and reads the provider's established
+counts, recent failed embeddings and public migration facts. No provider
+is mounted, no embedding network request is made, and no generation
+mutation is admitted. The configured embedding identity is reported
+separately from actual backend readiness. The selected resident L3
+provider and live maintenance interface remain their own owner
+contracts.
+
 Memory Review's native request-batch contract (ABI 5) owns the accepted
 provider rows, exact legacy digest, source-verification requirement and
 typed source-reference list. Source dependency *presence*, including a
