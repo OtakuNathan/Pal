@@ -13,6 +13,7 @@ import time
 import pytest
 
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
+from pal.shared.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
 
 
 def create_channel_endpoint_schema(db):
@@ -2180,6 +2181,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert len(seen) == 4
                 wires = [json.dumps(body) for _, body in seen]
                 assert [wire.count(REPOSITORY_WORK_GUIDANCE) for wire in wires] == [0, 0, 0, 1]
+                for policy in CORE_SYSTEM_INSTRUCTIONS:
+                    expected = json.dumps(policy.content)[1:-1]
+                    assert [wire.count(expected) for wire in wires] == [0, 0, 0, 1]
                 assert seen[0][1]["messages"][0] == seen[1][1]["messages"][0]
                 assert "Old fixed profile" in wires[1] and "Old fixed profile" not in wires[3]
                 assert "Original Pal" in wires[3]

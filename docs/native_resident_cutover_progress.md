@@ -10056,3 +10056,42 @@ counterexamples. Three actual startup/configuration Memcheck cases
 (custom recovery and two refusals) reported zero definite, indirect
 or possible losses, zero memory access errors and only standard
 descriptors. No production activation or push.
+
+### Fixed core system policy authored by the actual Native Prompt owner
+
+The persisted-identity common Native composition previously supplied
+identity, repository work guidance and actual checklist/history context,
+but omitted the legacy core's fixed source-of-truth, context authority,
+operating, priority and mutation-boundary system fragments. These five
+capability-independent policy authors now share one packaged canonical
+resource with the portable Python provider. Their exact original content,
+section, title, priority and system placement are independently compared
+with the pinned legacy provider in a separate interpreter.
+
+CMake validates the compiled fixed section inventory and embeds a
+constexpr text table; the Native hot path does not load/parse the shared
+JSON or import Python. The existing native epoch author/renderer seals
+the policies together with the other fixed contributions at cold
+bootstrap, compact/handoff and reset. It never injects a correction into
+a warm fixed history. The actual checkpoint-upgrade fixture verifies
+identical old fixed bytes through the warm turn and compact source, and
+exactly one copy of each new policy after the committed successor.
+The actual relocated installed-binary fixture verifies system-role
+placement and no duplicate warm policy text. Explicit fixture-only
+preambles and tool definitions remain unchanged.
+
+The additional truthful fixed instructions increase the actual prompt
+budget; the synthetic tight-budget fixture was enlarged by 720 tokens
+to retain the original L-fits/combined-exceeds/compact-successor-fits
+geometry, and all eleven count/compact scenarios passed with the new
+actual fixed text. No new tool capability, protocol, or state machine
+is added. The capability-dependent prompt and extension graph remains
+unadmitted, and no production activation or push.
+
+Direct exception-disabled Lease-checked Release and actual native
+prompt driver builds passed. 41 bundle, 20 focused native dialogue,
+24 shared prompt/infrastructure/driver and three independent
+legacy/common end-to-end cases passed, along with the native epoch
+CTest. The actual warm-upgrade fixture's two native processes under
+Valgrind reported zero definite, indirect or possible losses and zero
+memory access errors. Existing generated phase relations were reused.

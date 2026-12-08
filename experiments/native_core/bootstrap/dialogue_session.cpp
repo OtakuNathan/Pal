@@ -452,13 +452,11 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     return std::move(*refreshed);
   }
   [[nodiscard]] static std::vector<prompt::EpochContribution> persisted_authors(identity::PromptText const& text) {
-    auto result = IdentitySource::contributions(text, true);
-    result.push_back(prompt::repository_work_contribution(true));
-    return result;
+    return prompt::with_core_fixed_authors(IdentitySource::contributions(text, true));
   }
   [[nodiscard]] std::vector<prompt::EpochContribution> configured_authors(bool cold) const {
     auto result = identity_->contributions(cold);
-    if(cold && identity_->persisted()) result.push_back(prompt::repository_work_contribution(true));
+    if(cold && identity_->persisted()) return prompt::with_core_fixed_authors(std::move(result));
     return result;
   }
   m::policy::Request policy() const {

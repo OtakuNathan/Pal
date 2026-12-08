@@ -15,10 +15,16 @@ import pytest
 
 from tests.isolated_demo.developer.test_native_dialogue import create_channel_endpoint_schema, create_identity_profile
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
+from pal.shared.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
 
 
 DECLARATION = {"native_model": {"assembly": "default_assembly", "common_strategy": "common_strategies",
                                 "replay_contract": "fixture:installed", "options": {}}}
+
+# The actual fixed system policies add about 700 fixture-estimated
+# tokens. Keep the synthetic budget geometry (L fits, L+R exceeds,
+# compact+R fits) rather than deleting real instructions.
+COMPACT_CONTEXT_WINDOW = 3120
 
 
 def _build() -> Path:
@@ -97,7 +103,7 @@ def provider(request, compact_gate):
                             assert release.wait(20), "ordinary count fixture was not released"
                         tokens = 10**9 if successor and mode == "opaque_refused" else len(json.dumps(body)) // 4
                         if pending and mode == "opaque_count_fits":
-                            tokens = 2100
+                            tokens = COMPACT_CONTEXT_WINDOW - 300
                         answer = {"object": "response.input_tokens", "input_tokens": tokens}
                 else:
                     ordinary = sum(not item["_fixture_path"].endswith(("/compact", "/input_tokens")) for item in seen)
@@ -211,6 +217,10 @@ def test_bundle_deployment_without_manifest_actual_dialogue_restore_and_refresh(
     assert len(seen) == 3 and all(not body.get("tools") for body in seen)
     wires = [json.dumps(body, ensure_ascii=False) for body in seen]
     assert all("Original Pal" in wire and wire.count(REPOSITORY_WORK_GUIDANCE) == 1 for wire in wires)
+    for body in seen:
+        system = [message["content"] for message in body["messages"] if message["role"] == "system"]
+        for policy in CORE_SYSTEM_INSTRUCTIONS:
+            assert sum(content.count(policy.content) for content in system if isinstance(content, str)) == 1
     assert "first question" in wires[1] and "third question" in wires[2]
     assert seen[2]["reasoning_effort"] == "high"
     assert not (root / "deployment.json").exists()
@@ -909,7 +919,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     root = tmp_path / "r"
     db = _seed(root, url)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE llm_endpoints SET context_window=2400")
+        connection.execute("UPDATE llm_endpoints SET context_window=?", (COMPACT_CONTEXT_WINDOW,))
         connection.execute("UPDATE user_preferences SET timezone='Pacific/Kiritimati'")
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
     mode = request.node.callspec.params["provider"]
@@ -1041,7 +1051,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 assert pending_counts[0]["input"] == generations[-1]["input"]
                 assert "private left marker" in json.dumps(generations[-1]) and "private right marker" in json.dumps(generations[-1])
                 assert "Original Pal" in json.dumps(generations[-1]) and "Updated Pal" not in json.dumps(generations[-1])
-                assert len(json.dumps(pending_counts[0])) // 4 > 2400 - 64 - 16
+                assert len(json.dumps(pending_counts[0])) // 4 > COMPACT_CONTEXT_WINDOW - 64 - 16
         else:
             index = operations().index("compact")
             compact = json.dumps(seen[index])
@@ -1060,7 +1070,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                     # The provider evidence fits, but adding R to that
                     # already-inclusive token bound exceeds the target.
                     measured = len(json.dumps(successor_count)) // 4
-                    assert measured < 2400 - 64 - 16 < measured + len(right) // 4
+                    assert measured < COMPACT_CONTEXT_WINDOW - 64 - 16 < measured + len(right) // 4
                 # If raw count wire is not an identical digest, the
                 # resumed ordinary preflight measures again. Its parsed
                 # input must still equal the verified successor.

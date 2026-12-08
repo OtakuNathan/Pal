@@ -226,3 +226,26 @@ Compact replaces the prior evidence; the still-active owner contributes
 again in the new epoch, while reset clears the owner and old evidence.
 This is passive authored prompt context only, not tool access or a
 claim that checklist items establish task completion.
+
+### Static core system-instruction authors
+
+The capability-independent core system policies (source of truth,
+prompt-context authority, operating rules, priority and mutation
+boundaries) now have a single packaged author resource,
+`src/pal/shared/core_instruction_policy.json`. The portable Python
+provider retains exactly its existing fragments through that resource.
+CMake validates the fixed section inventory and embeds their text,
+titles and priorities as a constexpr table in the Native Prompt owner.
+No Python import, JSON decode or filesystem read occurs in the Native
+request path.
+
+The persisted-identity Native composition supplies these five system
+authors together with the existing repository-working developer author
+only at a new fixed epoch. They use the established native placement and
+renderer; no dynamic source update or second preamble owner is added.
+Restored fixed history is not rewritten: a warm old checkpoint continues
+using its actual committed bytes until Compact/reset/handoff creates
+the next epoch. Explicit fixture identity remains unchanged.
+This does not mount any tool capabilities or add tool availability
+claims; capability-dependent declarations remain a separate integration
+boundary.
