@@ -66,4 +66,20 @@ int main() {
   if(!after || after->total.successful_request_count != 1 || after->total.provider_response_count != 2 || after->total.latest_provider_response_count != 2 ||
      after->total.latest_input_tokens != 200 || after->total.input_tokens != 300)
     return 19;
+  Ledger ordinary;
+  if(ordinary.finish_ordinary(exact, facts, true, true).code != Code::unavailable) return 20;
+  if(!ordinary.apply(Configure{"ordinary_joined_streams", "stamp"}).accepted) return 21;
+  if(ordinary.finish_ordinary(exact, {}, true, true).code != Code::invalid || ordinary.finish_ordinary(exact, facts, false, true).code != Code::invalid)
+    return 22;
+  auto observed = ordinary.finish_ordinary(exact, facts, true, true);
+  if(!observed.snapshot || observed.snapshot->total.request_count != 1 || observed.snapshot->total.provider_response_count != 1 ||
+     observed.snapshot->total.input_tokens != 100)
+    return 23;
+  observed = ordinary.finish_ordinary(exact, {}, false, false);
+  if(!observed.snapshot || observed.snapshot->total.failed_request_count != 1 || observed.snapshot->total.failed_attempt_count != 0) return 24;
+  observed = ordinary.finish_ordinary(exact, {}, true, false);
+  if(!observed.snapshot || observed.snapshot->total.failed_request_count != 2 || observed.snapshot->total.failed_attempt_count != 1 ||
+     observed.snapshot->total.request_count != 3 || observed.snapshot->total.provider_response_count != 1 ||
+     observed.snapshot->by_endpoint[0].request_count != 3)
+    return 25;
 }

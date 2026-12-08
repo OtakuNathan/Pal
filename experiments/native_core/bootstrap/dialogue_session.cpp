@@ -3,7 +3,6 @@
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
 #include "../identity/service.hpp"
-#include <ctime>
 #include <openssl/rand.h>
 #include <thread>
 #define SM_DEF "human_session_phase.inc"
@@ -11,13 +10,6 @@
 
 namespace pal::native_v1::bootstrap {
 namespace m = model;
-std::optional<std::string> dialogue_timestamp() {
-  auto now = std::time(nullptr);
-  std::tm time{};
-  char buffer[40]{};
-  if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
-  return std::string(buffer);
-}
 
 bool compact_complete(DialogueCompactReport const& value) noexcept {
   return value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&

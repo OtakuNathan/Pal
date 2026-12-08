@@ -90,6 +90,11 @@ struct RecoveryCountBinding {
   RecoveryBindingRef binding;
   std::uint64_t ticket;
 };
+struct OrdinaryUsageEvidence {
+  usage::Identity identity;
+  Extent extent = Extent::unknown;
+  ir::ResponseRef terminal{};
+};
 class HostStreams {
   struct AssistantStream {
     ir::AssistantPreviewRef preview{};
@@ -115,6 +120,7 @@ class HostStreams {
     std::optional<anchor::Candidate> anchor_candidate;
     std::optional<anchor::Attempt> anchor_attempt;
     std::optional<anchor::Read> anchor_read;
+    std::optional<OrdinaryUsageEvidence> ordinary;
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
     std::optional<compact::AttemptId> compact_effect() const noexcept {
       if(auto* id = std::get_if<compact::AttemptId>(&payload)) return *id;
@@ -160,7 +166,7 @@ public:
                                     std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
                                     std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
                                     std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {},
-                                    HostNumber generation_count_call = {}) {
+                                    HostNumber generation_count_call = {}, std::optional<OrdinaryUsageEvidence> ordinary = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto compact_effect = submission;
@@ -185,6 +191,7 @@ public:
     where->second.capture_left = std::move(capture_left);
     where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
     where->second.anchor_candidate = std::move(candidate);
+    where->second.ordinary = std::move(ordinary);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -202,6 +209,10 @@ public:
     if(!entry.anchor_candidate) return;
     entry.anchor_read.reset();
     entry.anchor_attempt = anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
+  }
+  std::optional<OrdinaryUsageEvidence> ordinary_evidence(HostNumber number) const {
+    auto found = entries_.find(number.value);
+    return found == entries_.end() ? std::nullopt : found->second.ordinary;
   }
   bool host_anchor_only(HostNumber number) const {
     auto found = entries_.find(number.value);
@@ -303,6 +314,18 @@ public:
       } else if(!std::holds_alternative<Activity>(value) && !std::holds_alternative<Failure>(value) && !std::holds_alternative<Cancelled>(value))
         return invalid("unexpected observation for compact submission");
       return HostObservation(std::move(value));
+    }
+    if(auto& ordinary = found->second.ordinary; ordinary) {
+      if(auto* completed = std::get_if<Completed>(&value)) {
+        ordinary->extent = Extent::submitted;
+        ordinary->terminal = completed->response;
+      } else if(auto* failure = std::get_if<Failure>(&value)) {
+        if(ordinary->extent != Extent::submitted || failure->extent == Extent::submitted) ordinary->extent = failure->extent;
+      } else if(auto* activity = std::get_if<Activity>(&value)) {
+        if(activity->wire_send || activity->http_status || activity->first_socket_frame) ordinary->extent = Extent::submitted;
+      } else if(std::holds_alternative<TextDelta>(value) || std::holds_alternative<ReasoningDelta>(value) || std::holds_alternative<ItemCommitted>(value) ||
+                std::holds_alternative<ToolDelta>(value))
+        ordinary->extent = Extent::submitted;
     }
     auto& entry = std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
@@ -1846,6 +1869,16 @@ public:
         std::move(right));
   }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
+    std::optional<OrdinaryUsageEvidence> ordinary;
+    if(input.accounting == GenerationAccounting::ordinary) {
+      auto identity = input.catalog ? ordinary_identity(*input.catalog) : std::nullopt;
+      if(!identity || identity->endpoint != input.input.endpoint || !retained || !ir::tool_definitions(retained->tools).empty() ||
+         retained->policy.tool_choice != "none" || input.retry.limit != 1 || input.recovery.capture || input.recovery.continuation || input.cache_scope) {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid ordinary accounting admission")));
+        return;
+      }
+      ordinary.emplace(OrdinaryUsageEvidence{std::move(*identity)});
+    }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid logical retry admission")));
@@ -1971,13 +2004,15 @@ public:
       }
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
-                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate));
+                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate),
+                    std::move(ordinary));
   }
   template <class Done>
   void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
                        RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
                        std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
-                       std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {}) {
+                       std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {},
+                       std::optional<OrdinaryUsageEvidence> ordinary = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -2015,10 +2050,11 @@ public:
          capture_endpoint = capture ? endpoint : std::string{}, recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{},
          origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt, continuation,
          recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt, recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
-         capture_left = capture ? std::move(capture_left) : std::nullopt, anchor_candidate = std::move(anchor_candidate)](HostStreams& streams) mutable {
+         capture_left = capture ? std::move(capture_left) : std::nullopt, anchor_candidate = std::move(anchor_candidate),
+         ordinary = std::move(ordinary)](HostStreams& streams) mutable {
           return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
                                  std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left),
-                                 std::move(anchor_candidate));
+                                 std::move(anchor_candidate), {}, std::move(ordinary));
         });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
@@ -2878,6 +2914,39 @@ public:
              done(std::move(result));
            });
   }
+  std::optional<usage::Identity> ordinary_identity(replay::CatalogBinding binding) const {
+    if(!usage_ledger_.configured()) return {};
+    return endpoint_configuration_.usage_identity(std::move(binding));
+  }
+  template <class Done> void close_ordinary(HostNumber number, Done done) {
+    auto evidence = streams_.read([number](HostStreams const& streams) { return streams.ordinary_evidence(number); });
+    if(!evidence) {
+      done(OrdinaryCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing ordinary accounting stream"))});
+      return;
+    }
+    close(number, [this, evidence = std::move(*evidence), done = std::move(done)](CloseResult physical) mutable {
+      OrdinaryCloseReceipt receipt{std::move(physical)};
+      if(std::holds_alternative<Joined>(receipt.physical)) {
+        std::optional<usage::Facts> facts;
+        bool success = false;
+        if(evidence.terminal) {
+          auto const& response = *evidence.terminal;
+          if(response.provider_response_count != 1) {
+            receipt.accounting = {usage::Code::invalid};
+            done(std::move(receipt));
+            return;
+          }
+          auto const& v = response.usage;
+          facts.emplace(usage::Facts{v.input_tokens, v.uncached_input_tokens, v.cached_input_tokens, v.cache_write_input_tokens, v.output_tokens,
+                                     v.reasoning_tokens, v.reasoning_tokens_reported, v.cost, v.reported, v.input_accounting == "unknown", v.usage_anomaly,
+                                     v.reported_fields});
+          success = response.finish_reason != ir::Finish::error;
+        }
+        receipt.accounting = usage_ledger_.finish_ordinary(std::move(evidence.identity), std::move(facts), evidence.extent == Extent::submitted, success);
+      }
+      done(std::move(receipt));
+    });
+  }
   template <class Done> void accept_stream(HostNumber number, Done done) {
     auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
     if(cache_turn_closed(turn)) {
@@ -3510,6 +3579,14 @@ public:
               else if constexpr(std::is_same_v<Input, BoundRetainedGenerate>)
                 generate_bound_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, BoundOrdinaryGenerate>)
+                generate_ordinary_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, AsyncOrdinaryClose>)
+                state_->close_ordinary(value.stream, [producer](OrdinaryCloseReceipt result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<OrdinaryCloseReceipt>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, BoundOpaqueAdvance>)
                 state_->advance_bound_opaque(std::move(value), [producer](CompactProgramResult result) noexcept {
@@ -4333,7 +4410,9 @@ private:
   static constexpr auto start_retained_generation = [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
     state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
   };
-  template <class Done> static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done) {
+  template <class Done>
+  static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done,
+                                        GenerationAccounting accounting = GenerationAccounting::none) {
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
       return;
@@ -4343,6 +4422,7 @@ private:
       return;
     }
     auto input = retained_generate_arguments(value);
+    input.accounting = accounting;
     if(auto failure = bind_measured_opening(value.opening, input)) {
       done(HostGenerateResult(std::move(*failure)));
       return;
@@ -4355,7 +4435,18 @@ private:
                                                  start_retained_generation, std::move(done));
   }
 
-  template <class Done> static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done) {
+  template <class Done> static void generate_ordinary_on_lane(ModelHostState& state, BoundOrdinaryGenerate value, Done done) {
+    auto const& seed = value.input.opening.seed;
+    if(!seed.catalog || seed.semantic_prefix || seed.opaque_prefix || seed.opaque_successor || seed.semantic_handoff || !seed.right ||
+       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid ordinary accounting route")));
+      return;
+    }
+    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::ordinary);
+  }
+  template <class Done>
+  static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
+                                     GenerationAccounting accounting = GenerationAccounting::none) {
     auto& opening = value.opening;
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
@@ -4386,7 +4477,7 @@ private:
                               {{std::move(opening.seed), std::move(opening.projection), MountRequest(std::move(*mount)), {}, opening.timeout_ms, opening.poll},
                                std::move(value.response_id),
                                value.stream},
-                              std::move(done));
+                              std::move(done), accounting);
   }
 
 public:

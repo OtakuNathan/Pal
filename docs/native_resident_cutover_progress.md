@@ -5592,3 +5592,32 @@ buffered counts are runtime integration evidence, not a new TLA
 proof of business payloads. This does not establish full production
 status providers, usage ledger or plugin/Execution composition.
 No production activation or new remote operation capability.
+
+### Ordinary native usage receipt
+
+The independent ordinary-dialogue owner now reads an actual Model Owner
+ledger snapshot at startup and receives updated snapshots from the
+typed ordinary close receipt. The model lane captures the exact bound
+endpoint identity and observes submission/terminal evidence while
+draining the stream. Only its physical join commits ordinary usage;
+the endpoint and total counters update atomically. Physical join,
+logical model failure, usage accounting failure and persistence remain
+separate evidence. No unproven failed provider attempt is invented.
+The observed scope is `ordinary_joined_streams`: compact, keepalive,
+pre-open refusals and other resident operations are excluded. The
+read-only status view is not a second ledger. Host ABI 143 is required;
+the endpoint shape image ABI remains unchanged.
+
+Checked-Lease exception-disabled build: successful. Focused dialogue,
+shape, endpoint and repository guidance regressions: 46/46. The
+dedicated C++ ledger test also passed (success, unavailable accounting,
+invalid evidence, failed request with and without proven submission).
+The private socket tests assert counters before join, after two
+successful streams and after a failed stream followed by a success.
+Three focused dialogue cases passed with Valgrind. Generated dialogue
+lifecycle verification: 23 safe models, 74 expected counterexamples.
+No lifecycle topology was added or changed. This is ordinary human
+dialogue accounting, not complete production resident coverage.
+Rebuilt the Portal resident extension against Host ABI 143 and verified
+the dynamic dependency. Three focused Model Host and native strategy
+image refresh cases passed.

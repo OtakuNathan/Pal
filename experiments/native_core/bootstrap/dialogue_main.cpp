@@ -44,6 +44,7 @@ int error(std::string stage) {
 Json fault_json(std::optional<DialogueFault> const& fault) {
   if(!fault) return nullptr;
   Json result = {{"code", static_cast<int>(fault->code)}};
+  if(auto* usage = std::get_if<m::usage::Code>(&fault->evidence)) result["usage_code"] = static_cast<int>(*usage);
   if(auto* model = std::get_if<m::Failure>(&fault->evidence)) {
     result["model_kind"] = static_cast<int>(model->kind);
     result["model_extent"] = static_cast<int>(model->extent);
@@ -115,7 +116,32 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
   }
   return result;
 }
+Json usage_report(m::usage::Report value) {
+  Json result = Json::object();
+#define PAL_USAGE_TEXT(field) result[#field] = std::move(value.field);
+#define PAL_USAGE_UINT(field) result[#field] = value.field;
+#define PAL_USAGE_BOOL(field) result[#field] = value.field;
+#define PAL_USAGE_DOUBLE(field) result[#field] = value.field;
+#define PAL_USAGE_STRINGS(field) result[#field] = std::move(value.field);
+#include "pal_native/model_usage_report.def"
+#undef PAL_USAGE_TEXT
+#undef PAL_USAGE_UINT
+#undef PAL_USAGE_BOOL
+#undef PAL_USAGE_DOUBLE
+#undef PAL_USAGE_STRINGS
+  return result;
+}
+Json usage_json(std::optional<m::usage::Snapshot> value) {
+  if(!value) return nullptr;
+  Json rows = Json::array();
+  for(auto& row : value->by_endpoint) rows.push_back(usage_report(std::move(row)));
+  return {{"scope", std::move(value->scope)},
+          {"started_at", std::move(value->started_at)},
+          {"total", usage_report(std::move(value->total))},
+          {"by_endpoint", std::move(rows)}};
+}
 Json status_json(DialogueStatus value) {
+  auto available = value.usage.has_value();
   return {{"event", "status"},
           {"activity", std::move(value.activity)},
           {"active_turns", value.active_turns},
@@ -123,8 +149,8 @@ Json status_json(DialogueStatus value) {
           {"effort", value.effort ? Json(std::move(*value.effort)) : Json(nullptr)},
           {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
           {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
-          {"usage", nullptr},
-          {"usage_status", "not_available_in_ordinary_host"}};
+          {"usage", usage_json(std::move(value.usage))},
+          {"usage_status", available ? "joined_ordinary_streams" : "unavailable"}};
 }
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
@@ -360,13 +386,15 @@ bool turn_result(EventSink const& output, DialogueTurn value) {
                   {{"event", "turn_interrupted"}, {"extent", static_cast<int>(value.extent)}, {"checkpoint", value.checkpoint->sequence}});
   if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
      !value.checkpoint || !value.response || value.extent != m::Extent::submitted) {
-    auto reported = output(DisplayKind::failure, {{"event", "turn_failed"},
-                                                  {"extent", static_cast<int>(value.extent)},
-                                                  {"cancelled", value.cancelled},
-                                                  {"failure", fault_json(value.failure)},
-                                                  {"cleanup", fault_json(value.cleanup)},
-                                                  {"persistence", fault_json(value.persistence)},
-                                                  {"checkpoint", value.checkpoint ? Json(value.checkpoint->sequence) : Json(nullptr)}});
+    auto reported =
+        output(DisplayKind::failure, {{"event", "turn_failed"},
+                                      {"extent", static_cast<int>(value.extent)},
+                                      {"cancelled", value.cancelled},
+                                      {"failure", fault_json(value.failure)},
+                                      {"cleanup", fault_json(value.cleanup)},
+                                      {"persistence", fault_json(value.persistence)},
+                                      {"accounting_code", value.accounting_failure ? Json(static_cast<int>(*value.accounting_failure)) : Json(nullptr)},
+                                      {"checkpoint", value.checkpoint ? Json(value.checkpoint->sequence) : Json(nullptr)}});
     return reported && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint.has_value();
   }
   std::string text;

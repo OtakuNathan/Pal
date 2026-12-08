@@ -909,9 +909,16 @@ phase and active ordinary-turn count without transitioning the owner,
 starting a model operation or reading private history. Endpoint and
 effort are the last valid observations from the native settings
 receipts, never a second settings authority. If that evidence is
-invalidated, the fields are unavailable. The independent host has no
-complete resident usage ledger presentation; it reports unavailable
-rather than an invented zero.
+invalidated, the fields are unavailable. The independent host presents the actual Model Owner ledger with the
+explicit scope `ordinary_joined_streams`. The ledger records opened
+ordinary streams only after their exact physical join, not on input
+admission or a partial delta. A proven failed provider attempt is
+recorded separately from a logical request failure; unproven submission
+does not invent a provider attempt. The status view is the most recent
+accepted owner snapshot, not another accounting authority. Compact,
+keepalive, pre-open refusals, and other resident operations are outside
+this scope. An accounting failure invalidates that observation and is
+reported separately from the physical join and any prior turn failure.
 
 A distinct private TTY peer may query status while a receipt is
 outstanding. It shares the existing bounded independent human reply

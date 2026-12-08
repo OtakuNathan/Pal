@@ -7,6 +7,7 @@
 #include "pal_native/model_host_port.hpp"
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <limits>
 #define SM_DEF "dialogue_phase.inc"
 #include "jacquard/machine.hpp"
@@ -20,6 +21,13 @@ namespace h = history;
 namespace m = model;
 namespace p = persistence;
 namespace pr = prompt;
+std::optional<std::string> dialogue_timestamp() {
+  auto now = std::time(nullptr);
+  std::tm time{};
+  char buffer[40]{};
+  if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
+  return std::string(buffer);
+}
 namespace {
 struct Phase final : jacquard::DialoguePhase::Machine<Phase> {
   struct Rules {
@@ -132,6 +140,7 @@ class DialogueOwner::Impl {
 
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_, observed_effort_;
+  std::optional<m::usage::Snapshot> usage_observed_;
   struct SwitchIntent {
     DialogueSwitchRequest request;
     std::optional<std::string> expected_active;
@@ -288,7 +297,7 @@ class DialogueOwner::Impl {
   }
   DialogueStep join_stream() {
     auto& turn = *turn_;
-    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncClose{*turn.stream});
+    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncOrdinaryClose{*turn.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.cleanup = std::move(*error);
       if(pending_) return fault(DialogueCode::invariant);
@@ -316,7 +325,7 @@ class DialogueOwner::Impl {
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
     auto operation = model_operation<E::Open>(
-        DialogueOperation::open, m::BoundRetainedGenerate{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream});
+        DialogueOperation::open, m::BoundOrdinaryGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream}});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -384,14 +393,24 @@ class DialogueOwner::Impl {
     turn.report.failure = fault(DialogueCode::unsupported_response);
     return join_stream();
   }
-  DialogueStep joined(m::CloseResult value) {
+  DialogueStep joined(m::OrdinaryCloseReceipt value) {
     auto& turn = *turn_;
-    if(auto* failure = std::get_if<m::Failure>(&value)) {
+    if(auto* failure = std::get_if<m::Failure>(&value.physical)) {
       turn.report.cleanup = model_fault(std::move(*failure));
       return report_terminal(false);
     }
-    turn.report.joined = std::get<m::Joined>(std::move(value));
+    turn.report.joined = std::get<m::Joined>(std::move(value.physical));
     turn.stream.reset();
+    if(value.accounting.code == m::usage::Code::ok && value.accounting.accepted && value.accounting.snapshot)
+      usage_observed_ = std::move(value.accounting.snapshot);
+    else {
+      usage_observed_.reset();
+      // Preserve the real physical join and separate accounting failure.
+      // A successful model response must not hide failed accounting.
+      auto code = value.accounting.code == m::usage::Code::ok ? m::usage::Code::invalid : value.accounting.code;
+      turn.report.accounting_failure = code;
+      if(!turn.report.failure) turn.report.failure = fault(DialogueCode::usage, code);
+    }
     if(turn.stop) turn.report.cancelled = true;
     return finish_record();
   }
@@ -866,7 +885,8 @@ public:
     else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
     else activity = "control";
     return DialogueStatus{
-        std::move(activity), turn_ ? 1u : 0u, settings_observed_ ? observed_active_ : std::nullopt, settings_observed_ ? observed_effort_ : std::nullopt, {}};
+        std::move(activity), turn_ ? 1u : 0u, settings_observed_ ? observed_active_ : std::nullopt, settings_observed_ ? observed_effort_ : std::nullopt, {},
+        usage_observed_};
   }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -881,6 +901,19 @@ public:
       if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
       return fault(DialogueCode::model, status);
     }
+    // Cold-only ledger configuration, before the first generation.
+    auto timestamp = dialogue_timestamp();
+    if(!timestamp) {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return fault(DialogueCode::usage, m::usage::Code::unavailable);
+    }
+    auto configured = model_->apply_usage(m::usage::Configure{"ordinary_joined_streams", std::move(*timestamp)});
+    auto observed = configured.code == m::usage::Code::ok && configured.accepted ? model_->apply_usage(m::usage::ReadSnapshot{}) : std::move(configured);
+    if(observed.code != m::usage::Code::ok || !observed.accepted || !observed.snapshot) {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return fault(DialogueCode::usage, observed.code == m::usage::Code::ok ? m::usage::Code::invalid : observed.code);
+    }
+    usage_observed_ = std::move(observed.snapshot);
     auto receipt = storage_operation<E::Restore>(DialogueOperation::restore, journal_->begin_restore());
     if(auto* error = std::get_if<DialogueFault>(&receipt)) {
       if(!pending_ && !phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
@@ -1499,7 +1532,7 @@ public:
       if(auto* item = std::get_if<m::Observed>(&result)) return observed(std::move(*item));
       break;
     case DialogueOperation::join:
-      if(auto* item = std::get_if<m::CloseResult>(&result)) return joined(std::move(*item));
+      if(auto* item = std::get_if<m::OrdinaryCloseReceipt>(&result)) return joined(std::move(*item));
       break;
     case DialogueOperation::control:
       if(auto* item = std::get_if<m::ModelControlResult>(&result)) return controlled(ticket, std::move(*item));

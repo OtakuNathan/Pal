@@ -817,6 +817,7 @@ struct HostRecoveryTransform {
   RecoveryTransform command;
   RecoveryBindingRef binding{};
 };
+enum class GenerationAccounting { none, ordinary };
 struct HostGenerate {
   HostRequest input;
   std::string response_id;
@@ -831,6 +832,7 @@ struct HostGenerate {
   RecoveryOptions recovery{};
   std::optional<budget::RecoverySeed> recovery_budget{};
   std::optional<replay::CatalogBinding> catalog{};
+  GenerationAccounting accounting = GenerationAccounting::none;
 };
 struct HostRecoveryGenerate {
   RecoveryPermit permit;
@@ -950,6 +952,10 @@ struct BoundRetainedGenerate {
   BoundGenerateOpening opening;
   std::string response_id;
   bool stream;
+};
+// Explicit ordinary human generation; no tool surface or recovery program.
+struct BoundOrdinaryGenerate {
+  BoundRetainedGenerate input;
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -1124,6 +1130,13 @@ struct AsyncObserve {
 struct AsyncClose {
   HostNumber stream;
 };
+struct AsyncOrdinaryClose {
+  HostNumber stream;
+};
+struct OrdinaryCloseReceipt {
+  CloseResult physical;
+  usage::Reply accounting{usage::Code::unavailable};
+};
 struct AsyncCancel {
   HostNumber stream;
 };
@@ -1139,9 +1152,9 @@ using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
                  HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
-                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish>;
+                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundOrdinaryGenerate, AsyncOrdinaryClose>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
-                                      compact::FailureDisposition>;
+                                      compact::FailureDisposition, OrdinaryCloseReceipt>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

@@ -239,6 +239,14 @@ public:
     if(it == entries_.end() || !it->second.replay_policy) return {};
     return it->second.replay_policy->target.model;
   }
+  [[nodiscard]] std::optional<usage::Identity> usage_identity(replay::CatalogBinding binding) const {
+    if(binding.owner != owner_ || !matches(binding.endpoint, binding.digest, binding.generation)) return {};
+    auto it = entries_.find(binding.endpoint);
+    if(it == entries_.end() || !it->second.replay_policy) return {};
+    auto const& row = it->second;
+    return usage::Identity{std::move(binding.endpoint), row.replay_policy->target.model,
+                           row.cache_declaration ? row.cache_declaration->provider : std::string{}};
+  }
   [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;

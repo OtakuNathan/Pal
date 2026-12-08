@@ -109,6 +109,5 @@ public:
   [[nodiscard]] bool close();
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
 };
-[[nodiscard]] std::optional<std::string> dialogue_timestamp();
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;
 }

@@ -192,6 +192,20 @@ class Ledger {
   }
 
 public:
+  [[nodiscard]] bool configured() const noexcept { return config_.has_value(); }
+  // Only the ordinary stream owner calls this after its exact physical
+  // join. Logical failure and a proven failed provider attempt commit
+  // atomically to both endpoint and total counters.
+  [[nodiscard]] Reply finish_ordinary(Identity identity, std::optional<Facts> terminal, bool submitted, bool success) {
+    if(!config_) return {Code::unavailable};
+    if(success && (!terminal || !submitted)) return {Code::invalid};
+    auto result = endpoint_update(std::move(identity), [terminal = std::move(terminal), submitted, success](detail::Bucket& bucket) {
+      if(success) return bucket.success(*terminal, 1, false);
+      if(submitted && !bucket.attempt(terminal.value_or(Facts{}), false)) return false;
+      return bucket.fail_request();
+    });
+    return result.code == Code::ok && result.accepted ? snapshot() : result;
+  }
   // A logical result may aggregate multiple physically accounted responses.
   // Validate the entire exact receipt set before updating either bucket.
   [[nodiscard]] Reply finish_joined(std::string endpoint, std::string model, Facts value, std::uint64_t count, std::vector<std::string> ids) {

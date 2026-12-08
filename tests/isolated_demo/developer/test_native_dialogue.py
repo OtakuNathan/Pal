@@ -275,7 +275,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert events[8]["reason"] == "effort" and events[9]["reason"] == "unknown_command"
                 assert events[10]["event"] == "status" and events[10]["activity"] == "idle"
                 assert events[10]["endpoint"] == "mirror-offline" and events[10]["effort"] == "low"
-                assert events[10]["queued_messages"] is None and events[10]["usage"] is None
+                assert events[10]["queued_messages"] is None
+                usage = events[10]["usage"]
+                assert usage["scope"] == "ordinary_joined_streams" and usage["total"]["successful_request_count"] == 1
                 assert len(seen) == 1 and not seen[0][1].get("tools")
                 with sqlite3.connect(db) as connection:
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
@@ -379,6 +381,10 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert "".join(frame.get("text", "") for frame in recovered if frame["type"] == "text_delta") == "recovered answer"
                             assert recovered[-1]["type"] == "llm_done" and len(seen) == 2
                             assert all(body.get("stream") for _, body in seen)
+                            usage = json.loads((await send(first, "/status"))[0]["text"])["usage"]["total"]
+                            assert usage["request_count"] == 2 and usage["successful_request_count"] == 1
+                            assert usage["failed_request_count"] == 1 and usage["failed_attempt_count"] == 1
+                            assert usage["provider_response_count"] == 1
                             assert (await send(first, "/quit"))[-1]["type"] == "done"
                             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
                             assert await asyncio.wait_for(proc.wait(), 30) == 0
@@ -441,7 +447,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert snapshot["active_turns"] == 1 and snapshot["queued_messages"] == 1
                         assert snapshot["queue_scope"] == "buffered_local_messages"
                         assert snapshot["endpoint"] == "fixture-offline" and snapshot["effort"] == "off"
-                        assert snapshot["usage"] is None
+                        assert snapshot["usage"]["scope"] == "ordinary_joined_streams"
+                        assert snapshot["usage"]["total"]["request_count"] == 0
                         assert not mailbox_release.is_set() and len(seen) == 1
                         mailbox_release.set()
                         iterator = first.stream_response(r1)
@@ -467,6 +474,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert snapshot["activity"] == "idle" and snapshot["active_turns"] == 0
                         assert snapshot["endpoint"] == "mirror-offline" and snapshot["effort"] == "low"
                         assert snapshot["queued_messages"] == 0 and len(seen) == 2
+                        usage = snapshot["usage"]
+                        assert usage["total"]["successful_request_count"] == 2
+                        assert usage["total"]["provider_response_count"] == 2
+                        assert usage["total"]["input_tokens"] == 40 and usage["total"]["output_tokens"] == 8
+                        assert usage["by_endpoint"][0]["endpoint_id"] == "fixture-offline"
                         changed = await send(first, "/think high")
                         assert changed[-1]["type"] == "done"
                         snapshot = json.loads((await send(first, "/status"))[0]["text"])

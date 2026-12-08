@@ -506,3 +506,11 @@ READY cut、原子表发布、checkpoint 与恢复事务为同一个 Memory 实�
 实际私有 CLI 测试验证连续两次 opaque compact、失败后显式重试和旧 count
 复用、重启后 replay 一次、跨 shape 不兼容 advice 及切换 effort 的行为。
 生产策略仍由原 SO 决定，测试用 loopback assembly 仅在测试目标中构建。
+
+### Native 普通会话用量（Host ABI 143）
+
+Model Owner 在普通会话的实际物理 join 后一次性更新 endpoint 与 total 账本，
+通过 `OrdinaryCloseReceipt` 分别返回物理关闭结果与账本快照。
+该入口只接受绑定的普通无工具请求，不提供重试或恢复。
+`ordinary_joined_streams` 范围不包括 compact、keepalive 或未打开的请求；
+不可用的用量观测不能伪造为零。Host ABI 需要同步重建消费者，shape image ABI 未变。

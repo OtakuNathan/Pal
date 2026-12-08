@@ -26,7 +26,8 @@ enum class DialogueCode {
   unsupported_response,
   settings_unobserved,
   advice_required,
-  module_state
+  module_state,
+  usage
 };
 struct RecoveryEvidence {
   ColdRestoreCode code;
@@ -40,9 +41,10 @@ struct RecoveryEvidence {
   // refusal. Only safe module inventory facts are rendered, never payload.
   persistence::manifest::Receipt manifest_detail;
 };
-using DialogueEvidence = std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared,
-                                      model::RegistryJoin, MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure,
-                                      RecoveryEvidence, PrefixPromotion, model::HostCatalogueBindingReceipt, MemoryArchiveReconcileJoin, PassiveModuleFault>;
+using DialogueEvidence =
+    std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared, model::RegistryJoin,
+                 MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure, RecoveryEvidence, PrefixPromotion,
+                 model::HostCatalogueBindingReceipt, MemoryArchiveReconcileJoin, PassiveModuleFault, model::usage::Code>;
 struct DialogueFault {
   DialogueCode code;
   DialogueEvidence evidence{};
@@ -91,7 +93,9 @@ struct DialogueStatus {
   std::uint64_t active_turns;
   std::optional<std::string> endpoint, effort;
   std::optional<std::size_t> queued_messages;
+  std::optional<model::usage::Snapshot> usage;
 };
+[[nodiscard]] std::optional<std::string> dialogue_timestamp();
 struct DialogueStarted {
   std::uint64_t sequence;
   bool restored;
@@ -111,6 +115,7 @@ struct DialogueTurn {
   std::optional<DialogueCheckpoint> checkpoint;
   std::optional<model::Joined> joined;
   std::optional<model::HostNumber> outstanding_stream;
+  std::optional<model::usage::Code> accounting_failure;
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
