@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_session.hpp"
+#include "bundle_deployment.hpp"
 #include "runtime_root_lease.hpp"
 #include "pal_native/runtime_config.hpp"
 
@@ -27,8 +28,9 @@ enum class HumanStartupStage {
   control_routes,
   endpoint_migration
 };
-using HumanStartupEvidence = std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt,
-                                          model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure>;
+using HumanStartupEvidence =
+    std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt, model::CloseResult,
+                 model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure, BundleFailure>;
 struct HumanHostClose {
   bool controls_closed = true;
   DialogueClose dialogue{true, {}};
@@ -72,7 +74,7 @@ public:
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
-  [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&, bool stream = false);
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;

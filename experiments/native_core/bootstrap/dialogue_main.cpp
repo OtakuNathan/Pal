@@ -888,6 +888,12 @@ int startup_error(HumanStartupFailure failure) {
     diagnostic["directory_cleanup"] = lock->directory_cleanup;
     diagnostic["package_cleanup"] = lock->cleanup.package;
     diagnostic["root_cleanup"] = lock->cleanup.root;
+  } else if(auto* bundle = std::get_if<BundleFailure>(&failure.evidence)) {
+    diagnostic["bundle_code"] = static_cast<int>(bundle->code);
+    diagnostic["system"] = bundle->system;
+    diagnostic["image"] = std::move(bundle->identity);
+    diagnostic["image_cleanup"] = bundle->image_cleanup;
+    diagnostic["directory_cleanup"] = bundle->directory_cleanup;
   } else if(auto* migration = std::get_if<EndpointMigrationFenceFailure>(&failure.evidence)) {
     diagnostic["migration_code"] = static_cast<int>(migration->code);
     diagnostic["system"] = migration->system;
@@ -922,7 +928,7 @@ int startup_error(HumanStartupFailure failure) {
 }
 } // namespace
 
-int run_dialogue(std::string root, std::string manifest, bool socket) {
+int run_dialogue(std::string root, std::optional<std::string> manifest, bool socket) {
   Consumer consumer;
   auto startup = HumanDialogueHost::open(root, std::move(manifest), consumer, socket);
   if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure));

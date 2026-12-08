@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -27,7 +28,7 @@ int erase_endpoint(std::string root, std::string endpoint);
 
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
-int run_dialogue(std::string root, std::string deployment, bool socket);
+int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 }
 #endif
 
@@ -43,8 +44,8 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
                          "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
-                         "       pal-native dialogue --runtime-root <directory> --deployment <manifest.json>\n"
-                         "       pal-native dialogue-socket --runtime-root <private-directory> --deployment <manifest.json>\n"
+                         "       pal-native dialogue --runtime-root <directory> [--deployment <manifest.json>]\n"
+                         "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                          "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
@@ -112,9 +113,12 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
-  if(argc == 6 && (std::string_view(argv[1]) == "dialogue" || std::string_view(argv[1]) == "dialogue-socket") &&
-     std::string_view(argv[2]) == "--runtime-root" && argv[3][0] && std::string_view(argv[4]) == "--deployment" && argv[5][0])
-    return pal::native_v1::bootstrap::run_dialogue(argv[3], argv[5], std::string_view(argv[1]) == "dialogue-socket");
+  if((argc == 4 || argc == 6) && (std::string_view(argv[1]) == "dialogue" || std::string_view(argv[1]) == "dialogue-socket") &&
+     std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+    auto socket = std::string_view(argv[1]) == "dialogue-socket";
+    if(argc == 4) return pal::native_v1::bootstrap::run_dialogue(argv[3], std::nullopt, socket);
+    if(std::string_view(argv[4]) == "--deployment" && argv[5][0]) return pal::native_v1::bootstrap::run_dialogue(argv[3], std::string(argv[5]), socket);
+  }
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
   if(argc >= 3) {

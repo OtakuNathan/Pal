@@ -60,6 +60,8 @@ struct Deployment {
   m::HostEndpointPolicyQuery query;
   std::vector<p::manifest::Module> modules;
 };
+p::manifest::Module memory_declaration() { return {"memory", "6", {"6"}, 100}; }
+p::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
 std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value) {
   // The trusted deployment names mounted modules. Their schemas and
   // restoration order come from the built-in native owners, not the disk.
@@ -69,10 +71,10 @@ std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value
   for(auto const& item : value) {
     if(!item.is_string()) return {};
     if(item == "memory" && !memory) {
-      result.push_back({"memory", "6", {"6"}, 100});
+      result.push_back(memory_declaration());
       memory = true;
     } else if(item == "checklist" && !checklist) {
-      result.push_back({"checklist", "1", {"1"}, 150});
+      result.push_back(checklist_declaration());
       checklist = true;
     } else return {};
   }
@@ -87,7 +89,7 @@ std::optional<Deployment> deployment(std::string path) {
   if(!value) return {};
   auto schema = field(*value, "schema");
   std::optional<std::string> system;
-  std::vector<p::manifest::Module> modules{{"memory", "6", {"6"}, 100}};
+  std::vector<p::manifest::Module> modules{memory_declaration()};
   if(schema == "pal.native.dialogue.v1") {
     if(!exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"})) return {};
     system = field(*value, "system");
@@ -157,6 +159,25 @@ public:
     return std::move(candidate->query);
   }
 };
+// The installed bundle has one immutable image inventory. New endpoint
+// declarations may be refreshed, but changed on-disk images cannot claim
+// to be the already-loaded generation. Explicit deployment mode retains
+// its separately admitted image refresh path.
+class BundleModelRefreshSource final : public HumanModelRefreshSource {
+  m::HostEndpointPolicyQuery initial_;
+  std::uint64_t attempts_;
+
+public:
+  BundleModelRefreshSource(m::HostEndpointPolicyQuery initial, std::uint64_t attempts) : initial_(std::move(initial)), attempts_(attempts) {}
+  HumanRefreshSourceRead read() override {
+    auto bundle = read_native_bundle();
+    auto* inventory = std::get_if<BundleInventory>(&bundle);
+    if(!inventory) return HumanRefreshSourceError::invalid_deployment;
+    if(!same_bundle_images(initial_, inventory->query)) return HumanRefreshSourceError::changed_composition;
+    inventory->query.default_recovery_attempts = attempts_;
+    return std::move(inventory->query);
+  }
+};
 }
 
 class HumanDialogueHost::Impl {
@@ -196,7 +217,7 @@ ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, Id
   return impl_->human->configuration(query, joiner);
 }
 
-HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner, bool stream) {
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -212,10 +233,20 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
-  manifest = std::filesystem::absolute(manifest, ec).lexically_normal().string();
-  if(ec) return fail(Stage::deployment);
-  auto spec = deployment(manifest);
-  if(!spec) return fail(Stage::deployment);
+  std::optional<Deployment> spec;
+  if(manifest) {
+    if(manifest->empty()) return fail(Stage::deployment);
+    *manifest = std::filesystem::absolute(*manifest, ec).lexically_normal().string();
+    if(ec) return fail(Stage::deployment);
+    spec = deployment(*manifest);
+    if(!spec) return fail(Stage::deployment);
+  } else {
+    auto loaded = read_native_bundle();
+    if(auto* failure = std::get_if<BundleFailure>(&loaded)) return fail(Stage::deployment, std::move(*failure));
+    // The built-in bundle declares its actual supported passive owners.
+    // Never infer a module graph from durable checkpoint data.
+    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, {memory_declaration(), checklist_declaration()}});
+  }
   config::Owner config_owner(root + "/config.toml");
   auto configuration = config_owner.dialogue();
   auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
@@ -226,7 +257,9 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
-  auto refresh = std::make_unique<ManifestModelRefreshSource>(std::move(manifest), spec->system, spec->modules, cfg->recovery_attempts);
+  std::unique_ptr<HumanModelRefreshSource> refresh;
+  if(manifest) refresh = std::make_unique<ManifestModelRefreshSource>(std::move(*manifest), spec->system, spec->modules, cfg->recovery_attempts);
+  else refresh = std::make_unique<BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
   impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream});
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);

@@ -7022,3 +7022,58 @@ mypy retains the same three unrelated diagnostics in
 native_logical_state and native_file_registry. No live activation or
 remote CI, and the full production ownership/source gates remain
 incomplete.
+
+### Manifest-free independent Native bundle deployment
+
+The actual exception-disabled independent executable now accepts
+`dialogue --runtime-root ...` and `dialogue-socket --runtime-root ...`
+without a manually authored deployment JSON. The generated logical
+image roster comes from the same CMake targets as the bundle install.
+The loaded Model Host is observed relative to the actual executable
+(build adjacency or installed lib/pal-native). The fixed roster
+observes bounded regular non-symlink files, stable inode/size/time
+evidence, explicit close results and SHA-256 revisions. Persisted
+endpoint declarations supply logical names only; neither runtime
+metadata nor provider-name inference can choose an executable path.
+This is trusted immutable bundle provenance, not signature
+authentication. System CA/default proxy policy remains explicit in
+this composition; the existing operator manifest supports custom
+image paths and transport policy.
+
+The manifest-free composition uses the same persisted Identity owner,
+Memory and passive Checklist declarations, exact runtime lease,
+migration fence, authenticated restore, settings and model catalogue
+owners. The passive schema declarations are shared with the explicit
+manifest parser. Missing/incomplete bundle observations refuse before
+key/checkpoint opening. No active endpoint is invented. Explicit
+manifest mode remains separate; a missing/invalid explicit manifest
+does not fall back to the bundle. A human catalogue refresh permits
+new persisted endpoint declarations but checks that the complete
+built-in image inventory still has its admitted revisions. A changed
+on-disk image refuses without retiring the admitted generation. The
+existing explicit deployment route remains available for deliberate
+image replacement. Bundle validation is a synchronous cold human
+configuration observation, not a warm-turn path; the existing
+source interface is retained.
+
+Actual native executable and complete bundle rebuilt (ABI 145,
+no CPython dynamic link). Ten new private regressions pass, including
+a real installed-and-relocated native bundle with Python/loader
+overrides removed, no manifest ordinary text and local socket,
+warm checkpoint restore, authenticated Memory-only to Checklist
+addition, live persisted model addition/refresh, model and effort
+switch, missing/unknown native declarations, absent/symlink/FIFO
+image refusal, and replacement-image refusal with the old resident
+generation still able to answer. All ten new cases passed under
+unsuppressed Memcheck with definite/indirect/possible losses and
+access errors treated as failures. 87 broader focused independent
+regressions pass; final shared passive declaration refactor was
+rebuilt and 13 directly affected tests passed again. Nine focused
+CTest cases pass, including private relocation install. Generated
+HumanSessionPhase conformance and actual TLC pass HumanSessionPhase,
+HumanSessionSafety and UnselectedModelSafety (2,340 distinct
+states). No new lifecycle topology. The production source gate
+still reports 20 known Python construction/call sites and no
+production run command. This is the real independent ordinary-human
+graph, not certification of the full production plugin graph. No
+live runtime activation or remote CI.

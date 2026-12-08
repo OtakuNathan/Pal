@@ -285,7 +285,7 @@ full production Resident and extensions are not yet switched.
 
 When the exception-disabled Model, Prompt Owner, cold restore and bootstrap
 targets are all built, `pal-native dialogue --runtime-root <directory>
---deployment <manifest.json>` links the actual DialogueOwner rather than a
+[--deployment <manifest.json>]` links the actual DialogueOwner rather than a
 driver or CPython. The root must be an existing **private/offline** runtime
 directory with `pal.sqlite3` and optionally `config.toml`. It is not the
 production Pal entrypoint: it supports the declared Memory-only or
@@ -310,8 +310,33 @@ This does not make the private human composition production-ready;
 use only an isolated, offline runtime root. Authenticated presence/absence
 and the existing durable checkpoint CAS remain authoritative.
 
-The operator-provided, trusted deployment manifest is a strict JSON
-object (up to 1 MiB):
+With no `--deployment`, the independent executable binds the actual
+built-in native bundle. The generated image roster comes from the same
+CMake targets as the bundle install. The loaded Model Host library
+must be in the build executable's own directory or its installed
+executable-relative `../lib/pal-native` directory. The roster names
+exactly the built-in shape, assembly and strategy images; each is
+a bounded, non-symlink regular file, observed with its exact SHA-256
+revision and stable file identity. This is bundle composition
+provenance, not a signature or security sandbox. The bundle must
+remain immutable while the process is running.
+
+This mode uses persisted identity, the actual Memory-and-Checklist
+passive owner graph, and declaration-authoritative endpoint binding.
+It uses the default system CA and transport proxy policy; no provider
+name or runtime database field can contribute an executable path or
+choose an undeclared assembly. No model is implicitly selected.
+An incomplete or unexpected bundle refuses before opening the key
+or checkpoint owner. The existing authenticated Memory-only checklist
+addition is supported; an unsupported checkpoint module set refuses.
+A human catalogue refresh rereads the exact bundle inventory and
+allows changed persisted endpoint declarations, but refuses changed
+image content rather than claiming a replacement is the already
+loaded version. Use explicit deployment mode for separately admitted
+image replacements or custom transport policy.
+
+With `--deployment`, the operator-provided trusted manifest is a
+strict JSON object (up to 1 MiB):
 
 - `schema`: `pal.native.dialogue.v4` for persisted endpoint image
   declarations, an explicit passive module roster and persisted identity.
@@ -782,8 +807,9 @@ Model Host shared libraries and the nine production shape/assembly/
 strategy images in `lib/pal-native`. No fixture images or CPython
 extension are installed. The executable resolves those libraries
 relative to its own location; module libraries use their existing
-relative dependency paths. A deployment manifest still explicitly
-names the trusted absolute image paths selected by the embedding; the
+relative dependency paths. The same generated CMake roster supplies
+the installed-image registry in manifest-free dialogue mode; explicit
+deployment manifests remain supported for custom image paths. The
 installer does not select endpoint policy, modify runtime data, or
 provision credentials. System dependencies (libuv, OpenSSL, SQLite,
 libcurl, etc.) must be available on the destination system. This is a
@@ -830,8 +856,8 @@ adapter, replay/deduplication ledger, or general channel outbox.
 
 ### Private local socket channel
 
-`pal-native dialogue-socket --runtime-root <private-directory> --deployment
-<manifest.json>` starts the same independent human graph and accepts the
+`pal-native dialogue-socket --runtime-root <private-directory>
+[--deployment <manifest.json>]` starts the same independent human graph and accepts the
 existing local TTY protocol (four-byte big-endian length and MessagePack).
 The explicit user-owned root must not grant group/other access; the socket
 is created with mode 0600. Binding never replaces an existing path, and

@@ -1475,13 +1475,32 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         set_target_properties(pal_native_dialogue PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_link_libraries(pal_native_dialogue PUBLIC pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             PRIVATE pal_native_checklist_owner pal_native_model_compile_mode OpenSSL::Crypto)
-        add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp bootstrap/dialogue_host.cpp)
+        add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp bootstrap/dialogue_host.cpp bootstrap/bundle_deployment.cpp)
+        # One authoritative target roster supplies both the relocatable
+        # bundle install and the native host's compiled logical registry.
+        set(PAL_NATIVE_BUNDLE_shape pal_model_openai_completion pal_model_openai_response
+            pal_model_anthropic_messages pal_model_gemini_interactions)
+        set(PAL_NATIVE_BUNDLE_assembly pal_model_default_assembly pal_model_deepseek_assembly
+            pal_model_gemini_assembly pal_model_chatgpt_assembly)
+        set(PAL_NATIVE_BUNDLE_strategy pal_model_common_strategies)
+        set(PAL_NATIVE_BUNDLE_IMAGES)
+        set(PAL_NATIVE_BUNDLE_DECLARATIONS "")
+        foreach(kind shape assembly strategy)
+            foreach(target IN LISTS PAL_NATIVE_BUNDLE_${kind})
+                list(APPEND PAL_NATIVE_BUNDLE_IMAGES ${target})
+                string(REGEX REPLACE "^pal_model_" "" identity "${target}")
+                string(APPEND PAL_NATIVE_BUNDLE_DECLARATIONS
+                    "    {Kind::${kind}, \"${identity}\", \"$<TARGET_FILE_NAME:${target}>\"},\n")
+            endforeach()
+        endforeach()
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/native_bundle_images.inc"
+            CONTENT "${PAL_NATIVE_BUNDLE_DECLARATIONS}")
         set_target_properties(pal_native_human_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
-            ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_link_libraries(pal_native_human_session PUBLIC pal_native_dialogue
             PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto
-            ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            ${PAL_NATIVE_LIBUV_LIBRARY} pthread ${CMAKE_DL_LIBS})
         if(PAL_NATIVE_BUILD_TESTS)
             add_executable(native_identity_read_lane_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_read_lane_driver.cpp)
@@ -1622,11 +1641,6 @@ if(TARGET pal-native)
     set(PAL_NATIVE_BUNDLE_DIALOGUE OFF)
     if(TARGET pal_native_human_session)
         set(PAL_NATIVE_BUNDLE_DIALOGUE ON)
-        set(PAL_NATIVE_BUNDLE_IMAGES
-            pal_model_openai_completion pal_model_openai_response
-            pal_model_anthropic_messages pal_model_gemini_interactions
-            pal_model_default_assembly pal_model_deepseek_assembly
-            pal_model_gemini_assembly pal_model_chatgpt_assembly pal_model_common_strategies)
         add_dependencies(pal-native-bundle ${PAL_NATIVE_BUNDLE_IMAGES})
         install(TARGETS pal_native_model_host ${PAL_NATIVE_BUNDLE_IMAGES}
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
