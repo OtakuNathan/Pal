@@ -777,3 +777,33 @@ not a new lifecycle topology. A scope change conservatively invalidates
 the previous offer rather than maintaining per-actor pending queues.
 This is the actual host's typed boundary, not a production socket
 adapter, replay/deduplication ledger, or general channel outbox.
+
+### Private local socket channel
+
+`pal-native dialogue-socket --runtime-root <private-directory> --deployment
+<manifest.json>` starts the same independent human graph and accepts the
+existing local TTY protocol (four-byte big-endian length and MessagePack).
+The explicit user-owned root must not grant group/other access; the socket
+is created with mode 0600. Binding never replaces an existing path, and
+normal shutdown unlinks only the identity actually bound by this adapter.
+SIGINT/SIGTERM stop admission at the next completed human operation.
+
+The listener, up to eight peers, their bounded frame ingress (1 MiB text
+plus framing overhead), and exact FF receipt watches use one libuv loop.
+Per-peer input order is preserved; eligible peers are selected round-robin
+at human operation boundaries. The legacy socket request ID is adapter
+state; only normalized text and the admitted scope enter HumanDialogueHost.
+The same typed receipt presentation drives stdin and the socket terminal
+frames. Local model/reset offers cannot be consumed by another connection.
+A physically undeliverable reply reports its route without resubmitting
+the generation or redirecting its reply to a replacement peer.
+
+The listener reuses the generated DialogueIngressPhase; its bounded peer,
+scope, accepted-route and physical close abstraction is checked by
+LocalHumanSocketSafety (including wrong-delivery, reused-scope and
+unjoined-close mutants). Physical frame validation, backpressure, actual
+model/Memory receipt and OS handle lifecycle are integration obligations.
+The adapter supports ordinary text and built-in human controls, not
+attachments, active sends, delivery acknowledgement/recovery, generic
+plugin controls, or a production Channel Hub/outbox. Replies are emitted
+after the native operation completes, not provider-streamed deltas.

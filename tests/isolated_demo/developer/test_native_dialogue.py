@@ -30,14 +30,14 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
@@ -46,6 +46,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     authorizations = []
     mailbox_entered = threading.Event()
     mailbox_release = threading.Event()
+    socket_disconnected_entered = threading.Event()
+    socket_disconnected_release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -54,7 +56,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             bindings.append(self.headers.get("X-Fixture-Binding"))
             authorizations.append(self.headers.get("Authorization"))
             number = len(seen)
-            if mode == "cli-mailbox" and number == 1:
+            if mode in ("cli-mailbox", "cli-socket") and number == 1:
                 mailbox_entered.set()
                 assert mailbox_release.wait(10), "fixture failed to release the first model request"
             status = 200
@@ -65,6 +67,12 @@ def test_native_dialogue_owner(mode, tmp_path):
                 answer = "/think high"
             if mode == "cli-reset":
                 answer = {1: "/reset", 2: "private second answer", 3: "private third answer"}[number]
+            if mode == "cli-socket":
+                if number == 4:
+                    socket_disconnected_entered.set()
+                    assert socket_disconnected_release.wait(10)
+                answer = {1: "/reset", 2: "private second answer", 3: "private third answer",
+                          4: "durable undeliverable reply", 5: "x" * (512 * 1024)}[number]
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-compact":
@@ -143,8 +151,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -168,7 +176,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -230,6 +238,159 @@ def test_native_dialogue_owner(mode, tmp_path):
                 with sqlite3.connect(db) as connection:
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:mirror-offline'").fetchone() == ("low",)
+                return
+            if mode == "cli-socket":
+                import asyncio
+                from itertools import count
+                import signal
+                from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+                from pal.tty.session import SocketSession
+
+                tmp_path.chmod(0o700)
+                configuration.write_text(configuration.read_text().replace("request_timeout_seconds=3", "request_timeout_seconds=15"))
+                command[1] = "dialogue-socket"
+                socket_path = tmp_path / "pal.sock"
+                env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
+                       "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+                invocation = command
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+
+                async def exercise():
+                    proc = await asyncio.create_subprocess_exec(*invocation, stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE, env=env)
+                    # Drain stderr concurrently, including full Memcheck diagnostics.
+                    stderr_task = asyncio.create_task(proc.stderr.read())
+                    sessions = []
+                    async def connect():
+                        reader, writer = await asyncio.open_unix_connection(socket_path)
+                        numbers = count()
+                        session = SocketSession(reader, writer, read_socket_message, lambda: f"shared-{next(numbers)}")
+                        sessions.append(session)
+                        return session
+
+                    async def receive(session, request):
+                        async def collect():
+                            return [frame async for frame in session.stream_response(request)]
+                        frames = await asyncio.wait_for(collect(), 30)
+                        assert all(frame["request_id"] == request for frame in frames)
+                        assert sum(frame["type"] in ("done", "error", "llm_done") for frame in frames) == 1
+                        return frames
+
+                    async def send(session, line):
+                        return await receive(session, await session.send(line))
+
+                    try:
+                        ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                        assert ready["event"] == "ready", ready
+                        assert socket_path.stat().st_mode & 0o777 == 0o600
+                        first = await connect()
+                        second = await connect()
+                        r1 = await first.send("first question")
+                        assert await asyncio.to_thread(mailbox_entered.wait, 10)
+                        r2 = await second.send("second question")
+                        assert r1 == r2
+                        await asyncio.sleep(0.05)
+                        assert len(seen) == 1
+                        mailbox_release.set()
+                        one, two = await asyncio.gather(receive(first, r1), receive(second, r2))
+                        assert one == [{"type": "text_delta", "request_id": r1, "text": "/reset"},
+                                       {"type": "llm_done", "request_id": r1, "finish_reason": "stop"}]
+                        assert two[0]["text"] == "private second answer"
+                        advice = await send(first, "/model mirror-offline low")
+                        assert "/confirm" in advice[0]["text"]
+                        assert (await send(second, "/confirm"))[-1]["type"] == "error"
+                        assert (await send(first, "/confirm"))[-1]["type"] == "error"
+                        await send(first, "/model mirror-offline low")
+                        selected = await send(first, "/confirm")
+                        assert '"endpoint":"mirror-offline"' in selected[0]["text"]
+                        offered = await send(first, "/reset")
+                        confirmation = offered[0]["text"].splitlines()[-1]
+                        assert confirmation.startswith("/reset confirm ")
+                        assert (await send(second, confirmation))[-1]["type"] == "error"
+                        assert (await send(first, confirmation))[-1]["type"] == "error"
+                        # Unsupported attachment payload is a scoped error, not a model turn.
+                        first.writer.write(pack_socket_message({"type": "user_message", "request_id": "attachment",
+                                                                "text": "not submitted", "attachments": ["x"]}))
+                        await first.writer.drain()
+                        assert (await receive(first, "attachment"))[-1]["type"] == "error"
+                        # A corrupt/incomplete local peer does not stop the host.
+                        reader, writer = await asyncio.open_unix_connection(socket_path)
+                        writer.write((16 * 1024 * 1024 + 1).to_bytes(4, "big"))
+                        await writer.drain()
+                        assert await asyncio.wait_for(reader.read(), 10) == b""
+                        writer.close()
+                        await writer.wait_closed()
+                        # More than one administrative batch buffered before a real
+                        # message must not strand the accepted message.
+                        reader, writer = await asyncio.open_unix_connection(socket_path)
+                        frames = [pack_socket_message({"type": "session_ready", "delivery_ack_v1": True})] * 20
+                        frames += [pack_socket_message({"type": "user_message", "request_id": "third",
+                                                       "text": "third question", "session_id": "external-only"})]
+                        writer.write(b"".join(frames))
+                        await writer.drain()
+                        got = await asyncio.wait_for(read_socket_message(reader), 30)
+                        assert got == {"type": "text_delta", "request_id": "third", "text": "private third answer"}
+                        assert (await asyncio.wait_for(read_socket_message(reader), 10))["type"] == "llm_done"
+                        writer.close()
+                        await writer.wait_closed()
+                        assert len(seen) == 3 and all(not body.get("tools") for _, body in seen)
+                        assert "external-only" not in json.dumps(seen)
+                        assert "first question" in json.dumps(seen[2]) and "third question" in json.dumps(seen[2])
+                        # A peer that disconnects during an already submitted
+                        # model request must not cause a resend or delivery to
+                        # a different peer; History still owns the durable turn.
+                        departed = await connect()
+                        await departed.send("fourth question")
+                        assert await asyncio.to_thread(socket_disconnected_entered.wait, 10)
+                        await departed.aclose()
+                        socket_disconnected_release.set()
+                        failure = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                        assert failure["event"] == "delivery_failed", failure
+                        assert (await send(second, "/think"))[-1]["type"] == "done"
+                        assert len(seen) == 4
+                        # Exercise physical write backpressure with an actual
+                        # large response. Do not start the TTY reader until the
+                        # native owner has had a chance to fill the socket.
+                        reader, writer = await asyncio.open_unix_connection(socket_path)
+                        writer.write(pack_socket_message({"type": "user_message", "request_id": "large",
+                                                          "text": "fifth question"}))
+                        await writer.drain()
+                        deadline = time.monotonic() + 10
+                        while len(seen) < 5 and time.monotonic() < deadline:
+                            await asyncio.sleep(0.05)
+                        assert len(seen) == 5
+                        await asyncio.sleep(0.3)
+                        proc.send_signal(signal.SIGTERM)
+                        got = await asyncio.wait_for(read_socket_message(reader), 30)
+                        assert got == {"type": "text_delta", "request_id": "large", "text": "x" * (512 * 1024)}
+                        assert (await asyncio.wait_for(read_socket_message(reader), 10))["type"] == "llm_done"
+                        writer.close()
+                        await writer.wait_closed()
+                        assert "durable undeliverable reply" in json.dumps(seen[4])
+                        assert len(seen) == 5
+                        assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                        assert await asyncio.wait_for(proc.wait(), 30) == 0
+                        assert not socket_path.exists()
+                    finally:
+                        mailbox_release.set()
+                        socket_disconnected_release.set()
+                        for session in sessions:
+                            await session.aclose()
+                        if proc.returncode is None:
+                            proc.kill()
+                            await proc.wait()
+                        stderr = await stderr_task
+                        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" or proc.returncode != 0:
+                            print(stderr.decode(errors="replace"))
+
+                asyncio.run(exercise())
+                # Never remove an existing path, even a regular file, on bind refusal.
+                socket_path.write_text("do not replace")
+                blocked = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
+                assert blocked.returncode == 1
+                assert json.loads(blocked.stdout.splitlines()[0]) == {"event": "error", "stage": "socket"}
+                assert socket_path.read_text() == "do not replace"
                 return
             if mode == "cli-mailbox":
                 env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",

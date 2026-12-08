@@ -13,6 +13,7 @@
 
 namespace pal::native_v1::bootstrap {
 enum class InputEnd { eof, invalid };
+enum class InputFormat { lines, frames };
 struct InputPending {};
 using InputLine = std::variant<std::string, InputEnd, InputPending>;
 
@@ -37,7 +38,9 @@ class DialogueIngress final {
   uv_fs_t read_{};
   static constexpr std::size_t chunk_size = 8192;
   static constexpr std::size_t line_limit = 1024 * 1024;
-  static constexpr std::size_t byte_limit = line_limit + chunk_size;
+  static constexpr std::size_t frame_limit = line_limit + 4096;
+  const InputFormat format_;
+  [[nodiscard]] std::size_t byte_limit() const noexcept { return (format_ == InputFormat::lines ? line_limit : frame_limit + 4) + chunk_size; }
   std::array<char, chunk_size> scratch_{};
   std::string bytes_;
   std::size_t consumed_ = 0, scanned_ = 0;
@@ -49,7 +52,7 @@ class DialogueIngress final {
     }
   }
   [[nodiscard]] std::size_t available() const noexcept { return bytes_.size() - consumed_; }
-  [[nodiscard]] std::size_t room() const noexcept { return byte_limit - available(); }
+  [[nodiscard]] std::size_t room() const noexcept { return byte_limit() - available(); }
   void stop_poll() noexcept {
     if(poll_initialized_ && !stopped_) {
       if(uv_poll_stop(&poll_)) {
@@ -77,7 +80,7 @@ class DialogueIngress final {
       failed();
       return;
     }
-    if(consumed_ && bytes_.size() + size > byte_limit) {
+    if(consumed_ && bytes_.size() + size > byte_limit()) {
       bytes_.erase(0, consumed_);
       scanned_ -= consumed_;
       consumed_ = 0;
@@ -146,7 +149,7 @@ class DialogueIngress final {
   }
 
 public:
-  explicit DialogueIngress(uv_loop_t* loop) noexcept : loop_(loop) {}
+  explicit DialogueIngress(uv_loop_t* loop, InputFormat format = InputFormat::lines) noexcept : loop_(loop), format_(format) {}
   DialogueIngress(DialogueIngress const&) = delete;
   DialogueIngress& operator=(DialogueIngress const&) = delete;
   ~DialogueIngress() {
@@ -179,7 +182,38 @@ public:
     arm();
     return phase_.state() == S::Reading;
   }
+  // Local socket protocol: 4-byte unsigned big-endian size and MessagePack body.
+  // Reuse the same bounded buffer, read backpressure and physical join.
+  [[nodiscard]] InputLine take_frame() {
+    if(format_ != InputFormat::frames || phase_.state() == S::Fresh || phase_.state() == S::Closing || phase_.state() == S::Closed ||
+       phase_.state() == S::Failed)
+      return InputEnd::invalid;
+    std::size_t length = 0;
+    if(available() >= 4) {
+      for(std::size_t i = 0; i < 4; ++i) length = (length << 8) | static_cast<unsigned char>(bytes_[consumed_ + i]);
+      if(!length || length > frame_limit) {
+        failed();
+        return InputEnd::invalid;
+      }
+      if(available() >= length + 4) {
+        auto value = bytes_.substr(consumed_ + 4, length);
+        consumed_ += length + 4;
+        if(consumed_ == bytes_.size()) {
+          bytes_.clear();
+          consumed_ = 0;
+        }
+        scanned_ = consumed_;
+        resume();
+        return value;
+      }
+    }
+    if(phase_.state() != S::Ended) return InputPending{};
+    if(!available()) return InputEnd::eof;
+    failed(); // partial frame at EOF
+    return InputEnd::invalid;
+  }
   [[nodiscard]] InputLine take() {
+    if(format_ != InputFormat::lines) return InputEnd::invalid;
     if(phase_.state() == S::Fresh || phase_.state() == S::Closing || phase_.state() == S::Closed) return InputEnd::invalid;
     auto end = bytes_.find('\n', scanned_);
     if(end == std::string::npos) {

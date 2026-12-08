@@ -12,7 +12,7 @@ int check_restore(std::string root, std::string descriptor_path);
 
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
-int run_dialogue(std::string root, std::string deployment);
+int run_dialogue(std::string root, std::string deployment, bool socket);
 }
 #endif
 
@@ -29,6 +29,7 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
                          "       pal-native dialogue --runtime-root <directory> --deployment <manifest.json>\n"
+                         "       pal-native dialogue-socket --runtime-root <private-directory> --deployment <manifest.json>\n"
 #endif
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
@@ -88,9 +89,9 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
-  if(argc == 6 && std::string_view(argv[1]) == "dialogue" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0] &&
-     std::string_view(argv[4]) == "--deployment" && argv[5][0])
-    return pal::native_v1::bootstrap::run_dialogue(argv[3], argv[5]);
+  if(argc == 6 && (std::string_view(argv[1]) == "dialogue" || std::string_view(argv[1]) == "dialogue-socket") &&
+     std::string_view(argv[2]) == "--runtime-root" && argv[3][0] && std::string_view(argv[4]) == "--deployment" && argv[5][0])
+    return pal::native_v1::bootstrap::run_dialogue(argv[3], argv[5], std::string_view(argv[1]) == "dialogue-socket");
 #endif
   std::fputs(usage, stderr);
   return 2;

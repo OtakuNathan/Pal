@@ -1,6 +1,9 @@
 #include "dialogue.hpp"
 #include "dialogue_ingress.hpp"
 #include "dialogue_host.hpp"
+#include "local_socket.hpp"
+#include <functional>
+#include <csignal>
 #include <cstdio>
 #include <unistd.h>
 #include <uv.h>
@@ -81,6 +84,13 @@ class Consumer final : public DialogueJoiner {
   uv_loop_t loop_{};
   bool ready_ = uv_loop_init(&loop_) == 0;
   std::optional<DialogueIngress> ingress_;
+  std::unique_ptr<LocalHumanSocket> socket_;
+  struct StopWatch {
+    uv_signal_t handle{};
+    bool initialized = false, joined = false;
+  };
+  std::array<StopWatch, 2> signals_;
+  bool stopping_ = false;
   struct Waiter {
     DialogueOwner* owner;
     DialogueTicket ticket;
@@ -106,10 +116,63 @@ public:
     return ingress_->start(STDIN_FILENO);
   }
   bool close_input() noexcept {
-    if(!ingress_) return true;
-    auto ok = ingress_->close();
-    ingress_.reset();
+    bool ok = true;
+    if(socket_) {
+      ok = socket_->close();
+      socket_.reset();
+    }
+    if(ingress_) {
+      ok = ingress_->close() && ok;
+      ingress_.reset();
+    }
+    for(auto& signal : signals_) {
+      if(!signal.initialized) continue;
+      if(uv_signal_stop(&signal.handle)) ok = false;
+      signal.handle.data = &signal;
+      uv_close(reinterpret_cast<uv_handle_t*>(&signal.handle), [](uv_handle_t* h) { static_cast<StopWatch*>(h->data)->joined = true; });
+    }
+    for(auto& signal : signals_) {
+      if(!signal.initialized) continue;
+      while(!signal.joined)
+        if(!uv_run(&loop_, UV_RUN_ONCE) && !signal.joined) std::terminate();
+      signal.initialized = false;
+    }
     return ok;
+  }
+  bool start_socket(std::string root) {
+    if(!ready_ || ingress_ || socket_) return false;
+    socket_ = std::make_unique<LocalHumanSocket>(&loop_);
+    if(!socket_->start(std::move(root))) return false;
+    constexpr std::array<int, 2> kinds{SIGINT, SIGTERM};
+    for(std::size_t i = 0; i < signals_.size(); ++i) {
+      auto& signal = signals_[i];
+      if(uv_signal_init(&loop_, &signal.handle)) return false;
+      signal.initialized = true;
+      signal.handle.data = this;
+      if(uv_signal_start(&signal.handle, [](uv_signal_t* h, int) { static_cast<Consumer*>(h->data)->stopping_ = true; }, kinds[i])) return false;
+    }
+    return true;
+  }
+  LocalSocketInput next_socket() {
+    if(!socket_) return LocalSocketError::listener_failed;
+    for(;;) {
+      if(stopping_) return LocalSocketError::stopped;
+      auto next = socket_->take();
+      auto* status = std::get_if<LocalSocketError>(&next);
+      if(!status || *status == LocalSocketError::listener_failed) return next;
+      if(*status == LocalSocketError::again) continue;
+      // The listener callback can pause the last active watcher. Retry
+      // the owner-side accept before interpreting loop idleness.
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !uv_loop_alive(&loop_)) {
+        auto after = socket_->take();
+        if(auto* code = std::get_if<LocalSocketError>(&after); code && *code == LocalSocketError::pending && !uv_loop_alive(&loop_))
+          return LocalSocketError::listener_failed;
+        if(!std::holds_alternative<LocalSocketError>(after) || std::get<LocalSocketError>(after) == LocalSocketError::listener_failed) return after;
+      }
+    }
+  }
+  bool deliver(HumanReplyRoute route, std::string request, std::vector<Json> frames) {
+    return socket_ && socket_->deliver(route, std::move(request), std::move(frames));
   }
   InputLine next_input() {
     if(!ingress_) return InputEnd::invalid;
@@ -156,23 +219,29 @@ public:
     return step;
   }
 };
-bool turn_result(DialogueTurn value) {
+enum class DisplayKind { reply, control, reset_offer, model_advice, failure };
+struct DisplayEvent {
+  DisplayKind kind;
+  Json body;
+};
+using EventSink = std::function<bool(DisplayKind, Json)>;
+bool turn_result(EventSink const& output, DialogueTurn value) {
   if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
      !value.checkpoint || !value.response || value.extent != m::Extent::submitted) {
-    auto reported = emit({{"event", "turn_failed"},
-                          {"extent", static_cast<int>(value.extent)},
-                          {"failure", fault_json(value.failure)},
-                          {"cleanup", fault_json(value.cleanup)},
-                          {"persistence", fault_json(value.persistence)},
-                          {"checkpoint", value.checkpoint ? Json(value.checkpoint->sequence) : Json(nullptr)}});
+    auto reported = output(DisplayKind::failure, {{"event", "turn_failed"},
+                                                  {"extent", static_cast<int>(value.extent)},
+                                                  {"failure", fault_json(value.failure)},
+                                                  {"cleanup", fault_json(value.cleanup)},
+                                                  {"persistence", fault_json(value.persistence)},
+                                                  {"checkpoint", value.checkpoint ? Json(value.checkpoint->sequence) : Json(nullptr)}});
     return reported && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint.has_value();
   }
   std::string text;
   for(auto const& part : value.response->message.parts)
     if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
-  return emit({{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
+  return output(DisplayKind::reply, {{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
 }
-bool compact_result(DialogueCompactReport value) {
+bool compact_result(EventSink const& output, DialogueCompactReport value) {
   auto sequence =
       value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
   bool complete = compact_complete(value);
@@ -204,19 +273,19 @@ bool compact_result(DialogueCompactReport value) {
       event["reconciliation_extent"] = static_cast<int>(value.reconciliation->archive->receipt.extent);
     }
   }
-  return emit(std::move(event)) && value.ready;
+  return output(complete ? DisplayKind::control : DisplayKind::failure, std::move(event)) && value.ready;
 }
-bool handoff_result(DialogueHandoffReport value) {
+bool handoff_result(EventSink const& output, DialogueHandoffReport value) {
   auto checkpoint = value.compact && value.compact->checkpoint && value.compact->checkpoint->transport.ok() && value.compact->checkpoint->reply.failure.ok()
                         ? Json(value.compact->checkpoint->reply.sequence)
                         : Json(nullptr);
   auto* selection = value.selection ? &*value.selection : nullptr;
   if(value.ready && !value.failure && selection && selection->code == m::HostSelectionCode::ok && selection->settings_committed && selection->published &&
      selection->setting.view && checkpoint.is_number())
-    return emit({{"event", "selected"},
-                 {"endpoint", selection->setting.view->active.value_or("")},
-                 {"effort", selection->setting.view->effort},
-                 {"compact_checkpoint", std::move(checkpoint)}});
+    return output(DisplayKind::control, {{"event", "selected"},
+                                         {"endpoint", selection->setting.view->active.value_or("")},
+                                         {"effort", selection->setting.view->effort},
+                                         {"compact_checkpoint", std::move(checkpoint)}});
   Json result{{"event", "handoff_failed"}, {"ready", value.ready}, {"compact_checkpoint", std::move(checkpoint)}, {"failure", fault_json(value.failure)}};
   if(value.compact) {
     result["compact_installed"] = value.compact->installed;
@@ -231,9 +300,9 @@ bool handoff_result(DialogueHandoffReport value) {
     result["settings_committed"] = selection->settings_committed;
     result["settings_extent"] = static_cast<int>(selection->setting.storage.extent);
   }
-  return emit(std::move(result)) && value.ready;
+  return output(DisplayKind::failure, std::move(result)) && value.ready;
 }
-bool reset_result(DialogueResetReport value) {
+bool reset_result(EventSink const& output, DialogueResetReport value) {
   Json event{{"event", value.ready ? "reset" : "reset_failed"},
              {"ready", value.ready},
              {"published", value.published},
@@ -268,7 +337,7 @@ bool reset_result(DialogueResetReport value) {
       }
     }
   }
-  return emit(std::move(event)) && value.ready;
+  return output(value.ready ? DisplayKind::control : DisplayKind::failure, std::move(event)) && value.ready;
 }
 // CLI presentation is deliberately separate from the typed human
 // session. No model/control admission or identity selection lives here.
@@ -332,33 +401,34 @@ std::string_view error_stage(HumanError value) noexcept {
   std::terminate();
 }
 DisplayResult rendered(bool ok) noexcept { return ok ? DisplayResult::more : DisplayResult::failed; }
-bool render_control_fault(HumanControlEvidence const& evidence) {
-  return !evidence.fault || emit({{"event", "control_fault"}, {"fault", fault_json(*evidence.fault)}});
+bool render_control_fault(EventSink const& output, HumanControlEvidence const& evidence) {
+  return !evidence.fault || output(DisplayKind::failure, {{"event", "control_fault"}, {"fault", fault_json(*evidence.fault)}});
 }
-DisplayResult present(HumanReply value) {
+DisplayResult present(EventSink const& output, HumanReply value) {
   return std::visit(
-      [](auto item) -> DisplayResult {
+      [&output](auto item) -> DisplayResult {
         using T = decltype(item);
         if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
         else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
         else if constexpr(std::is_same_v<T, HumanRefused>) {
-          return rendered(render_control_fault(item.evidence) && emit({{"event", "refused"}, {"reason", refusal_name(item.reason)}}));
+          return rendered(render_control_fault(output, item.evidence) &&
+                          output(DisplayKind::failure, {{"event", "refused"}, {"reason", refusal_name(item.reason)}}));
         } else if constexpr(std::is_same_v<T, HumanFailed>) {
-          if(item.stage != HumanError::selection_commit && !render_control_fault(item.control)) return DisplayResult::failed;
-          if(item.fault) emit({{"event", "error"}, {"stage", error_stage(item.stage)}, {"fault", fault_json(item.fault)}});
-          else error(std::string(error_stage(item.stage)));
+          if(item.stage != HumanError::selection_commit && !render_control_fault(output, item.control)) return DisplayResult::failed;
+          if(item.fault) output(DisplayKind::failure, {{"event", "error"}, {"stage", error_stage(item.stage)}, {"fault", fault_json(item.fault)}});
+          else output(DisplayKind::failure, {{"event", "error"}, {"stage", error_stage(item.stage)}});
           return DisplayResult::failed;
         } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
-          return rendered(emit({{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
+          return rendered(output(DisplayKind::failure, {{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
         } else if constexpr(std::is_same_v<T, HumanResetOffered>) {
-          return rendered(emit({{"event", "reset_confirmation"},
-                                {"request_id", item.request_id},
-                                {"checkpoint", item.sequence},
-                                {"expires_in", 60},
-                                {"confirm", "/reset confirm " + item.request_id},
-                                {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
+          return rendered(output(DisplayKind::reset_offer, {{"event", "reset_confirmation"},
+                                                            {"request_id", item.request_id},
+                                                            {"checkpoint", item.sequence},
+                                                            {"expires_in", 60},
+                                                            {"confirm", "/reset confirm " + item.request_id},
+                                                            {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
         } else if constexpr(std::is_same_v<T, HumanResetRefused>) {
-          return rendered(emit({{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
+          return rendered(output(DisplayKind::failure, {{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
         } else if constexpr(std::is_same_v<T, HumanAdvice>) {
           auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
           if(!result || !result->assessment) return DisplayResult::failed;
@@ -367,26 +437,58 @@ DisplayResult present(HumanReply value) {
                       {"compact_required", result->assessment->advice.compact_required},
                       {"fixed_fits", result->assessment->advice.fixed_fits}};
           if(item.compact) advice["compact_confirmable"] = true;
-          return rendered(emit(std::move(advice)));
+          return rendered(output(DisplayKind::model_advice, std::move(advice)));
         } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReadReceipt>) {
           Json entries = Json::array();
           for(auto const& entry : item.entries)
             entries.push_back({{"endpoint", entry.endpoint}, {"levels", entry.levels}, {"level", entry.effective.value_or("")}, {"updates", entry.updates}});
-          return rendered(emit({{"event", "effort_view"}, {"entries", std::move(entries)}}));
+          return rendered(output(DisplayKind::control, {{"event", "effort_view"}, {"entries", std::move(entries)}}));
         } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReceipt>) {
-          return rendered(emit({{"event", "effort"}, {"level", item.setting.view->effort}}));
+          return rendered(output(DisplayKind::control, {{"event", "effort"}, {"level", item.setting.view->effort}}));
         } else if constexpr(std::is_same_v<T, m::HostCatalogueViewReceipt>) {
           Json entries = Json::array();
           for(auto const& entry : item.entries) entries.push_back({{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}});
-          return rendered(emit({{"event", "models"}, {"entries", std::move(entries)}, {"selected", item.selected.value_or("")}}));
+          return rendered(output(DisplayKind::control, {{"event", "models"}, {"entries", std::move(entries)}, {"selected", item.selected.value_or("")}}));
         } else if constexpr(std::is_same_v<T, m::HostSelectionReceipt>) {
-          return rendered(emit({{"event", "selected"}, {"endpoint", item.setting.view->active.value_or("")}, {"effort", item.setting.view->effort}}));
-        } else if constexpr(std::is_same_v<T, DialogueCompactReport>) return rendered(compact_result(std::move(item)));
-        else if constexpr(std::is_same_v<T, DialogueHandoffReport>) return rendered(handoff_result(std::move(item)));
-        else if constexpr(std::is_same_v<T, DialogueTurn>) return rendered(turn_result(std::move(item)));
-        else if constexpr(std::is_same_v<T, DialogueResetReport>) return rendered(reset_result(std::move(item)));
+          return rendered(output(DisplayKind::control,
+                                 {{"event", "selected"}, {"endpoint", item.setting.view->active.value_or("")}, {"effort", item.setting.view->effort}}));
+        } else if constexpr(std::is_same_v<T, DialogueCompactReport>) return rendered(compact_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueHandoffReport>) return rendered(handoff_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueTurn>) return rendered(turn_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueResetReport>) return rendered(reset_result(output, std::move(item)));
       },
       std::move(value));
+}
+// Adapt presentation only. Native receipts and admission stay exactly
+// the same for stdin and local TTY; the socket protocol sees no owner metadata.
+std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result) {
+  std::vector<Json> frames;
+  bool failed = result == DisplayResult::failed, generated = false;
+  Json diagnostics = Json::array();
+  for(auto& item : events) {
+    auto& event = item.body;
+    auto kind = item.kind;
+    if(kind == DisplayKind::reply) {
+      generated = true;
+      frames.push_back({{"type", "text_delta"}, {"text", std::move(event["text"])}});
+    } else if(kind == DisplayKind::reset_offer) {
+      frames.push_back({{"type", "text_delta"}, {"text", event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()}});
+    } else if(kind == DisplayKind::model_advice) {
+      auto text = event.dump();
+      if(event.value("confirmable", false) || event.value("compact_confirmable", false)) text += "\nConfirm with /confirm.";
+      frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+    } else if(kind == DisplayKind::failure) {
+      failed = true;
+      diagnostics.push_back(std::move(event));
+    } else {
+      frames.push_back({{"type", "text_delta"}, {"text", event.dump()}});
+    }
+  }
+  if(failed)
+    frames.push_back(
+        {{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostics.empty() ? "Native human request failed." : diagnostics.dump()}});
+  else frames.push_back({{"type", generated ? "llm_done" : "done"}, {"finish_reason", "stop"}});
+  return frames;
 }
 int startup_error(HumanStartupFailure failure) {
   using Stage = HumanStartupStage;
@@ -423,18 +525,38 @@ int startup_error(HumanStartupFailure failure) {
 }
 } // namespace
 
-int run_dialogue(std::string root, std::string manifest) {
+int run_dialogue(std::string root, std::string manifest, bool socket) {
   Consumer consumer;
-  auto startup = HumanDialogueHost::open(std::move(root), std::move(manifest), consumer);
+  auto startup = HumanDialogueHost::open(root, std::move(manifest), consumer);
   if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure));
   auto ready = std::get<HumanHostReady>(std::move(startup));
   auto session = [&]() -> int {
+    if(socket && !consumer.start_socket(std::move(root))) return error("socket");
     if(!emit({{"event", "ready"},
               {"restored", ready.restored.restored},
               {"checkpoint", ready.restored.sequence},
               {"endpoint", ready.selection.setting.view->active.value_or("")},
               {"effort", ready.selection.setting.view->effort}}))
       return 1;
+    if(socket) {
+      for(;;) {
+        auto input = consumer.next_socket();
+        auto* message = std::get_if<LocalSocketMessage>(&input);
+        if(!message) return std::get<LocalSocketError>(input) == LocalSocketError::stopped ? 0 : error("socket_receive");
+        auto delivery = ready.host->consume(consumer, std::move(message->envelope));
+        std::vector<DisplayEvent> events;
+        auto shown = present(
+            [&events](DisplayKind kind, Json event) {
+              events.push_back({kind, std::move(event)});
+              return true;
+            },
+            std::move(delivery.reply));
+        auto delivered = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown));
+        if(!delivered && !emit({{"event", "delivery_failed"}, {"scope", delivery.route.scope}, {"request", delivery.route.request}})) return 1;
+        if(shown == DisplayResult::failed) return 1;
+        if(shown == DisplayResult::quit) return 0;
+      }
+    }
     if(!consumer.start_input()) return error("stdin");
     // stdin is one admitted actor scope for this process. Correlation is
     // assigned by the adapter, not parsed out of human/model text.
@@ -451,7 +573,7 @@ int run_dialogue(std::string root, std::string manifest) {
       if(!route.request) return error("stdin_correlation");
       auto delivery = ready.host->consume(consumer, {route, std::move(*text)});
       if(delivery.route != route) return error("stdin_correlation");
-      auto shown = present(std::move(delivery.reply));
+      auto shown = present([](DisplayKind, Json value) { return emit(std::move(value)); }, std::move(delivery.reply));
       if(shown == DisplayResult::failed) return 1;
       if(shown == DisplayResult::quit) break;
     }
@@ -464,7 +586,7 @@ int run_dialogue(std::string root, std::string manifest) {
     emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed.dialogue.failure)}});
     return 1;
   }
-  if(!input_closed) return error("stdin_close");
+  if(!input_closed) return error(socket ? "socket_close" : "stdin_close");
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;
 }

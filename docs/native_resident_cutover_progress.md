@@ -5105,3 +5105,36 @@ loss and zero errors, 2,548 bytes still reachable. No new state-machine
 topology was introduced. This establishes the typed channel boundary
 for the independent human graph, not full socket/channel migration.
 No production deployment.
+
+### Actual private Unix socket channel on the independent native host
+
+The new `dialogue-socket` entry accepts the existing local TTY's
+length-prefixed MessagePack user-message protocol on the independent
+exception-disabled executable. The listener and up to eight bounded
+peer ingress buffers share the actual receipt-driven libuv loop, with
+per-peer ordering and fair selection at operation boundaries. Channel
+normalization, opaque scope/request correlation, and presentation stay
+outside the dialogue business owner. Native ordinary/model/effort/reset
+operations use the same typed HumanReply as stdin. Socket replies are
+request-scoped terminal frames and never become new human input.
+
+Actual Python TTY SocketSession integration against the real native
+process and local fixture provider exercised overlapping human ingress,
+identical external request IDs on two connections, cross-scope model
+and reset confirmation refusal, successful same-scope model switch,
+unsupported attachments, oversized frame refusal without stopping other
+peers, more than one buffered readiness batch, stripped session metadata,
+disconnect during a submitted generation with explicit delivery failure
+and preserved history, delayed reading of a 512 KiB response, SIGTERM
+at an operation boundary, and refusal to replace an existing socket path.
+
+Independent exception-disabled build passed with no libpython link.
+Focused native CLI/session/host pytest 21/21. Actual socket lifecycle
+under Memcheck: zero definite, indirect or possible loss and zero memory
+errors; 2,676 bytes still reachable. Existing generated ingress-relation
+conformance and the new LocalHumanSocketSafety model pass; wrong-route,
+reused-scope and unjoined-close mutants produce expected counterexamples.
+The socket listener and peers physically join before owner teardown.
+This implements private ordinary local channel admission and receipts,
+not the full production Channel Hub, global mailbox/outbox, streaming
+presentation, plugin/interaction graph, or production release.

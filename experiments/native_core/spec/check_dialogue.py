@@ -262,6 +262,23 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, ingress_phase, invariant)
+        socket = SPEC / "LocalHumanSocketSafety.tla"
+        check(socket, "local_human_socket", ingress_phase)
+        source = socket.read_text()
+        for name, before, after, invariant in (
+            ("socket_wrong_delivery", "delivered'=pending", "delivered'=NoRoute", "ExactDelivery"),
+            ("socket_reused_scope", "peers'=peers \\cup {scope'}", "peers'=peers \\cup {1}", "ScopeNeverReused"),
+            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ Next",
+             r"/\ pending=NoRoute /\ Next", "ClosedPhysically"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / socket.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, ingress_phase, invariant)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
