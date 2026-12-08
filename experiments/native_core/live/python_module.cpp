@@ -10,6 +10,7 @@
 #include "control_routes_binding.hpp"
 #include "channel_hub_binding.hpp"
 #include "channel_buffer_binding.hpp"
+#include "../channel/user_route.hpp"
 #include "pending_control_binding.hpp"
 #include "owner_event_refs_binding.hpp"
 #include "model_selection_commit_binding.hpp"
@@ -187,6 +188,20 @@ struct WithoutGil {
   ~WithoutGil() { PyEval_RestoreThread(state); }
   WithoutGil() = default;
   WithoutGil(WithoutGil const&) = delete;
+};
+class ChannelUserRoute {
+  ::pal::native_v1::channel::UserRouteOwner owner_;
+
+public:
+  explicit ChannelUserRoute(std::string root) : owner_(std::move(root)) {}
+  ::pal::native_v1::channel::UserRouteReceipt read() {
+    WithoutGil unlock;
+    return owner_.read();
+  }
+  ::pal::native_v1::channel::UserRouteReceipt save(::pal::native_v1::channel::UserRoute value) {
+    WithoutGil unlock;
+    return owner_.save(std::move(value));
+  }
 };
 inline ::pal::native_v1::persistence::manifest::Receipt plan_resident_manifest(::pal::native_v1::persistence::manifest::Query value) {
   WithoutGil unlock;
@@ -517,6 +532,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "control_routes_converters.hpp"
 #include "channel_hub_converters.hpp"
 #include "channel_buffer_converters.hpp"
+#include "channel_route_converters.hpp"
 #include "pending_control_converters.hpp"
 #include "owner_event_refs_converters.hpp"
 #include "model_selection_commit_converters.hpp"
@@ -1071,6 +1087,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::HumanControlRoutes::register_all(*state->context, module);
     portal::exports::ChannelHubLifecycle::register_all(*state->context, module);
     portal::exports::ChannelDeliveryBuffer::register_all(*state->context, module);
+    portal::exports::ChannelUserRoute::register_all(*state->context, module);
     portal::export_reduce_channel_hub(*state->context, module, ::pal::native_v1::channel::reduce_hub);
     portal::exports::PendingControlOwner::register_all(*state->context, module);
     portal::exports::OwnerEventRefs::register_all(*state->context, module);

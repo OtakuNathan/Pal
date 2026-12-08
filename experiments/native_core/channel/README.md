@@ -77,3 +77,28 @@ follows the queue settlement, using the actual claimed attempt. The
 native fallback failure ledger owns same-reason cooldown and terminal
 retirement; the provider callback still supplies the existing
 transient/permanent classification and safe diagnostic.
+
+The last accepted user route is a separate native local persistence
+owner. Native bootstrap selects it in the actual ChannelRuntime.
+It reads and publishes the existing `channel/last_user_route.json`
+format, with the provider-specific reply target represented as opaque
+JSON bytes rather than model IR. Wide integers and the legacy JSON
+constants survive the round trip. Python materializes only detached
+ControlRoute values for presentation; it no longer retains a parallel
+cached route in native mode.
+
+Publication uses a private temporary file, file fsync, atomic rename
+and directory fsync. The typed receipt distinguishes pre-publication
+failure from a visible commit with a subsequent durability error. The
+old synchronous persistence contract remains; the Portal binding
+releases the GIL during the native operation. Missing records are not
+negatively cached, and a failed pre-publication save leaves the previous
+snapshot intact. Standalone exception-disabled and legacy differential
+tests cover this boundary independently of model history or delivery.
+
+Plugin teardown may originate on the legacy synchronous lifecycle
+worker. Native hub withdrawal and unstarted transport removal must
+return to the channel owner loop. Bootstrap binds that loop for
+teardown even if the runtime never started. This preserves the owner
+check rather than weakening it or moving an already-live native
+owner to a worker thread.

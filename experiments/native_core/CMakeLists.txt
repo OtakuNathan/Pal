@@ -313,6 +313,16 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_legacy_display PRIVATE -fno-exceptions)
     endif()
+    add_library(pal_native_channel_route_owner STATIC channel/user_route.cpp)
+    set_target_properties(pal_native_channel_route_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_channel_route_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/channel
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(pal_native_channel_route_owner PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto pal_native_legacy_display)
+    target_compile_definitions(pal_native_channel_route_owner PRIVATE JSON_NOEXCEPTION)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_channel_route_owner PRIVATE -fno-exceptions)
+        target_compile_definitions(pal_native_channel_route_owner PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
     find_package(SQLite3 3.24 REQUIRED)
     add_library(pal_native_identity_owner STATIC identity/profile_codec.cpp identity/service.cpp)
     set_target_properties(pal_native_identity_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -430,7 +440,7 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control ${CMAKE_CURRENT_SOURCE_DIR}/channel)
-    target_link_libraries(_pal_native_resident PRIVATE pal_native_checklist_owner pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_link_libraries(_pal_native_resident PRIVATE pal_native_channel_route_owner pal_native_checklist_owner pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
     if(TARGET pal_native_archive_redaction)
         target_link_libraries(_pal_native_resident PRIVATE pal_native_archive_redaction)
     endif()
@@ -801,6 +811,16 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_test(NAME native_channel_buffer_test COMMAND native_channel_buffer_driver)
     endif()
+    if(TARGET pal_native_channel_route_owner)
+        add_executable(native_channel_route_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/channel_route_driver.cpp)
+        target_link_libraries(native_channel_route_driver PRIVATE pal_native_channel_route_owner OpenSSL::Crypto nlohmann_json::nlohmann_json pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_channel_route_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_channel_route_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+        endif()
+        add_test(NAME native_channel_route_test COMMAND native_channel_route_driver)
+    endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_test(NAME native_live_owner_bridge
             COMMAND ${CMAKE_COMMAND} -E env
@@ -829,7 +849,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_control
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py tests/test_native_event_owner.py tests/test_native_channel_hub.py tests/test_native_channel_buffer.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py tests/test_native_event_owner.py tests/test_native_channel_hub.py tests/test_native_channel_buffer.py tests/test_native_channel_route.py)
         set_tests_properties(native_live_control PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_core_host

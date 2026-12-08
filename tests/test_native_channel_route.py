@@ -1,0 +1,124 @@
+"""Private native route persistence, with the independent legacy codec as oracle."""
+from __future__ import annotations
+
+import json
+import math
+import threading
+
+import pytest
+
+from pal.channel import user_route
+from pal.channel.native_user_route import NativeUserRoute, NativeUserRouteError
+from pal.channel.runtime import ChannelRuntime
+from pal.control.contracts import ControlRoute
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def test_native_route_legacy_roundtrip_and_detached_snapshot(native_module, tmp_path, monkeypatch):
+    path = tmp_path / "channel" / "last_user_route.json"
+    old = ControlRoute("端点", "fixture", {"wide": 10**200, "nested": ["🦆", None, True]}, "scope", "corr")
+    user_route.save_user_route(path, old)
+    owner = NativeUserRoute(native_module, str(tmp_path))
+    runtime = ChannelRuntime(user_route_path=path, native_user_route=owner)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("legacy business owner entered on the native route")
+
+    with monkeypatch.context() as m:
+        m.setattr(user_route, "load_user_route", unexpected)
+        m.setattr(user_route, "save_user_route", unexpected)
+        assert runtime.last_user_route() == old
+        detached = runtime.last_user_route()
+        detached.reply_target["nested"].append("mutation")
+        assert runtime.last_user_route() == old
+        new = ControlRoute("other", "fixture", {"wide": -(10**180), "number": float("nan")})
+        runtime.remember_user_route(new)
+        assert runtime._last_user_route is None
+        assert runtime.last_user_route().reply_target["wide"] == -(10**180)
+    persisted = user_route.load_user_route(path)
+    assert persisted.endpoint_id == "other"
+    assert persisted.reply_target["wide"] == -(10**180)
+    assert math.isnan(persisted.reply_target["number"])
+    recovered = NativeUserRoute(native_module, str(tmp_path)).read()
+    assert math.isnan(recovered.reply_target["number"])
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_native_route_missing_and_legacy_defaults(native_module, tmp_path):
+    owner = NativeUserRoute(native_module, str(tmp_path))
+    assert owner.read() is None
+    assert not (tmp_path / "channel").exists()
+    path = tmp_path / "channel" / "last_user_route.json"
+    path.parent.mkdir()
+    path.write_text('{"endpoint_id":"old","endpoint_id":"new","channel_kind":"fixture"}')
+    assert owner.read() == user_route.load_user_route(path) == ControlRoute("new", "fixture")
+
+
+def test_native_route_rejected_publication_preserves_snapshot(native_module, tmp_path):
+    owner = NativeUserRoute(native_module, str(tmp_path))
+    route = ControlRoute("endpoint", "fixture", {"reply": 1})
+    owner.save(route)
+    directory = tmp_path / "channel"
+    backup = tmp_path / "channel-old"
+    directory.rename(backup)
+    directory.write_text("not a directory")
+    with pytest.raises(NativeUserRouteError) as rejected:
+        owner.save(ControlRoute("other", "fixture"))
+    assert rejected.value.extent == 0
+    assert owner.read() == route
+    assert user_route.load_user_route(backup / "last_user_route.json") == route
+
+
+def test_native_route_malformed_and_foreign_owner(native_module, tmp_path):
+    path = tmp_path / "channel" / "last_user_route.json"
+    path.parent.mkdir()
+    path.write_text('{"endpoint_id":4}')
+    owner = NativeUserRoute(native_module, str(tmp_path))
+    with pytest.raises(NativeUserRouteError) as rejected:
+        owner.read()
+    assert rejected.value.extent == 0
+    assert json.loads(path.read_text()) == {"endpoint_id": 4}
+    valid = ControlRoute("e", "fixture")
+    owner.save(valid)
+    errors = []
+
+    def foreign():
+        try:
+            owner.read()
+        except NativeUserRouteError as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=foreign)
+    thread.start()
+    thread.join()
+    assert len(errors) == 1
+    assert owner.read() == valid
+
+
+def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, monkeypatch):
+    import asyncio
+
+    from pal.bootstrap import compose_runtime
+    from pal.core.native_profile import _PILOTS
+    from pal.wizard import WizardService
+
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+    async def run():
+        wizard = WizardService()
+        provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
+        handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
+                                 database=provisioned.database, native_core=True)
+        try:
+            runtime = handle.channel_runtime
+            assert isinstance(runtime.native_user_route, NativeUserRoute)
+            route = ControlRoute("endpoint", "fixture", {"nested": {"n": 10**80}})
+            runtime.remember_user_route(route)
+            assert runtime.last_user_route() == route
+            assert runtime._last_user_route is None
+            assert user_route.load_user_route(tmp_path / "runtime" / "channel" / "last_user_route.json") == route
+        finally:
+            await handle.stop_async()
+
+    asyncio.run(run())

@@ -212,3 +212,12 @@ The native fallback reply owner also rotates the exact claimed slot on a
 retry disposition, without recreating the Python reply DTO. It advances
 attempts and keeps the original payload ticket. Failure-report cooldown
 and retirement are owned by that same native queue.
+
+Native bootstrap also selects the native last-user-route owner. The
+original `channel/last_user_route.json` remains interoperable with the
+legacy runtime. The provider reply target is opaque JSON and never
+model history metadata. Python retains only detached presentation DTOs;
+native mode owns the cached route and atomic disk publication, reporting
+the exact failure/publication extent through Portal. This operation
+retains the synchronous call contract (the native binding releases the
+GIL).

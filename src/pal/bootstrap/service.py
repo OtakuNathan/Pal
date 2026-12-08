@@ -88,6 +88,7 @@ class StubRuntimeHandle:
 
     async def stop_async(self) -> None:
         await self.quiesce_async()
+        self.channel_runtime.bind_shutdown_owner_loop()
         await self.plugin_host.shutdown_async()
         if self.plugin_host.shutdown_errors:
             raise RuntimeError("plugin shutdown incomplete: " + "; ".join(self.plugin_host.shutdown_errors))
@@ -248,16 +249,20 @@ def compose_runtime(
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
     hub_lifecycle_factory = None
     hub_buffer_factory = None
+    native_user_route = None
     if native_core:
         from pal.channel.native_hub import native_endpoint_hub_factory
         from pal.channel.native_buffer import native_delivery_buffer_factory
+        from pal.channel.native_user_route import NativeUserRoute
         hub_lifecycle_factory = native_endpoint_hub_factory(native_module)
         hub_buffer_factory = native_delivery_buffer_factory(native_module)
+        native_user_route = NativeUserRoute(native_module, str(registration.runtime.runtime_root))
     channel_runtime = ChannelRuntime(
         user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json",
         hub_lifecycle_factory=hub_lifecycle_factory,
         hub_buffer_factory=hub_buffer_factory,
         native_fallback_module=native_module if native_core else None,
+        native_user_route=native_user_route,
     )
     secrets_path = registration.runtime.runtime_root / "secrets.json"
     secret_store = EncryptedFileSecretStore(secrets_path=str(secrets_path))

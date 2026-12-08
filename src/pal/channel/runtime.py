@@ -40,6 +40,7 @@ from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.native_hub import NativeEndpointHubLifecycle
+from pal.channel.native_user_route import NativeUserRoute
 from pal.channel.native_buffer import NativeDeliveryBuffer, NativeFallbackQueue
 from pal.channel.delivery_buffer import (
     BufferedChannelDelivery, ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
@@ -329,6 +330,7 @@ class ChannelEndpointRegistry:
 class ChannelRuntime(ChannelRuntimePort):
     user_route_path: Any = None
     _last_user_route: Any = None
+    native_user_route: NativeUserRoute | None = field(default=None, repr=False)
     _reply_waiters: dict[str, asyncio.Future] = field(default_factory=dict, init=False, repr=False)
     adapter_registry: ChannelAdapterRegistry = field(default_factory=ChannelAdapterRegistry)
     endpoint_registry: ChannelEndpointRegistry = field(default_factory=ChannelEndpointRegistry)
@@ -401,12 +403,17 @@ class ChannelRuntime(ChannelRuntimePort):
         return True
 
     def remember_user_route(self, route: ControlRoute) -> None:
+        if self.native_user_route is not None:
+            self.native_user_route.save(route)
+            return
         from pal.channel.user_route import save_user_route
         if self.user_route_path is not None:
             save_user_route(self.user_route_path, route)
         self._last_user_route = route
 
     def last_user_route(self) -> ControlRoute | None:
+        if self.native_user_route is not None:
+            return self.native_user_route.read()
         from pal.channel.user_route import load_user_route
         if self._last_user_route is None and self.user_route_path is not None:
             self._last_user_route = load_user_route(self.user_route_path)
@@ -545,6 +552,11 @@ class ChannelRuntime(ChannelRuntimePort):
         return not before and hub.published
 
     def withdraw_endpoint(self, endpoint_id: str) -> bool:
+        if self.hub_lifecycle_factory is not None:
+            return bool(self._call_on_owner_loop(lambda: self._withdraw_endpoint(endpoint_id)))
+        return self._withdraw_endpoint(endpoint_id)
+
+    def _withdraw_endpoint(self, endpoint_id: str) -> bool:
         hub = self.endpoint_hubs.get(str(endpoint_id or "").strip())
         if hub is None:
             return False
@@ -846,6 +858,15 @@ class ChannelRuntime(ChannelRuntimePort):
             "oldest_buffered_seconds": oldest_age,
             "last_error": hub.last_error,
         }
+
+    def bind_shutdown_owner_loop(self) -> None:
+        """Keep native hub cleanup on its resident thread even before start."""
+        if self.hub_lifecycle_factory is None:
+            return
+        loop = asyncio.get_running_loop()
+        if self._loop is not None and self._loop is not loop:
+            raise RuntimeError("channel shutdown must retain its owner event loop")
+        self._loop = loop
 
     async def start_async(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -1173,6 +1194,16 @@ class ChannelRuntime(ChannelRuntimePort):
         async def _remove() -> bool:
             return await self.remove_endpoint_async(endpoint_id)
 
+        if self.hub_lifecycle_factory is not None and not self._started:
+            def remove_unstarted() -> bool | None:
+                if (endpoint_id in self._pending_endpoint_cleanup
+                        or endpoint_id in self._removal_tasks or endpoint_id in self._replacement_tasks):
+                    return None
+                return self._remove_unstarted_endpoint(endpoint_id)
+
+            removed = self._call_on_owner_loop(remove_unstarted, timeout_seconds=timeout_seconds)
+            if removed is not None:
+                return removed
         loop = self._loop
         if loop is not None and loop.is_running():
             try:
@@ -1185,15 +1216,18 @@ class ChannelRuntime(ChannelRuntimePort):
             return bool(future.result(timeout=timeout_seconds))
         if (not self._started and endpoint_id not in self._pending_endpoint_cleanup
                 and endpoint_id not in self._removal_tasks and endpoint_id not in self._replacement_tasks):
-            endpoint = self.endpoint_registry.get(endpoint_id)
-            removed = endpoint is not None
-            hub = self.endpoint_hubs.get(endpoint_id)
-            if removed and hub is not None:
-                self._apply_hub_action(hub, EndpointHubAction.TRANSPORT_REMOVED)
-            if removed:
-                self.endpoint_registry.unregister(endpoint_id)
-            return removed
+            return self._remove_unstarted_endpoint(endpoint_id)
         return bool(asyncio.run(_remove()))
+
+    def _remove_unstarted_endpoint(self, endpoint_id: str) -> bool:
+        endpoint = self.endpoint_registry.get(endpoint_id)
+        removed = endpoint is not None
+        hub = self.endpoint_hubs.get(endpoint_id)
+        if removed and hub is not None:
+            self._apply_hub_action(hub, EndpointHubAction.TRANSPORT_REMOVED)
+        if removed:
+            self.endpoint_registry.unregister(endpoint_id)
+        return removed
 
     def get_endpoint(self, endpoint_id: str) -> ChannelEndpointBase | None:
         return self.endpoint_registry.get(endpoint_id)
