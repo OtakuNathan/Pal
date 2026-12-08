@@ -1028,16 +1028,22 @@ commands, not an invented production plugin graph. Its owner-affine
 inspection is available during the same scoped receipt join; a foreign
 thread or closed session cannot observe the registry through this port.
 
-Identity requests are delivered on the owner thread to the same persisted
-IdentitySource used by the dialogue and Compact paths. Inspect reads
-its current projection; explicit Refresh publishes a new projection
-from the coherent read-only repository. A contended database read
-refuses with SQLite busy evidence rather than blocking on the previous
-five-second busy timeout. The existing local SQLite read itself is
-synchronous; asynchronous storage-lane migration remains separate.
-Both commands can be serviced during the exact synchronous model
-receipt join without changing the active turn or captured Compact
-candidate. Only an actual committed prompt epoch selects the new
+Identity requests enter the same persisted IdentitySource used by
+the dialogue and Compact paths. One read-only FF/libuv storage lane
+owns the SQLite connection and its publication, protected by the
+existing Lease owner cell. Inspect reads its current projection;
+explicit Refresh publishes a new projection from the coherent
+repository. Cold startup and Compact capture use a single combined
+refresh-and-prompt receipt, not two independently interleavable reads.
+The lane reuses the generated exact async receipt slot. The resident
+joins only the admitted receipt's notification fd while its libuv loop
+continues transport processing; steady-state SQLite work does not
+execute on the resident thread. A contended database read refuses
+with SQLite busy evidence. A failed notification watch physically
+joins the producer and reports the transport and any observed storage
+receipt without retry. Both commands can be serviced during the exact
+scoped model receipt join without changing the active turn or captured
+Compact candidate. Only an actual committed prompt epoch selects the new
 identity text. The fixture-only explicit-system deployment has no
 persisted identity owner and reports the operation unavailable.
 

@@ -191,9 +191,9 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope i
   return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope})};
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
-ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query) {
+ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {
   if(!impl_->on_owner() || !impl_->human || !impl_->owner) return ConfigurationUnavailable{};
-  return impl_->human->configuration(query);
+  return impl_->human->configuration(query, joiner);
 }
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner, bool stream) {
@@ -241,7 +241,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   auto observed_epoch = owner.epoch();
   auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
   if(!initial_epoch) return fail(Stage::epoch, std::get<DialogueFault>(std::move(observed_epoch)));
-  if(!impl.human->initialize_identity(initial_epoch->cold())) return fail(Stage::identity_profile);
+  if(!impl.human->initialize_identity(initial_epoch->cold(), joiner)) return fail(Stage::identity_profile);
   auto access = owner.configure_secret_store({root, std::move(username), hostname});
   auto* closed = std::get_if<m::CloseResult>(&access);
   if(!closed) return fail(Stage::secret_store, std::get<DialogueFault>(std::move(access)));

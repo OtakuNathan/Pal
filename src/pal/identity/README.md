@@ -45,13 +45,19 @@ authority that commits the new frozen preamble after successful Compact.
 A cancelled candidate does not alter the committed prefix.
 
 The independent human host binds the same repository in explicit read-only
-mode. SQLite uses `SQLITE_OPEN_READONLY`; write commands are rejected
-before beginning a transaction and no UPSERT statement is prepared.
+mode on an FF storage lane. The lane owns both SQLite and the projection;
+its closed read operation set admits inspect, refresh and combined
+refresh/capture-prompt. The resident only receives the exact async value
+receipt using the existing generated slot and notification fd. No SQLite
+operation runs on the resident's steady-state event loop. SQLite uses
+`SQLITE_OPEN_READONLY`; write commands are rejected before beginning a
+transaction and no UPSERT statement is prepared.
 The native bootstrap's `identity show --runtime-root <dir> [--json]`
 reads both persisted identity rows in one transaction and uses the same
 profile codec. It reports `source=persisted` and
 `activation=not_requested`, never implying that a running resident
 refreshed its frozen system message. Wide integers and opaque preference
 values are not converted through floating-point or printed as prompt
-display text. The legacy online CLI remains distinct until a complete
-production resident configuration route exists.
+display text. The existing online identity CLI can use the independent private host's
+configuration socket; other production configuration and plugin routes
+remain full-cutover requirements.

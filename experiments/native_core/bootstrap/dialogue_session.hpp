@@ -1,6 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
-#include "../identity/service.hpp"
+#include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -100,13 +100,20 @@ struct HumanSessionOptions {
 // Each command reaches its owning domain, not a model or tool route.
 enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect };
 struct ConfigurationUnavailable {};
-using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, control::RegistryStatus>;
+using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus>;
+class IdentityReceiptJoiner {
+public:
+  virtual ~IdentityReceiptJoiner() = default;
+  // Only observes the exact physical wake; it cannot call the lane or
+  // retain owner state. Zero means readable, otherwise a typed OS/uv error.
+  [[nodiscard]] virtual int wait_identity(int fd) = 0;
+};
 class ConfigurationPort {
 public:
   virtual ~ConfigurationPort() = default;
-  [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery) = 0;
+  [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) = 0;
 };
-class DialogueJoiner {
+class DialogueJoiner : public IdentityReceiptJoiner {
 public:
   virtual ~DialogueJoiner() = default;
   [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner&, DialogueStep) = 0;
@@ -126,11 +133,11 @@ public:
   HumanDialogueSession(HumanDialogueSession const&) = delete;
   HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
   [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
-  [[nodiscard]] bool initialize_identity(bool cold);
+  [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner&);
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] bool close();
-  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery);
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&);
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

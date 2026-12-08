@@ -6539,3 +6539,55 @@ no advertised production run entry. The private host now supports
 the original identity and control status CLI operations, but neither
 this projection nor that integration clears the remaining full-resident
 ownership and release gates.
+
+### Independent identity repository and projection on one FF read lane
+
+The actual independent HumanDialogueHost no longer executes SQLite
+identity reads or profile projection on the resident thread. Its
+IdentitySource owns a native read-only FF/libuv lane. The producer
+creates, uses and destroys the SQLite repository and projection under
+the existing exclusive Lease owner cell; only the closed read-operation
+set (inspect, refresh, refresh-and-capture-prompt) is admitted.
+The combined prompt operation captures the exact just-published
+projection in one producer effect, not two independently interleavable
+commands. Frozen History and the detached successor remain separate
+owners. The existing Portal identity service keeps its public contract.
+
+The lane reuses the generated ResidentJournalSlot relation and typed
+async receipt transport. The consumer retains the exact ticket and
+joins its wake fd through the existing scoped libuv receipt consumer.
+A steady-state read never runs on the resident event-loop thread.
+The scoped join does not call a second identity operation or advance
+the model owner from an IO callback. The cold lane-start handshake
+and physical shutdown join remain explicit lifecycle operations.
+A stale/foreign ticket refuses before touching the producer. If the
+event-loop watch itself fails, the lane stops and physically joins
+the producer, consumes the exact completion where available and
+returns transport plus observed storage evidence; it does not retry
+or pretend that the already completed refresh was undone.
+The host joins the lane before withdrawing its identity owner and
+releasing the runtime lease.
+
+Independent exception-disabled CTest exercises single-flight admission,
+wrong ticket and wrong-thread refusal, close-before-join refusal,
+cached versus refreshed profile, exact detached prompt preservation,
+invalid and contended repository reads, failed-watch cleanup and
+missing database without creation. Memcheck reports zero definite,
+indirect or possible byte loss, zero access errors, exactly the three
+standard file descriptors remaining and 200 reachable Lease-registry
+bytes. Actual independent profile/compaction/reset/model-control/local
+socket/identity CLI regression passed 22 tests; both active-stream
+identity configuration and profile restore cases passed under Memcheck
+(four instrumented process reports, zero errors/losses). Seven
+bootstrap/recovery/identity CTests and two corresponding rich identity
+CTests passed. The rebuilt actual mixed native image passed 37
+identity/prompt/control/real-local-HTTP regressions. The reused journal
+relation/TLC suite passed 10 positive models and 23 expected
+counterexamples; the existing IdentityConfigurationSafety model also
+passed. No new state topology, remote CI or live activation.
+
+The independent local configuration consumer still uses the scoped
+receipt-join event-loop style of the existing ordinary human host;
+this change removes synchronous SQLite work from that loop, not a
+claim that the entire resident's startup or all command families
+are fully migrated.

@@ -2,7 +2,7 @@
 #include "../prompt/core_guidance.hpp"
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
-#include "../identity/service.hpp"
+#include "../identity/read_lane.hpp"
 #include <openssl/rand.h>
 #include <array>
 #include <string_view>
@@ -21,8 +21,23 @@ namespace {
 // Cold/control-only profile reads use the actual Identity repository and
 // projection. L1, not this detached snapshot, owns the committed preamble.
 class IdentitySource final {
-  std::optional<identity::ResidentIdentityOwner> owner_;
+  std::unique_ptr<identity::ReadLane> owner_;
   identity::PromptText current_;
+
+  identity::ReadOutcome perform(identity::ReadOperation operation, IdentityReceiptJoiner& joiner) {
+    if(!owner_) return identity::ServiceReply{{identity::StorageCode::unavailable}};
+    auto admitted = owner_->submit(operation);
+    if(!admitted.failure.ok()) return identity::ReadFailure{admitted.failure};
+    for(;;) {
+      auto received = owner_->take(admitted.ticket);
+      if(received.ready) {
+        if(!received.transport.ok()) return identity::ReadFailure{received.transport, std::move(received.reply.storage)};
+        return std::move(received.reply);
+      }
+      if(!received.transport.ok()) return owner_->failed_wait(admitted.ticket, received.transport.system ? received.transport.system : UV_EIO);
+      if(auto error = joiner.wait_identity(owner_->wake_fd())) return owner_->failed_wait(admitted.ticket, error);
+    }
+  }
 
 public:
   [[nodiscard]] bool configure(std::string database, std::optional<std::string> fixture) {
@@ -31,34 +46,33 @@ public:
       current_.system = std::move(*fixture);
       return true;
     }
-    owner_.emplace();
-    return bool(owner_->configure(std::move(database), identity::Access::read_only));
+    owner_ = std::make_unique<identity::ReadLane>(std::move(database));
+    return owner_->status().ok() && bool(owner_->storage_status());
   }
-  [[nodiscard]] bool initialize(bool cold) {
+  [[nodiscard]] bool initialize(bool cold, IdentityReceiptJoiner& joiner) {
     // Existing History is the authority for its fixed preamble. A broken
     // pending profile cannot block a restored warm epoch or direct switch.
     if(!owner_ || !cold) return true;
-    auto candidate = read();
+    auto candidate = read(joiner);
     if(!candidate) return false;
     current_ = std::move(*candidate);
     return true;
   }
-  [[nodiscard]] bool persisted() const noexcept { return owner_.has_value(); }
-  [[nodiscard]] std::optional<identity::PromptText> read() {
+  [[nodiscard]] bool persisted() const noexcept { return bool(owner_); }
+  [[nodiscard]] std::optional<identity::PromptText> read(IdentityReceiptJoiner& joiner) {
     if(!owner_) return current_;
-    auto refresh = owner_->apply(identity::RefreshIdentity{});
-    if(!refresh.storage || !refresh.snapshot.persona) return {};
-    auto projected = owner_->apply(identity::PromptSelection{"", true});
-    if(!projected.storage || prompt::trim_render_text(projected.prompt.system).empty() || !ir::valid_utf8(projected.prompt.system) ||
-       !ir::valid_utf8(projected.prompt.developer))
+    auto outcome = perform(identity::ReadOperation::prompt, joiner);
+    auto* projected = std::get_if<identity::ServiceReply>(&outcome);
+    if(!projected || !projected->storage || !projected->snapshot.persona || prompt::trim_render_text(projected->prompt.system).empty() ||
+       !ir::valid_utf8(projected->prompt.system) || !ir::valid_utf8(projected->prompt.developer))
       return {};
-    return std::move(projected.prompt);
+    return std::move(projected->prompt);
   }
-  identity::ServiceReply configuration(bool refresh) {
-    if(!owner_) return {{identity::StorageCode::unavailable}};
-    if(refresh) return owner_->apply(identity::RefreshIdentity{});
-    return owner_->apply(identity::ReadProjection{});
+  ConfigurationReply configuration(bool refresh, IdentityReceiptJoiner& joiner) {
+    auto result = perform(refresh ? identity::ReadOperation::refresh : identity::ReadOperation::inspect, joiner);
+    return std::visit([](auto value) -> ConfigurationReply { return value; }, std::move(result));
   }
+  bool close() { return !owner_ || owner_->close().ok(); }
   void install_reset(identity::PromptText value) { current_ = std::move(value); }
   void retire_cold() {
     if(owner_) current_ = {};
@@ -83,6 +97,7 @@ class ConfigurationJoiner final : public DialogueJoiner {
 
 public:
   ConfigurationJoiner(DialogueJoiner& target, ConfigurationPort& owner) : target_(target), configuration_(owner) {}
+  int wait_identity(int fd) override { return target_.wait_identity(fd); }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
     return target_.finish_with_configuration(owner, std::move(step), configuration_);
   }
@@ -232,7 +247,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     reset_confirmation_.reset();
     // Validate the next cold prompt before accepting a destructive context
     // change. A warm epoch may still use its existing committed profile.
-    auto profile = identity_->read();
+    auto profile = identity_->read(joiner);
     if(!profile) {
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return HumanRefused{HumanRefusal::identity_profile};
@@ -256,7 +271,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
       if(!id) return HumanFailed{HumanError::handoff_prepare};
       std::optional<std::vector<prompt::EpochContribution>> successor;
       if(identity_->persisted()) {
-        auto profile = identity_->read();
+        auto profile = identity_->read(joiner);
         if(!profile) {
           confirmation_.reset();
           return HumanRefused{HumanRefusal::identity_profile};
@@ -287,7 +302,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   HumanReply compact(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::string timezone) {
     auto id = identifier();
     if(!id) return HumanFailed{HumanError::compact_prepare};
-    auto profile = identity_->read();
+    auto profile = identity_->read(joiner);
     if(!profile) return HumanRefused{HumanRefusal::identity_profile};
     std::optional<std::vector<prompt::EpochContribution>> successor;
     if(identity_->persisted()) successor = persisted_authors(*profile);
@@ -360,8 +375,8 @@ public:
     identity_ = std::move(candidate);
     return true;
   }
-  bool initialize_identity(bool cold) {
-    return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold) && phase_.dispatch<E::Initialize>();
+  bool initialize_identity(bool cold, IdentityReceiptJoiner& joiner) {
+    return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold, joiner) && phase_.dispatch<E::Initialize>();
   }
   bool configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) {
     if(!on_owner() || phase_.state() != S::Initialized || refresh_source_ || !source) return false;
@@ -385,6 +400,7 @@ public:
   bool close() {
     if(!on_owner() || phase_.state() == S::Consuming) return false;
     if(phase_.state() == S::Closed) return true;
+    if(identity_ && !identity_->close()) return false;
     if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
     confirmation_.reset();
     reset_confirmation_.reset();
@@ -393,15 +409,15 @@ public:
     refresh_source_.reset();
     return phase_.dispatch<E::Close>();
   }
-  ConfigurationReply configuration(ConfigurationQuery query) override {
+  ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) override {
     if(!on_owner()) return ConfigurationUnavailable{};
     auto phase = phase_.state();
     if((phase != S::Ready && phase != S::Consuming) || !generation_ || !mount_ || !identity_) return ConfigurationUnavailable{};
     switch(query) {
     case ConfigurationQuery::identity_inspect:
-      return identity_->configuration(false);
+      return identity_->configuration(false, joiner);
     case ConfigurationQuery::identity_refresh:
-      return identity_->configuration(true);
+      return identity_->configuration(true, joiner);
     case ConfigurationQuery::control_inspect:
       return routes_.status();
     }
@@ -535,11 +551,11 @@ HumanDialogueSession::~HumanDialogueSession() {
 bool HumanDialogueSession::configure_identity(std::string database, std::optional<std::string> fixture) {
   return impl_->configure_identity(std::move(database), std::move(fixture));
 }
-bool HumanDialogueSession::initialize_identity(bool cold) { return impl_->initialize_identity(cold); }
+bool HumanDialogueSession::initialize_identity(bool cold, IdentityReceiptJoiner& joiner) { return impl_->initialize_identity(cold, joiner); }
 bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(std::move(source)); }
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
 bool HumanDialogueSession::close() { return impl_->close(); }
-ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query) { return impl_->configuration(query); }
+ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return impl_->configuration(query, joiner); }
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
   return impl_->consume(owner, joiner, std::move(input));
 }

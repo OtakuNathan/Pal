@@ -23,7 +23,13 @@ ServiceReply ResidentIdentityOwner::apply(ServiceCommand command) {
       [this](auto value) -> ServiceReply {
         using T = decltype(value);
         if constexpr(std::is_same_v<T, RefreshIdentity>) return refresh();
-        else if constexpr(std::is_same_v<T, EnsureDefaults>) return refresh(repository_.defaults(std::move(value)));
+        else if constexpr(std::is_same_v<T, RefreshPrompt>) {
+          // Capture the detached prompt from exactly the projection just
+          // published by this read. No intervening inspection or refresh.
+          auto result = refresh();
+          if(result.storage && result.snapshot.persona) result.prompt = projection_.prompt({"", true});
+          return result;
+        } else if constexpr(std::is_same_v<T, EnsureDefaults>) return refresh(repository_.defaults(std::move(value)));
         else if constexpr(std::is_same_v<T, UpdateTimezone>) {
           auto result = refresh(repository_.timezone(std::move(value)));
           if(result.storage && !result.snapshot.preferences) result.storage.code = StorageCode::invalid;

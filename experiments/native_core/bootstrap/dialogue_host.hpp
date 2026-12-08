@@ -74,6 +74,6 @@ public:
   [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&, bool stream = false);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   [[nodiscard]] HumanHostClose close();
-  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery) override;
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
 };
 }

@@ -6,7 +6,8 @@
 namespace pal::native_v1::identity {
 struct RefreshIdentity {};
 struct ReadProjection {};
-using ServiceCommand = std::variant<RefreshIdentity, ReadProjection, EnsureDefaults, UpdateTimezone, PromptSelection>;
+struct RefreshPrompt {};
+using ServiceCommand = std::variant<RefreshIdentity, ReadProjection, EnsureDefaults, UpdateTimezone, PromptSelection, RefreshPrompt>;
 struct ServiceReply {
   StorageReply storage;
   Snapshot snapshot{};

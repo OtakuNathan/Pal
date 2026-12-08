@@ -199,6 +199,20 @@ Json identity_response(identity::ServiceReply value) {
 }
 Json configuration_response(ConfigurationReply reply) {
   if(auto* identity_value = std::get_if<identity::ServiceReply>(&reply)) return identity_response(std::move(*identity_value));
+  if(auto* failure = std::get_if<identity::ReadFailure>(&reply)) {
+    Json details{{"transport_code", static_cast<int>(failure->transport.code)},
+                 {"system", failure->transport.system},
+                 {"cleanup", failure->transport.cleanup},
+                 {"physical_joined", failure->joined.has_value()}};
+    if(failure->joined) {
+      details["storage_code"] = static_cast<int>(failure->joined->code);
+      details["sqlite_code"] = failure->joined->sqlite_code;
+      details["storage_cleanup"] = failure->joined->cleanup_code;
+    }
+    return {{"type", "response"},
+            {"ok", false},
+            {"error", {{"kind", "sidecar"}, {"message", "Native identity lane receipt failed"}, {"details", std::move(details)}}}};
+  }
   if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
     if(status->code != execution::GateCode::ok)
       return {{"type", "response"},
@@ -250,7 +264,7 @@ class Consumer final : public DialogueJoiner {
     for(unsigned i = 0; i < 8; ++i) {
       auto input = configuration_->take();
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
-        auto response = configuration_response(owner.configuration(request->query));
+        auto response = configuration_response(owner.configuration(request->query, *this));
         auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));
         configuration_ok_ = delivery_diagnostic(std::move(receipt)) && configuration_ok_;
       } else if(auto* received = std::get_if<LocalDeliveryReceipt>(&input)) {
@@ -449,6 +463,28 @@ public:
         return std::holds_alternative<InputPending>(terminal) ? InputLine(InputEnd::invalid) : terminal;
       }
     }
+  }
+  int wait_identity(int fd) override {
+    if(!ready_ || fd < 0) return UV_EINVAL;
+    uv_poll_t watch{};
+    Waiter pending{};
+    if(auto code = uv_poll_init(&loop_, &watch, fd)) return code;
+    watch.data = &pending;
+    auto code = uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+      auto* pending = static_cast<Waiter*>(handle->data);
+      auto stopped = uv_poll_stop(handle);
+      pending->status = status ? status : stopped;
+      uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
+    });
+    if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), receipt_closed);
+    // The identity producer owns its SQLite connection. We only join
+    // this physical wake while libuv continues processing socket/model
+    // readiness. Do not reenter another identity request here.
+    while(!pending.closed) {
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !pending.closed) std::terminate();
+      collect_socket_receipts();
+    }
+    return code ? code : pending.status;
   }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override { return join(owner, std::move(step), {}); }
   std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) override {

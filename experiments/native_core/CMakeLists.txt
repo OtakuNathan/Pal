@@ -1473,9 +1473,22 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             PRIVATE pal_native_checklist_owner pal_native_model_compile_mode OpenSSL::Crypto)
         add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp bootstrap/dialogue_host.cpp)
         set_target_properties(pal_native_human_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
-        target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+        target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(pal_native_human_session PUBLIC pal_native_dialogue
-            PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto)
+            PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto
+            ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        if(PAL_NATIVE_BUILD_TESTS)
+            add_executable(native_identity_read_lane_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_read_lane_driver.cpp)
+            target_include_directories(native_identity_read_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/identity ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/execution ${PAL_NATIVE_FF_INCLUDE_DIR}
+                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(native_identity_read_lane_driver PRIVATE pal_native_identity_owner pal_native_model_compile_mode
+                nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_compile_options(native_identity_read_lane_driver PRIVATE -UNDEBUG)
+            add_test(NAME native_identity_read_lane_test COMMAND native_identity_read_lane_driver)
+        endif()
         if(TARGET pal-native)
             target_sources(pal-native PRIVATE bootstrap/dialogue_main.cpp bootstrap/local_socket.cpp)
             target_compile_definitions(pal-native PRIVATE PAL_NATIVE_DIALOGUE=1)
