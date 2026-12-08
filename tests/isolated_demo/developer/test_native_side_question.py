@@ -118,7 +118,8 @@ def test_native_warm_side_only_keeps_exact_durable_checkpoint_bytes(tmp_path, pr
     assert "answer 2" not in json.dumps(requests[-1])
 
 
-def test_native_parallel_side_slots_overlap_and_keep_original_snapshot(tmp_path):
+@pytest.mark.parametrize("mode", ["parallel-side", "human-parallel-side"])
+def test_native_parallel_side_slots_overlap_and_keep_original_snapshot(tmp_path, mode):
     import os
     import subprocess
 
@@ -161,7 +162,7 @@ def test_native_parallel_side_slots_overlap_and_keep_original_snapshot(tmp_path)
     worker.start()
     try:
         cmd=[str(driver),str(build/"pal_model_openai_completion.so"),
-             f"http://127.0.0.1:{server.server_port}/v1","parallel-side"]
+             f"http://127.0.0.1:{server.server_port}/v1",mode]
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK")=="1":
             cmd=["valgrind","--error-exitcode=99","--leak-check=full",
                  "--errors-for-leak-kinds=definite,indirect,possible","--track-fds=yes",*cmd]

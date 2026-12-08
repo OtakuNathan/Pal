@@ -113,6 +113,15 @@ public:
   virtual ~ConfigurationPort() = default;
   [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) = 0;
 };
+// A scoped ordinary-text join may open a detached side request without
+// entering the normal human command dispatcher recursively. The recipe
+// remains bound to the same catalogue receipt and immutable authors.
+using HumanSideStart = std::variant<DialogueStep, HumanRefused, HumanFailed>;
+class HumanSideIngress {
+public:
+  virtual ~HumanSideIngress() = default;
+  [[nodiscard]] virtual HumanSideStart begin(DialogueOwner&, HumanLine) = 0;
+};
 class DialogueJoiner : public IdentityReceiptJoiner {
 public:
   virtual ~DialogueJoiner() = default;
@@ -121,6 +130,13 @@ public:
   // join. No adapter may retain them, including in its uv callbacks.
   [[nodiscard]] virtual std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort&) {
     return finish(owner, std::move(step));
+  }
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_text(DialogueOwner& owner, DialogueStep step, HumanSideIngress&) {
+    return finish(owner, std::move(step));
+  }
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner& owner, DialogueStep step, HumanSideIngress&,
+                                                                                   ConfigurationPort& configuration) {
+    return finish_with_configuration(owner, std::move(step), configuration);
   }
 };
 class HumanDialogueSession final {

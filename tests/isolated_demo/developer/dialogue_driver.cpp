@@ -359,6 +359,80 @@ void selected(Consumer& consumer, b::DialogueOwner& owner, b::DialogueTicket tic
         result.settings_committed && result.published && result.setting.view && result.setting.view->active == endpoint &&
         result.setting.view->effort == level);
 }
+void human_parallel_side(std::string directory, m::MountInput config) {
+  Consumer consumer;
+  auto db = directory + "/settings.sqlite";
+  database_statement(db,
+                     "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);"
+                     "INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint-a','initial');"
+                     "INSERT INTO pal_runtime_settings VALUES('think_level:endpoint-a','off','initial');",
+                     true);
+  auto recovery = descriptors();
+  recovery.replay_shapes.push_back("anthropic_messages");
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), recovery, 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto generation = configure_controls(owner, config);
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto selected = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(selected.code == m::HostCatalogCode::ok && selected.setting.view && selected.setting.view->active == "endpoint-a");
+    b::HumanDialogueSession session({64, 16, 3000, 3000});
+    class Joiner final : public b::DialogueJoiner {
+      Consumer& consumer_;
+      b::HumanDialogueSession& session_;
+
+    public:
+      unsigned count = 0;
+      Joiner(Consumer& consumer, b::HumanDialogueSession& session) : consumer_(consumer), session_(session) {}
+      int wait_identity(int fd) override { return wait_identity_fixture(fd); }
+      std::optional<b::DialogueStep> finish(b::DialogueOwner& owner, b::DialogueStep step) override { return consumer_.finish(owner, std::move(step)); }
+      std::optional<b::DialogueStep> finish_text_with_configuration(b::DialogueOwner& owner, b::DialogueStep main, b::HumanSideIngress& ingress,
+                                                                    b::ConfigurationPort&) override {
+        ++count;
+        if(count == 1) return finish(owner, std::move(main));
+        check(take<b::HumanFailed>(session_.consume(owner, *this, {"/quit", 1})).stage == b::HumanError::not_ready);
+        check(take<b::HumanFailed>(ingress.begin(owner, {"/btw forbidden same-peer", 1})).stage == b::HumanError::invalid_input);
+        check(take<b::HumanFailed>(ingress.begin(owner, {"/btw missing scope", 0})).stage == b::HumanError::invalid_input);
+        check(take<b::HumanRefused>(ingress.begin(owner, {"/think high", 2})).reason == b::HumanRefusal::unknown_command);
+        check(take<b::HumanRefused>(ingress.begin(owner, {"/btw ", 2})).reason == b::HumanRefusal::unknown_command);
+        auto command = count == 2 ? " /BTW@Pal parallel side question" : "/btw late side question";
+        auto side = take<b::DialogueStep>(ingress.begin(owner, {command, 2}));
+        check(std::holds_alternative<b::DialogueWait>(side));
+        check(take<b::DialogueStatus>(owner.status()).active_turns == 2);
+        auto second = take<b::DialogueStep>(ingress.begin(owner, {"/btw second side", 3}));
+        check(take<b::DialogueFault>(std::move(second)).code == b::DialogueCode::busy);
+        while(std::holds_alternative<b::DialogueWait>(main) || std::holds_alternative<b::DialogueWait>(side)) {
+          auto* a = std::get_if<b::DialogueWait>(&main);
+          auto* z = std::get_if<b::DialogueWait>(&side);
+          // In the late case do not consume side preparation until the
+          // main record settles. The captured selection must survive.
+          if(count == 3 && a) z = nullptr;
+          pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
+          check(::poll(waits, 2, 10000) > 0);
+          if(a && waits[0].revents) main = owner.advance(a->ticket);
+          if(z && waits[1].revents) side = owner.advance(z->ticket);
+        }
+        auto result = take<b::DialogueTurn>(std::move(side));
+        check(result.transient && result.response && result.joined && !result.failure && !result.cleanup && !result.memory_closed && !result.checkpoint &&
+              !result.outstanding_stream);
+        check(std::get<ir::Text>(result.response->message.parts.front()).text == (count == 2 ? "parallel side answer" : "late side answer"));
+        return main;
+      }
+    } joiner(consumer, session);
+    check(session.configure_identity("", "native fixed prompt") && session.initialize_identity(true, joiner) && session.activate(generation));
+    successful(take<b::DialogueTurn>(session.consume(owner, joiner, {"baseline question", 1})), 1, "baseline answer");
+    successful(take<b::DialogueTurn>(session.consume(owner, joiner, {"parallel main question", 1})), 2, "parallel main answer");
+    successful(take<b::DialogueTurn>(session.consume(owner, joiner, {"late main question", 1})), 3, "late main answer");
+    auto status = take<b::DialogueStatus>(owner.status());
+    check(status.active_turns == 0 && status.usage && status.usage->total.request_count == 5 && status.usage->revision == 6);
+    check(joiner.count == 3 && session.close() && owner.close().closed);
+  }
+  auto restored = b::read_cold_restore(directory, std::move(recovery));
+  check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 3 && restored.memory && restored.memory->records->index().keys.size() == 3);
+}
+
 void parallel_side(std::string directory, m::MountInput config) {
   Consumer consumer;
   auto db = directory + "/settings.sqlite";
@@ -1471,8 +1545,9 @@ int main(int argc, char** argv) {
     std::cout << "native dialogue lifecycle passed\n";
     return 0;
   }
-  if(mode == "parallel-side") {
-    parallel_side(directory, mount(argv[1], argv[2]));
+  if(mode == "parallel-side" || mode == "human-parallel-side") {
+    if(mode == "parallel-side") parallel_side(directory, mount(argv[1], argv[2]));
+    else human_parallel_side(directory, mount(argv[1], argv[2]));
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native concurrent side passed\n";

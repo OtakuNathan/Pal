@@ -101,6 +101,9 @@ public:
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
     return target_.finish_with_configuration(owner, std::move(step), configuration_);
   }
+  std::optional<DialogueStep> finish_text(DialogueOwner& owner, DialogueStep step, HumanSideIngress& ingress) override {
+    return target_.finish_text_with_configuration(owner, std::move(step), ingress, configuration_);
+  }
 };
 std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
   auto prepared = prompt::prepare_fixed_epoch(std::move(epoch), std::move(contributions));
@@ -119,6 +122,54 @@ std::optional<std::string> identifier() {
   return result;
 }
 
+// Parse a side question identically in serial and concurrent human
+// entry. The caller still must be a trusted, correlated human adapter.
+std::optional<std::string> side_question(std::string text) {
+  if(text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos || !control::slash_candidate(text, false)) return {};
+  auto command = control::lex_command(std::move(text));
+  if(command.name != "btw") return {};
+  auto raw = std::string_view(command.raw);
+  std::size_t at = 0;
+  while(at < raw.size() && !utf8::consume_whitespace(raw, at)) {}
+  auto tail = raw.substr(at);
+  auto begin = utf8::first_nonspace(tail);
+  if(begin == tail.size()) return {};
+  return std::string(tail.substr(begin));
+}
+class BoundText final : public HumanSideIngress {
+  m::HostGenerationPolicyQuery policy_;
+  m::budget::Surface surface_;
+  m::budget::Limits limits_;
+  std::vector<prompt::EpochContribution> cold_, warm_;
+  std::uint32_t timeout_;
+  bool streaming_;
+  std::uint64_t scope_;
+
+public:
+  BoundText(m::HostGenerationPolicyQuery policy, m::budget::Surface surface, m::budget::Limits limits, std::vector<prompt::EpochContribution> cold,
+            std::vector<prompt::EpochContribution> warm, std::uint32_t timeout, bool streaming, std::uint64_t scope)
+      : policy_(std::move(policy)), surface_(std::move(surface)), limits_(limits), cold_(std::move(cold)), warm_(std::move(warm)), timeout_(timeout),
+        streaming_(streaming), scope_(scope) {}
+  HumanSideStart open(DialogueOwner& owner, prompt::EpochObservation epoch, std::string text, std::string now, bool transient) {
+    auto id = identifier();
+    if(!id) return HumanFailed{HumanError::turn_prepare};
+    auto policy = policy_;
+    policy.timestamp = now;
+    auto contributions = epoch.cold() ? cold_ : warm_;
+    return owner.begin({*id, *id + "-user", std::move(text), std::move(now), *id + "-assistant", "pal:resident:ordinary", std::move(epoch),
+                        std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), surface_, limits_, timeout_, streaming_, transient});
+  }
+  HumanSideStart begin(DialogueOwner& owner, HumanLine input) override {
+    if(!input.scope || input.scope == scope_) return HumanFailed{HumanError::invalid_input};
+    auto text = side_question(std::move(input.text));
+    if(!text) return HumanRefused{HumanRefusal::unknown_command};
+    auto now = dialogue_timestamp();
+    if(!now) return HumanFailed{HumanError::timestamp};
+    auto observed = owner.side_epoch();
+    if(auto* failure = std::get_if<DialogueFault>(&observed)) return HumanFailed{HumanError::turn_prepare, {}, std::move(*failure)};
+    return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
+  }
+};
 enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw };
 struct CommandDeclaration {
   Command command;
@@ -430,27 +481,20 @@ public:
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
     if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
     if(!route->binding) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
-    auto observed = owner.epoch();
-    auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-    auto id = identifier();
-    if(!epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    auto observed = transient ? owner.side_epoch() : owner.epoch();
+    if(auto* failure = std::get_if<DialogueFault>(&observed)) return HumanFailed{HumanError::turn_prepare, std::move(exchange), std::move(*failure)};
+    auto epoch = std::get<prompt::EpochObservation>(std::move(observed));
     auto binding = std::move(*route->binding);
-    auto contributions = configured_authors(epoch->cold());
-    auto step = joiner.finish(owner, owner.begin({*id,
-                                                  *id + "-user",
-                                                  std::move(text),
-                                                  now,
-                                                  *id + "-assistant",
-                                                  "pal:resident:ordinary",
-                                                  std::move(*epoch),
-                                                  std::move(contributions),
-                                                  prompt::RuntimePlacement::history,
-                                                  {std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, now},
-                                                  surface(),
-                                                  limits(),
-                                                  options_.request_ms,
-                                                  options_.stream && route->supports_streaming,
-                                                  transient}));
+    // Only a cold epoch needs author bodies. The warm recipe retains no
+    // redundant fixed prompt text; the history owner keeps the frozen L.
+    auto cold = epoch.cold() ? configured_authors(true) : std::vector<prompt::EpochContribution>{};
+    BoundText recipe({std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, now}, surface(), limits(), std::move(cold),
+                     configured_authors(false), options_.request_ms, options_.stream && route->supports_streaming, scope_);
+    auto opening = recipe.open(owner, std::move(epoch), std::move(text), std::move(now), transient);
+    if(auto* failure = std::get_if<HumanFailed>(&opening)) return std::move(*failure);
+    if(auto* refusal = std::get_if<HumanRefused>(&opening)) return std::move(*refusal);
+    auto initial = std::get<DialogueStep>(std::move(opening));
+    auto step = transient ? joiner.finish(owner, std::move(initial)) : joiner.finish_text(owner, std::move(initial), recipe);
     if(!step) return HumanFailed{HumanError::turn_wait};
     if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
     auto* result = std::get_if<DialogueTurn>(&*step);
@@ -503,12 +547,7 @@ private:
       confirmation_.reset();
       switch(kind) {
       case Command::btw: {
-        auto raw = std::string_view(command.raw);
-        std::size_t at = 0;
-        while(at < raw.size() && !utf8::consume_whitespace(raw, at)) {}
-        auto tail = raw.substr(at);
-        auto begin = utf8::first_nonspace(tail);
-        if(begin != tail.size()) return run_text(owner, joiner, std::string(tail.substr(begin)), std::move(*now), true);
+        if(auto text = side_question(std::move(command.raw))) return run_text(owner, joiner, std::move(*text), std::move(*now), true);
         break;
       }
       case Command::control:

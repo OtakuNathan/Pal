@@ -773,6 +773,15 @@ the ordinary Save gate; DialogueTransientSafety and
 DialogueParallelSideSafety check the generated side relation and the
 product with the ordinary relation, respectively.
 
+The human session now supplies a scoped `HumanSideIngress` during
+the ordinary text receipt join. Both serial and concurrent side
+openings share one bound request recipe; the concurrent entry checks
+the admitted human scope and exact side-command grammar without
+reentering the general human command dispatcher or querying another
+model route. Warm recipes retain no fixed author text; only a cold
+opening holds the detached author bodies. The actual DialogueOwner
+owns capture, admission, independent stream and receipt settlement.
+
 The socket adapter still serializes human requests; the independent
 native owner slots do not yet imply simultaneous socket replies.
 The original read-only plugin/tool context is outside this composition.

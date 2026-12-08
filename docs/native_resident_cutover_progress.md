@@ -7339,3 +7339,35 @@ establishes concurrent core ownership, not concurrent external
 presentation, tool-context composition or complete production run.
 The existing 20-site Python source gate remains open. No activation
 or remote CI.
+
+### Human session's scoped side-opening contract
+
+The actual native HumanDialogueSession now supplies its ordinary
+text join adapter with a scoped HumanSideIngress. Serial and
+concurrent side requests share the same literal-question grammar
+and owning bound text recipe; the latter uses the selected catalogue
+receipt already acquired for the ordinary request. It captures a
+side epoch through the native owner without recursive general
+command consumption or a second control-plane route lookup. The
+warm path keeps no extra fixed author bodies. The recipe accepts only
+a distinct nonzero admitted human scope and a valid side command;
+there is no tool or general command dispatch through this interface.
+
+The real human session fixture exercised two independent provider
+requests with the private loopback terminal barrier, including
+case/alias/leading-space human syntax, same-scope and absent-scope
+refusal, refusal of non-side and empty-side commands, and a second
+side attempt refused while the slot was busy. The next case captured
+the side question and completed the main durable checkpoint before
+joining side preparation. All five physical requests used the actual
+Anthropic image; only three ordinary records survived cold restore.
+The existing native human session remains nonreentrant and uses
+unchanged generated lifecycle topology. Six focused side cases
+passed; the new human-session parallel case passed unsuppressed
+Memcheck. A broader socket/human/shape/side selection passed
+27 cases with 35 deselected, no skips.
+
+This exposes the exact typed receipt path to a native adapter;
+the actual local socket scheduler still needs independent
+presentation and receipt watches. No live activation or remote CI;
+the complete native production source gate remains open.
