@@ -322,6 +322,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
       auto exchange = control(owner, joiner, m::HostCatalogueEffortRead{generation_, {}, false, std::move(now)});
       auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
       if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
+      if(value->entries.empty() && !value->rejected) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
       return std::move(*value);
     }
     auto exchange = control(owner, joiner, m::HostCatalogueEffortCommit{generation_, {}, std::move(args[0]), std::move(now)});
@@ -515,10 +516,12 @@ private:
     if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
+    if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    if(!route->binding) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
     auto observed = owner.epoch();
     auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
     auto id = identifier();
-    if(!route || route->code != m::HostCatalogCode::ok || !route->binding || !epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    if(!epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
     auto binding = std::move(*route->binding);
     auto contributions = configured_authors(epoch->cold());
     auto step = joiner.finish(owner, owner.begin({*id,

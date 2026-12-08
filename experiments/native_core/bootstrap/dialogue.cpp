@@ -1210,8 +1210,9 @@ public:
             } else {
               if(!settings_observed_) return fault(DialogueCode::settings_unobserved);
               if constexpr(std::is_same_v<T, DialogueCatalogueRefreshRequest>) {
-                if(!observed_active_) return fault(DialogueCode::settings_unobserved);
-                return m::ModelControlInput(m::HostCatalogueRefreshQuery{std::move(value.candidate), *observed_active_});
+                // The prior capture proved the current selection, including
+                // absence. An empty identity is not permission to select one.
+                return m::ModelControlInput(m::HostCatalogueRefreshQuery{std::move(value.candidate), observed_active_.value_or("")});
               } else if constexpr(std::is_same_v<T, DialogueConfirmSelection>) {
                 if(!advice_ || value.advice != advice_->ticket || advice_->handoff) return fault(DialogueCode::advice_required);
                 if(!valid_identity(value.timestamp)) return fault(DialogueCode::invalid);
@@ -1379,7 +1380,7 @@ public:
       settings_observed_ =
           captured->code == m::HostCatalogCode::ok && captured->setting.storage && captured->setting.view && !captured->setting.rejected_declaration;
       observed_active_ = settings_observed_ ? captured->setting.view->observed : std::nullopt;
-      observed_effort_ = settings_observed_ ? std::optional<std::string>(captured->setting.view->effort) : std::nullopt;
+      observed_effort_ = settings_observed_ && captured->setting.view->active ? std::optional<std::string>(captured->setting.view->effort) : std::nullopt;
     } else if(auto* effort = std::get_if<m::HostCatalogueEffortReceipt>(&result)) {
       if((effort->code == m::HostCatalogCode::ok && (!effort->setting.storage || effort->setting.storage.extent != m::settings::Extent::committed)) ||
          effort->setting.storage.extent == m::settings::Extent::unknown)
@@ -1403,7 +1404,9 @@ public:
           refreshed->ready = false;
           refreshed->code = refreshed->published ? m::HostCatalogueRefreshCode::post_commit : m::HostCatalogueRefreshCode::settings;
         }
-      } else if(settings_observed_) observed_effort_ = refreshed->selection->effort;
+      } else if(settings_observed_) {
+        observed_effort_ = refreshed->selection->active ? std::optional<std::string>(refreshed->selection->effort) : std::nullopt;
+      }
     } else if(auto* selected = std::get_if<m::HostSelectionReceipt>(&result)) {
       // Preserve the actual model/settings commit receipt.
       observe_selection(*selected);

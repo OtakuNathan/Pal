@@ -6807,3 +6807,50 @@ The private independent host still requires an active model on
 startup, unlike the desired unselected-model human control flow.
 Live configuration mutation and production CLI replacement remain
 unimplemented. No live activation or remote CI.
+
+### Admit a genuinely unselected native human resident
+
+The independent bootstrap now admits a successful captured selection
+whose active endpoint is absent, including an empty enabled catalogue.
+This removes the previous artificial startup refusal after explicit
+offline removal of the selected model. The existing native selection
+owner already represents absence; startup does not infer another model.
+The ordinary human route returns a typed no_active_model refusal before
+opening a turn, constructing a prompt, modifying History or invoking a
+provider. The same refusal is nonfatal through the actual local socket.
+Effort inspection reports absence, and invalid effort/Compact operations
+retain their existing explicit refusal. Status has no invented endpoint
+or effective effort.
+
+A human catalogue refresh may now preserve exact absent selection. The
+existing ABI string field represents absence by an empty identity
+only after a successful settings capture, and the native model lane
+compares it against both the admitted selection and durable settings.
+It requires no active effort rules in this case, does not repair an
+effort or select a fallback, and preserves the old generation on a
+failed candidate. The existing selected-model guard remains in force.
+A stale external settings writer yields a nonpublished, not-ready
+receipt; no silent adoption. Explicit human selection uses the existing
+advice/confirmation/CAS and generated selection-commit relation, and
+warm compatible history continues without re-materialization or reset.
+If a handoff requires Compact but there is no current source, no
+automatic source or handoff is authorized.
+
+Rebuilt the actual exception-disabled independent host/model library.
+45 focused actual regressions pass, including three new no-selected
+cases (nonempty/empty catalogue and local socket). They prove no
+provider submission or history publication on refusal, successful
+and failed refresh from absence, explicit confirmation, warm restore
+and rejection of externally changed active settings. The three cases
+run under Memcheck across seven real native processes: zero definite,
+indirect or possible byte loss, zero access errors and only the three
+standard descriptors remaining. Nine focused native CTests pass.
+The existing HumanSessionPhase topology is unchanged. New bounded
+UnselectedModelSafety (2,340 distinct states) extends that generated
+relation and verifies ordinary refusal, absent selection preservation,
+exact refresh comparison and explicit confirmation, with four
+counterexample mutants. Final integrated dialogue checker passed 25
+positive models and 83 expected mutant counterexamples, including
+generated relation checks. No live activation or remote CI. Remaining
+complete resident/plugin/control/configuration owners and full release
+gates are not certified by this private ordinary-human composition.

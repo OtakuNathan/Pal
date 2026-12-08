@@ -3119,13 +3119,16 @@ public:
   // No default repair, settings commit, access or generation is admitted.
   settings::Reply refresh_selection_guard(settings::SelectionView expected, std::optional<settings::EffortQuery> rules) {
     auto current = selection_.snapshot();
-    if(!expected.active || !current || current->active != expected.active || current->observed != expected.active || current->effort != expected.effort ||
-       !rules || rules->endpoint != *expected.active || rules->persist)
+    if(!current || expected.observed != expected.active || current->active != expected.active || current->observed != expected.active ||
+       current->effort != expected.effort)
+      return {settings::Code::stale};
+    if(expected.active ? (!rules || rules->endpoint != *expected.active || rules->persist) : (rules.has_value() || !expected.effort.empty()))
       return {settings::Code::stale};
     auto stored = settings_.read({{settings::Kind::active, {}}});
     if(!stored) return stored;
     if(stored.value && !ir::valid_utf8(*stored.value)) return {settings::Code::invalid};
     if(settings::detail::normalized_active(std::move(stored.value)) != expected.active) return {settings::Code::stale};
+    if(!expected.active) return {};
     auto effective = settings::resolve_effort(settings_, std::move(*rules));
     if(!effective.storage) return std::move(effective.storage);
     if(!effective.declaration_valid || effective.needs_persistence || effective.effective.value_or("") != expected.effort) return {settings::Code::stale};
@@ -3140,16 +3143,19 @@ public:
       done(std::move(out));
       return;
     }
-    if(!generation || input.candidate.expected_generation != generation || !input.candidate.policy.inventory.enabled_only || input.expected_active.empty()) {
+    if(!generation || input.candidate.expected_generation != generation || !input.candidate.policy.inventory.enabled_only) {
       done(std::move(out));
       return;
     }
+    auto expected = input.expected_active.empty() ? std::nullopt : std::optional<std::string>(input.expected_active);
     auto selected = selection_.snapshot();
-    if(!selected || selected->active != input.expected_active || selected->observed != selected->active) {
+    if(!selected || selected->active != expected || selected->observed != selected->active) {
       done(std::move(out));
       return;
     }
-    auto old_rules = [&] { return endpoint_configuration_.effort_query(input.expected_active, false, {}); };
+    auto old_rules = [&]() -> std::optional<settings::EffortQuery> {
+      return expected ? endpoint_configuration_.effort_query(*expected, false, {}) : std::nullopt;
+    };
     auto initial = refresh_selection_guard(*selected, old_rules());
     if(!initial) {
       out.code = Code::settings;
@@ -3174,19 +3180,22 @@ public:
       return;
     }
     auto candidate = std::get<HostCatalogUpdate>(std::move(compiled));
-    auto active = std::ranges::find_if(candidate.endpoints, [&](auto const& row) { return row.endpoint == input.expected_active; });
     auto conflict = [&] {
       HostCatalogReceipt receipt{HostCatalogCode::replay_conflict, generation};
       receipt.refused = input.expected_active;
       refuse(Code::catalogue, HostPersistedCatalogueReceipt(std::move(receipt)));
     };
-    if(active == candidate.endpoints.end() || !active->generation_rules) {
-      conflict();
-      return;
+    std::optional<settings::EffortQuery> candidate_rules;
+    if(expected) {
+      auto active = std::ranges::find_if(candidate.endpoints, [&](auto const& row) { return row.endpoint == *expected; });
+      if(active == candidate.endpoints.end() || !active->generation_rules) {
+        conflict();
+        return;
+      }
+      auto const& rules = *active->generation_rules;
+      candidate_rules.emplace(settings::EffortQuery{*expected, active->declared_levels, rules.allowed, rules.default_level, false, {}});
     }
-    auto const& rules = *active->generation_rules;
-    auto guard = refresh_selection_guard(*selected,
-                                         settings::EffortQuery{input.expected_active, active->declared_levels, rules.allowed, rules.default_level, false, {}});
+    auto guard = refresh_selection_guard(*selected, std::move(candidate_rules));
     if(!guard) {
       if(guard.code == settings::Code::stale) conflict();
       else {
@@ -3206,7 +3215,7 @@ public:
       out.published = receipt.code == HostCatalogCode::ok;
       auto effect_safe = receipt.code == HostCatalogCode::invalid || receipt.code == HostCatalogCode::replay_conflict;
       out.catalogue.emplace(std::move(receipt));
-      auto rules = endpoint_configuration_.effort_query(*selected.active, false, {});
+      auto rules = selected.active ? endpoint_configuration_.effort_query(*selected.active, false, {}) : std::nullopt;
       auto guard = refresh_selection_guard(selected, std::move(rules));
       out.storage = guard;
       out.ready = bool(guard) && (out.published || effect_safe);

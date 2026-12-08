@@ -392,6 +392,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, human_phase, invariant)
+        unselected = SPEC / "UnselectedModelSafety.tla"
+        check(unselected, "unselected_model", human_phase)
+        source = unselected.read_text()
+        for name, before, after, invariant in (
+            ("unselected_dispatch", r"IF active \in roster THEN history+1 ELSE history", "history+1", "NoUnselectedDispatch"),
+            ("unselected_refresh_fallback", r"/\ UNCHANGED <<active,durable,history>>",
+             r"/\ active'=(IF active=0 THEN 1 ELSE active) /\ UNCHANGED <<durable,history>>", "NoImplicitSelection"),
+            ("unselected_refresh_stale", r"/\ generation<2 /\ durable=active",
+             r"/\ generation<2", "RefreshExact"),
+            ("unselected_confirm_without_permit", r"/\ permit \in roster /\ permitGeneration=generation",
+             "", "ConfirmExact"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / unselected.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, human_phase, invariant)
     return 0
 
 

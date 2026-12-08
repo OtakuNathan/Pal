@@ -269,8 +269,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   auto* receipt = std::get_if<DialogueControlReceipt>(&*capture);
   if(!receipt) return fail(Stage::selection);
   auto* captured = std::get_if<m::HostCatalogueSettingsReceipt>(&receipt->value);
-  if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage || captured->setting.rejected_declaration ||
-     !captured->setting.view->active)
+  if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage || captured->setting.rejected_declaration)
     return fail(Stage::selection, std::move(*receipt));
   if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured)};

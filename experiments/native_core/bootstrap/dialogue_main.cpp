@@ -671,6 +671,8 @@ std::string_view refusal_name(HumanRefusal value) noexcept {
     return "unknown_endpoint";
   case HumanRefusal::switch_advice:
     return "switch_advice";
+  case HumanRefusal::no_active_model:
+    return "no_active_model";
   }
   std::terminate();
 }
@@ -738,8 +740,9 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         } else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
           return rendered(output(DisplayKind::control, {{"event", "interrupt_idle"}, {"message", "No active turn to interrupt."}}));
         else if constexpr(std::is_same_v<T, HumanRefused>) {
-          return rendered(render_control_fault(output, item.evidence) &&
-                          output(DisplayKind::failure, {{"event", "refused"}, {"reason", refusal_name(item.reason)}}));
+          Json refusal{{"event", "refused"}, {"reason", refusal_name(item.reason)}};
+          if(item.reason == HumanRefusal::no_active_model) refusal["message"] = "No active model. Select one with /model.";
+          return rendered(render_control_fault(output, item.evidence) && output(DisplayKind::failure, std::move(refusal)));
         } else if constexpr(std::is_same_v<T, HumanFailed>) {
           if(item.stage != HumanError::selection_commit && !render_control_fault(output, item.control)) return DisplayResult::failed;
           if(item.fault) output(DisplayKind::failure, {{"event", "error"}, {"stage", error_stage(item.stage)}, {"fault", fault_json(item.fault)}});
@@ -875,9 +878,9 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
 }
 int startup_error(HumanStartupFailure failure) {
   using Stage = HumanStartupStage;
-  static constexpr std::string_view stages[] = {"root",      "root_lock",    "database",      "deployment", "configuration", "identity", "identity_profile",
-                                                "key",       "restore_wait", "restore",       "epoch",      "secret_store",  "settings", "catalogue",
-                                                "timestamp", "selection",    "control_routes", "endpoint_migration"};
+  static constexpr std::string_view stages[] = {
+      "root",         "root_lock", "database",  "deployment", "configuration", "identity",       "identity_profile",  "key", "restore_wait", "restore", "epoch",
+      "secret_store", "settings",  "catalogue", "timestamp",  "selection",     "control_routes", "endpoint_migration"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
   if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
     diagnostic["lease_code"] = static_cast<int>(lock->code);

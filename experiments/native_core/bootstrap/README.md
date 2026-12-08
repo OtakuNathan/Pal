@@ -1128,6 +1128,28 @@ acknowledgement is emitted only after commit and lease release.
 
 This preserves the durable semantics of the legacy command for the
 supported canonical configurations, not the still-unimplemented live
-configuration-write owner. In particular the independent human host
-currently refuses startup without an active endpoint; the native
-unselected-model startup/control flow remains a cutover requirement.
+configuration-write owner.
+
+### Explicit unselected-model resident state
+
+A clean settings capture may observe no active endpoint, including a
+catalogue with no enabled entries. This is an admitted human control
+state, not a failed startup or permission to infer a default.
+The independent resident opens its control and configuration surfaces.
+Ordinary input is refused before opening any turn, mutating History,
+or issuing a provider request. Model and effort status do not invent an
+effective identity. A human can list or refresh the catalogue and
+explicitly confirm an admitted model selection. Refresh compares the
+exact observed absence against the current durable setting and keeps
+selection absent; a competing external writer causes a typed refusal.
+A real selection uses the existing exact advice, access and selection
+commit path. A warm history remains intact; if the target requires a
+Compact handoff but there is no active source, there is no fabricated
+handoff permission. No automatic fallback is selected.
+
+The existing HumanSessionPhase and selection-commit topology remain
+unchanged. UnselectedModelSafety extends the generated human phase to
+verify bounded selection/refresh/ordinary-admission properties. Actual
+private process tests exercise empty catalogue startup, failed and
+successful refresh, explicit selection, warm restore, competing
+persistent setting changes, and the local socket human surface.

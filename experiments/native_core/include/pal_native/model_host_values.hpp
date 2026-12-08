@@ -375,6 +375,8 @@ struct HostPersistedCatalogueQuery {
 using HostPersistedCatalogueReceipt = std::variant<HostCatalogReceipt, HostEndpointPolicyInventory>;
 // Human-bound refresh preserves the already admitted model and effort;
 // it cannot select a fallback or grant a new replay contract.
+// expected_active == "" denotes an explicitly observed absent selection;
+// the host must compare that exact absence against durable settings.
 struct HostCatalogueRefreshQuery {
   HostPersistedCatalogueQuery candidate;
   std::string expected_active;
