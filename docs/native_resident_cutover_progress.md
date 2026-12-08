@@ -4708,3 +4708,27 @@ installation or live activation is implied. Actual ordinary CLI
 fixtures run against the relocated installed binary and installed
 images rather than the build-tree executable. The production
 composition and complete release gates remain open.
+
+### Actual independent legacy ordinary-dialogue oracle
+
+The independent legacy comparison now includes the actual legacy
+Python runtime and socket client, not only codec or storage fixtures.
+The oracle asserts its imported source identity and the clean pinned
+legacy revision 278746586f47da59a16db6e36b60e8378a3792bf.
+It provisions a private synthetic loopback endpoint; the native root
+receives a detached backup of the initial SQLite configuration. Both
+processes receive the same fixed human messages and explicit think
+change; both are closed and separately reopened. The provider responds
+only with ordinary text.
+
+The test passes: exactly three provider submissions per implementation,
+identical ordered human/assistant text parts in each actual request
+including the restored third request, identical visible replies and
+identical durable active-endpoint/effort settings. Legacy clean
+shutdown reports the actual L1 save; native clean reopen observes
+checkpoint sequence 2. The legacy full runtime still supplies its fixed
+tool declarations even for this selected endpoint; the independent
+native ordinary-dialogue host supplies none. No tool is invoked.
+This fixture explicitly does not assert identical system/context/tool
+surface, total wire bytes, cross-shape selection, tool rounds or full
+production graph parity. Those broader original-plan gates remain open.

@@ -9317,3 +9317,27 @@ SONAME 129 (additive native port symbols).
   macOS relocation is not verified on this Linux host. This is an
   independently installable ordinary-dialogue artifact, not full
   production graph acceptance or runtime activation.
+
+### Actual separately pinned legacy ordinary-dialogue comparison
+
+- `test_native_dialogue_legacy_oracle.py` launches the actual legacy
+  Python socket runtime from clean source revision
+  278746586f47da59a16db6e36b60e8378a3792bf; the runner also asserts
+  that its imported Pal source is within that checkout. The independent
+  native CLI is the host ABI 139 / IR ABI 32 candidate. Both use private
+  roots with a detached identical initial SQLite configuration and a
+  synthetic local completion provider. No real provider or credentials.
+- Final focused verification: 1 passed (no skip), two legacy runtime
+  processes and two native host processes. First and second ordinary
+  human replies, explicit `/think high` without provider submission,
+  normal shutdown and third ordinary reply after reopening. Both
+  dispatch precisely three actual requests, with identical ordered
+  exact human/assistant text parts; both persist the selected endpoint
+  and high effort. Native restore sequence is 2; the legacy runtime
+  reports actual L1 checkpoint save at each shutdown.
+- Intentional scope difference: legacy sends its fixed tool declarations
+  despite the fixture endpoint declaring no tool support; native
+  ordinary-dialogue composition does not expose tools. The provider
+  returns only text. No tool behavior, whole prompt byte parity,
+  full production service equivalence or latency/RSS comparison claimed.
+  No runtime activation.
