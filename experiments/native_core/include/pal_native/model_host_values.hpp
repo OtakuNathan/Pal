@@ -556,6 +556,7 @@ struct PlanningInput {
 enum class CountAction { local, probe, required };
 struct AdmissionBasis {
   Tokens generation_target{}, reserved_output{};
+  friend bool operator==(AdmissionBasis, AdmissionBasis) = default;
 };
 struct Admission {
   bool compact_required;
@@ -565,6 +566,7 @@ struct CountTerms {
   Tokens physical, target, premium_threshold, margin, estimate, growth;
   bool uncertain, required;
   AdmissionBasis admission{};
+  friend bool operator==(CountTerms, CountTerms) = default;
 };
 struct Plan {
   Tokens physical{}, target{};
@@ -926,6 +928,12 @@ struct RetainedCount {
   std::uint32_t timeout_ms;
   bool poll;
 };
+// Native ordinary count uses the already committed catalogue binding.
+struct BoundRetainedCount {
+  budget::CountSeed seed;
+  CountProjection projection;
+  std::uint32_t timeout_ms;
+};
 struct GenerateOpening {
   budget::GenerateSeed seed;
   CountProjection projection;
@@ -1159,9 +1167,9 @@ using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
                  HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, cache_configuration::Receipt>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
-                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose>;
+                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
-                                      compact::FailureDisposition, HumanCloseReceipt>;
+                                      compact::FailureDisposition, HumanCloseReceipt, HostBudgetOpening>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

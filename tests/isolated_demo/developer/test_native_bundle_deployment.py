@@ -69,10 +69,11 @@ def provider(request, compact_gate):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
-            if mode in ("opaque_valid", "opaque_refused", "opaque_held"):
+            if mode and mode.startswith("opaque_"):
                 # Only the loopback fixture implements provider opaque compact.
                 # Preserve the request path separately from the actual wire.
                 body["_fixture_path"] = self.path
+                status = 200
                 if self.path.endswith("/compact"):
                     if mode == "opaque_held":
                         entered, release = compact_gate
@@ -85,8 +86,19 @@ def provider(request, compact_gate):
                               "usage": {"input_tokens": 1800, "output_tokens": 80}}
                 elif self.path.endswith("/input_tokens"):
                     successor = any(item.get("type") == "compaction" for item in body["input"])
-                    tokens = 10**9 if successor and mode == "opaque_refused" else len(json.dumps(body)) // 4
-                    answer = {"object": "response.input_tokens", "input_tokens": tokens}
+                    pending = not successor and "private right marker" in json.dumps(body)
+                    if pending and mode == "opaque_count_error":
+                        status = 503
+                        answer = {"error": {"code": "fixture_count_refused", "message": "private count refusal"}}
+                    else:
+                        if pending and mode == "opaque_count_held":
+                            entered, release = compact_gate
+                            entered.set()
+                            assert release.wait(20), "ordinary count fixture was not released"
+                        tokens = 10**9 if successor and mode == "opaque_refused" else len(json.dumps(body)) // 4
+                        if pending and mode == "opaque_count_fits":
+                            tokens = 2100
+                        answer = {"object": "response.input_tokens", "input_tokens": tokens}
                 else:
                     ordinary = sum(not item["_fixture_path"].endswith(("/compact", "/input_tokens")) for item in seen)
                     answer = {"id": f"resp_{ordinary}", "object": "response", "model": body["model"], "status": "completed",
@@ -94,7 +106,7 @@ def provider(request, compact_gate):
                                           "content": [{"type": "output_text", "text": f"answer {ordinary}", "annotations": []}]}],
                               "usage": {"input_tokens": len(json.dumps(body)) // 4, "output_tokens": 4}}
                 data = json.dumps(answer).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -881,7 +893,8 @@ def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_p
     assert final["sequence"] == 6 and final["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 1
 
 
-@pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact", "opaque_valid", "opaque_refused", "opaque_held"], indirect=True)
+@pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact", "opaque_valid", "opaque_refused", "opaque_held",
+    "opaque_tight", "opaque_count_error", "opaque_count_held", "opaque_count_fits"], indirect=True)
 def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, provider, compact_gate, request):
     import asyncio
     from itertools import count
@@ -898,9 +911,15 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
         connection.execute("UPDATE llm_endpoints SET context_window=2400")
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
     mode = request.node.callspec.params["provider"]
-    valid = mode in ("valid", "opaque_valid")
-    held = mode in ("held_compact", "opaque_held")
+    valid = mode in ("valid", "opaque_valid", "opaque_tight", "opaque_count_fits")
+    held = mode in ("held_compact", "opaque_held", "opaque_count_held")
     opaque = mode.startswith("opaque_")
+    count_only = mode in ("opaque_count_error", "opaque_count_held", "opaque_count_fits")
+    tight = mode == "opaque_tight"
+    def operation(body):
+        return body.get("_fixture_path", "").rsplit("/", 1)[-1]
+    def operations():
+        return [operation(body) for body in seen]
     extra = ()
     if opaque:
         build = _build()
@@ -919,9 +938,10 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
         extra = ("--deployment", str(manifest))
     if held:
         config = root / "config.toml"
-        config.write_text(config.read_text().replace("compaction_timeout_seconds=3", "compaction_timeout_seconds=20"))
-    left = "private left marker " + "alpha " * (1100 if opaque else 650)
-    right = "private right marker " + "beta " * (500 if opaque else 1000)
+        config.write_text(config.read_text().replace("compaction_timeout_seconds=3", "compaction_timeout_seconds=20")
+                          .replace("request_timeout_seconds=3", "request_timeout_seconds=20"))
+    left = "private left marker " + "alpha " * (1100 if opaque and not tight else 650)
+    right = "private right marker " + "beta " * (500 if opaque and not tight else 1000)
 
     async def run():
         proc = await asyncio.create_subprocess_exec(*_command(executable, root, *extra, entry="dialogue-resident-socket"),
@@ -943,7 +963,10 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 return frames
             first = await send(left)
             assert first[-1]["type"] == "llm_done", first
-            assert len(seen) == 1
+            if opaque:
+                assert operations().count("responses") == 1 and "compact" not in operations(), operations()
+            else:
+                assert len(seen) == 1
             if mode == "bad_profile":
                 with sqlite3.connect(db) as connection:
                     connection.execute("UPDATE pal_personas SET core_policy='invalid'")
@@ -971,12 +994,22 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 second = await send(right)
             if valid:
                 assert second[-1]["type"] == "llm_done" and ("answer 2" if opaque else "answer 3") in json.dumps(second), (second, [(body.get("_fixture_path"), len(json.dumps(body))) for body in seen])
-                assert len(seen) == (5 if opaque else 3)
+                if opaque:
+                    assert operations().count("responses") == 2 and operations().count("compact") == (0 if count_only else 1), operations()
+                else:
+                    assert len(seen) == 3
             elif held:
                 assert second[-1]["type"] == "llm_done" and second[-1]["finish_reason"] == "interrupted", second
-                assert len(seen) == (4 if opaque else 2)
+                if opaque:
+                    assert operations().count("responses") == 1 and operations().count("compact") == (0 if count_only else 1), operations()
+                else:
+                    assert len(seen) == 2
             else:
-                assert second[-1]["type"] == "error" and len(seen) == (1 if mode == "bad_profile" else 4 if opaque else 2), (second, [(body.get("_fixture_path"), len(json.dumps(body))) for body in seen])
+                assert second[-1]["type"] == "error", (second, operations())
+                if opaque:
+                    assert operations().count("responses") == 1 and operations().count("compact") == (0 if count_only else 1), operations()
+                else:
+                    assert len(seen) == (1 if mode == "bad_profile" else 2)
             assert (await send("/quit"))[-1]["type"] == "done"
             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
             assert await asyncio.wait_for(proc.wait(), 30) == 0
@@ -992,38 +1025,68 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
                 assert "ERROR SUMMARY: 0 errors" in stderr
     asyncio.run(run())
-    first, *remaining = (json.dumps(body) for body in seen)
-    assert "private left marker" in first and "Original Pal" in first
     if opaque:
-        assert [body["_fixture_path"].rsplit("/", 1)[-1] for body in seen] == (
-            ["responses", "input_tokens", "compact", "input_tokens"] + (["responses"] if valid else []))
-        compact, successor = (json.dumps(body) for body in seen[2:4])
-        assert "private left marker" in compact and "private right marker" not in compact and "Original Pal" in compact
-        assert "private right marker" in successor and "private left marker" not in successor and "Updated Pal" in successor
-        assert successor.index("SYNTHETIC_WINDOW_") < successor.index("private right marker")
-        if valid:
-            final = json.dumps(seen[-1])
-            assert "private right marker" in final and "private left marker" not in final and "Updated Pal" in final
-            assert final.index("SYNTHETIC_WINDOW_") < final.index("private right marker")
-            assert seen[3]["input"] == seen[-1]["input"]
-    elif mode == "bad_profile":
-        assert not remaining
-    else:
-        compact, *successor = remaining
-        assert "Produce a bounded continuity checkpoint" in compact and "private left marker" in compact
-        assert "private right marker" not in compact and "Original Pal" in compact
-        if valid:
-            (final,) = successor
-            assert "private right marker" in final and "private left marker" not in final
-            assert "Private left summary." in final and "Updated Pal" in final and "Original Pal" not in final
+        generations = [body for body in seen if operation(body) == "responses"]
+        first = json.dumps(generations[0])
+        assert "private left marker" in first and "Original Pal" in first
+        pending_counts = [body for body in seen if operation(body) == "input_tokens"
+                          and "private right marker" in json.dumps(body) and "private left marker" in json.dumps(body)]
+        assert len(pending_counts) == 1, operations()
+        if count_only:
+            assert len(generations) == (2 if valid else 1) and "compact" not in operations(), operations()
+            assert "Original Pal" in json.dumps(pending_counts[0])
+            if valid:
+                assert pending_counts[0]["input"] == generations[-1]["input"]
+                assert "private left marker" in json.dumps(generations[-1]) and "private right marker" in json.dumps(generations[-1])
+                assert "Original Pal" in json.dumps(generations[-1]) and "Updated Pal" not in json.dumps(generations[-1])
+                assert len(json.dumps(pending_counts[0])) // 4 > 2400 - 64 - 16
         else:
-            assert not successor
+            index = operations().index("compact")
+            compact = json.dumps(seen[index])
+            successor_count = seen[index + 1]
+            assert operation(successor_count) == "input_tokens", operations()
+            successor = json.dumps(successor_count)
+            assert "private left marker" in compact and "private right marker" not in compact and "Original Pal" in compact
+            assert "private right marker" in successor and "private left marker" not in successor and "Updated Pal" in successor
+            assert successor.index("SYNTHETIC_WINDOW_") < successor.index("private right marker")
+            if valid:
+                final = json.dumps(generations[-1])
+                assert "private right marker" in final and "private left marker" not in final and "Updated Pal" in final
+                assert final.index("SYNTHETIC_WINDOW_") < final.index("private right marker")
+                assert successor_count["input"] == generations[-1]["input"]
+                if tight:
+                    # The provider evidence fits, but adding R to that
+                    # already-inclusive token bound exceeds the target.
+                    measured = len(json.dumps(successor_count)) // 4
+                    assert measured < 2400 - 64 - 16 < measured + len(right) // 4
+                # If raw count wire is not an identical digest, the
+                # resumed ordinary preflight measures again. Its parsed
+                # input must still equal the verified successor.
+                counts = [body for body in seen[index+1:] if operation(body) == "input_tokens"]
+                assert 1 <= len(counts) <= 2 and all(body["input"] == generations[-1]["input"] for body in counts)
+            else:
+                assert len(generations) == 1
+    else:
+        first, *remaining = (json.dumps(body) for body in seen)
+        assert "private left marker" in first and "Original Pal" in first
+        if mode == "bad_profile":
+            assert not remaining
+        else:
+            compact, *successor = remaining
+            assert "Produce a bounded continuity checkpoint" in compact and "private left marker" in compact
+            assert "private right marker" not in compact and "Original Pal" in compact
+            if valid:
+                (final,) = successor
+                assert "private right marker" in final and "private left marker" not in final
+                assert "Private left summary." in final and "Updated Pal" in final and "Original Pal" not in final
+            else:
+                assert not successor
     assert all(not body.get("tools") for body in seen)
     snapshot = open_resident_journal(root, read_only=True).read()
-    assert snapshot["sequence"] == (7 if valid else 6 if held else 5)
+    assert snapshot["sequence"] == (6 if valid and count_only else 7 if valid else 6 if held and not count_only else 5)
     if not valid:
         records = snapshot["modules"]["memory"]["payload"]["l1_turns"]
         assert len(records) == 2 and records[-1]["state"] == ("interrupted" if held else "aborted")
-        if held:
+        if held and not count_only:
             assert records[0]["turn_id"] == "compact-summary"
     assert snapshot["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 2

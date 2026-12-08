@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -32,6 +32,16 @@ Next ==
   \/ /\ state = "OpenedRecord" /\ state' = "Preparing" /\ event' = "PrepareRecord"
   \/ /\ state = "OpeningSettled" /\ state' = "Preparing" /\ event' = "PrepareRecord"
   \/ /\ state = "Preparing" /\ state' = "Preparing" /\ event' = "Measure"
+  \/ /\ state = "Preparing" /\ state' = "CountOpening" /\ event' = "OpenCount"
+  \/ /\ state = "CountOpening" /\ state' = "CountObserving" /\ event' = "ObserveCount"
+  \/ /\ state = "CountObserving" /\ state' = "CountObserving" /\ event' = "ObserveCount"
+  \/ /\ state = "CountOpening" /\ state' = "CountJoining" /\ event' = "JoinCount"
+  \/ /\ state = "CountObserving" /\ state' = "CountJoining" /\ event' = "JoinCount"
+  \/ /\ state = "CountOpening" /\ state' = "Preparing" /\ event' = "CountSettled"
+  \/ /\ state = "CountJoining" /\ state' = "Preparing" /\ event' = "CountSettled"
+  \/ /\ state = "CountOpening" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CountObserving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CountJoining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Preparing" /\ state' = "Prepared" /\ event' = "Prepared"
   \/ /\ state = "Preparing" /\ state' = "NeedsCompact" /\ event' = "BudgetCompact"
   \/ /\ state = "NeedsCompact" /\ state' = "CompactBinding" /\ event' = "BindCompact"

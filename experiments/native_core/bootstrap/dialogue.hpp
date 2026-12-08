@@ -82,7 +82,10 @@ enum class DialogueOperation {
   save_opening,
   save_round,
   restore_save,
-  auto_compact
+  auto_compact,
+  count_open,
+  count_observe,
+  count_join
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -315,6 +318,7 @@ public:
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   [[nodiscard]] DialogueStep compact_active(DialogueTicket, DialogueCompactInput);
   [[nodiscard]] DialogueStep refuse_active_compact(DialogueTicket, DialogueFault);
+  [[nodiscard]] DialogueStep abandon_active_compact(DialogueTicket);
   [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();
   [[nodiscard]] std::optional<DialogueFault> cancel_reset_offer();
   [[nodiscard]] DialogueStep reset(DialogueResetInput);

@@ -420,7 +420,7 @@ class DialogueTextEffects::Impl {
     if(auto* needed = std::get_if<DialogueNeedsCompact>(&active_->boundary)) {
       auto ticket = needed->ticket;
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
-      return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+      return consume(owner_->abandon_active_compact(ticket));
     }
     if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) {
       auto ticket = prepared->ticket;
@@ -543,7 +543,7 @@ class DialogueTextEffects::Impl {
     auto ticket = needed->ticket;
     if(auto_cancelled_) {
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(*error, Extent::not_applied));
-      return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+      return consume(owner_->abandon_active_compact(ticket));
     }
     if(auto* error = std::get_if<DialogueFault>(&value)) return consume(owner_->refuse_active_compact(ticket, std::move(*error)));
     auto now = dialogue_timestamp();

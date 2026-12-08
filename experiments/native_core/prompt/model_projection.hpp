@@ -76,6 +76,28 @@ public:
     if(!observed) return observed;
     return bind_receipt(preparation_.policy, projection_.right, layout(), std::move(receipt), timeout, poll);
   }
+  // The selected model's initial count plan and retained generation must
+  // name the very same request, active R and catalogue generation.
+  [[nodiscard]] std::optional<model::BoundRetainedCount> bind_count(history::TurnTable& table, model::HostCataloguePrepared const& receipt,
+                                                                    std::uint32_t timeout) const {
+    namespace m = model;
+    if(!current(table) || !timeout || receipt.admission.code != m::HostCatalogCode::ok || !receipt.admission.storage ||
+       receipt.admission.result.decision.code != m::policy::Code::ok || !receipt.admission.replay_pin || !receipt.prepared || !receipt.prepared->input ||
+       receipt.failure || receipt.attempt.value)
+      return {};
+    auto const& budget = receipt.prepared->budget.count;
+    auto const& generation = *receipt.prepared->input;
+    auto const& policy = preparation_.policy;
+    if(!budget.plan.measured || budget.plan.policy.count == m::budget::CountAction::local || !budget.plan.policy.terms || !budget.seed ||
+       budget.seed->terms != *budget.plan.policy.terms || !budget.seed->right || budget.seed->right != generation.right || !budget.seed->catalog ||
+       !generation.catalog || budget.seed->catalog->owner != generation.catalog->owner || budget.seed->catalog->endpoint != generation.catalog->endpoint ||
+       budget.seed->catalog->generation != generation.catalog->generation || budget.seed->catalog->digest != generation.catalog->digest ||
+       budget.seed->generation_call || budget.seed->endpoint != generation.endpoint || generation.endpoint != policy.endpoint ||
+       generation.catalog->endpoint != policy.endpoint || generation.catalog->generation != policy.generation || generation.catalog->digest != policy.digest ||
+       budget.seed->active_input != projection_.right || generation.active_input != projection_.right)
+      return {};
+    return m::BoundRetainedCount{*budget.seed, layout(), timeout};
+  }
   using Binding = std::variant<model::GenerateOpening, history::TableOutcome, model::HostCataloguePrepared, model::Failure>;
   [[nodiscard]] Binding bind(history::TurnTable& table, model::HostCataloguePrepared receipt, model::MountRequest mount, std::uint32_t timeout,
                              bool poll) const {

@@ -352,6 +352,12 @@ class DialogueOwner::Impl {
       m::BoundGenerateOpening opening;
     };
     std::optional<ReadyGeneration> ready;
+    using CountOutcome = std::variant<m::budget::CountSettlement, DialogueFault>;
+    struct PendingCount {
+      m::HostCataloguePrepared receipt;
+      std::optional<CountOutcome> outcome;
+    };
+    std::optional<PendingCount> count;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged, accepted;
     // The generated phase distinguishes Draft from ClosingRecord.
@@ -554,6 +560,9 @@ class DialogueOwner::Impl {
     turn.clarified = false;
     auto preparation = turn.projection->preparation();
     preparation.require_active_route = settings_bound_;
+    // Diagnostic recipes remain local-only. The common resident consumes
+    // the selected model owner's actual count plan before generation.
+    preparation.budget.limits.verify = turn.input.automatic_compact;
     auto operation = model_operation<E::Measure>(DialogueOperation::prepare, std::move(preparation));
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
@@ -587,6 +596,103 @@ class DialogueOwner::Impl {
     }
     return std::get<DialogueWait>(std::move(operation));
   }
+  DialogueStep count_complete(Current::CountOutcome outcome) {
+    auto& turn = *turn_;
+    if(!turn.count || turn.stream) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    auto receipt = std::move(turn.count->receipt);
+    turn.count.reset();
+    if(!phase_.dispatch<E::CountSettled>()) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    if(turn.stop) {
+      turn.report.cancelled = true;
+      return request_close();
+    }
+    if(turn.clarified) return schedule_measure();
+    if(auto* error = std::get_if<DialogueFault>(&outcome)) return fail_before_stream(std::move(*error));
+    auto settled = std::get<m::budget::CountSettlement>(std::move(outcome));
+    if(settled.count_failure) return fail_before_stream(model_fault(std::move(*settled.count_failure)));
+    auto& count = receipt.prepared->budget.count;
+    auto& policy = count.plan.policy;
+    if(!policy.terms || !settled.admission || settled.admission->basis != policy.terms->admission || settled.estimate_high ||
+       settled.admission->compact_required != bool(settled.target && settled.input_tokens > settled.target))
+      return fail_before_stream(fault(DialogueCode::invariant));
+    policy.count = m::budget::CountAction::local;
+    policy.target = settled.target;
+    policy.premium = settled.premium;
+    policy.admission = settled.admission;
+    policy.terms.reset();
+    count.seed.reset();
+    count.plan.measured.estimate = settled.input_tokens;
+    count.plan.measured.uncertain = false;
+    return prepared(std::move(receipt));
+  }
+  DialogueStep count_join() {
+    auto& turn = *turn_;
+    auto operation = model_operation<E::JoinCount>(DialogueOperation::count_join, m::AsyncClose{*turn.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      turn.report.cleanup = std::move(*error);
+      return report_terminal(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep count_observe() {
+    auto& turn = *turn_;
+    auto operation = model_operation<E::ObserveCount>(DialogueOperation::count_observe, m::AsyncObserve{*turn.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      turn.count->outcome = std::move(*error);
+      return count_join();
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep count_opened(m::HostBudgetOpening value) {
+    auto& turn = *turn_;
+    if(!turn.count || turn.stream) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      turn.stream = opened->id;
+      return count_observe();
+    }
+    if(auto* count = std::get_if<m::budget::CountSettlement>(&value)) return count_complete(std::move(*count));
+    if(auto* failed = std::get_if<m::Failure>(&value)) return count_complete(model_fault(std::move(*failed)));
+    if(auto* mount = std::get_if<m::MountReply>(&value)) return count_complete(fault(DialogueCode::model, std::move(*mount)));
+    return count_complete(fault(DialogueCode::invariant));
+  }
+  DialogueStep count_observed(m::Observed value) {
+    auto& turn = *turn_;
+    if(!turn.count || !turn.stream) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    if(auto* count = std::get_if<m::budget::CountSettlement>(&value)) turn.count->outcome = std::move(*count);
+    else if(auto* observed = std::get_if<m::HostObservation>(&value)) {
+      if(std::holds_alternative<m::Activity>(observed->value)) return count_observe();
+      if(auto* failed = std::get_if<m::Failure>(&observed->value)) turn.count->outcome = model_fault(std::move(*failed));
+      else if(std::holds_alternative<m::Cancelled>(observed->value))
+        turn.count->outcome = model_fault(m::host_failure(m::FailureKind::closed, m::Extent::unknown, "native budget count cancelled"));
+      else turn.count->outcome = fault(DialogueCode::unsupported_response);
+    } else turn.count->outcome = fault(DialogueCode::unsupported_response);
+    return count_join();
+  }
+  DialogueStep count_joined(m::CloseResult value) {
+    auto& turn = *turn_;
+    if(auto* error = std::get_if<m::Failure>(&value)) {
+      turn.report.cleanup = model_fault(std::move(*error));
+      return report_terminal(false);
+    }
+    turn.stream.reset();
+    if(!turn.count || !turn.count->outcome) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    return count_complete(std::move(*turn.count->outcome));
+  }
   DialogueStep prepared(m::HostCataloguePrepared value) {
     auto& turn = *turn_;
     if(turn.report.cleanup) return report_terminal(false);
@@ -602,6 +708,14 @@ class DialogueOwner::Impl {
     if(turn.input.automatic_compact && value.admission.code == m::HostCatalogCode::ok && value.admission.storage && value.admission.replay_pin &&
        value.admission.result.decision.code == m::policy::Code::ok && !value.failure && value.prepared) {
       auto const& plan = value.prepared->budget.count.plan;
+      if(plan.measured && plan.policy.count != m::budget::CountAction::local) {
+        auto input = memory_->write([&](ColdMemory& state) { return turn.projection->bind_count(*state.records, value, turn.input.timeout_ms); });
+        if(!input) return fail_before_stream(fault(DialogueCode::model, std::move(value)));
+        auto operation = model_operation<E::OpenCount>(DialogueOperation::count_open, std::move(*input));
+        if(auto* error = std::get_if<DialogueFault>(&operation)) return fail_before_stream(std::move(*error));
+        turn.count.emplace(Current::PendingCount{std::move(value), {}});
+        return std::get<DialogueWait>(std::move(operation));
+      }
       if(plan.measured && plan.policy.count == m::budget::CountAction::local && plan.policy.admission && plan.policy.admission->compact_required) {
         auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
         if(!current) return fail_before_stream(history_fault(current));
@@ -1460,10 +1574,16 @@ public:
     turn_->completion.reset();
     return fail_before_stream(std::move(error));
   }
+  DialogueStep abandon_active_compact(DialogueTicket ticket) {
+    if(!on_owner() || !exact_completion(ticket, S::NeedsCompact) || !turn_->stop) return fault(DialogueCode::stale);
+    turn_->completion.reset();
+    return request_close();
+  }
   DialogueStep compact_active(DialogueTicket ticket, DialogueCompactInput input) {
     if(!on_owner() || !exact_completion(ticket, S::NeedsCompact)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
-    if(side_.busy() || side_.faulted() || turn.stop || input.generation != turn.input.policy.generation || !input.next_authors || !valid_identity(input.run) ||
+    if(turn.stop) return abandon_active_compact(ticket);
+    if(side_.busy() || side_.faulted() || input.generation != turn.input.policy.generation || !input.next_authors || !valid_identity(input.run) ||
        input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms)
       return refuse_active_compact(ticket, fault(DialogueCode::invalid));
     auto captured = memory_->write([&](ColdMemory& state) {
@@ -1493,8 +1613,9 @@ public:
     auto phase = phase_.state();
     return model_ && memory_ && !side_.faulted() &&
            (phase == S::Ready || phase == S::OpenedRecord || phase == S::SavingOpening || phase == S::OpeningSettled || phase == S::Preparing ||
-            phase == S::Prepared || phase == S::Opening || phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord ||
-            phase == S::SealingRound || phase == S::RoundSettled || phase == S::Saving);
+            phase == S::CountOpening || phase == S::CountObserving || phase == S::CountJoining || phase == S::Prepared || phase == S::Opening ||
+            phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord || phase == S::SealingRound ||
+            phase == S::RoundSettled || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
@@ -1656,7 +1777,8 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled))
       return fault(DialogueCode::stale);
-    if((phase_.state() != S::OpenedRecord && phase_.state() != S::OpeningSettled && phase_.state() != S::Preparing && phase_.state() != S::Prepared) ||
+    if((phase_.state() != S::OpenedRecord && phase_.state() != S::OpeningSettled && phase_.state() != S::Preparing && phase_.state() != S::CountOpening &&
+        phase_.state() != S::CountObserving && phase_.state() != S::CountJoining && phase_.state() != S::Prepared) ||
        !turn_ || turn_->stop)
       return fault(DialogueCode::busy);
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
@@ -1694,7 +1816,8 @@ public:
       return fault(DialogueCode::stale);
     auto phase = phase_.state();
     if(!turn_ || (phase != S::OpenedRecord && phase != S::SavingOpening && phase != S::OpeningSettled && phase != S::Preparing && phase != S::NeedsCompact &&
-                  phase != S::Prepared && phase != S::Opening && phase != S::Observing && phase != S::Joining && phase != S::Draft))
+                  phase != S::CountOpening && phase != S::CountObserving && phase != S::CountJoining && phase != S::Prepared && phase != S::Opening &&
+                  phase != S::Observing && phase != S::Joining && phase != S::Draft))
       return fault(DialogueCode::busy);
     turn_->stop = true;
     return {};
@@ -2079,6 +2202,15 @@ public:
     case DialogueOperation::prepare:
       if(auto* item = std::get_if<m::HostCataloguePrepared>(&result)) return prepared(std::move(*item));
       break;
+    case DialogueOperation::count_open:
+      if(auto* item = std::get_if<m::HostBudgetOpening>(&result)) return count_opened(std::move(*item));
+      break;
+    case DialogueOperation::count_observe:
+      if(auto* item = std::get_if<m::Observed>(&result)) return count_observed(std::move(*item));
+      break;
+    case DialogueOperation::count_join:
+      if(auto* item = std::get_if<m::CloseResult>(&result)) return count_joined(std::move(*item));
+      break;
     case DialogueOperation::open:
       if(auto* item = std::get_if<m::HostGenerateResult>(&result)) return opened(std::move(*item));
       break;
@@ -2166,6 +2298,7 @@ std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compac
 DialogueStep DialogueOwner::compact(DialogueCompactInput input) { return impl_->compact(std::move(input)); }
 DialogueStep DialogueOwner::compact_active(DialogueTicket ticket, DialogueCompactInput input) { return impl_->compact_active(ticket, std::move(input)); }
 DialogueStep DialogueOwner::refuse_active_compact(DialogueTicket ticket, DialogueFault error) { return impl_->refuse_active_compact(ticket, std::move(error)); }
+DialogueStep DialogueOwner::abandon_active_compact(DialogueTicket ticket) { return impl_->abandon_active_compact(ticket); }
 std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { return impl_->offer_reset(); }
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }

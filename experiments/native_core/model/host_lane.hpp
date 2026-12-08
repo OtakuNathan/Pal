@@ -3638,6 +3638,10 @@ public:
                 generate_human_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
                 });
+              else if constexpr(std::is_same_v<Input, BoundRetainedCount>)
+                open_bound_count_on_lane(*state_, std::move(value), [producer](HostBudgetOpening result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HostBudgetOpening>, std::move(result)));
+                });
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
                 state_->close_human(value.stream, [producer](HumanCloseReceipt result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HumanCloseReceipt>, std::move(result)));
@@ -4704,6 +4708,27 @@ public:
   }
 
 private:
+  template <class Done> static void open_bound_count_on_lane(ModelHostState& state, BoundRetainedCount input, Done done) {
+    auto& seed = input.seed;
+    if(!seed.catalog || !seed.right || seed.catalog->endpoint != seed.endpoint || seed.generation_call || !input.timeout_ms ||
+       !state.catalog_current(seed.catalog, seed.endpoint) || !valid_measured_prefix(input.projection, {}, seed.active_input) ||
+       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
+      done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native ordinary count binding changed")));
+      return;
+    }
+    auto mount = state.bound_mount(*seed.catalog);
+    if(!mount) {
+      done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native ordinary count route unavailable")));
+      return;
+    }
+    auto wire = project_measured_input(seed.right, std::move(input.projection));
+    if(auto* failure = std::get_if<Failure>(&wire)) {
+      done(HostBudgetOpening(std::move(*failure)));
+      return;
+    }
+    HostAux args{{seed.endpoint, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, MountRequest(std::move(*mount)), false, {}, seed.catalog};
+    state.prepare_retained_scored_count(std::move(args), seed.terms, std::move(std::get<ir::RequestRef>(wire)), std::move(seed.right), std::move(done));
+  }
   template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, HostCountPolicy terms) noexcept {
     if(!input.seed.right || input.seed.endpoint != input.mount.endpoint() || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");

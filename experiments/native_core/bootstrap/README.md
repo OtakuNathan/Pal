@@ -1962,9 +1962,36 @@ successor before allowing installation. Only frozen L is sent to
 the provider compact operation. The joined successor count and archive
 are prerequisites for resuming; a refused count does not install or
 submit ordinary generation. The successor marker's existing conservative
-token bound can include R, and the common ordinary preflight still uses
-local-only measurement. Exact ordinary provider-count settlement is
-remaining work, especially at tight post-compact budgets.
+token bound can include R. Ordinary common preflight now settles the
+selected model's provider count plan when verification is necessary,
+including tight post-compact budgets, without lowering that bound.
 
 This entry describes the ordinary common resident, not production-wide
 extension or execution admission.
+
+
+### Ordinary preflight count settlement
+
+The default common resident enables native budget verification for an
+ordinary turn; the existing model owner selects local measurement,
+provider probe, or required count using the bound catalogue policy.
+A pending provider count retains the measured generation request and
+the exact R projection. Native Prompt checks their pin and catalogue
+identity before opening the bound count through the model Portal.
+The generated DialoguePhase has explicit count open, observe, join and
+settled transitions. The physical count is joined before using its
+budget verdict (an immediate shape-owned count receipt is already
+settled). A changed R is remeasured and a stopped turn cannot submit.
+An actual count failure is not relabelled as a successful conservative
+bound. The generation submission extent remains not-submitted during
+this read-only operation.
+
+A successful count can avoid an unnecessary Compact or allow the
+same R to resume after an opaque compact even when the conservative
+local marker estimate counts R twice. If the original opaque
+successor count is not a matching shape-cache digest, resumed
+preflight performs its own exact count. Avoiding that additional
+round-trip is an optimization, not permission to reuse weaker evidence.
+The user-withdrawn active compact verdict has a separate typed
+abandonment operation, rather than fabricating an invalid-request
+failure for a cancellation.

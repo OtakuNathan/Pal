@@ -9916,3 +9916,53 @@ can account for R a second time. Exact ordinary provider-count
 settlement must be integrated for tight budgets rather than lowering
 the stored bound or silently admitting an unverified request. The
 production-wide graph remains unadmitted; no activation or push.
+
+
+### Actual common ordinary preflight settles native provider counts
+
+The default common TurnProgram now enables the existing catalogue
+budget verification policy. The selected model may choose a local
+verdict, provider probe, or required count. Native Prompt binds the
+count seed to the same retained generation request, exact projection
+and endpoint generation. The model host opens that count against the
+committed mount, not a URL or credential supplied by the resident.
+The generated DialoguePhase count open/observe/join/settled branch
+carries the read-only verdict before either Compact or ordinary
+generation. A shape-owned immediate count result needs no invented
+carrier; a physical count must join before its outcome is consumed.
+Clarification invalidates the old retained R, and a stop prevents the
+next generation. The model host SONAME advances to 149.
+
+The actual common socket fixture now includes cases where an exact
+count fits despite the initial local estimate, an opaque compact
+successor fits despite adding R twice to its conservative bound,
+provider count refusal and interruption while a physical count is
+held. The provider count failure is preserved and submits no
+generation; the interrupted preflight joins then durably closes R
+without compacting or generating. The latter uncovered an older
+synthetic invalid-request failure on withdrawal of NeedsCompact:
+cancellation now explicitly abandons the stopped ticket, distinct
+from actual preparation refusal. The actual counted input equals
+the subsequent generation input. Two identical parsed successor
+count bodies were observed after compact in the fixture; the
+current byte-digest cache does not reuse that pair. Record this as
+a later optimization rather than weakening exact admission.
+
+The generated relation and DialogueCountSafety passed actual TLC and
+four targeted counterexamples (early verdict, stale R, failed
+verdict, stopped submission). The expanded auto-compact checks and
+six mutants and existing DialogueSafety, DialogueCompactSafety and
+DialogueEffectBindingSafety also passed. Native-only common
+ordinary-dialogue budget verification is now wired; this still
+does not admit the full production extension graph. Source audit
+continues to report 18 old construction/effect sites. No activation
+or push.
+
+The direct exception-disabled Lease-checked Release build passed.
+The 32 actual bundle cases and 14 selected dialogue cases passed.
+All 11 automatic budget/compact cases passed again after the explicit
+withdrawal contract was installed. Four count scenarios under
+Valgrind (tight successor, provider refusal, held count and fitting
+count) had zero definite/indirect/possible losses, zero access errors
+and only standard descriptors; the final held-count run repeated
+that result after the withdrawal change.

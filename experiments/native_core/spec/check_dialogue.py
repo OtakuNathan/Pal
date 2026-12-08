@@ -69,6 +69,25 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
 
+    def check_count(work):
+        model = SPEC / "DialogueCountSafety.tla"
+        check(model, "dialogue_count", True)
+        for name, before, after, invariant in (
+            ("count_early_verdict", r'/\ state="CountJoining" /\ joined', r'/\ state="CountJoining"', "VerifiedAfterJoin"),
+            ("count_stale_right", r'/\ state="Prepared" /\ bound=revision /\ ~stopped', r'/\ state="Prepared" /\ ~stopped', "NoStaleSubmission"),
+            ("count_accept_failure", r'/\ state="Preparing" /\ verified /\ bound=revision', r'/\ state="Preparing" /\ bound=revision', "NoFailedSubmission"),
+            ("count_submit_after_stop", r'/\ state="Prepared" /\ bound=revision /\ ~stopped', r'/\ state="Prepared" /\ bound=revision', "NoStoppedSubmission"),
+        ):
+            source = model.read_text()
+            assert source.count(before) == 1, name
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / model.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
+
     def check_active_tail(work):
         model = SPEC / "ActiveTailCompactSafety.tla"
         check(model, "active_tail_compact")
@@ -298,6 +317,7 @@ def main() -> int:
             run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check", "--terminals", '{"Closed"}')
             check(phase, "auto_phase")
             check_auto_compact(work)
+            check_count(work)
             return 0
         if args.active_tail_only:
             check_active_tail(work)
@@ -727,6 +747,7 @@ def main() -> int:
         check_cold_roster(work)
         check_active_tail(work)
         check_auto_compact(work)
+        check_count(work)
         check_local_text(work)
         check_resident_control(work)
         human_phase = SPEC / "HumanSessionPhase.tla"
