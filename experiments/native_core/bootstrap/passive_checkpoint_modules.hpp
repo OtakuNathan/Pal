@@ -1,0 +1,57 @@
+#pragma once
+#include "../persistence/journal.hpp"
+#include "../persistence/snapshot_transaction.hpp"
+#include "pal_native/resident_manifest.hpp"
+#include <memory>
+
+namespace pal::native_v1::bootstrap {
+// Detached, type-erased evidence from a state-only module. These outcomes
+// carry no operation, execution or file-access authority.
+enum class PassiveStage { bind, decode, capture, prepare, install, finish, transaction };
+struct PassiveDomainFailure {
+  int code;
+  std::size_t index;
+  persistence::Failure storage;
+};
+struct PassiveModuleFault {
+  std::string module;
+  PassiveStage stage;
+  std::variant<persistence::manifest::Code, persistence::Failure, PassiveDomainFailure, persistence::snapshot_transaction::Code> evidence;
+};
+template <class T> using PassiveOutcome = std::variant<T, PassiveModuleFault>;
+using PassiveContributions = std::vector<persistence::ModuleContribution>;
+
+class PassiveCheckpointPlan;
+// Published only from a fully prepared, installed and finished detached
+// graph. The owner is resident-affine; callers receive owning values only.
+class PassiveCheckpointModules final {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+  explicit PassiveCheckpointModules(std::unique_ptr<Impl>);
+  friend class PassiveCheckpointPlan;
+
+public:
+  ~PassiveCheckpointModules();
+  PassiveCheckpointModules(PassiveCheckpointModules const&) = delete;
+  PassiveCheckpointModules& operator=(PassiveCheckpointModules const&) = delete;
+  [[nodiscard]] PassiveOutcome<PassiveContributions> capture();
+};
+
+// Startup declares actual module factories once. Unknown declarations are
+// refused, rather than treating the recovered shell as a module owner.
+// Memory is independently prepared/captured by the Memory checkpoint port.
+class PassiveCheckpointPlan final {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+  explicit PassiveCheckpointPlan(std::unique_ptr<Impl>);
+
+public:
+  ~PassiveCheckpointPlan();
+  PassiveCheckpointPlan(PassiveCheckpointPlan const&) = delete;
+  PassiveCheckpointPlan& operator=(PassiveCheckpointPlan const&) = delete;
+  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module>);
+  // Inputs come from the actual authenticated MemoryCheckpoint admission:
+  // its normalized detached shell, or authenticated absence.
+  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed);
+};
+}

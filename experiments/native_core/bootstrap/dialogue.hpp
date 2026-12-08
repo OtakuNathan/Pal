@@ -1,6 +1,6 @@
 #pragma once
 #include "memory_checkpoint.hpp"
-#include "../checklist/owner.hpp"
+#include "passive_checkpoint_modules.hpp"
 #include "../prompt/epoch.hpp"
 #include "../prompt/compact_projection.hpp"
 #include "pal_native/model_host_values.hpp"
@@ -37,10 +37,9 @@ struct RecoveryEvidence {
   history::TableOutcome history;
   history::Status cut;
 };
-using DialogueEvidence =
-    std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared, model::RegistryJoin,
-                 MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure, RecoveryEvidence, PrefixPromotion,
-                 model::HostCatalogueBindingReceipt, MemoryArchiveReconcileJoin, MemoryContributionFailure, checklist::Failure>;
+using DialogueEvidence = std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared,
+                                      model::RegistryJoin, MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure,
+                                      RecoveryEvidence, PrefixPromotion, model::HostCatalogueBindingReceipt, MemoryArchiveReconcileJoin, PassiveModuleFault>;
 struct DialogueFault {
   DialogueCode code;
   DialogueEvidence evidence{};

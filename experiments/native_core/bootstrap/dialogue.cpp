@@ -82,40 +82,15 @@ class DialogueOwner::Impl {
   std::unique_ptr<MemoryCheckpoint> journal_;
   std::unique_ptr<m::ModelHostPort> model_;
   std::unique_ptr<execution::OwnerCell<ColdMemory>> memory_;
-  // The mounted passive owner roster is immutable for this resident.
-  // No recovered opaque state can become a substitute for a live owner.
-  bool checklist_enabled_ = false;
+  // Startup plan and the published state-only graph are distinct owners.
+  std::unique_ptr<PassiveCheckpointPlan> passive_plan_;
+  std::unique_ptr<PassiveCheckpointModules> passive_modules_;
   std::optional<DialogueFault> graph_fault_;
-  std::unique_ptr<checklist::Owner> checklist_;
-  using Contributions = std::vector<p::ModuleContribution>;
-  std::variant<Contributions, DialogueFault> capture_modules() {
-    if(!checklist_enabled_) return Contributions{};
-    if(!checklist_) return fault(DialogueCode::invariant);
-    auto captured = checklist_->capture();
-    if(auto* failed = std::get_if<checklist::Failure>(&captured)) return fault(DialogueCode::module_state, *failed);
-    Contributions result;
-    result.push_back(std::get<p::ModuleContribution>(std::move(captured)));
-    return result;
-  }
-  std::variant<std::unique_ptr<checklist::Owner>, DialogueFault> prepare_modules(p::Bytes shell, bool existed) {
-    if(!checklist_enabled_) return std::unique_ptr<checklist::Owner>{};
-    auto candidate = std::make_unique<checklist::Owner>();
-    if(!existed) return candidate;
-    auto decoded = p::decode_value(std::move(shell));
-    if(!decoded.failure.ok()) return fault(DialogueCode::module_state, decoded.failure);
-    auto& value = decoded.value;
-    auto invalid = [] { return fault(DialogueCode::module_state, MemoryContributionFailure{p::manifest::Code::invalid_payload, "checklist"}); };
-    if(!value.is_object() || !value.contains("modules") || !value["modules"].is_object() || !value["modules"].contains("checklist")) return invalid();
-    auto& record = value["modules"]["checklist"];
-    if(!record.is_object() || !record.contains("schema_version") || !record["schema_version"].is_string() || !record.contains("payload")) return invalid();
-    auto packed = p::encode_value(record["payload"]);
-    if(!packed.failure.ok()) return fault(DialogueCode::module_state, packed.failure);
-    auto prepared = checklist::Owner::prepare_restore({"checklist", record["schema_version"].get<std::string>(), {std::move(packed.value)}});
-    if(auto* failed = std::get_if<checklist::Failure>(&prepared)) return fault(DialogueCode::module_state, *failed);
-    auto installed = candidate->install(std::get<checklist::Prepared>(std::move(prepared)));
-    if(auto* failed = std::get_if<checklist::Failure>(&installed)) return fault(DialogueCode::module_state, *failed);
-    if(!std::get<bool>(installed)) return fault(DialogueCode::invariant);
-    return candidate;
+  std::variant<PassiveContributions, DialogueFault> capture_modules() {
+    if(!passive_modules_) return fault(DialogueCode::invariant);
+    auto captured = passive_modules_->capture();
+    if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
+    return std::get<PassiveContributions>(std::move(captured));
   }
   struct Pending {
     DialogueWait wait;
@@ -257,8 +232,8 @@ class DialogueOwner::Impl {
       turn.report.persistence = std::move(*failed);
       return report_terminal(false);
     }
-    auto receipt =
-        memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, "resident_checkpoint", std::get<Contributions>(std::move(modules))); });
+    auto receipt = memory_->write(
+        [&](ColdMemory& state) { return journal_->begin_save(state, "resident_checkpoint", std::get<PassiveContributions>(std::move(modules))); });
     auto operation = storage_operation<E::Save>(DialogueOperation::save, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.persistence = std::move(*error);
@@ -747,11 +722,11 @@ class DialogueOwner::Impl {
     auto install = memory_->write([&](ColdMemory& state) -> MemoryCompactInstall {
       if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate))
         return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin}, current.input.run, text->value.identity,
-                                                    std::move(text->document), current.input.timestamp, std::get<Contributions>(std::move(modules)));
+                                                    std::move(text->document), current.input.timestamp, std::get<PassiveContributions>(std::move(modules)));
       if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) {
         auto identity = opaque->identity;
         return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
-                                                      std::move(*opaque), current.input.timestamp, std::get<Contributions>(std::move(modules)));
+                                                      std::move(*opaque), current.input.timestamp, std::get<PassiveContributions>(std::move(modules)));
       }
       return {{MemoryCheckpointCode::unavailable}};
     });
@@ -814,12 +789,14 @@ class DialogueOwner::Impl {
       if(!active.outcome) return reject(history_fault(active.outcome));
       if(active.seen) return reject(fault(DialogueCode::active_history));
     }
-    auto modules = prepare_modules(std::move(result.module_shell), existed);
-    if(auto* failed = std::get_if<DialogueFault>(&modules)) return reject(std::move(*failed));
+    if(!passive_plan_) return reject(fault(DialogueCode::invariant));
+    auto modules = passive_plan_->restore(std::move(result.module_shell), existed);
+    if(auto* failed = std::get_if<PassiveModuleFault>(&modules)) return reject(fault(DialogueCode::module_state, std::move(*failed)));
     // Both owners are detached and validated. Publish only the complete
     // graph; the resident phase still fences ingress until reconciliation.
     memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
-    checklist_ = std::get<std::unique_ptr<checklist::Owner>>(std::move(modules));
+    passive_modules_ = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(modules));
+    passive_plan_.reset();
     // A validated current native checkpoint can settle crash-left archive
     // debt before admitting any new user request. Legacy/synthesized cut
     // migration has its own explicitly selected cold path.
@@ -858,17 +835,12 @@ class DialogueOwner::Impl {
 
 public:
   Impl(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity) {
-    for(auto const& item : descriptors.descriptors.current) {
-      if(item.id == "memory") continue;
-      if(item.id != "checklist" || item.schema != "1" || checklist_enabled_) {
-        auto code = item.id != "checklist" ? p::manifest::Code::module_set
-                    : item.schema != "1"   ? p::manifest::Code::unsupported_schema
-                                           : p::manifest::Code::duplicate_module;
-        graph_fault_ = fault(DialogueCode::module_state, MemoryContributionFailure{code, item.id});
-        return;
-      }
-      checklist_enabled_ = true;
+    auto bound = PassiveCheckpointPlan::bind(descriptors.descriptors.current);
+    if(auto* failed = std::get_if<PassiveModuleFault>(&bound)) {
+      graph_fault_ = fault(DialogueCode::module_state, std::move(*failed));
+      return;
     }
+    passive_plan_ = std::get<std::unique_ptr<PassiveCheckpointPlan>>(std::move(bound));
     journal_ = std::make_unique<MemoryCheckpoint>(std::move(root), std::move(key), std::move(descriptors));
     model_ = std::make_unique<m::ModelHostPort>(capacity);
   }
@@ -1438,7 +1410,8 @@ public:
       }
       journal_.reset();
     }
-    checklist_.reset();
+    passive_modules_.reset();
+    passive_plan_.reset();
     memory_.reset();
     if(!phase_.dispatch<E::Close>()) return {false, fault(DialogueCode::invariant)};
     return {true, {}};

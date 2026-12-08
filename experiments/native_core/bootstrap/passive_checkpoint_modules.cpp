@@ -1,0 +1,214 @@
+#include "passive_checkpoint_modules.hpp"
+#include "../checklist/owner.hpp"
+#include <algorithm>
+#include <set>
+#include <thread>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native passive checkpoint composition requires exception-disabled compilation
+#endif
+
+namespace pal::native_v1::bootstrap {
+namespace p = persistence;
+namespace tx = persistence::snapshot_transaction;
+namespace {
+template <class T> PassiveModuleFault failure(std::string module, PassiveStage stage, T evidence) { return {std::move(module), stage, evidence}; }
+PassiveModuleFault transaction_fault(tx::Step step, tx::Code code) { return failure(std::move(step.module), PassiveStage::transaction, code); }
+std::optional<PassiveModuleFault> settle(tx::Transaction& transaction, tx::Step step, std::optional<PassiveModuleFault> fault = {}) {
+  auto result = transaction.acknowledge(
+      {step.action, step.ticket, step.index, step.module, fault ? tx::Result::failed : tx::Result::success, fault ? "module state refused" : ""});
+  if(result.code != tx::Code::ok) return transaction_fault(std::move(step), result.code);
+  return fault;
+}
+PassiveModuleFault checklist_fault(PassiveStage stage, checklist::Failure value) {
+  return failure("checklist", stage, PassiveDomainFailure{static_cast<int>(value.code), value.index, value.storage});
+}
+// A narrow, owning type-erased state interface. Only built-in passive
+// factories are selected here. No arbitrary callbacks or tool routing.
+struct Port {
+  virtual ~Port() = default;
+  virtual PassiveOutcome<p::ModuleContribution> capture() = 0;
+  virtual std::optional<PassiveModuleFault> finish_restore() = 0;
+};
+struct PreparedPort {
+  virtual ~PreparedPort() = default;
+  virtual PassiveOutcome<std::unique_ptr<Port>> install() = 0;
+};
+using Preparation = PassiveOutcome<std::unique_ptr<PreparedPort>>;
+using Prepare = Preparation (*)(std::optional<p::ModuleContribution>);
+struct Binding {
+  p::manifest::Module declaration;
+  Prepare prepare;
+};
+struct Slot {
+  std::string id, schema;
+  std::unique_ptr<PreparedPort> prepared;
+  std::unique_ptr<Port> owner;
+};
+class ChecklistPort final : public Port {
+  checklist::Owner owner_;
+
+public:
+  PassiveOutcome<p::ModuleContribution> capture() override {
+    auto captured = owner_.capture();
+    if(auto* failed = std::get_if<checklist::Failure>(&captured)) return checklist_fault(PassiveStage::capture, *failed);
+    return std::get<p::ModuleContribution>(std::move(captured));
+  }
+  PassiveOutcome<bool> install(checklist::Prepared value) {
+    auto installed = owner_.install(std::move(value));
+    if(auto* failed = std::get_if<checklist::Failure>(&installed)) return checklist_fault(PassiveStage::install, *failed);
+    return std::get<bool>(installed);
+  }
+  // Checklist has no deferred references to other owner ports.
+  std::optional<PassiveModuleFault> finish_restore() override { return {}; }
+};
+class PreparedChecklist final : public PreparedPort {
+  std::optional<checklist::Prepared> value_;
+
+public:
+  explicit PreparedChecklist(std::optional<checklist::Prepared> value) : value_(std::move(value)) {}
+  PassiveOutcome<std::unique_ptr<Port>> install() override {
+    auto candidate = std::make_unique<ChecklistPort>();
+    if(value_) {
+      auto installed = candidate->install(std::move(*value_));
+      if(auto* failed = std::get_if<PassiveModuleFault>(&installed)) return std::move(*failed);
+      if(!std::get<bool>(installed)) return failure("checklist", PassiveStage::install, tx::Code::invalid);
+    }
+    return std::unique_ptr<Port>(std::move(candidate));
+  }
+};
+Preparation prepare_checklist(std::optional<p::ModuleContribution> input) {
+  if(!input) return std::unique_ptr<PreparedPort>(std::make_unique<PreparedChecklist>(std::nullopt));
+  auto prepared = checklist::Owner::prepare_restore(std::move(*input));
+  if(auto* failed = std::get_if<checklist::Failure>(&prepared)) return checklist_fault(PassiveStage::prepare, *failed);
+  return std::unique_ptr<PreparedPort>(std::make_unique<PreparedChecklist>(std::get<checklist::Prepared>(std::move(prepared))));
+}
+}
+
+class PassiveCheckpointPlan::Impl {
+public:
+  const std::thread::id thread = std::this_thread::get_id();
+  std::vector<Binding> bindings;
+  std::vector<std::string> identities;
+};
+class PassiveCheckpointModules::Impl {
+public:
+  const std::thread::id thread = std::this_thread::get_id();
+  std::vector<Slot> slots;
+  std::vector<std::string> identities;
+};
+PassiveCheckpointPlan::PassiveCheckpointPlan(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+PassiveCheckpointPlan::~PassiveCheckpointPlan() = default;
+PassiveCheckpointModules::PassiveCheckpointModules(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+PassiveCheckpointModules::~PassiveCheckpointModules() = default;
+
+PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> PassiveCheckpointPlan::bind(std::vector<p::manifest::Module> declared) {
+  auto plan = std::make_unique<Impl>();
+  std::set<std::string> seen;
+  for(auto& declaration : declared) {
+    if(declaration.id == "memory") continue;
+    if(!seen.insert(declaration.id).second) return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::duplicate_module);
+    if(declaration.id != "checklist") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::module_set);
+    if(declaration.schema != "1") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::unsupported_schema);
+    plan->bindings.push_back({std::move(declaration), prepare_checklist});
+  }
+  std::sort(plan->bindings.begin(), plan->bindings.end(), [](auto const& a, auto const& b) {
+    return a.declaration.order == b.declaration.order ? a.declaration.id < b.declaration.id : a.declaration.order < b.declaration.order;
+  });
+  for(auto const& binding : plan->bindings) plan->identities.push_back(binding.declaration.id);
+  return std::unique_ptr<PassiveCheckpointPlan>(new PassiveCheckpointPlan(std::move(plan)));
+}
+
+PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan::restore(p::Bytes shell, bool existed) {
+  if(impl_->thread != std::this_thread::get_id()) return failure("", PassiveStage::transaction, tx::Code::wrong_owner);
+  auto candidate = std::make_unique<PassiveCheckpointModules::Impl>();
+  candidate->identities = impl_->identities;
+  for(auto const& binding : impl_->bindings) candidate->slots.push_back({binding.declaration.id, binding.declaration.schema, {}, {}});
+  p::Json records;
+  if(existed && !candidate->slots.empty()) {
+    auto decoded = p::decode_value(std::move(shell));
+    if(!decoded.failure.ok()) return failure("", PassiveStage::decode, decoded.failure);
+    if(!decoded.value.is_object() || !decoded.value.contains("modules") || !decoded.value["modules"].is_object())
+      return failure("", PassiveStage::decode, p::manifest::Code::invalid_payload);
+    records = std::move(decoded.value["modules"]);
+  }
+  // This transaction sequences only the auxiliary graph. Memory's real
+  // preparation and journal receipt remain with its actual owner. No
+  // synthetic Memory receipt is issued here.
+  tx::Transaction transaction({tx::Mode::restore, candidate->identities});
+  for(;;) {
+    auto step = transaction.next();
+    if(step.code != tx::Code::ok) return transaction_fault(step, step.code);
+    if(step.action == tx::Action::done) return std::unique_ptr<PassiveCheckpointModules>(new PassiveCheckpointModules(std::move(candidate)));
+    if(step.index >= candidate->slots.size() || step.module != candidate->slots[step.index].id) return transaction_fault(step, tx::Code::invalid);
+    auto& slot = candidate->slots[step.index];
+    std::optional<PassiveModuleFault> refused;
+    switch(step.action) {
+    case tx::Action::prepare: {
+      std::optional<p::ModuleContribution> input;
+      if(existed) {
+        auto found = records.find(slot.id);
+        if(found == records.end() || !found->is_object() || !found->contains("schema_version") || !(*found)["schema_version"].is_string() ||
+           !found->contains("payload")) {
+          refused = failure(slot.id, PassiveStage::prepare, p::manifest::Code::invalid_payload);
+          break;
+        }
+        auto packed = p::encode_value((*found)["payload"]);
+        if(!packed.failure.ok()) {
+          refused = failure(slot.id, PassiveStage::prepare, packed.failure);
+          break;
+        }
+        input.emplace(p::ModuleContribution{slot.id, (*found)["schema_version"].get<std::string>(), {std::move(packed.value)}});
+      }
+      auto prepared = impl_->bindings[step.index].prepare(std::move(input));
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) refused = std::move(*failed);
+      else slot.prepared = std::get<std::unique_ptr<PreparedPort>>(std::move(prepared));
+      if(!refused && !slot.prepared) refused = transaction_fault(step, tx::Code::invalid);
+      break;
+    }
+    case tx::Action::install: {
+      if(!slot.prepared || slot.owner) return transaction_fault(step, tx::Code::invalid);
+      auto prepared = std::move(slot.prepared);
+      auto installed = prepared->install();
+      if(auto* failed = std::get_if<PassiveModuleFault>(&installed)) refused = std::move(*failed);
+      else slot.owner = std::get<std::unique_ptr<Port>>(std::move(installed));
+      if(!refused && !slot.owner) refused = transaction_fault(step, tx::Code::invalid);
+      break;
+    }
+    case tx::Action::finish:
+      if(!slot.owner) return transaction_fault(step, tx::Code::invalid);
+      refused = slot.owner->finish_restore();
+      break;
+    default:
+      return transaction_fault(step, tx::Code::invalid);
+    }
+    if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
+  }
+}
+
+PassiveOutcome<PassiveContributions> PassiveCheckpointModules::capture() {
+  if(impl_->thread != std::this_thread::get_id()) return failure("", PassiveStage::transaction, tx::Code::wrong_owner);
+  PassiveContributions result;
+  result.reserve(impl_->slots.size());
+  tx::Transaction transaction({tx::Mode::capture, impl_->identities});
+  for(;;) {
+    auto step = transaction.next();
+    if(step.code != tx::Code::ok) return transaction_fault(step, step.code);
+    if(step.action == tx::Action::done) return result;
+    if(step.action != tx::Action::capture || step.index >= impl_->slots.size() || step.module != impl_->slots[step.index].id)
+      return transaction_fault(step, tx::Code::invalid);
+    auto& slot = impl_->slots[step.index];
+    if(!slot.owner) return transaction_fault(step, tx::Code::invalid);
+    auto captured = slot.owner->capture();
+    std::optional<PassiveModuleFault> refused;
+    if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) refused = std::move(*failed);
+    else {
+      auto part = std::get<p::ModuleContribution>(std::move(captured));
+      if(part.module_id != slot.id) refused = failure(slot.id, PassiveStage::capture, p::manifest::Code::module_set);
+      else if(part.schema_version != slot.schema) refused = failure(slot.id, PassiveStage::capture, p::manifest::Code::unsupported_schema);
+      else result.push_back(std::move(part));
+    }
+    if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
+  }
+}
+}

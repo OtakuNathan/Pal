@@ -302,6 +302,15 @@ object (up to 1 MiB):
   checkpoint persists the new exact manifest. Earlier Memory schemas
   need the separately supported cold migration path. The Checklist here
   is passive state only, not an additional tool/command surface.
+  Bootstrap binds state-only factories into a `PassiveCheckpointPlan`;
+  the published `PassiveCheckpointModules` contains unique native owners.
+  Its capture and restore use the existing generated SnapshotTransaction
+  receipt protocol (prepare every auxiliary owner, install into a detached
+  graph, finish, then publish). The Turn Owner sees only complete typed
+  contributions and module fault evidence; it does not know Checklist.
+  Memory's preparation, its actual capture and the physical journal join
+  stay with the Memory checkpoint owner. The auxiliary transaction never
+  fabricates a Memory receipt.
 - `shapes`, `assemblies`, `strategies`: arrays of
   `{identity,path,revision}` records. Paths are absolute and the actual
   Model registry validates descriptor identities and ABI. Never derive

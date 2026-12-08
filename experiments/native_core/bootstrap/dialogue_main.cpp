@@ -32,15 +32,25 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["system"] = journal->system;
     result["storage_cleanup"] = journal->cleanup;
   }
-  if(auto* module = std::get_if<MemoryContributionFailure>(&fault->evidence)) {
+  if(auto* module = std::get_if<PassiveModuleFault>(&fault->evidence)) {
     result["module"] = module->module;
-    result["manifest_code"] = static_cast<int>(module->code);
-  }
-  if(auto* checklist = std::get_if<checklist::Failure>(&fault->evidence)) {
-    result["module"] = "checklist";
-    result["module_code"] = static_cast<int>(checklist->code);
-    result["module_item"] = checklist->index;
-    result["storage_code"] = static_cast<int>(checklist->storage.code);
+    result["module_stage"] = static_cast<int>(module->stage);
+    if(auto* manifest = std::get_if<p::manifest::Code>(&module->evidence)) result["manifest_code"] = static_cast<int>(*manifest);
+    if(auto* domain = std::get_if<PassiveDomainFailure>(&module->evidence)) {
+      result["module_code"] = domain->code;
+      result["module_item"] = domain->index;
+      result["storage_code"] = static_cast<int>(domain->storage.code);
+      result["storage_extent"] = static_cast<int>(domain->storage.extent);
+      result["system"] = domain->storage.system;
+      result["storage_cleanup"] = domain->storage.cleanup;
+    }
+    if(auto* storage = std::get_if<p::Failure>(&module->evidence)) {
+      result["storage_code"] = static_cast<int>(storage->code);
+      result["storage_extent"] = static_cast<int>(storage->extent);
+      result["system"] = storage->system;
+      result["storage_cleanup"] = storage->cleanup;
+    }
+    if(auto* transaction = std::get_if<p::snapshot_transaction::Code>(&module->evidence)) result["transaction_code"] = static_cast<int>(*transaction);
   }
   if(auto* archive = std::get_if<MemoryArchiveReconcileJoin>(&fault->evidence)) {
     result["archive_transport"] = static_cast<int>(archive->transport.code);

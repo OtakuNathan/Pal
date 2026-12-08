@@ -1345,7 +1345,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         set_target_properties(pal_native_model_host PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
     endif()
     if(TARGET pal_native_cold_restore AND TARGET pal_native_prompt_owner AND PAL_NATIVE_MODEL_NOEXCEPT)
-        add_library(pal_native_dialogue STATIC bootstrap/dialogue.cpp)
+        add_library(pal_native_dialogue STATIC bootstrap/dialogue.cpp bootstrap/passive_checkpoint_modules.cpp)
         set_target_properties(pal_native_dialogue PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_link_libraries(pal_native_dialogue PUBLIC pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             PRIVATE pal_native_checklist_owner pal_native_model_compile_mode OpenSSL::Crypto)

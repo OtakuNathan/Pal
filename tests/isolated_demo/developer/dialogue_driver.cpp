@@ -1,4 +1,5 @@
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../experiments/native_core/checklist/owner.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_host.hpp"
 #include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
@@ -1258,6 +1259,27 @@ int main(int argc, char** argv) {
     return 0;
   }
   if(argc == 2 && std::string_view(argv[1]) == "--passive-module-restore") {
+    auto roster = passive_descriptors().descriptors.current;
+    auto invalid = roster;
+    invalid.push_back(roster.back());
+    auto duplicate = take<b::PassiveModuleFault>(b::PassiveCheckpointPlan::bind(std::move(invalid)));
+    check(duplicate.stage == b::PassiveStage::bind && std::get<p::manifest::Code>(duplicate.evidence) == p::manifest::Code::duplicate_module);
+    invalid = roster;
+    invalid.back().schema = "999";
+    auto schema = take<b::PassiveModuleFault>(b::PassiveCheckpointPlan::bind(std::move(invalid)));
+    check(schema.stage == b::PassiveStage::bind && std::get<p::manifest::Code>(schema.evidence) == p::manifest::Code::unsupported_schema);
+    auto plan = take<std::unique_ptr<b::PassiveCheckpointPlan>>(b::PassiveCheckpointPlan::bind(std::move(roster)));
+    auto candidate = take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
+    auto captured = take<b::PassiveContributions>(candidate->capture());
+    check(captured.size() == 1 && captured.front().module_id == "checklist" && captured.front().schema_version == "1");
+    auto state = p::decode_value(std::move(captured.front().payload.bytes));
+    check(state.failure.ok() && state.value == p::Json{{"plan", nullptr}});
+    std::thread foreign([&] {
+      auto refuse = take<b::PassiveModuleFault>(candidate->capture());
+      check(refuse.stage == b::PassiveStage::transaction &&
+            std::get<p::snapshot_transaction::Code>(refuse.evidence) == p::snapshot_transaction::Code::wrong_owner);
+    });
+    foreign.join();
     std::error_code ec;
     auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-passive-XXXXXX").string();
     check(!ec && ::mkdtemp(directory.data()));
@@ -1274,8 +1296,9 @@ int main(int argc, char** argv) {
       roster.descriptors.current.push_back({"unbound", "1", {"1"}, 200});
       b::DialogueOwner owner(directory, key(), std::move(roster), 4);
       auto failed = take<b::DialogueFault>(owner.start());
-      auto evidence = std::get<b::MemoryContributionFailure>(failed.evidence);
-      check(failed.code == b::DialogueCode::module_state && evidence.module == "unbound" && owner.close().closed);
+      auto evidence = std::get<b::PassiveModuleFault>(failed.evidence);
+      check(failed.code == b::DialogueCode::module_state && evidence.module == "unbound" && evidence.stage == b::PassiveStage::bind &&
+            std::get<p::manifest::Code>(evidence.evidence) == p::manifest::Code::module_set && owner.close().closed);
     }
     {
       b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
@@ -1286,7 +1309,9 @@ int main(int argc, char** argv) {
     {
       b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
       auto failed = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
-      check(failed.code == b::DialogueCode::module_state && std::get<c::Failure>(failed.evidence).code == c::Code::empty_plan);
+      auto evidence = std::get<b::PassiveModuleFault>(failed.evidence);
+      check(failed.code == b::DialogueCode::module_state && evidence.module == "checklist" && evidence.stage == b::PassiveStage::prepare &&
+            std::get<b::PassiveDomainFailure>(evidence.evidence).code == static_cast<int>(c::Code::empty_plan));
       check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy && owner.close().closed);
     }
     std::filesystem::remove_all(directory, ec);

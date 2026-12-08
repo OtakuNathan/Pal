@@ -4961,3 +4961,37 @@ fixture without the new restore test. Production has not been activated.
 The complete Execution module graph, cross-module installation and
 actual reference protection across the independent Resident checkpoint
 remain separate integration work; this does not claim full cutover.
+
+### Bind the passive module transaction outside the Turn Owner
+
+The independent native DialogueOwner no longer knows Checklist or its
+payload layout. Bootstrap binds a state-only factory plan, separate from
+the live uniquely owned auxiliary graph. An unknown, duplicate or wrong
+current schema fails binding. The actual existing Jacquard
+SnapshotTransaction drives each auxiliary prepare, install, finish and
+capture using exact module/index/ticket receipts. Prepared domain state
+and installed owners remain detached until the complete graph is finished;
+a failure discards the detached candidates. The concrete Checklist owner
+and its move-only prepared state are used through owning type-erased
+native ports, without Python objects, an executable callback or any new
+tool/command surface. The generic module fault preserves module, stage,
+typed manifest/transaction evidence and domain/storage detail.
+
+The enclosing MemoryCheckpoint still owns actual native Memory
+preparation, capture and the physical journal join. The auxiliary
+transaction does not invent a Memory receipt; DialogueOwner publishes
+the recovered Memory and auxiliary graph together behind its existing
+startup fencing, and moves all current contributions into the existing
+ordinary/Compact save admission. The complete production Execution
+and extension graph is not mounted by this composition.
+
+Actual exception-disabled model/IR build (Lease checking enabled),
+independent dialogue executable without libpython. Focused verification:
+27 native dialogue pytest, 2 pinned legacy ordinary effort/handoff
+comparisons, 11 CTest including the actual SnapshotTransaction driver.
+The direct passive-graph fixture also checks duplicate/schema refusal,
+fresh capture and wrong-thread admission. Actual generated relation
+conformance and TLC: 2 safe models and both exact-join and early-install
+mutants detected. Native multi-module dialogue/Compact/restart Memcheck:
+zero definite, indirect or possible loss, zero memory-access errors,
+3,532 bytes still reachable as before. No production activation.
