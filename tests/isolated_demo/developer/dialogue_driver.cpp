@@ -1438,7 +1438,52 @@ void composed_human_host(std::string root, std::string manifest) {
   auto done = second.host->close();
   check(done.controls_closed && done.dialogue.closed);
 }
+void passive_execution_clock() {
+  auto roster = passive_descriptors().descriptors.current;
+  roster.push_back({"execution", "2", {"2"}, 200});
+  auto plan = take<std::unique_ptr<b::PassiveCheckpointPlan>>(b::PassiveCheckpointPlan::bind(std::move(roster)));
+  auto candidate = take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
+  check(!candidate->record_user("turn-one"));
+  check(!candidate->record_user("turn-one"));
+  check(!candidate->record_user("turn-two"));
+  auto captured = take<b::PassiveContributions>(candidate->capture());
+  check(captured.size() == 2 && captured[1].module_id == "execution");
+  auto state = p::decode_value(captured[1].payload.bytes);
+  check(state.failure.ok() && state.value["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 2);
+  check(state.value["turn_contexts"].size() == 2);
+  p::Json modules = p::Json::object();
+  for(auto part : captured) {
+    auto decoded = p::decode_value(std::move(part.payload.bytes));
+    check(decoded.failure.ok());
+    modules.emplace(part.module_id, p::Json{{"schema_version", part.schema_version}, {"payload", std::move(decoded.value)}});
+  }
+  auto restore = [&](p::Json values) {
+    auto shell = p::encode_value({{"modules", std::move(values)}});
+    check(shell.failure.ok());
+    return plan->restore(std::move(shell.value), true);
+  };
+  auto corrupt = modules;
+  corrupt["execution"]["payload"]["turn_contexts"]["turn-one"]["execution_lifetime_id"] = "missing";
+  auto invalid = take<b::PassiveModuleFault>(restore(std::move(corrupt)));
+  check(invalid.module == "execution" && invalid.stage == b::PassiveStage::install);
+  corrupt = modules;
+  corrupt["execution"]["payload"]["result_snapshots"]["refs"].push_back(p::Json::object());
+  auto unsupported = take<b::PassiveModuleFault>(restore(std::move(corrupt)));
+  check(unsupported.module == "execution" && unsupported.stage == b::PassiveStage::prepare);
+  auto restored = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore(modules));
+  check(!restored->record_user("turn-three"));
+  auto again = take<b::PassiveContributions>(restored->capture());
+  auto next = p::decode_value(std::move(again[1].payload.bytes));
+  check(next.failure.ok() && next.value["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 3);
+  check(next.value["turn_contexts"].size() == 3);
+  auto original = take<b::PassiveContributions>(candidate->capture());
+  check(original[1].payload.bytes == captured[1].payload.bytes);
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--passive-execution-clock") {
+    passive_execution_clock();
+    return 0;
+  }
   if(argc == 3 && (std::string_view(argv[1]) == "--seed-passive" || std::string_view(argv[1]) == "--seed-memory")) {
     auto created = p::runtime_key::resolve(argv[2], p::runtime_key::Policy::create_if_pristine);
     check(created.failure.ok() && created.key);

@@ -61,7 +61,9 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     compact_summary = "The first private exchange was summarized."
     answers = {"first private question": "first private answer",
                "second private question": "second private answer",
-               "third private question": "third private answer"}
+               "third private question": "third private answer",
+               "fourth private question": "fourth private answer",
+               "fifth private question": "fifth private answer"}
     if benchmark:
         answers = {line: f"private benchmark answer {index:03d}" for index, line in enumerate(benchmark_lines())}
 
@@ -431,9 +433,8 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
             assert check_roster(descriptors) == f"restore: memory prepared\nsequence: {sequence}\n"
             assert check_roster(descriptors[:2], expected=1) == "restore: refused (manifest)\n"
 
-            # No valid current deployment may claim that the unsupported
-            # Execution snapshot is mounted. Verify actual refusal, no
-            # new provider request and no change to the durable checkpoint.
+            # Omitting any persisted module still refuses before changing
+            # the durable checkpoint or contacting the provider.
             def durable():
                 files = new_root / "data/core"
                 return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -448,31 +449,70 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
                               "--show-leak-kinds=all", "--errors-for-leak-kinds=definite,indirect,possible", *invocation]
             deployment = json.loads(manifest.read_text())
             deployment["schema"] = "pal.native.dialogue.v3"
-            for roster, stage in ((["memory", "checklist"], "restore"),
-                                  (["memory", "checklist", "execution"], "deployment")):
-                deployment["modules"] = roster
-                manifest.write_text(json.dumps(deployment))
-                refused = subprocess.run(
-                    [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
-                    input="", text=True, capture_output=True, timeout=30, env=native_env)
-                if memcheck:
-                    print(refused.stderr)
-                assert refused.returncode == 1, (refused.stdout, refused.stderr)
-                events = [json.loads(line) for line in refused.stdout.splitlines()]
-                assert len(events) == 1 and events[0]["event"] == "error" and events[0]["stage"] == stage, events
-                if stage == "restore":
-                    fault = events[0]["fault"]
-                    assert fault["recovery_stage"] == "manifest" and fault["recovery_sequence"] == sequence
-                    assert fault["manifest_code"] == 3 and fault["extra_modules"] == ["execution"], fault
-                    # No snapshot contents, key or raw recovery payload in
-                    # the user-facing typed refusal.
-                    assert "first private question" not in json.dumps(events)
-                assert len(requests) == 3 and not count_requests
-                assert durable() == before and diagnostic(*args) == authenticated
+            deployment["modules"] = ["memory", "checklist"]
+            manifest.write_text(json.dumps(deployment))
+            refused = subprocess.run(
+                [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
+                input="", text=True, capture_output=True, timeout=30, env=native_env)
+            if memcheck:
+                print(refused.stderr)
+            assert refused.returncode == 1, (refused.stdout, refused.stderr)
+            events = [json.loads(line) for line in refused.stdout.splitlines()]
+            assert len(events) == 1 and events[0]["event"] == "error" and events[0]["stage"] == "restore", events
+            fault = events[0]["fault"]
+            assert fault["recovery_stage"] == "manifest" and fault["recovery_sequence"] == sequence
+            assert fault["manifest_code"] == 3 and fault["extra_modules"] == ["execution"], fault
+            assert "first private question" not in json.dumps(events)
+            assert len(requests) == 3 and not count_requests
+            assert durable() == before and diagnostic(*args) == authenticated
             assert open_resident_journal(new_root, read_only=True).read() == snapshot
+
+            # Explicitly mount the real passive logical clock alongside
+            # Memory and Checklist; no tool surface or file grants are
+            # added. Restart with the actual next generation on disk.
+            deployment["modules"] = ["memory", "checklist", "execution"]
+            manifest.write_text(json.dumps(deployment))
+            # Legacy Wizard re-enables its synthetic stub:// endpoint
+            # on each start. Remove that test-only, inactive endpoint using
+            # the explicit offline native catalogue API before exercising
+            # the real HTTP fixture. No checkpoint record is edited.
+            diagnostic("llm", "delete", "stub-stub-model", "--runtime-root", str(new_root))
+            assert durable() == before
+            old_execution = snapshot["modules"]["execution"]["payload"]
+            assert old_execution["result_snapshots"]["refs"] == []
+            old_sessions = old_execution["logical_execution"]["sessions"]
+            prior_clock = old_sessions.get("pal:resident", {}).get("current_user_turn", 0)
+            for offset, word in enumerate(("fourth", "fifth"), 1):
+                result = subprocess.run(
+                    [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
+                    input=f"{word} private question\n/quit\n", text=True, capture_output=True, timeout=60, env=native_env)
+                if memcheck:
+                    print(result.stderr)
+                    assert "ERROR SUMMARY: 0 errors" in result.stderr
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                events = [json.loads(line) for line in result.stdout.splitlines()]
+                assert any(row.get("event") == "reply" and row.get("text") == f"{word} private answer"
+                           for row in events), events
+                restored = open_resident_journal(new_root, read_only=True).read()
+                assert restored["sequence"] > sequence
+                assert restored["modules"]["checklist"] == snapshot["modules"]["checklist"]
+                execution = restored["modules"]["execution"]["payload"]
+                assert execution["result_snapshots"] == old_execution["result_snapshots"]
+                sessions = execution["logical_execution"]["sessions"]
+                clock = sessions["pal:resident"]
+                assert clock["current_user_turn"] == prior_clock + offset
+                for sid, prior in old_sessions.items():
+                    if sid == "pal:resident":
+                        assert prior["input_ids"].items() <= clock["input_ids"].items()
+                    else:
+                        assert sessions[sid] == prior
+                assert old_execution["turn_contexts"].items() <= execution["turn_contexts"].items()
+                assert not requests[-1].get("tools")
+                wire = str(message_rows(requests[-1]))
+                assert "first private question" in wire and "third private answer" in wire
+            assert len(requests) == 5 and not count_requests
             assert legacy_file.read_bytes() == original
-            print(f"legacy sequence {sequence}: full encrypted import and detached Memory recovery pass; "
-                  "unsupported execution roster refuses before generation")
+            print(f"legacy sequence {sequence}: full encrypted import, passive restore, resumed ordinary dialogue and restart pass")
             return
         requests.clear()
         count_requests.clear()

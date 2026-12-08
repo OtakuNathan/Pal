@@ -98,10 +98,17 @@ conversion, not a declaration that the current native module graph can
 take ownership of every stored module. Actual legacy ordinary-dialogue
 checkpoints include Memory v6, Checklist v1 and Execution v2 even without
 tool calls. Detached `check-restore` can prepare Memory against that
-complete descriptor inventory; the independent ordinary human host
-currently refuses the full checkpoint because it lacks the corresponding
-Execution owner composition. It must not drop that module or pretend to
-mount an unsupported owner to get a successful startup.
+complete descriptor inventory. The independent ordinary human host may
+explicitly declare all three modules: its passive Execution clock uses
+the real native logical-state Store to prepare/install and capture the
+canonical v2 semantic lifetime, input counters and turn contexts.
+Ordinary admitted user input advances that owner and is checkpointed
+alongside Memory and Checklist. A checkpoint carrying result snapshots,
+file snapshot metadata or file-result ownership requires a corresponding
+result owner and is refused before generation; this composition grants
+no tool or file access. Omitting a persisted module remains a refusal.
+The actual legacy-to-native handoff fixture now resumes ordinary dialogue
+and restarts with the complete three-module checkpoint.
 
 The detached diagnostic reports only a preparation/absence receipt, sequence, or refusal
 stage; it cannot certify other modules' opaque payloads or their later
@@ -349,19 +356,24 @@ strict JSON object (up to 1 MiB):
   accepts an explicit nonempty `system` literal. Versions 2 through 4 forbid
   that field: identity has one persisted source. No schema rewrites a
   committed frozen preamble.
-- `modules` (required in v3 and v4): `["memory"]` or
-  `["memory", "checklist"]`. Memory is mandatory, Checklist optional,
-  and duplicates, unknown names and non-string entries are refused
+- `modules` (required in v3 and v4): Memory is mandatory, Checklist
+  and the passive Execution clock are optional (for example
+  `["memory", "checklist", "execution"]`).
+  Duplicates, unknown names and non-string entries are refused
   at deployment admission. The trusted startup declaration selects the
   live native owners, not the recovered checkpoint. Schema and restore
   order are fixed by those native owners (Memory 6 / 100, Checklist 1 /
-  150); input order is irrelevant. Restoring a checkpoint with extra
+  150, Execution 2 / 200); input order is irrelevant. Restoring a checkpoint with extra
   modules is a refusal, never a silent deletion. Explicitly selecting
   Checklist in v3 or v4 can use the existing authenticated Checklist-addition
   upgrade from a matching Memory-only checkpoint; a successful next
   checkpoint persists the new exact manifest. Earlier Memory schemas
-  need the separately supported cold migration path. The Checklist here
-  is passive state only, not an additional tool/command surface.
+  need the separately supported cold migration path. Checklist and
+  Execution are state-only in this ordinary-text composition. Execution
+  admission accepts canonical clock-only v2 state; it does not mount
+  invocation or result authority. Only the existing Checklist-addition
+  manifest upgrade is supported, not implicit Execution insertion into
+  an older manifest.
   Bootstrap binds state-only factories into a `PassiveCheckpointPlan`;
   the published `PassiveCheckpointModules` contains unique native owners.
   Its capture and restore use the existing generated SnapshotTransaction

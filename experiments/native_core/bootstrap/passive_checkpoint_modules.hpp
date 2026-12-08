@@ -35,6 +35,7 @@ public:
   PassiveCheckpointModules(PassiveCheckpointModules const&) = delete;
   PassiveCheckpointModules& operator=(PassiveCheckpointModules const&) = delete;
   [[nodiscard]] PassiveOutcome<PassiveContributions> capture();
+  [[nodiscard]] std::optional<PassiveModuleFault> record_user(std::string turn);
 };
 
 // Startup declares actual module factories once. Unknown declarations are

@@ -1352,6 +1352,8 @@ public:
     if(!opening.outcome) return fail_before_stream(history_fault(opening.outcome));
     turn.record = true;
     turn.active = opening.token;
+    if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
+    if(auto error = passive_modules_->record_user(turn.input.turn)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*error)));
     auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
       auto value = pr::prepare_epoch(
           *state.records, *state.cut,

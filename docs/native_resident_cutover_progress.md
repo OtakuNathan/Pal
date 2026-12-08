@@ -8070,3 +8070,45 @@ accesses still fail the repository-wide check). The provider schema/index
 facet, later generation maintenance, independent resident runtime and 20
 old production source sites remain migration work. No new FSM, no
 deployment, no remote CI.
+
+
+### Independent ordinary-dialogue handoff with the actual Execution clock
+
+Closed the previously reproducible full ordinary-dialogue checkpoint
+refusal: the explicitly declared Memory v6 / Checklist v1 / Execution v2
+roster now mounts the actual native logical-state Store as a passive
+clock owner. It decodes canonical v2 lifetime IDs, turn counters, input
+IDs, retention, retired flags and turn contexts, prepares and installs
+through the real generated logical restore relation, and captures the
+actual owned state. User admission advances the same resident semantic
+clock using existing logical input deduplication; a side question or
+control operation does not advance it. Reset still prepares the detached
+empty auxiliary graph. The existing snapshot transaction orders
+prepare/install/finish and capture. No checkpoint module is discarded.
+Other result/authority state explicitly refuses rather than being
+passed through as a mounted owner: this ordinary-text host has no tool
+dispatch or file authority, and still does not admit referenced tool
+history. This is a data-only slice, not the complete Execution module.
+
+The actual independent 27874658 oracle generates three turns with an
+effort change and writes its original sequence-12 checkpoint. The full
+encrypted import remains exact; the incomplete roster still refuses
+without a provider call or journal change. The complete passive roster
+resumes a fourth exchange, closes/restarts and generates a fifth.
+Native wire retains the original text history; the actual saved resident
+clock advances from 3 to 5 and preserves the old input and turn context
+maps, Checklist and empty snapshot-reference state. The private test
+explicitly removes the inactive Wizard-reseeded synthetic stub:// endpoint
+using the Native offline catalogue command, not by modifying checkpoint
+bytes or accepting an unsupported endpoint. The original encrypted
+legacy file remains byte-identical. Actual exception-disabled standalone
+and focused native driver built; migration fixture and six nearby
+dialogue/compact/reset tests passed, and two passive-owner CTests passed
+including duplicate semantic input, detached corruption refusal and
+nonempty reference refusal. Unsuppressed Memcheck of the actual refused
+roster and two successful Native lifecycles shows zero definite, indirect
+or possible loss and zero errors in all three processes. The existing
+logical-lifetime/restore and snapshot-transaction generated-relation
+TLC suites pass, including their expected mutants. No topology changed.
+Full active Execution, plugin graph, production run and remaining
+source audit/release gates remain open. No deployment or remote CI.

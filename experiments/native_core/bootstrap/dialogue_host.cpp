@@ -65,9 +65,9 @@ p::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 1
 std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value) {
   // The trusted deployment names mounted modules. Their schemas and
   // restoration order come from the built-in native owners, not the disk.
-  if(!value.is_array() || value.empty() || value.size() > 2) return {};
+  if(!value.is_array() || value.empty() || value.size() > 3) return {};
   std::vector<p::manifest::Module> result;
-  bool memory = false, checklist = false;
+  bool memory = false, checklist = false, execution = false;
   for(auto const& item : value) {
     if(!item.is_string()) return {};
     if(item == "memory" && !memory) {
@@ -76,6 +76,9 @@ std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value
     } else if(item == "checklist" && !checklist) {
       result.push_back(checklist_declaration());
       checklist = true;
+    } else if(item == "execution" && !execution) {
+      result.push_back({"execution", "2", {"2"}, 200});
+      execution = true;
     } else return {};
   }
   if(!memory) return {};

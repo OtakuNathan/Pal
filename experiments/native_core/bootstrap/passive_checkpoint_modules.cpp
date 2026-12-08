@@ -1,5 +1,6 @@
 #include "passive_checkpoint_modules.hpp"
 #include "../checklist/owner.hpp"
+#include "passive_execution_clock.hpp"
 #include <algorithm>
 #include <set>
 #include <thread>
@@ -29,6 +30,7 @@ struct Port {
   virtual ~Port() = default;
   virtual PassiveOutcome<p::ModuleContribution> capture() = 0;
   virtual std::optional<PassiveModuleFault> finish_restore() = 0;
+  virtual std::optional<PassiveModuleFault> record_user(std::string) { return {}; }
 };
 struct PreparedPort {
   virtual ~PreparedPort() = default;
@@ -83,6 +85,56 @@ Preparation prepare_checklist(std::optional<p::ModuleContribution> input) {
   if(auto* failed = std::get_if<checklist::Failure>(&prepared)) return checklist_fault(PassiveStage::prepare, *failed);
   return std::unique_ptr<PreparedPort>(std::make_unique<PreparedChecklist>(std::get<checklist::Prepared>(std::move(prepared))));
 }
+namespace clock = execution_clock;
+namespace logical = execution::logical;
+PassiveModuleFault clock_failure(PassiveStage stage, int code) { return failure("execution", stage, PassiveDomainFailure{code, 0, {}}); }
+class ExecutionClockPort final : public Port {
+  execution::OwnerCell<logical::Store> owner_;
+
+public:
+  PassiveOutcome<p::ModuleContribution> capture() override {
+    auto bundle = owner_.read([](logical::Store const& owner) { return owner.bundle(); });
+    if(bundle.code != logical::Code::ok) return clock_failure(PassiveStage::capture, static_cast<int>(bundle.code));
+    auto packed = p::encode_value(clock::encode(std::move(bundle.value)));
+    if(!packed.failure.ok()) return failure("execution", PassiveStage::capture, packed.failure);
+    return p::ModuleContribution{"execution", "2", {std::move(packed.value)}};
+  }
+  std::optional<PassiveModuleFault> install(logical::StateBundle value) {
+    auto code = owner_.write([value = std::move(value)](logical::Store& owner) mutable {
+      auto prepared = owner.prepare(std::move(value));
+      if(prepared.code != logical::Code::ok) return prepared.code;
+      return owner.install(prepared.value).code;
+    });
+    if(code != logical::Code::ok) return clock_failure(PassiveStage::install, static_cast<int>(code));
+    return {};
+  }
+  std::optional<PassiveModuleFault> finish_restore() override { return {}; }
+  std::optional<PassiveModuleFault> record_user(std::string turn) override {
+    auto result = owner_.write([turn = std::move(turn)](logical::Store& owner) { return owner.begin_turn({turn, {"pal:resident", turn, 5}}).code; });
+    if(result != logical::Code::ok) return clock_failure(PassiveStage::install, static_cast<int>(result));
+    return {};
+  }
+};
+class PreparedClock final : public PreparedPort {
+  logical::StateBundle value_;
+
+public:
+  explicit PreparedClock(logical::StateBundle value) : value_(std::move(value)) {}
+  PassiveOutcome<std::unique_ptr<Port>> install() override {
+    auto port = std::make_unique<ExecutionClockPort>();
+    if(auto failed = port->install(std::move(value_))) return std::move(*failed);
+    return std::unique_ptr<Port>(std::move(port));
+  }
+};
+Preparation prepare_clock(std::optional<p::ModuleContribution> input) {
+  if(!input) return std::unique_ptr<PreparedPort>(std::make_unique<PreparedClock>(logical::StateBundle{}));
+  if(input->schema_version != "2") return failure("execution", PassiveStage::prepare, p::manifest::Code::unsupported_schema);
+  auto decoded = p::decode_value(std::move(input->payload.bytes));
+  if(!decoded.failure.ok()) return failure("execution", PassiveStage::decode, decoded.failure);
+  auto value = clock::decode(std::move(decoded.value));
+  if(auto* error = std::get_if<clock::Code>(&value)) return clock_failure(PassiveStage::prepare, 100 + static_cast<int>(*error));
+  return std::unique_ptr<PreparedPort>(std::make_unique<PreparedClock>(std::get<logical::StateBundle>(std::move(value))));
+}
 }
 
 class PassiveCheckpointPlan::Impl {
@@ -108,9 +160,13 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> PassiveCheckpointPlan::bi
   for(auto& declaration : declared) {
     if(declaration.id == "memory") continue;
     if(!seen.insert(declaration.id).second) return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::duplicate_module);
-    if(declaration.id != "checklist") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::module_set);
-    if(declaration.schema != "1") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::unsupported_schema);
-    plan->bindings.push_back({std::move(declaration), prepare_checklist});
+    if(declaration.id == "checklist") {
+      if(declaration.schema != "1") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::unsupported_schema);
+      plan->bindings.push_back({std::move(declaration), prepare_checklist});
+    } else if(declaration.id == "execution") {
+      if(declaration.schema != "2") return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::unsupported_schema);
+      plan->bindings.push_back({std::move(declaration), prepare_clock});
+    } else return failure(std::move(declaration.id), PassiveStage::bind, p::manifest::Code::module_set);
   }
   std::sort(plan->bindings.begin(), plan->bindings.end(), [](auto const& a, auto const& b) {
     return a.declaration.order == b.declaration.order ? a.declaration.id < b.declaration.id : a.declaration.order < b.declaration.order;
@@ -184,6 +240,16 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
     }
     if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
   }
+}
+
+std::optional<PassiveModuleFault> PassiveCheckpointModules::record_user(std::string turn) {
+  if(impl_->thread != std::this_thread::get_id()) return failure("", PassiveStage::transaction, tx::Code::wrong_owner);
+  for(auto& slot : impl_->slots) {
+    if(slot.id != "execution") continue;
+    if(!slot.owner) return failure(slot.id, PassiveStage::transaction, tx::Code::invalid);
+    return slot.owner->record_user(std::move(turn));
+  }
+  return {};
 }
 
 PassiveOutcome<PassiveContributions> PassiveCheckpointModules::capture() {
