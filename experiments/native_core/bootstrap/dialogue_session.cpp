@@ -1,4 +1,5 @@
 #include "dialogue_session.hpp"
+#include "../prompt/core_guidance.hpp"
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
 #include "../identity/service.hpp"
@@ -127,6 +128,16 @@ class HumanDialogueSession::Impl {
   };
   std::optional<PendingReset> reset_confirmation_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  [[nodiscard]] static std::vector<prompt::EpochContribution> persisted_authors(identity::PromptText const& text) {
+    auto result = IdentitySource::contributions(text, true);
+    result.push_back(prompt::repository_work_contribution(true));
+    return result;
+  }
+  [[nodiscard]] std::vector<prompt::EpochContribution> configured_authors(bool cold) const {
+    auto result = identity_->contributions(cold);
+    if(cold && identity_->persisted()) result.push_back(prompt::repository_work_contribution(true));
+    return result;
+  }
   m::policy::Request policy() const {
     return {options_.fallback_output, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}};
   }
@@ -195,7 +206,7 @@ class HumanDialogueSession::Impl {
           confirmation_.reset();
           return HumanRefused{HumanRefusal::identity_profile};
         }
-        successor = IdentitySource::contributions(*profile, true);
+        successor = persisted_authors(*profile);
       }
       confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms, std::move(successor)});
     }
@@ -224,7 +235,7 @@ class HumanDialogueSession::Impl {
     auto profile = identity_->read();
     if(!profile) return HumanRefused{HumanRefusal::identity_profile};
     std::optional<std::vector<prompt::EpochContribution>> successor;
-    if(identity_->persisted()) successor = IdentitySource::contributions(*profile, true);
+    if(identity_->persisted()) successor = persisted_authors(*profile);
     auto step = joiner.finish(owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(), options_.compact_ms,
                                                     std::move(successor)}));
     if(!step) return HumanFailed{HumanError::compact_wait};
@@ -268,7 +279,7 @@ class HumanDialogueSession::Impl {
     auto target = std::move(*route->binding);
     std::optional<ir::MessageBatch> fixed;
     if(epoch->cold()) {
-      fixed = fixed_prompt(epoch->epoch, identity_->contributions(true));
+      fixed = fixed_prompt(epoch->epoch, configured_authors(true));
       if(!fixed) return HumanFailed{HumanError::fixed_prompt};
     }
     exchange = control(owner, joiner,
@@ -391,7 +402,7 @@ private:
     auto id = identifier();
     if(!route || route->code != m::HostCatalogCode::ok || !route->binding || !epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
     auto binding = std::move(*route->binding);
-    auto contributions = identity_->contributions(epoch->cold());
+    auto contributions = configured_authors(epoch->cold());
     auto step = joiner.finish(owner, owner.begin({*id,
                                                   *id + "-user",
                                                   std::move(input.text),

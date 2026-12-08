@@ -5138,3 +5138,39 @@ The socket listener and peers physically join before owner teardown.
 This implements private ordinary local channel admission and receipts,
 not the full production Channel Hub, global mailbox/outbox, streaming
 presentation, plugin/interaction graph, or production release.
+
+### Shared repository guidance in the actual native Prompt Owner
+
+The previously landed core and software-family static repository
+guidance now has a single packaged source shared by Python and native
+builds. CMake embeds that resource into the exception-disabled prompt
+owner. The actual identity-backed HumanDialogueSession composes the
+built-in fixed developer contribution through the existing epoch
+owner for cold admission, cold switch advice and prospective Compact
+or cross-model handoff; reset's next cold epoch uses the same plan.
+This does not change explicit fixture preambles or grant capabilities.
+
+A typed fixed-epoch contribution lifetime keeps the rule out of the
+dynamic source ledger, so an old authenticated warm L is not rewritten,
+withdrawn or supplemented merely because the built-in author changed.
+Native direct tests check developer placement, empty dynamic baseline,
+warm absence and invalid fixed-author shape. An actual private CLI
+upgrade first commits a preamble without the rule, restores that
+preamble under persisted identity, verifies exact first-message
+equality and absence during the warm turn and Compact request, then
+observes one instance of the canonical text in the new epoch. The
+existing profile, passive module and reset fixtures check one instance
+in every configured request. Existing refreshable developer
+contributions retain their original update semantics.
+
+Independent native build and focused Python/native prompt/profile
+regressions: 15/15; all seven pinned legacy dialogue/control oracle
+comparisons passed. The actual two-process guidance-upgrade lifecycle
+under Memcheck reports zero definite, indirect or possible losses and
+zero memory errors (2,548 and 3,532 bytes still reachable). No generated
+lifecycle relation changes. The broader contract mypy run currently
+reports three errors in two unchanged execution facade files
+(`native_logical_state.py:184`, `native_file_registry.py:163,175`);
+it is not a passing aggregate gate. This is fixed author placement in
+the independent human graph, not proof of complete production
+dynamic-source roster compatibility. No release or runtime change.

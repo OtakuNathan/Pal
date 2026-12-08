@@ -34,6 +34,10 @@ CompiledAuthors compile_authors(std::vector<EpochContribution>& contributions, b
   for(auto& item : contributions) {
     auto const& f = item.fragment;
     auto const& facts = item.facts;
+    if(item.lifetime != ContributionLifetime::refreshable &&
+       (item.lifetime != ContributionLifetime::fixed_epoch || (f.target != "system" && f.target != "developer") || f.overlay || f.protocol || !f.body ||
+        item.context))
+      return author_failure(source.source.layout.fragments.size());
     if(!ir::valid_utf8(f.section) || !ir::valid_utf8(f.target) || !ir::valid_utf8(f.title) || !ir::valid_utf8(f.block_id) || !ir::valid_utf8(facts.provider) ||
        !ir::valid_utf8(facts.normalized_tag) || (cold && item.text && !ir::valid_utf8(*item.text)))
       return author_failure(source.source.layout.fragments.size());
@@ -44,6 +48,12 @@ CompiledAuthors compile_authors(std::vector<EpochContribution>& contributions, b
   auto compiled = compile_l1_surface(Layout(1), std::move(source));
   if(compiled.base.layout.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.layout.code, {}, compiled.base.layout.ordinal};
   if(compiled.base.surface.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.surface.code, {}, compiled.base.surface.ordinal};
+  // The fixed authors remain in the cold rendered instruction groups.
+  // They are not part of the dynamic-source ledger, so warm restore of
+  // an older preamble cannot append, withdraw or refresh their contents.
+  std::erase_if(compiled.base.surface.entries, [&](auto const& entry) {
+    return contributions[compiled.base.layout.blocks[entry.ordinal].ordinal].lifetime == ContributionLifetime::fixed_epoch;
+  });
   return compiled;
 }
 FixedEpochResult render_fixed(std::string epoch, CompiledL1Surface& compiled, std::vector<EpochContribution> const& contributions) {

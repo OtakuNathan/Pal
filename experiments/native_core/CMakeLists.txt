@@ -959,10 +959,16 @@ if(PAL_NATIVE_BUILD_IR)
     set(PAL_NATIVE_IR_SOURCES ir/prompt_ir.cpp ir/json_scanner.cpp)
     pal_native_add_ir()
     if(TARGET pal_native_manifest AND PAL_NATIVE_MODEL_NOEXCEPT)
-        add_library(pal_native_prompt_owner STATIC prompt/epoch.cpp)
+        set(PAL_REPOSITORY_GUIDANCE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/pal/shared/repository_guidance.txt")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PAL_REPOSITORY_GUIDANCE_SOURCE}")
+        file(READ "${PAL_REPOSITORY_GUIDANCE_SOURCE}" PAL_REPOSITORY_WORK_GUIDANCE)
+        string(STRIP "${PAL_REPOSITORY_WORK_GUIDANCE}" PAL_REPOSITORY_WORK_GUIDANCE)
+        configure_file(prompt/repository_guidance.hpp.in generated/repository_guidance.hpp @ONLY)
+        add_library(pal_native_prompt_owner STATIC prompt/epoch.cpp prompt/core_guidance.cpp)
         set_target_properties(pal_native_prompt_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_prompt_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/prompt
-            ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+            PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_link_libraries(pal_native_prompt_owner PUBLIC pal_native_ir
             PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
         add_library(pal_native_cold_restore STATIC bootstrap/cold_restore.cpp bootstrap/memory_checkpoint.cpp)

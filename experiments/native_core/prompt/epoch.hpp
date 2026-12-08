@@ -26,11 +26,15 @@ struct EpochFailure {
 // A warm observation does not require fixed system/persona bodies.
 // Non-text reference/context payload remains a typed author contribution;
 // its native key, role and placement are checked against the layout.
+enum class ContributionLifetime { refreshable, fixed_epoch };
 struct EpochContribution {
   Fragment fragment;
   FragmentSurfaceFacts facts;
   std::optional<std::string> text;
   std::optional<history::prompt_context::Candidate> context;
+  // A fixed authored instruction is published only in a new stable
+  // preamble, never as a dynamic source correction in R.
+  ContributionLifetime lifetime = ContributionLifetime::refreshable;
 };
 enum class RuntimePlacement { history, model };
 struct EpochInput {

@@ -79,6 +79,7 @@ license-files = ["LICENSE", "licenses/CCTZ-LICENSE.txt"]
 where = ["src"]
 
 [tool.setuptools.package-data]
+"pal.shared" = ["repository_guidance.txt"]
 "pal.lsp" = ["server_templates/*.toml"]
 "pal.mcp" = ["templates/*.toml", "schema_2025_06_18.json", "SCHEMA_LICENSE.txt"]
 "pal.bunshin" = [

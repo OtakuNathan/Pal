@@ -175,3 +175,26 @@ transaction. Cold read-only advice still cannot publish anything;
 post-compact advice observes the newly committed pin. The actual
 driver verifies canonical message equality and the initial baseline
 against normal native cold PromptPlan publication.
+
+### Static repository-working contribution
+
+The canonical authored text is the packaged
+`src/pal/shared/repository_guidance.txt` resource. Python's existing
+core/software-family developer providers read it as an immutable
+resource; CMake embeds exactly the same text into the native prompt
+owner at build time. There is no Python import or runtime file read
+on the native path.
+
+`EpochContribution::lifetime` distinguishes ordinary refreshable
+contributors from an explicitly fixed epoch instruction. Fixed authors
+must be actual system/developer text contributions, not an overlay,
+protocol placeholder or opaque context. The owner renders them in the
+cold fixed preamble and excludes them from the dynamic instruction
+source ledger. They therefore cannot generate an R correction or
+withdrawal on a warm epoch merely because the configured authors
+changed. Identity-backed native human composition supplies the built-in
+repository author only when preparing a new epoch (including cold
+model-switch advice and the compact/handoff successor); explicit v1
+fixture preambles retain their existing contract. Reset admits the next
+cold configuration through the same owner. No tool surface or
+execution authority changes.

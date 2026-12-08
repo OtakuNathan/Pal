@@ -3,6 +3,7 @@
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include "../../../experiments/native_core/prompt/model_projection.hpp"
 #include "../../../experiments/native_core/prompt/epoch.hpp"
+#include "../../../experiments/native_core/prompt/core_guidance.hpp"
 #include "pal_native/model_host_port.hpp"
 #include <cstdlib>
 #include <filesystem>
@@ -284,6 +285,17 @@ void epoch_only() {
   check(std::get<pr::EpochFailure>(malformed).code == pr::EpochCode::author);
   auto source_stamp = state.cut->read();
   check(source_stamp.status == h::Status::ok && source_stamp.stamp);
+  auto guide = pr::repository_work_contribution(true);
+  check(guide.text && guide.lifetime == pr::ContributionLifetime::fixed_epoch);
+  auto guide_body = *guide.text;
+  auto guided = take<ir::MessageBatch>(pr::prepare_fixed_epoch(cold.epoch, {guide}));
+  check(guided->size() == 1 && guided->front().role == ir::Role::developer && guided->front().prompt_region == ir::Region::stable_system);
+  check(std::get<ir::Text>(guided->front().parts.front()).text.find(guide_body) != std::string::npos);
+  auto successor_guided = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(*source_stamp.stamp, {std::move(guide)}));
+  check(successor_guided.messages->size() == 1 && successor_guided.sources.empty() && !pr::repository_work_contribution(false).text);
+  auto invalid_guide = pr::repository_work_contribution(true);
+  invalid_guide.fragment.target = "user_context";
+  check(take<pr::EpochFailure>(pr::prepare_fixed_epoch(cold.epoch, {std::move(invalid_guide)})).code == pr::EpochCode::author);
   auto initial_baseline = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(*source_stamp.stamp, contributions(true)));
   auto expected_fixed = take<ir::MessageBatch>(pr::prepare_fixed_epoch(cold.epoch, contributions(true)));
   check(pr::valid_fixed_epoch(expected_fixed) && cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
