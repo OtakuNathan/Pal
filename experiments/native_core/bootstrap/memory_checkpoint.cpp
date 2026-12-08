@@ -43,6 +43,7 @@ void MemoryCheckpoint::invalidate() noexcept {
   staged_.reset();
   durable_cut_.reset();
   restored_archive_cursor_.reset();
+  reset_archive_debt_.reset();
 }
 MemoryCheckpointAdmission MemoryCheckpoint::status() const noexcept {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};
@@ -108,6 +109,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::save_admission() const noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
+  if(reset_archive_debt_) return {MemoryCheckpointCode::archive};
   if(!sequence_) return {MemoryCheckpointCode::unobserved};
   if(*sequence_ == std::numeric_limits<std::uint64_t>::max()) return {MemoryCheckpointCode::overflow};
   return admitted;
@@ -251,11 +253,121 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   }
   return {value.transport, true, std::move(value.reply)};
 }
+MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone,
+                                                        std::vector<ModuleContribution> fresh) noexcept {
+  auto admitted = save_admission();
+  if(admitted.code != MemoryCheckpointCode::ok) return admitted;
+  if(!*sequence_ || !bound_table_ || !durable_cut_) return {MemoryCheckpointCode::unobserved};
+  if(operation.empty() || operation.size() > 256 || timezone.empty() || !ir::valid_utf8(operation) || !ir::valid_utf8(timezone))
+    return {MemoryCheckpointCode::history, {}, {TableCode::invalid, "invalid reset identity"}};
+  if(archive_calendar::resolve({timezone, {}}).code != archive_calendar::Code::ok)
+    return {MemoryCheckpointCode::archive, {}, {TableCode::invalid, "invalid reset archive timezone"}};
+  if(!source.records || !source.cut || !source.metadata) return {MemoryCheckpointCode::unavailable};
+  auto table = source.records->identity();
+  if(!table.outcome) return {MemoryCheckpointCode::history, {}, table.outcome};
+  if(table.table != bound_table_) return {MemoryCheckpointCode::graph_mismatch};
+  auto facts = source.cut->checkpoint_facts();
+  if(facts.status != Status::ok || !facts.stamp || *facts.stamp != *durable_cut_ || facts.abandoned)
+    return {MemoryCheckpointCode::cut, {}, {}, facts.status == Status::ok ? Status::stale : facts.status};
+  auto observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
+  auto membership = source.records->archive_membership(observed);
+  if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
+  // Neither this local reset nor the ordinary dialogue host has reference
+  // protection authority. Never retire a reference-bearing source.
+  auto snapshots = source.records->initial_snapshot_references();
+  auto results = source.records->compact_references<ir::ToolResult>();
+  auto artifacts = source.records->compact_references<ir::ArtifactRef>();
+  if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
+  if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
+  if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
+  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
+     !source.references.references.empty() || source.references.legacy)
+    return {MemoryCheckpointCode::reference_owner};
+  auto modules = prepare_modules(std::move(fresh), true);
+  if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
+  auto archive = source.records->checkpoint_reset_archive({operation, facts.stamp->incarnation, std::move(timezone)});
+  if(!archive.checkpoint.outcome) return {MemoryCheckpointCode::history, {}, archive.checkpoint.outcome};
+  if(!archive.archive_outcome) return {MemoryCheckpointCode::history, {}, archive.archive_outcome};
+  if(!archive.batch || !archive.legacy_rows.empty())
+    return {MemoryCheckpointCode::archive, {}, {TableCode::unsupported, "reset archive requires current calendar format"}};
+  if(archive.checkpoint.cursor.table != observed.table || archive.checkpoint.cursor.keys != observed.keys)
+    return {MemoryCheckpointCode::history, {}, {TableCode::stale, "reset archive source differs from checkpoint"}};
+  auto empty = empty_memory();
+  if(std::holds_alternative<ColdRestoreCode>(empty)) return {MemoryCheckpointCode::cut, {}, {}, Status::invalid};
+  auto replacement = std::get<std::unique_ptr<ColdMemory>>(std::move(empty));
+  auto next = replacement->cut->checkpoint_facts();
+  if(next.status != Status::ok || !next.stamp || next.abandoned || next.stamp->incarnation == facts.stamp->incarnation)
+    return {MemoryCheckpointCode::cut, {}, {}, next.status == Status::ok ? Status::invalid : next.status};
+  auto stamp = *next.stamp;
+  auto metadata = replacement->metadata->capture(
+      {memory_metadata::HistoryRootRecord{stamp.incarnation, stamp.cut_id, stamp.whole, stamp.intra, stamp.revision, stamp.generation, {}}});
+  if(metadata.code != memory_metadata::Code::ok || !metadata.value)
+    return {MemoryCheckpointCode::metadata, {}, {}, {}, metadata.code == memory_metadata::Code::ok ? memory_metadata::Code::invalid_wire : metadata.code};
+  auto capture = replacement->records->checkpoint({});
+  if(!capture.outcome) return {MemoryCheckpointCode::history, {}, capture.outcome};
+  if(!capture.cursor.table || !capture.cursor.keys.empty() || capture.references != "[]")
+    return {MemoryCheckpointCode::history, {}, {TableCode::invalid, "reset successor is not fresh"}};
+  auto contributions = std::get<PreparedModules>(std::move(modules)).values;
+  auto payload = encode_value(Json{{"l1_turns", Json::array()}});
+  if(!payload.failure.ok()) return storage_failure(payload.failure);
+  contributions.push_back({"memory", "6", {std::move(payload.value)}});
+  SnapshotShellQuery shell{{restore_.descriptors.host, restore_.descriptors.host, "resident_reset", *sequence_ + 1, 1, manifest_.digest},
+                           std::move(contributions)};
+  archive_outbox::Checkpoint prior{facts.stamp->incarnation, {}, std::move(membership.compact_ids)};
+  prior.live.reserve(membership.live.size());
+  for(auto& id : membership.live) prior.live.emplace_back(prior.incarnation, std::move(id));
+  auto receipt = lane_->submit_reset_commit({*sequence_,
+                                             std::move(prior),
+                                             std::move(*archive.batch),
+                                             stamp.incarnation,
+                                             HistoryShellValue(std::move(shell)),
+                                             {std::move(capture.payload)},
+                                             std::move(*metadata.value)});
+  if(!receipt.failure.ok()) return storage_failure(receipt.failure);
+  pending_.emplace(Pending{Operation::reset, receipt.ticket.value, std::move(capture.cursor), {}, std::move(stamp), std::move(replacement)});
+  admitted.ticket = receipt.ticket.value;
+  admitted.fd = lane_->archive_wake_fd();
+  return admitted;
+}
+MemoryResetJoin MemoryCheckpoint::take_reset(std::uint64_t ticket) noexcept {
+  if(!on_owner() || !lane_) return {{Code::unavailable}};
+  if(!pending_ || pending_->operation != Operation::reset || pending_->ticket != ticket) return {{Code::stale}};
+  auto joined = lane_->take_archive({ticket});
+  if(!joined.ready) return {joined.transport};
+  auto candidate = std::move(*pending_);
+  pending_.reset();
+  auto* receipt = std::get_if<ResetStorageReceipt>(&joined.reply);
+  if(!receipt) {
+    invalidate();
+    return {{Code::invalid}, true};
+  }
+  bool committed = joined.transport.ok() && sequence_ && candidate.replacement && candidate.cut && receipt->source_guard.ok() && receipt->source_release.ok() &&
+                   receipt->prior && reset_archive_complete(*receipt->prior) && receipt->staged && reset_archive_committed(*receipt->staged) &&
+                   receipt->targeted && reset_archive_committed(*receipt->targeted) && receipt->saved && receipt->saved->failure.ok() &&
+                   receipt->saved->changed && receipt->saved->sequence == *sequence_ + 1 && receipt->saved->runtime_spec_hash == manifest_.digest &&
+                   receipt->target_guard.ok() && receipt->target_release.ok() && receipt->reconciled;
+  if(!committed) {
+    invalidate();
+    return {joined.transport, true, std::move(*receipt)};
+  }
+  sequence_ = receipt->saved->sequence;
+  stored_spec_ = receipt->saved->runtime_spec_hash;
+  bound_table_ = candidate.candidate.table;
+  cursor_ = std::move(candidate.candidate);
+  durable_cut_ = std::move(candidate.cut);
+  restored_archive_cursor_.reset();
+  staged_.reset();
+  if(!reset_archive_complete(*receipt->reconciled) || receipt->phase != ResetCommitMachine::State::Done) reset_archive_debt_ = sequence_;
+  // The new durable graph is returned even if subsequent archive publication
+  // failed. The caller must fence further use until exact reconciliation.
+  return {joined.transport, true, std::move(*receipt), std::move(candidate.replacement)};
+}
 MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory const& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                   std::string timezone, std::optional<FixedPreambleCommit> next_preamble) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
+  if(reset_archive_debt_) return {MemoryCheckpointCode::archive};
   if(!sequence_ || !*sequence_ || !bound_table_) return {MemoryCheckpointCode::unobserved};
   if(!memory.records || !memory.cut || !memory.metadata) return {MemoryCheckpointCode::unavailable};
   auto table = memory.records->identity();
@@ -502,6 +614,8 @@ MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_
   // A stale/authentication/uncertain head cannot authorize another archive
   // effect or journal save without a new authenticated observation.
   if(!value.transport.ok() || (!receipt->checkpoint.ok() && receipt->checkpoint.code != Code::busy)) invalidate();
+  else if(reset_archive_debt_ && sequence_ == reset_archive_debt_ && receipt->checkpoint.ok() && receipt->archive && reset_archive_complete(*receipt->archive))
+    reset_archive_debt_.reset();
   return {value.transport, true, receipt->checkpoint, std::move(receipt->archive)};
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {

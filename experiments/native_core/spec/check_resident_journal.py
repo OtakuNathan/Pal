@@ -156,6 +156,10 @@ def main() -> int:
             (path / bound.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, support_module=slot)
+    # The reset storage pipeline has its own generated relation and
+    # receipt guards; include it in the same full persistence gate.
+    run(sys.executable, SPEC / "check_reset_commit.py", "--jacquard", jacquard,
+        "--jar", jar, "--output", output / "reset_commit", "--cxx", args.cxx)
     return 0
 
 

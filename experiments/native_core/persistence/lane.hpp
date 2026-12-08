@@ -1,5 +1,7 @@
 #pragma once
 #include "journal.hpp"
+#include "reset_commit.hpp"
+#include "pal_native/archive_calendar.hpp"
 #include "async_slot.hpp"
 #include "pal_native/archive_outbox.hpp"
 #include "../execution/owner_cell.hpp"
@@ -17,7 +19,8 @@ struct BoundArchiveReceipt {
   Failure checkpoint{};
   std::optional<archive_outbox::ReconcileReceipt> archive{};
 };
-using ArchiveValue = std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory, BoundArchiveReceipt>;
+using ArchiveValue =
+    std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory, BoundArchiveReceipt, ResetStorageReceipt>;
 using ArchiveTaken = TypedTaken<ArchiveValue>;
 // Dedicated FF storage lane: disk fsync and mmap replay cannot stall the
 // resident or execution owner. All journal values and the scoped Lease
@@ -228,6 +231,64 @@ public:
         auto joined = reconcile_archive(std::move(input));
         auto released = guard.value.close();
         return {released ? Failure{Code::cleanup, released, Extent::not_applied, released} : Failure{}, std::move(joined)};
+      });
+    });
+  }
+  // A deliberate state-only reset uses one outstanding physical FF receipt.
+  // The old head remains authoritative until the archive target is durable
+  // and the new full checkpoint has passed the journal's own CAS.
+  [[nodiscard]] Admission submit_reset_commit(ResetStorageCommand command) noexcept {
+    return submit_archive_effect([this, input = std::move(command)]() mutable -> ResetStorageReceipt {
+      return cell_->write([this, input = std::move(input)](Journal& journal) mutable -> ResetStorageReceipt {
+        using E = ResetCommitMachine::Event;
+        ResetCommitMachine phase;
+        ResetStorageReceipt result;
+        if(!input.sequence || input.sequence == std::numeric_limits<std::uint64_t>::max() || input.source.incarnation.empty() || input.successor.empty() ||
+           input.source.incarnation == input.successor || input.archive.operation.empty()) {
+          result.source_guard = {Code::invalid};
+          (void)phase.dispatch<E::Fail>();
+          result.phase = phase.state();
+          return result;
+        }
+        auto source = journal.guard_checkpoint(input.sequence);
+        result.source_guard = source.failure;
+        auto release_source = [&] {
+          if(auto error = source.value.close()) result.source_release = {Code::cleanup, error, Extent::not_applied, error};
+        };
+        auto failed = [&]() -> ResetStorageReceipt {
+          release_source();
+          (void)phase.dispatch<E::Fail>();
+          result.phase = phase.state();
+          return std::move(result);
+        };
+        if(!source.failure.ok() || !phase.dispatch<E::Guard>()) return failed();
+        result.prior = reconcile_archive({std::move(input.source), true});
+        if(!reset_archive_complete(*result.prior) || !phase.dispatch<E::Prior>()) return failed();
+        // The prior publication requires the guarded old head. Staging is
+        // only a prepared outbox record and may initialize the layout under
+        // its own exclusive core-directory fence. Release the shared guard
+        // first; the eventual journal save rechecks the original cursor.
+        release_source();
+        if(!result.source_release.ok()) return failed();
+        auto operation = input.archive.operation;
+        auto status = bind_archive(true);
+        result.staged = status.code == archive_outbox::Code::ok ? archive_owner_->stage_current({std::move(input.archive), true}) : status;
+        if(!reset_archive_committed(*result.staged) || !phase.dispatch<E::Stage>()) return failed();
+        auto time = archive_calendar::now();
+        result.targeted = time ? archive_owner_->set_reset_target({std::move(operation), input.successor, time->epoch_seconds})
+                               : archive_outbox::Receipt{archive_outbox::Code::unavailable};
+        if(!reset_archive_committed(*result.targeted) || !phase.dispatch<E::Target>()) return failed();
+        result.saved = journal.save_history(std::move(input.shell), std::move(input.history), true, std::move(input.metadata));
+        if(!result.saved->failure.ok() || !result.saved->changed || result.saved->sequence != input.sequence + 1 || !phase.dispatch<E::Commit>())
+          return failed();
+        auto successor = journal.guard_checkpoint(result.saved->sequence);
+        result.target_guard = successor.failure;
+        if(!successor.failure.ok()) return failed();
+        result.reconciled = reconcile_archive({{std::move(input.successor), {}, {}}, true});
+        if(auto error = successor.value.close()) result.target_release = {Code::cleanup, error, Extent::not_applied, error};
+        if(!reset_archive_complete(*result.reconciled) || !result.target_release.ok() || !phase.dispatch<E::Reconcile>()) return failed();
+        result.phase = phase.state();
+        return result;
       });
     });
   }

@@ -1,6 +1,7 @@
 #pragma once
 #include "cold_restore.hpp"
 #include "compact_opaque_candidate.hpp"
+#include "../persistence/reset_commit.hpp"
 #include "pal_native/archive_outbox.hpp"
 
 namespace pal::native_v1::persistence {
@@ -49,6 +50,14 @@ struct MemorySaveJoin {
   persistence::Failure transport{};
   bool ready = false;
   persistence::Reply reply;
+};
+struct MemoryResetJoin {
+  persistence::Failure transport{};
+  bool ready = false;
+  std::optional<persistence::ResetStorageReceipt> receipt;
+  // Only the exact successful durable save yields a new owning graph.
+  // A subsequent archive failure is still a failure, requiring recovery.
+  std::unique_ptr<ColdMemory> replacement;
 };
 // Detached evidence of exactly one staged archive; this is not a
 // history-install permit. The resident must revalidate its run and cut
@@ -108,13 +117,17 @@ class MemoryCheckpoint final {
   // A restored table keeps its separate key baseline until the first save.
   std::optional<history::OwnerStamp> durable_cut_;
   std::optional<history::CheckpointCursor> restored_archive_cursor_;
-  enum class Operation { read, save, archive_stage, archive_reconcile };
+  // A successful reset head may have unresolved calendar publication.
+  // Keep the exact durable sequence fenced until its archive join succeeds.
+  std::optional<std::uint64_t> reset_archive_debt_;
+  enum class Operation { read, save, archive_stage, archive_reconcile, reset };
   struct Pending {
     Operation operation;
     std::uint64_t ticket;
     history::CheckpointCursor candidate;
     std::optional<MemoryArchiveStaged> archive{};
     std::optional<history::OwnerStamp> cut{};
+    std::unique_ptr<ColdMemory> replacement{};
   };
   std::optional<Pending> pending_;
   std::optional<MemoryArchiveStaged> staged_;
@@ -151,6 +164,12 @@ public:
   [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, std::vector<persistence::ModuleContribution> contributions,
                                                      bool rebase = false) noexcept;
   [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
+  // Only an explicitly confirmed reset of a closed, durable local history
+  // may use this operation. New module contributions must come from the
+  // enclosing graph's prepared fresh owners. The old graph is not mutated.
+  [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory& source, std::string operation, std::string timezone,
+                                                      std::vector<persistence::ModuleContribution> fresh) noexcept;
+  [[nodiscard]] MemoryResetJoin take_reset(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,
   // messages, record headers and current candidate are all checked.

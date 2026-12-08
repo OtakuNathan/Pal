@@ -264,6 +264,41 @@ ctest --test-dir <native-build> -R native_resident_journal_test
 PAL_NATIVE_LIVE_DIR=<native-build> python -m pytest -q tests/test_mapped_resident_journal.py tests/test_native_runtime_http.py
 ```
 
+### Native confirmed-reset storage transaction
+
+The native Memory checkpoint owner has an explicit closed-history reset
+storage contract. It admits the exact last durable table/cut, refuses
+unbound reference protection and missing/malformed fresh module
+contributions, and creates a detached new incarnation without changing the
+old in-memory graph. Its one FF storage receipt represents the generated
+`ResidentResetCommit` phase:
+
+1. Authenticate the old head and reconcile its existing archive debt.
+2. Release that shared guard, stage the exact old native searchable archive,
+   and durably bind the prepared archive to the fresh incarnation.
+3. Rebase a complete new checkpoint using the journal's own authenticated
+   predecessor CAS. Unknown or stale publication never yields a new
+   in-memory owner.
+4. Guard the newly committed head and join its archive publication. A
+   failed post-commit calendar operation retains the new durable candidate
+   and fences further saves until exact archive reconciliation succeeds.
+
+The old graph remains intact up to the positive durable receipt. The
+enclosing resident must publish the matching fresh auxiliary owners
+together with the returned Memory graph. This is not the corrupt-head
+operator reset, and it neither executes commands nor bypasses confirmation.
+The human control entry still needs to consume this native contract.
+
+The full `check_resident_journal.py` gate includes the reset topology
+and receipt safety model. For a focused check:
+
+```sh
+python experiments/native_core/spec/check_reset_commit.py \
+  --jacquard <pinned-jacquard> --jar <approved-tla2tools.jar> \
+  --output <private-verification-dir>
+ctest --test-dir <native-build> -R 'native_memory_checkpoint_reset'
+```
+
 ## Local evidence and performance boundary
 
 Native and portable writers alternated through 99 randomized history

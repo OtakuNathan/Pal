@@ -4,6 +4,7 @@
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <poll.h>
 #include <source_location>
@@ -338,7 +339,192 @@ void multi_module_checkpoint() {
   std::filesystem::remove_all(directory, error);
   check(!error);
 }
+void reset_stale_checkpoint() {
+  std::error_code error;
+  auto directory = (std::filesystem::temp_directory_path(error) / "pal-native-reset-stale-XXXXXX").string();
+  check(!error && ::mkdtemp(directory.data()));
+  auto initial = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+  check(initial.failure.ok() && initial.key);
+  b::MemoryCheckpoint first(directory, std::move(*initial.key), descriptors());
+  check(restore(first).code == b::ColdRestoreCode::absent);
+  auto memory = fresh();
+  text_turn(memory, "old");
+  check(b::promote_closed_prefix(memory).promoted);
+  auto saved = first.begin_save(memory, "resident_checkpoint");
+  wait_ready(saved);
+  check(first.take_save(saved.ticket).reply.sequence == 1);
+  auto current = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+  check(current.failure.ok() && current.key);
+  {
+    b::MemoryCheckpoint second(directory, std::move(*current.key), descriptors());
+    auto observed = restore(second);
+    check(observed.code == b::ColdRestoreCode::prepared && observed.sequence == 1);
+    text_turn(*observed.memory, "newer");
+    check(b::promote_closed_prefix(*observed.memory).promoted);
+    auto update = second.begin_save(*observed.memory, "resident_checkpoint");
+    wait_ready(update);
+    auto joined = second.take_save(update.ticket);
+    check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == 2 && second.close().ok());
+  }
+  auto reset = first.begin_reset(memory, "reset-stale", "UTC", {});
+  wait_ready(reset);
+  auto joined = first.take_reset(reset.ticket);
+  check(joined.ready && joined.transport.ok() && joined.receipt && joined.receipt->source_guard.code == p::Code::stale &&
+        joined.receipt->phase == p::ResetCommitMachine::State::Failed && !joined.receipt->staged && !joined.receipt->saved && !joined.replacement);
+  check(!first.view().sequence && memory.records->index().keys.size() == 1 && first.close().ok());
+  auto verified = b::read_cold_restore(directory, descriptors());
+  check(verified.code == b::ColdRestoreCode::prepared && verified.sequence == 2 && verified.memory->records->index().keys.size() == 2);
+  check(p::archive_outbox::inventory(directory).names.empty());
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
+void reset_checkpoint() {
+  namespace outbox = p::archive_outbox;
+  using Phase = p::ResetCommitMachine::State;
+  std::error_code error;
+  auto directory = (std::filesystem::temp_directory_path(error) / "pal-native-reset-checkpoint-XXXXXX").string();
+  check(!error && ::mkdtemp(directory.data()));
+  auto roster = descriptors();
+  roster.descriptors.current.push_back({"checklist", "1", {"1"}, 150});
+  auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+  check(key.failure.ok() && key.key);
+  b::MemoryCheckpoint writer(directory, std::move(*key.key), roster);
+  check(restore(writer).code == b::ColdRestoreCode::absent);
+  auto memory = std::make_unique<b::ColdMemory>(fresh());
+  c::Owner old_plan, blank_plan;
+  check(checklist_value(old_plan.replace({{"private saved note", "pending"}})).active);
+  auto save_current = [&](c::Owner& plan, std::uint64_t sequence) {
+    auto offered = writer.begin_save(*memory, "resident_checkpoint", {checklist_value(plan.capture())});
+    wait_ready(offered);
+    auto joined = writer.take_save(offered.ticket);
+    check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == sequence);
+  };
+  auto read_head = [&](std::uint64_t sequence, bool active) {
+    auto read = b::read_cold_restore(directory, roster);
+    check(read.code == b::ColdRestoreCode::prepared && read.sequence == sequence && read.memory && !read.upgraded);
+    auto shell = p::decode_value(std::move(read.module_shell));
+    check(shell.failure.ok());
+    auto const& plan = shell.value["modules"]["checklist"]["payload"]["plan"];
+    check(active ? plan.is_array() && plan[0]["step"] == "private saved note" : plan.is_null());
+    return std::move(read.memory);
+  };
+  text_turn(*memory, "first");
+  check(b::promote_closed_prefix(*memory).promoted);
+  epoch(*memory, 5);
+  save_current(old_plan, 1);
+  auto before = writer.view();
+  auto old_cut = memory->cut->read().stamp;
+  auto invalid = writer.begin_reset(*memory, "reset-refused", "UTC", {});
+  check(invalid.code == Code::manifest && !invalid.ticket && writer.view().sequence == 1);
+  invalid = writer.begin_reset(*memory, "reset-zone", "Not/A_Timezone", {checklist_value(blank_plan.capture())});
+  check(invalid.code == Code::archive && !invalid.ticket && writer.view().sequence == 1);
+  auto old_keys = read_head(1, true)->records->index().keys;
+  check(old_keys.size() == 1 && old_keys.front().id == "first");
+  check(outbox::inventory(directory).names.empty());
+  // A refused stage must leave the original durable graph intact. The
+  // layout cannot be initialized over this unrelated fixture entry.
+  auto calendar = std::filesystem::path(directory) / "data/conversation-history";
+  {
+    std::ofstream obstacle(calendar);
+    check(bool(obstacle));
+  }
+  auto denied = writer.begin_reset(*memory, "reset-stage-refused", "UTC", {checklist_value(blank_plan.capture())});
+  wait_ready(denied);
+  auto failed = writer.take_reset(denied.ticket);
+  check(failed.ready && failed.transport.ok() && failed.receipt && failed.receipt->phase == Phase::Failed && failed.receipt->staged &&
+        !p::reset_archive_committed(*failed.receipt->staged) && !failed.receipt->saved && !failed.replacement);
+  check(memory->records->index().keys == before.cursor.keys && memory->cut->read().stamp == old_cut);
+  check(read_head(1, true)->records->index().keys.size() == 1);
+  check(std::filesystem::remove(calendar, error) && !error);
+  // Re-observe the authenticated head rather than retrying the failed job.
+  auto observed = restore(writer);
+  check(observed.code == b::ColdRestoreCode::prepared && observed.sequence == 1);
+  memory = std::move(observed.memory);
+  auto run = [&](std::string operation, std::uint64_t sequence) {
+    auto old_index = memory->records->index().keys;
+    auto old_stamp = memory->cut->read().stamp;
+    auto offered = writer.begin_reset(*memory, std::move(operation), "UTC", {checklist_value(blank_plan.capture())});
+    check(offered.code == Code::ok && writer.view().sequence == sequence - 1);
+    check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(old_plan.capture())}).code == Code::busy);
+    check(writer.take_reset(offered.ticket + 1).transport.code == p::Code::stale);
+    check(writer.close().code == p::Code::busy);
+    wait_ready(offered);
+    auto joined = writer.take_reset(offered.ticket);
+    check(joined.ready && joined.transport.ok() && joined.receipt && joined.receipt->saved && joined.receipt->saved->failure.ok() &&
+          joined.receipt->saved->sequence == sequence && joined.receipt->saved->changed && joined.replacement);
+    check(memory->records->index().keys == old_index && memory->cut->read().stamp == old_stamp);
+    check(joined.replacement->records->index().keys.empty() && joined.replacement->cut->read().stamp->incarnation != old_stamp->incarnation &&
+          joined.replacement->metadata->read().context_epoch == 0);
+    check(writer.take_reset(offered.ticket).transport.code == p::Code::stale);
+    return joined;
+  };
+  auto first = run("reset-first", 2);
+  check(first.receipt->phase == Phase::Done && first.receipt->reconciled && p::reset_archive_complete(*first.receipt->reconciled));
+  check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(old_plan.capture())}).code == Code::graph_mismatch);
+  memory = std::move(first.replacement);
+  check(read_head(2, false)->records->index().keys.empty());
+  check(outbox::inventory(directory).names.empty());
+  text_turn(*memory, "second");
+  check(b::promote_closed_prefix(*memory).promoted);
+  save_current(blank_plan, 3);
+  // With the current layout already present, obstruct only calendar
+  // publication. The target checkpoint legitimately commits, but the
+  // resident cannot save another turn until its archive debt joins.
+  auto backup = std::filesystem::path(directory) / "private-calendar-backup";
+  std::filesystem::rename(calendar, backup, error);
+  check(!error);
+  {
+    std::ofstream obstacle(calendar);
+    check(bool(obstacle));
+  }
+  auto second = run("reset-second", 4);
+  check(second.receipt->phase == Phase::Failed && second.receipt->reconciled && !p::reset_archive_complete(*second.receipt->reconciled));
+  memory = std::move(second.replacement);
+  check(read_head(4, false)->records->index().keys.empty());
+  check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(blank_plan.capture())}).code == Code::archive);
+  check(writer.begin_reset(*memory, "reset-busy", "UTC", {checklist_value(blank_plan.capture())}).code == Code::archive);
+  check(outbox::inventory(directory).names.size() == 1);
+  check(std::filesystem::remove(calendar, error) && !error);
+  std::filesystem::rename(backup, calendar, error);
+  check(!error);
+  auto reconcile = writer.begin_archive_reconcile(*memory);
+  wait_ready(reconcile);
+  auto joined = writer.take_archive_reconcile(reconcile.ticket);
+  check(joined.ready && joined.transport.ok() && joined.checkpoint.ok() && joined.archive && p::reset_archive_complete(*joined.archive));
+  check(outbox::inventory(directory).names.empty());
+  auto retained = writer.begin_save(*memory, "resident_reset", {checklist_value(blank_plan.capture())});
+  wait_ready(retained);
+  auto saved = writer.take_save(retained.ticket);
+  check(saved.ready && saved.transport.ok() && saved.reply.failure.ok());
+  check(writer.close().ok());
+  auto final = read_head(saved.reply.sequence, false);
+  check(final->records->index().keys.empty() && final->cut->read().stamp == memory->cut->read().stamp);
+  std::set<std::string> archived;
+  for(auto const& entry : std::filesystem::directory_iterator(calendar, error)) {
+    check(!error);
+    if(entry.path().extension() != ".jsonl") continue;
+    std::ifstream stream(entry.path());
+    std::string line;
+    while(std::getline(stream, line)) {
+      auto row = p::Json::parse(line, nullptr, false);
+      check(!row.is_discarded());
+      if(row["type"] == "message") check(archived.insert(row["message_id"].get<std::string>()).second);
+    }
+    check(stream.eof());
+  }
+  check(archived == std::set<std::string>{"first-user", "first-assistant", "second-user", "second-assistant"});
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--reset-stale") {
+    reset_stale_checkpoint();
+    return 0;
+  }
+  if(argc == 2 && std::string_view(argv[1]) == "--reset") {
+    reset_checkpoint();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--checklist") {
     checklist_fixture();
     return 0;

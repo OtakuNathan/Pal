@@ -4995,3 +4995,46 @@ conformance and TLC: 2 safe models and both exact-join and early-install
 mutants detected. Native multi-module dialogue/Compact/restart Memcheck:
 zero definite, indirect or possible loss, zero memory-access errors,
 3,532 bytes still reachable as before. No production activation.
+
+### Native closed-history reset storage transaction
+
+Added the actual native storage operation required by explicit human
+`/reset`. It refuses non-current/active/reference-bearing history and
+invalid timezone or fresh module contributions before any submission.
+The old native Memory graph is retained. A fresh detached Memory graph
+with a new incarnation and the caller's exact prepared fresh module
+values is captured into a full journal base.
+
+One FF storage credit drives the generated ResidentResetCommit relation:
+authenticate old head, reconcile prior archive debt, stage exact searchable
+archive under the current layout, durably bind target incarnation, commit
+the new complete checkpoint by the ordinary journal CAS, guard the new
+head and join archive publication. The shared old guard is released
+before layout creation/rebase; a stale predecessor cannot commit. Unknown
+or unverified durable publication returns no replacement graph. A positive
+save with a later archive publication failure retains the durable
+replacement and the exact sequence debt, which blocks further saves and
+resets until reconciliation joins. No corrupt-head override is used.
+
+Actual private encrypted storage tests exercise missing/invalid
+contributions and timezone, refused archive stage preserving the old
+head and live graph, successful reset with cleared fresh Checklist
+state, preserved searchable old messages, subsequent ordinary history
+save, second reset with obstructed post-commit calendar publication,
+exact debt reconciliation, and a cold read of the final incarnation.
+A second actual writer fixture proves stale reset refusal before archive
+stage and preservation of the newer authenticated head. No production
+data or user runtime was reset.
+
+Independent exception-disabled build and the rich Portal storage
+receipt converter build passed (existing isolated File-async exclusions
+unchanged). Focused CTest 15/15 (including journal physical fault injection
+and archive outbox), pytest 21/21 across ordinary/compact/passive owners,
+legacy archive/reset preparation and mapped journal receipts. Integrated
+native journal verifier: 10 safe TLC models and 23 expected mutants,
+including the new reset topology and six reset receipt mutants.
+Standalone reset storage Memcheck: zero definite, indirect or possible
+loss, zero errors; 1,312 bytes still reachable in dependency caches.
+The native human reset confirmation, matching fresh auxiliary graph
+publication, and UI failure handling still must consume this storage
+contract; no release activation.

@@ -124,9 +124,10 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::ArchiveT
                                                  std::visit(
                                                      [&](auto item) -> PyObject* {
                                                        using T = std::decay_t<decltype(item)>;
-                                                       if constexpr(std::is_same_v<T, ::pal::native_v1::persistence::BoundArchiveReceipt>) {
+                                                       if constexpr(std::is_same_v<T, ::pal::native_v1::persistence::BoundArchiveReceipt> ||
+                                                                    std::is_same_v<T, ::pal::native_v1::persistence::ResetStorageReceipt>) {
                                                          // No legacy facade method submits the bound native operation.
-                                                         PyErr_SetString(PyExc_RuntimeError, "native checkpoint-bound archive receipt has no legacy converter");
+                                                         PyErr_SetString(PyExc_RuntimeError, "native checkpoint storage receipt has no legacy converter");
                                                          return nullptr;
                                                        } else return converter<T>::to(ctx, std::move(item));
                                                      },
