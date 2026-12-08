@@ -246,6 +246,13 @@ Service。C++ 行数和 driver 通过不能替代该门。
 
 现有验证入口（随切换更新为测试实际正式 Native graph，而不是只测旧 bridge）：
 
+- `python scripts/check_native_resident_cutover.py --native-binary <private-build>/pal-native`：
+  Native 发布前的已知源码阻塞检查。使用 AST 定位实际旧 Owner 构造点，
+  可检查隔离构建产物的真实命令与 SHA-256，不启动运行时。退出码 1 表示已知
+  阻塞或证据无法读取，2 表示入口或探针变化需要重新审计，0 仅表示已知
+  源码阻塞未检出；任何结果都不替代真实完整生产调用链和本节其余验收门。
+  该检查独立于 legacy 构建，不触发安装或线上重启。
+
 - `tests/test_native_operator_dogfood.py`、`tests/test_native_strict_model.py`、
   `tests/test_native_turn_table.py`、`tests/test_native_history_visibility.py`、
   `tests/test_native_frozen_span.py`、`tests/test_native_compact_install.py`。

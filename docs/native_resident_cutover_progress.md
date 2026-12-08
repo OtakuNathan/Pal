@@ -5698,3 +5698,33 @@ consumer and matching images: 9 focused host, strategy refresh, raw
 compact proposal and legacy ledger compatibility cases passed, in
 addition to the real previous-image ABI refusal. No full production
 activation or provider calls occurred.
+
+### Explicit production-source cutover gate
+
+The original-plan architecture gate is now executable independently of
+the working legacy build. `scripts/check_native_resident_cutover.py`
+uses scoped Python AST call-site evidence instead of counting language
+files, comments, imports or the presence of standalone drivers. It
+checks the public Python launch/composition seam, the actual known
+business-owner construction sites and the worker composition. A moved
+entry or missing probe is an inconclusive result requiring a reviewed
+replacement; no-known-source-blockers is not a release certificate.
+An optional explicit private binary contributes its real help command
+inventory and SHA-256, not a startup or runtime activation.
+
+Current source at the Host 144 / image 94 development baseline:
+**21 known call sites**, including the Python CLI launch, mixed profile
+composition, LLMRuntime, MemoryService, ExecutionRuntime factory,
+ChannelRuntime/ControlPlane/PluginHost, NativeRoundEffects and
+AgentTurnRuntime, plus worker Model/Memory construction. The independent
+binary advertises check-checkpoint, check-config, check-restore, dialogue,
+dialogue-socket and identity, not the complete production run entry.
+The actual audit exits 1 (refused). Six focused regression tests
+validate real scoped calls, alias scope, missing/unreadable probes,
+changed entry, and the standalone artifact/refusal distinction.
+No native or legacy runtime was started or modified by the audit.
+
+This supplements, not replaces, the actual old-root handoff refusal and
+the original required production graph, plugin, independent legacy,
+formal, performance and release gates. Do not read this as closure of
+phases 3, 5 or 6. Legacy remains usable.

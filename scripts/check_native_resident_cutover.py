@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Known production-source blockers for the Native Resident cutover.
+
+This is a source admission check, not a full release certificate. It never
+starts Pal, opens a runtime root, imports the application, or contacts a
+provider. A successful source check is necessary but not sufficient: the
+actual resident graph, state handoff, plugin boundaries, and acceptance
+gates still need their own evidence.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class Probe:
+    stage: str
+    path: str
+    owner: str
+    symbols: tuple[str, ...]
+    obligation: str
+
+
+# Each probe identifies a real business-owner construction or known native
+# launch seam. A symbol elsewhere (e.g. an independent legacy oracle) is not
+# an admission failure. If a path is deliberately retired, the absence is
+# recorded, not treated as proof of the replacement graph.
+PROBES = (
+    Probe("0/6", "src/pal/main.py", "main", ("select_native_module", "run_foreground"),
+          "Public native run must enter the independent native executable, not a Python host with a native extension."),
+    Probe("0/6", "src/pal/main.py", "_run_resident", ("build_runtime_app",),
+          "The existing Python resident launch remains a business composition path; prove any replacement's actual reachability."),
+    Probe("0/6", "src/pal/bootstrap/service.py", "compose_runtime", ("select_native_profile", "MainContext"),
+          "Native composition must not select a matrix of mixed Python/native owners."),
+    Probe("2", "src/pal/bootstrap/service.py", "compose_runtime", ("LLMRuntime",),
+          "Model Service owns resident preparation and generation directly."),
+    Probe("4", "src/pal/bootstrap/service.py", "compose_runtime", ("MemoryService",),
+          "Native Memory owns capture, publication and installed recovery."),
+    Probe("3/5", "src/pal/bootstrap/service.py", "compose_runtime", ("build_execution_runtime",),
+          "The resident must have its complete native Execution contract, not the old business runtime."),
+    Probe("5", "src/pal/bootstrap/service.py", "compose_runtime", ("ChannelRuntime", "ControlPlane", "PluginHost"),
+          "Native owns the common channel/control/lifecycle graph; plugin callbacks remain language adapters."),
+    Probe("3", "src/pal/core/native_host.py", "NativeCoreHost.__init__", ("AgentTurnRuntime.build", "NativeRoundEffects"),
+          "Native Turn Owner connects domain effects without Python AgentTurnRuntime or NativeRoundEffects."),
+    Probe("5", "src/pal/core/native_host.py", "NativeCoreHost.__init__", ("ModuleLifecycle", "NativeEventOwner"),
+          "Native resident owns common publication and ingress lifecycle."),
+    Probe("6", "src/pal/bunshin/runner_components/runtime_build.py", "_build_role_runtime", ("MemoryService",),
+          "Worker composition consumes the same native Memory contract, retaining the existing process boundary."),
+    Probe("6", "src/pal/bunshin/runner_components/runtime_build.py", "build_role_llm", ("LLMRuntime",),
+          "Worker composition consumes the same native Model contract rather than constructing a second Python owner."),
+)
+
+REMAINING_ACCEPTANCE = (
+    "Actual installed native resident graph and loaded-image provenance",
+    "Authenticated old checkpoint handoff with all declared domain owners",
+    "Dual-track IR, stable cache prefix and independent legacy behavior parity",
+    "Complete original-plan control, plugin, channel and process-boundary acceptance",
+    "Native release/Lease/no-exception build, all required local regressions and TLC",
+    "End-to-end Valgrind, comparable performance and exact release provenance",
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    stage: str
+    path: str
+    owner: str
+    symbol: str
+    line: int
+    obligation: str
+
+
+@dataclass(frozen=True)
+class SourceAudit:
+    entry: str | None
+    blockers: tuple[Finding, ...]
+    retired_or_changed_probes: tuple[str, ...]
+    unreadable: tuple[str, ...]
+
+
+def _name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _name(node.value)
+        return f"{parent}.{node.attr}" if parent else ""
+    return ""
+
+
+class _Calls(ast.NodeVisitor):
+    """Scope-aware inventory; do not mistake comments or strings for calls."""
+
+    def __init__(self) -> None:
+        self.scope: list[str] = []
+        self.calls: dict[str, list[tuple[str, int]]] = {}
+        self.scopes: set[str] = set()
+        self.aliases: list[dict[str, str]] = [{}]
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.asname:
+                self.aliases[-1][alias.asname] = alias.name
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.asname:
+                self.aliases[-1][alias.asname] = alias.name
+
+    def _visit_scope(self, node: ast.AST, name: str) -> None:
+        self.scope.append(name)
+        self.aliases.append({})
+        self.scopes.add(".".join(self.scope))
+        self.generic_visit(node)
+        self.aliases.pop()
+        self.scope.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scope(node, node.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        symbol = _name(node.func)
+        head, dot, suffix = symbol.partition(".")
+        resolved = next((scope[head] for scope in reversed(self.aliases) if head in scope), head)
+        symbol = resolved + (dot + suffix if dot else "")
+        # Match a fully qualified import's final component as well as its
+        # local spelling. The probe remains scoped to the actual owner.
+        self.calls.setdefault(".".join(self.scope), []).append((symbol, node.lineno))
+        self.generic_visit(node)
+
+
+def _matches(symbol: str, requested: str) -> bool:
+    return symbol == requested or symbol.endswith("." + requested)
+
+
+def audit_sources(root: Path) -> SourceAudit:
+    blockers: list[Finding] = []
+    missing: list[str] = []
+    unreadable: list[str] = []
+    entry: str | None = None
+    try:
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        entry = project.get("project", {}).get("scripts", {}).get("pal")
+        if not isinstance(entry, str) or not entry:
+            entry = None
+            unreadable.append("pyproject.toml: project.scripts.pal")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError):
+        unreadable.append("pyproject.toml: project.scripts.pal")
+
+    indexed: dict[str, _Calls | None] = {}
+    for probe in PROBES:
+        if probe.path not in indexed:
+            try:
+                tree = ast.parse((root / probe.path).read_text(encoding="utf-8"), filename=probe.path)
+                visitor = _Calls()
+                visitor.visit(tree)
+                indexed[probe.path] = visitor
+            except FileNotFoundError:
+                indexed[probe.path] = None
+            except (OSError, UnicodeError, SyntaxError):
+                indexed[probe.path] = None
+                unreadable.append(probe.path)
+        visitor = indexed[probe.path]
+        if visitor is None or probe.owner not in visitor.scopes:
+            missing.append(f"{probe.path}:{probe.owner}")
+            continue
+        for name, line in visitor.calls.get(probe.owner, ()):
+            for symbol in probe.symbols:
+                if _matches(name, symbol):
+                    blockers.append(Finding(probe.stage, probe.path, probe.owner, symbol, line, probe.obligation))
+    return SourceAudit(entry, tuple(blockers), tuple(dict.fromkeys(missing)), tuple(dict.fromkeys(unreadable)))
+
+
+def artifact_evidence(binary: Path) -> dict:
+    """Inspect the explicit private build artifact's help. No runtime starts."""
+    if not binary.is_file():
+        return {"status": "unavailable", "command": str(binary)}
+    try:
+        with binary.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        result = subprocess.run([str(binary.resolve()), "--help"], capture_output=True,
+                                text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return {"status": "unavailable", "command": str(binary)}
+    # The independent bootstrap documents the actual supported subcommands.
+    # Presence of a future run command still cannot prove a full owner graph.
+    commands = []
+    for line in result.stdout.splitlines():
+        marker = line.find("pal-native ")
+        if marker >= 0:
+            words = line[marker:].split()
+            if len(words) >= 2 and not words[1].startswith("-"):
+                commands.append(words[1])
+    return {"status": "observed" if result.returncode == 0 and commands else "unavailable",
+            "command": str(binary.resolve()), "sha256": digest, "help_exit": result.returncode,
+            "commands": sorted(set(commands)), "resident_run_advertised": "run" in commands}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="source checkout, never an installed runtime root")
+    parser.add_argument("--native-binary", type=Path, help="explicit private native build artifact (optional --help inspection)")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    result = audit_sources(args.root.resolve())
+    artifact = artifact_evidence(args.native_binary) if args.native_binary else {"status": "not_provided"}
+    refusal = bool(result.blockers or result.unreadable)
+    if artifact["status"] != "not_provided":
+        refusal |= artifact["status"] != "observed" or not artifact.get("resident_run_advertised")
+    inconclusive = bool(result.retired_or_changed_probes or result.entry != "pal.main:main")
+    state = "refused" if refusal else "inconclusive" if inconclusive else "no_known_blockers"
+    report = {"source_gate": state,
+              "release_ready": False, "entry": result.entry,
+              "blockers": [asdict(item) for item in result.blockers],
+              "retired_or_changed_probes": result.retired_or_changed_probes,
+              "unreadable": result.unreadable, "artifact": artifact,
+              "remaining_acceptance": REMAINING_ACCEPTANCE}
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(f"Native source gate: {report['source_gate']}; release acceptance not certified")
+        print(f"Public entry: {result.entry or 'unverified'}")
+        for item in result.blockers:
+            print(f"  [{item.stage}] {item.path}:{item.line} {item.owner}: {item.symbol}")
+        for item in result.unreadable:
+            print(f"  unreadable: {item}")
+        for item in result.retired_or_changed_probes:
+            print(f"  changed/missing probe (replacement unverified): {item}")
+        if artifact["status"] != "not_provided":
+            print(f"Artifact help: {artifact['status']}; commands={', '.join(artifact.get('commands', ()))}")
+        print("Actual full resident and release acceptance still require independent evidence.")
+    return 1 if refusal else 2 if inconclusive else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
