@@ -812,7 +812,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_channel_buffer_test COMMAND native_channel_buffer_driver)
         add_executable(native_module_roster_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/module_roster_driver.cpp)
-        target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
         target_link_libraries(native_module_roster_driver PRIVATE pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_module_roster_driver PRIVATE -UNDEBUG -fno-exceptions)

@@ -1111,6 +1111,15 @@ BEGIN_CLASS(pal_live, L3Directory)
     BEGIN_MEMBER_CALLABLE_GROUP(bound)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::GenerationDecision, ::pal::native_v1::memory::BoundGenerationFacts)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin_binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt, ::pal::native_v1::memory::BindingBegin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle_binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt, ::pal::native_v1::memory::BindingSettlement)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(lookup)
         DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
     END_MEMBER_CALLABLE_GROUP

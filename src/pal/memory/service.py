@@ -69,7 +69,7 @@ from pal.memory.compact import (
     normalize_l1_transcript,
 )
 from pal.memory.providers import L3CatalogIdentity, L3PluginRegistry
-from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3PluginRegistry
+from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3DirectoryRefusal, NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
@@ -392,6 +392,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     def __post_init__(self) -> None:
         if isinstance(self.providers, NativeL3PluginRegistry):
+            if self.l3_selector is not None and not self.providers.owns_selector(self.l3_selector):
+                raise RuntimeError("native L3 selection owner does not match its directory")
             self._l3_catalog = self.providers.catalog_identity()
         if self.providers.get("null_l3") is None:
             self.providers.register(DetachedL3Provider())
@@ -436,13 +438,34 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                     primary.add_note(f"L3 registration rollback failed: {cleanup}")
                 raise
             generation = port.repository.generation_id if port.repository.read_only else port.repository.catalog.current()
-            selector._adopt(port.repository.catalog.provider_for_generation(generation))
+            selected = port.repository.catalog.provider_for_generation(generation)
         else:
-            selector.adopt_default(provider.provider_id)
+            selected = provider.provider_id
+        try:
+            if port is not None:
+                selector._adopt(selected)
+            else:
+                selector.adopt_default(selected)
+        except NativeL3DirectoryRefusal as primary:
+            # A known native busy refusal cannot publish selection. A
+            # registration admitted just before that binding may therefore
+            # compensate its exact candidate, not leave a half publication.
+            # Unknown receipts are not interpreted as a known refusal.
+            if primary.code == 5:
+                try:
+                    self.providers.unregister(provider)
+                except BaseException as cleanup:
+                    primary.add_note(f"L3 registration settlement rollback failed: {cleanup}")
+            raise
         if self.on_generation_work is not None:
             self.on_generation_work()
 
     def adopt_l3_generation(self, provider_id: str, generation_id: str) -> None:
+        if isinstance(self.providers, NativeL3PluginRegistry):
+            if not self.providers.owns_selector(self.l3_selector):
+                raise RuntimeError("native L3 selection owner does not match its directory")
+            self.providers.bind_generation(provider_id, generation_id)
+            return
         provider = self.providers.require(provider_id)
         port = provider.generation_port
         selector = self.l3_selector

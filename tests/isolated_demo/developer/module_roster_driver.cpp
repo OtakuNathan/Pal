@@ -121,4 +121,43 @@ int main() {
         auto bound = providers.bound({selected ? "replacement" : "other", "one", repository_current ? "one" : "two", backend_ready});
         assert(bound.code == ModuleCode::ok && bound.ready == (repository_current && backend_ready && selected));
       }
+
+  ResidentL3Directory bind_owner;
+  auto mounted = bind_owner.claim({"candidate", 1});
+  assert(mounted.code == ModuleCode::ok);
+  assert(bind_owner.begin_binding({{"candidate", "g1", "other", "g1"}, mounted.ticket, 1, "catalog"}).code == BindingCode::invalid);
+  assert(bind_owner.begin_binding({{"candidate", "g1", "candidate", "g1"}, mounted.ticket + 1, 1, "catalog"}).code == BindingCode::stale);
+  auto request = BindingBegin{{"candidate", "g1", "candidate", "g1"}, mounted.ticket, 1, "catalog"};
+  auto pin = bind_owner.begin_binding(request);
+  assert(pin.code == BindingCode::ok && pin.operation && pin.mount == mounted.ticket);
+  assert(bind_owner.release({"candidate", mounted.ticket}).code == ModuleCode::busy);
+  assert(bind_owner.claim({"replacement", 2}).code == ModuleCode::busy);
+  assert(bind_owner.adopt({"other", false}).code == ModuleCode::busy);
+  assert(bind_owner.begin_binding(request).code == BindingCode::busy);
+  auto foreign_pin = pin;
+  ++foreign_pin.operation;
+  assert(bind_owner.settle_binding({foreign_pin, true, "candidate", "g1", "g1", "catalog"}).code == BindingCode::stale);
+  foreign_pin = pin;
+  ++foreign_pin.mount;
+  assert(bind_owner.settle_binding({foreign_pin, true, "candidate", "g1", "g1", "catalog"}).code == BindingCode::stale);
+  assert(bind_owner.binding().operation == pin.operation && bind_owner.selection().id == "null_l3");
+  std::thread foreign_binding([&] { foreign = bind_owner.settle_binding({pin, true, "candidate", "g1", "g1", "catalog"}).code == BindingCode::foreign_owner; });
+  foreign_binding.join();
+  assert(foreign && bind_owner.binding().operation == pin.operation);
+  assert(bind_owner.settle_binding({pin, false, "", "", "", ""}).code == BindingCode::ok);
+  assert(!bind_owner.binding().operation && bind_owner.selection().id == "null_l3");
+  auto second_pin = bind_owner.begin_binding(request);
+  assert(second_pin.operation > pin.operation);
+  assert(bind_owner.settle_binding({pin, true, "candidate", "g1", "g1", "catalog"}).code == BindingCode::stale);
+  assert(bind_owner.settle_binding({second_pin, true, "candidate", "g1", "g1", "different"}).code == BindingCode::catalog_changed);
+  assert(!bind_owner.binding().operation && bind_owner.selection().id == "null_l3");
+  auto third_pin = bind_owner.begin_binding(request);
+  assert(bind_owner.settle_binding({third_pin, true, "candidate", "g1", "g2", "catalog"}).code == BindingCode::effect_mismatch);
+  assert(!bind_owner.binding().operation && bind_owner.selection().id == "null_l3");
+  auto final_pin = bind_owner.begin_binding(request);
+  assert(bind_owner.settle_binding({final_pin, true, "candidate", "g1", "g1", "catalog"}).code == BindingCode::ok);
+  assert(bind_owner.selection().id == "candidate" && !bind_owner.binding().operation);
+  assert(bind_owner.release({"candidate", mounted.ticket}).code == ModuleCode::ok);
+  auto remounted = bind_owner.claim({"candidate", 2});
+  assert(remounted.ticket > mounted.ticket && bind_owner.begin_binding(request).code == BindingCode::stale);
 }

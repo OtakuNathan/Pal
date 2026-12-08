@@ -6138,3 +6138,46 @@ dialogue/restore cases; separate portable regression 75 passed.
 Focused registry mypy passed. Exact parent comparison for the four
 changed existing sources: 73 diagnostics vs 74, no new diagnostics.
 No live activation or remote CI.
+
+### Native exact L3 generation binding settlement
+
+Actual Native Memory now uses directory contract 3 and one native-selected
+provider generation binding transaction instead of Python calling the
+provider and assigning its selected identity. The Native begin receipt
+contains an exact unique work/operation ticket, provider mount and payload
+identity, requested provider/generation and captured catalog path. The
+existing generated work gate protects the admitted provider until receipt
+settlement. Competing directory claims and direct selection changes refuse
+busy; a registration admitted just before the binding compensates its exact
+candidate on a known busy refusal. A stale/replaced provider after initial
+fact capture refuses without provider I/O. Actual callbacks and catalog
+reads remain on the existing plugin/storage contract outside the adapter
+lock. Success settlement requires the exact receipt, fresh catalog
+provider/generation/path and returned repository generation; failures
+and supersession abort the binding without modifying selected identity.
+Lost admission receipts reconcile an exact new reservation before any
+external effect; unknown settlement is reported without replaying the
+provider callback. Native rejects a foreign selector at composition.
+
+The generated L3BindingPhase topology is Idle/Binding with Begin,
+Commit and Abort. Actual Jacquard relation conformance and TLC passed
+two positive models and seven expected counterexamples (stale operation,
+stale mount, failed callback, changed catalog, wrong repository,
+busy withdrawal and wrong selection). Runtime facts and mount/work
+invariants are checked by actual C++/Portal tests, not inferred from the
+bounded phase abstraction. Existing legacy TLC inventory/relations check
+also passed. Checked exception-disabled CTest and Memcheck passed with
+zero bytes in use and zero memory errors.
+
+Final focused suite: 111 passed, including the real SQLite provider
+binding, an actual asynchronous private source-to-replacement memory swap
+with preserved fact and native selected identity, a replacement during
+admission, competing registration/withdrawal, external callback failure,
+post-callback evidence mismatch, lost receipt tests, existing Native
+Bootstrap and both local HTTP dialogue/restore cases. Focused new
+facade mypy passed; 33 baseline diagnostics in the changed existing
+sources exactly match the parent. The concrete catalog storage/migration
+job and L3 plugin implementations are unchanged. This is the actual
+generation-selection effect boundary, not completion of the whole
+MemoryService or independent resident composition. No remote CI or
+production activation.

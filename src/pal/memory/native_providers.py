@@ -18,6 +18,9 @@ from pal.shared.registration import RegistrationKey
 
 Receipt = tuple[int, int, int]
 View = tuple[int, tuple[tuple[str, int, int], ...]]
+BindingReceipt = tuple[int, int, int, int, str, str]
+BindingBegin = tuple[str, str, str, str, int, int, bytes]
+BindingSettlement = tuple[BindingReceipt, bool, str, str, str, bytes]
 
 
 class _Directory(Protocol):
@@ -30,6 +33,9 @@ class _Directory(Protocol):
     def adopt(self, value: tuple[str, bool]) -> tuple[int, str]: ...
     def committed(self, facts: tuple[str, str, str, str]) -> tuple[int, bool]: ...
     def bound(self, facts: tuple[str, str, str, bool]) -> tuple[int, bool]: ...
+    def binding(self) -> BindingReceipt: ...
+    def begin_binding(self, value: BindingBegin) -> BindingReceipt: ...
+    def settle_binding(self, value: BindingSettlement) -> BindingReceipt: ...
 
 
 class _CatalogIdentity(Protocol):
@@ -42,9 +48,15 @@ class _Module(Protocol):
     def L3CatalogIdentity(self, version: int) -> _CatalogIdentity: ...
 
 
+class NativeL3DirectoryRefusal(RuntimeError):
+    def __init__(self, code: int) -> None:
+        self.code = code
+        super().__init__(f"native L3 directory refused (code={code})")
+
+
 def _check(code: int) -> None:
     if code != 0:
-        raise RuntimeError(f"native L3 directory refused (code={code})")
+        raise NativeL3DirectoryRefusal(code)
 
 
 class NativeL3CatalogIdentity:
@@ -105,7 +117,7 @@ class NativeL3ProviderSelector(L3ProviderSelector):
 class NativeL3PluginRegistry:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 2
+        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 3
                 or not all(callable(getattr(native, name, None)) for name in ("L3Directory", "L3CatalogIdentity"))):
             raise RuntimeError("native L3 directory/catalog contract unavailable")
         self._module = native
@@ -119,6 +131,96 @@ class NativeL3PluginRegistry:
 
     def catalog_identity(self) -> NativeL3CatalogIdentity:
         return NativeL3CatalogIdentity(self._module.L3CatalogIdentity(1))
+
+    def owns_selector(self, selector: L3ProviderSelector | None) -> bool:
+        return isinstance(selector, NativeL3ProviderSelector) and selector._owner is self._owner
+
+    @staticmethod
+    def _check_binding(receipt: BindingReceipt) -> None:
+        code = receipt[0]
+        if code == 1:
+            raise RuntimeError("L3 selection requires a committed memory generation")
+        if code != 0:
+            reason = {2: "busy", 3: "stale", 4: "exhausted", 5: "foreign owner",
+                      6: "catalog changed", 7: "repository binding mismatch"}.get(code, f"code={code}")
+            raise RuntimeError(f"native L3 generation binding refused: {reason}")
+
+    def _abort_binding(self, identity: BindingReceipt) -> None:
+        result = self._owner.settle_binding((identity, False, "", "", "", b""))
+        self._check_binding(result)
+        if result != identity:
+            raise RuntimeError("native L3 abort receipt mismatch")
+
+    def _begin_binding(self, request: BindingBegin) -> BindingReceipt:
+        provider, generation, _, _, mount, payload, _ = request
+        expected = (mount, payload, provider, generation)
+        with self._binding_lock:
+            prior = self._owner.binding()
+            self._check_binding(prior)
+            try:
+                receipt = self._owner.begin_binding(request)
+                self._check_binding(receipt)
+                if not receipt[1] or receipt[2:] != expected:
+                    raise RuntimeError("native L3 binding admission receipt mismatch")
+                return receipt
+            except BaseException as primary:
+                # No provider I/O has started. Only cancel an exact newly
+                # admitted binding; never abandon somebody else's operation.
+                if not prior[1]:
+                    try:
+                        current = self._owner.binding()
+                        self._check_binding(current)
+                        if current[1]:
+                            if current[2:] != expected:
+                                raise RuntimeError("native L3 admission reconciliation found a foreign binding")
+                            self._abort_binding(current)
+                    except BaseException as cleanup:
+                        primary.add_note(f"L3 binding admission reconciliation failed: {cleanup}")
+                raise
+
+    def bind_generation(self, provider_id: str, generation_id: str) -> None:
+        # Snapshot the exact module generation. No adapter lock is held
+        # while inspecting or invoking the actual provider.
+        with self._binding_lock:
+            mount, payload = self._lookup(provider_id)
+            provider = self._resolve(mount, payload)
+        if provider is None:
+            raise KeyError(f"unknown l3 provider: {provider_id}")
+        port = provider.generation_port
+        if port is None:
+            raise RuntimeError("L3 selection requires a committed memory generation")
+        catalog = port.storage
+        current = catalog.current()
+        active = catalog.active_provider_id() if current == generation_id else ""
+        identity = self._begin_binding((provider_id, generation_id, active, current, mount,
+                                        payload, os.fsencode(catalog.catalog_path)))
+        try:
+            port.bind_generation(generation_id)
+            # Observe the actual returned repository and catalog after the
+            # callback. A successful callback alone does not prove selection.
+            repository = port.repository
+            catalog = port.storage
+            current = catalog.current()
+            active = catalog.active_provider_id() if current == generation_id else ""
+            result = self._owner.settle_binding((identity, True, active, current,
+                                                 repository.generation_id, os.fsencode(catalog.catalog_path)))
+            self._check_binding(result)
+            if result != identity:
+                raise RuntimeError("native L3 binding settlement receipt mismatch")
+        except BaseException as primary:
+            # Do not replay the provider callback. If the exact operation
+            # still exists, close it with a local failure receipt. A consumed
+            # receipt is not grounds to retry an external effect.
+            try:
+                remaining = self._owner.binding()
+                self._check_binding(remaining)
+                if remaining == identity:
+                    self._abort_binding(identity)
+                elif remaining[1] == identity[1]:
+                    raise RuntimeError("native L3 binding identity changed during reconciliation")
+            except BaseException as cleanup:
+                primary.add_note(f"L3 binding settlement reconciliation failed: {cleanup}")
+            raise
 
     def _resolve(self, ticket: int, payload: int) -> L3ProviderPort | None:
         if not ticket and not payload:

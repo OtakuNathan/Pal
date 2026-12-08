@@ -323,3 +323,307 @@ def test_native_l3_catalog_record_refusal_compensates_exact_registration(native_
         assert memory.l3_selector.active_provider_id == "null_l3"
     finally:
         candidate.repository.close()
+
+
+def test_l3_native_binding_receipts_are_exact(native_module):
+    owner = native_module.L3Directory(1)
+    _, mount, payload = owner.claim(("candidate", 1))
+    request = ("candidate", "g1", "candidate", "g1", mount, payload, b"catalog")
+    assert owner.begin_binding(("candidate", "g1", "different", "g1", mount, payload, b"catalog"))[0] == 1
+    assert owner.begin_binding(("candidate", "g1", "candidate", "g1", mount + 1, payload, b"catalog"))[0] == 3
+    identity = owner.begin_binding(request)
+    assert identity[0] == 0 and identity[1] and identity[2:] == (mount, payload, "candidate", "g1")
+    assert owner.binding() == identity
+    assert owner.begin_binding(request)[0] == 2
+    assert owner.claim(("other", 2))[0] == 5
+    assert owner.release(("candidate", mount))[0] == 5
+    assert owner.adopt(("other", False))[0] == 5
+    for field, replacement in ((1, identity[1]+1), (2, mount+1), (3, payload+1), (4, "foreign"), (5, "g2")):
+        bad = list(identity)
+        bad[field] = replacement
+        assert owner.settle_binding((tuple(bad), True, "candidate", "g1", "g1", b"catalog"))[0] == 3
+        assert owner.binding() == identity
+        assert owner.selection() == (0, "null_l3")
+    assert owner.settle_binding((identity, False, "", "", "", b"")) == identity
+    assert owner.binding() == (0, 0, 0, 0, "", "")
+    for facts, code in (
+        (("candidate", "g1", "g1", b"different"), 6),
+        (("other", "g1", "g1", b"catalog"), 6),
+        (("candidate", "g2", "g1", b"catalog"), 6),
+        (("candidate", "g1", "g2", b"catalog"), 7),
+    ):
+        current = owner.begin_binding(request)
+        assert current[1] > identity[1]
+        assert owner.settle_binding((identity, True, *facts))[0] == 3
+        result = owner.settle_binding((current, True, *facts))
+        assert result[0] == code and result[1:] == current[1:]
+        assert owner.binding()[1] == 0
+        assert owner.selection() == (0, "null_l3")
+    final = owner.begin_binding(request)
+    assert owner.settle_binding((final, True, "candidate", "g1", "g1", b"catalog")) == final
+    assert owner.selection() == (0, "candidate")
+    assert owner.release(("candidate", mount))[0] == 0
+    assert owner.claim(("candidate", 2))[0] == 0
+    assert owner.begin_binding(request)[0] == 3
+
+
+@pytest.fixture
+def native_binding_memory(native_module, tmp_path):
+    from pal.memory.embedding import HashingEmbedder
+    from pal.memory.storage import MemoryStorage
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    storage = MemoryStorage(tmp_path / "memory")
+    generation = storage.create_initial()
+    registry = NativeL3PluginRegistry(native_module)
+    memory = MemoryService(providers=registry, l2_store=None)
+    provider = SQLiteVecL3Plugin(memory, repository=storage.open(), embedder=HashingEmbedder())
+    try:
+        memory.register_l3_provider(provider)
+        memory.l3_selector._adopt("null_l3")
+        yield memory, registry, provider, generation
+    finally:
+        provider.repository.close()
+
+
+def test_real_l3_binding_callback_runs_without_adapter_lock_and_cannot_unmount(native_binding_memory, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    memory, registry, provider, generation = native_binding_memory
+    original = provider.bind_generation
+    calls = []
+
+    def callback(value):
+        calls.append(value)
+        assert registry._owner.binding()[1]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Another adapter thread must not wait for a lock held across I/O.
+            assert pool.submit(registry.get, provider.provider_id).result(timeout=3) is provider
+            with pytest.raises(RuntimeError, match="code=5"):
+                pool.submit(registry.unregister, provider).result(timeout=3)
+        assert registry.get(provider.provider_id) is provider
+        with pytest.raises(RuntimeError, match="code=5"):
+            registry.register(DetachedL3Provider(provider_id="competing"))
+        assert registry.get("competing") is None
+        original(value)
+
+    monkeypatch.setattr(provider, "bind_generation", callback)
+    monkeypatch.setattr(memory.l3_selector, "_adopt", lambda _: pytest.fail("Python committed provider selection"))
+    memory.adopt_l3_generation(provider.provider_id, generation)
+    assert calls == [generation]
+    assert registry._owner.binding()[1] == 0
+    assert memory.l3_selector.resolve() is provider
+    memory.unregister_l3_provider(provider)
+    assert registry.get(provider.provider_id) is None
+
+
+def test_real_l3_binding_failure_releases_exact_work_and_never_selects(native_binding_memory, monkeypatch):
+    memory, registry, provider, generation = native_binding_memory
+    original = provider.bind_generation
+    calls = []
+
+    def reject(value):
+        calls.append(value)
+        raise OSError("provider rejected binding")
+
+    monkeypatch.setattr(provider, "bind_generation", reject)
+    with pytest.raises(OSError, match="provider rejected binding"):
+        memory.adopt_l3_generation(provider.provider_id, generation)
+    assert calls == [generation]
+    assert registry._owner.binding()[1] == 0
+    assert memory.l3_selector.active_provider_id == "null_l3"
+    monkeypatch.setattr(provider, "bind_generation", original)
+    memory.adopt_l3_generation(provider.provider_id, generation)
+    assert memory.l3_selector.resolve() is provider
+
+
+@pytest.mark.parametrize("changed", ("catalog", "repository"))
+def test_real_l3_binding_refuses_changed_post_callback_evidence(native_binding_memory, monkeypatch, changed):
+    memory, registry, provider, generation = native_binding_memory
+    original = provider.bind_generation
+    calls = []
+    storage = provider.storage
+    current = storage.current
+    after = False
+
+    def report():
+        return "superseded" if after and changed == "catalog" else current()
+
+    def callback(value):
+        nonlocal after
+        calls.append(value)
+        original(value)
+        after = True
+        if changed == "repository":
+            provider.repository.generation_id = "unproven"
+
+    monkeypatch.setattr(storage, "current", report)
+    monkeypatch.setattr(provider, "bind_generation", callback)
+    try:
+        with pytest.raises(RuntimeError, match="catalog changed|repository binding mismatch"):
+            memory.adopt_l3_generation(provider.provider_id, generation)
+        assert calls == [generation]
+        assert memory.l3_selector.active_provider_id == "null_l3"
+        assert registry._owner.binding()[1] == 0
+    finally:
+        provider.repository.generation_id = generation
+
+
+def test_native_l3_lost_binding_receipts_do_not_replay_provider(native_binding_memory, monkeypatch):
+    _, registry, provider, generation = native_binding_memory
+    owner = registry._owner
+    original = provider.bind_generation
+    calls = []
+
+    def callback(value):
+        calls.append(value)
+        original(value)
+
+    monkeypatch.setattr(provider, "bind_generation", callback)
+
+    class LostBegin:
+        def __getattr__(self, name):
+            return getattr(owner, name)
+
+        def begin_binding(self, request):
+            owner.begin_binding(request)
+            raise OSError("lost admission")
+
+    registry._owner = LostBegin()
+    with pytest.raises(OSError, match="lost admission"):
+        registry.bind_generation(provider.provider_id, generation)
+    assert not calls and owner.binding()[1] == 0 and owner.selection()[1] == "null_l3"
+
+    class LostSettle:
+        def __getattr__(self, name):
+            return getattr(owner, name)
+
+        def settle_binding(self, receipt):
+            owner.settle_binding(receipt)
+            raise OSError("lost settlement")
+
+    registry._owner = LostSettle()
+    with pytest.raises(OSError, match="lost settlement"):
+        registry.bind_generation(provider.provider_id, generation)
+    assert calls == [generation]
+    assert owner.binding()[1] == 0
+    assert owner.selection()[1] == provider.provider_id
+
+
+def test_native_l3_registration_racing_binding_compensates_exact_candidate(native_binding_memory, monkeypatch):
+    import os
+
+    memory, registry, provider, generation = native_binding_memory
+    original_register = registry.register
+    owner = registry._owner
+    _, mount, payload = owner.lookup(provider.provider_id)
+    admitted = None
+
+    def competing_register(plugin):
+        nonlocal admitted
+        original_register(plugin)
+        admitted = owner.begin_binding((provider.provider_id, generation, provider.provider_id, generation,
+                                        mount, payload, os.fsencode(provider.storage.catalog_path)))
+        assert admitted[0] == 0
+
+    monkeypatch.setattr(registry, "register", competing_register)
+    candidate = DetachedL3Provider(provider_id="late")
+    try:
+        with pytest.raises(RuntimeError, match="code=5"):
+            memory.register_l3_provider(candidate)
+        assert admitted is not None and owner.binding() == admitted
+        assert registry.get("late") is None
+        assert registry.get(provider.provider_id) is provider
+        assert memory.l3_selector.active_provider_id == "null_l3"
+    finally:
+        if admitted is not None:
+            assert owner.settle_binding((admitted, False, "", "", "", b"")) == admitted
+
+
+def test_native_l3_rejects_foreign_selector_at_composition(native_module):
+    registry = NativeL3PluginRegistry(native_module)
+    other = NativeL3PluginRegistry(native_module)
+    with pytest.raises(RuntimeError, match="does not match its directory"):
+        MemoryService(providers=registry, l3_selector=other.selector(), l2_store=None)
+    assert not registry.plugins
+
+
+def test_real_memory_swap_settles_native_provider_identity(native_module, tmp_path):
+    from pal.memory.capabilities import register_with_core as register_memory
+    from pal.memory.contracts import L3CommitRequest
+    from pal.memory.embedding import HashingEmbedder
+    from pal.memory.storage import MemoryStorage
+    from pal.plugins.l3.capabilities import register_with_core as register_l3
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+    from tests.core_factory import build_core
+
+    storage = MemoryStorage(tmp_path / "memory")
+    old = storage.create_initial()
+    core = build_core()
+    registry = NativeL3PluginRegistry(native_module)
+    memory = MemoryService(providers=registry, l2_store=None)
+    handle = register_memory(core.context, memory)
+    source = SQLiteVecL3Plugin(memory, repository=storage.open(), embedder=HashingEmbedder())
+    target = SQLiteVecL3Plugin(memory, repository=storage.open(), provider_id="replacement",
+                                embedder=HashingEmbedder(dimension=16))
+    register_l3(core.context, source)
+    register_l3(core.context, target)
+    committed = source.commit(L3CommitRequest(kind="fact", title="original", summary="original", search_text="original"))
+    assert committed.status == "ok"
+
+    async def command(operation, **params):
+        return await core.context.configuration_operations[f"memory.{operation}"][1](params)
+
+    async def run():
+        try:
+            started = await command("swap", name="replacement")
+            job_id = started["state"]["job_id"]
+            async with asyncio.timeout(15):
+                while True:
+                    result = await command("swap-status", job_id=job_id)
+                    if not result["state"]["running"]:
+                        break
+                    await asyncio.sleep(0.005)
+            assert result["status"] == "ok", result
+            assert result["state"]["phase"] == "complete"
+            assert storage.current() != old
+            assert storage.active_provider_id() == "replacement"
+            assert memory.l3_selector.resolve() is target
+            assert registry._owner.binding()[1] == 0
+            assert memory.is_l3_generation_bound("replacement", storage.current())
+            assert target.repository.get_document(committed.document_id)["summary"] == "original"
+        finally:
+            await handle.quiesce_async()
+
+    try:
+        asyncio.run(run())
+    finally:
+        for provider in (source, target):
+            provider.repository.close()
+        core.close()
+        core.context.execution_runtime.shutdown()
+
+
+def test_native_l3_binding_rejects_provider_replaced_during_fact_capture(native_binding_memory, monkeypatch):
+    memory, registry, provider, generation = native_binding_memory
+    replacement = DetachedL3Provider(provider_id=provider.provider_id)
+    storage = provider.storage
+    current = storage.current
+    replaced = False
+
+    def capture():
+        nonlocal replaced
+        value = current()
+        if not replaced:
+            replaced = True
+            registry.unregister(provider)
+            registry.register(replacement)
+        return value
+
+    monkeypatch.setattr(storage, "current", capture)
+    monkeypatch.setattr(provider, "bind_generation", lambda _: pytest.fail("stale provider performed I/O"))
+    with pytest.raises(RuntimeError, match="stale"):
+        memory.adopt_l3_generation(provider.provider_id, generation)
+    assert registry.get(provider.provider_id) is replacement
+    assert registry._owner.binding()[1] == 0
+    assert memory.l3_selector.active_provider_id == "null_l3"
