@@ -1,5 +1,6 @@
 #pragma once
 #include "../control/route_registry.hpp"
+#include "../control/panel_projection.hpp"
 namespace portal::pal_live {
 class HumanControlRoutes {
   using Registry = ::pal::native_v1::control::RouteRegistry;
@@ -22,6 +23,9 @@ public:
     return registry_.resolve(std::move(value));
   }
   bool matches(::pal::native_v1::control::ExactRoute value) const { return valid_ && registry_.matches(std::move(value)); }
+  ::pal::native_v1::control::PanelProjection project_panel(::pal::native_v1::control::PanelRows value) const {
+    return ::pal::native_v1::control::project_panel(std::move(value));
+  }
   ::pal::native_v1::control::CommandCatalogue command_catalogue() const {
     return valid_ ? registry_.command_catalogue() : ::pal::native_v1::control::CommandCatalogue{};
   }

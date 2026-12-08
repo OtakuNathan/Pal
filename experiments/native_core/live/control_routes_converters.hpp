@@ -84,4 +84,34 @@ template <> struct py_backend::converter<::pal::native_v1::control::CommandCatal
     return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.generation), rows.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::control::PanelRows> {
+  using Input = ::pal::native_v1::control::PanelRows;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value)) return {};
+    Input input;
+    input.rows.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto* row = PyTuple_GET_ITEM(value, i);
+      if(!catalog_py_detail::tuple(row, 3)) return {};
+      auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
+      auto usage = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
+      auto description = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 2));
+      if(!name || !usage || !description) return {};
+      input.rows.push_back({std::move(*name), std::move(*usage), std::move(*description)});
+    }
+    return input;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::PanelProjection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::control::PanelProjection value) {
+    py_backend::object_ref menu(history_py_detail::checked(PyTuple_New(value.menu.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.menu.size(); ++i) {
+      auto& row = value.menu[i];
+      PyTuple_SET_ITEM(menu.get(), i,
+                       history_py_detail::checked(Py_BuildValue("(NN)", converter<std::string>::to(ctx, std::move(row.name)),
+                                                                converter<std::string>::to(ctx, std::move(row.description)))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<std::string>::to(ctx, std::move(value.text)), menu.release()));
+  }
+};
 }

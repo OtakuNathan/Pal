@@ -172,3 +172,6 @@ class ControlPlanePort(Protocol):
 
     def render_panel_text(self) -> str:
         ...
+
+    def catalog_payload(self) -> dict[str, list[dict[str, str]]]:
+        ...

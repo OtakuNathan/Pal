@@ -6041,3 +6041,27 @@ including the actual native resident host fixtures, source-audit
 tests and both local HTTP dialogue/restore cases. Focused mypy
 passed for the three lifecycle facade/contract sources. No live
 activation or remote CI.
+
+### Native human command-panel presentation
+
+Actual native ControlPlane now renders the human-only panel text and menu
+rows through the checked Portal contract, using values from the exact
+committed C++ command catalogue. Python attaches immutable presentation
+fields and converts the detached receipt to channel-neutral data; it is
+not the text/menu rendering authority in native mode. The projection
+does not accept actions, callbacks, or model input, and has no mutable
+state or lifecycle transitions. The legacy profile retains its independent
+renderer. Button presentation and existing callback semantics are unchanged.
+
+The checked exception-disabled human-control driver passed CTest and
+Memcheck (zero bytes in use and zero memory errors). 120 seeded publish/
+withdraw comparisons exercised exact panel text and menu payload parity,
+including Unicode whitespace, Markdown literal quoting, embedded NUL,
+aliases and hidden commands. A stale catalogue fails rather than displaying
+the old callback payload. Actual native Bootstrap publishes and withdraws
+a passive fixture command with the legacy renderer explicitly trapped.
+Focused suite: 143 passed including both real-local-HTTP dialogue/restore
+cases. Focused mypy's eight diagnostics match the exact parent, no new
+diagnostics. No new state machine, no change to invocation or external
+permission, no live activation or remote CI. This retires a presentation
+slice, not the complete ControlPlane or independent release gate.

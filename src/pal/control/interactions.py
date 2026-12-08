@@ -8,6 +8,7 @@ from pal.control.contracts import (
     ControlAction,
     ControlDelivery,
     ControlDeliveryKind,
+    ControlPlanePort,
     ControlRoute,
     InteractionButtonSpec,
     InteractionMessageSpec,
@@ -192,15 +193,8 @@ def terminal_delivery_for_interaction(
     )
 
 
-def build_control_catalog_payload(control_plane: Any) -> dict[str, Any]:
-    commands: list[dict[str, str]] = []
-    for spec in control_plane.list_panel_commands():
-        command = str(spec.name or "").strip().lower()
-        description = str(spec.description or "").strip()
-        if not command or not description:
-            continue
-        commands.append({"command": command, "description": description})
-    return {"commands": commands}
+def build_control_catalog_payload(control_plane: ControlPlanePort) -> dict[str, list[dict[str, str]]]:
+    return control_plane.catalog_payload()
 
 
 def control_catalog_delivery(control_plane: Any, endpoint_id: str) -> ControlDelivery:

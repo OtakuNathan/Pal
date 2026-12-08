@@ -98,6 +98,9 @@ BEGIN_CLASS(pal_live, HumanControlRoutes)
     BEGIN_MEMBER_CALLABLE_GROUP(command_catalogue)
         DECL_MEMBER_FUNCTION(::pal::native_v1::control::CommandCatalogue)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_panel)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::PanelProjection, ::pal::native_v1::control::PanelRows)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CLASS(pal_live, PendingControlOwner)

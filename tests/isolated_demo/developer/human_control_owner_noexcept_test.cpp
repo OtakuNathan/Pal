@@ -1,6 +1,7 @@
 #include "command_lexer.hpp"
 #include "model_selection_commit.hpp"
 #include "owner_event_refs.hpp"
+#include "panel_projection.hpp"
 #include "pending_control.hpp"
 #include "route_registry.hpp"
 #include <cstdlib>
@@ -39,6 +40,11 @@ int main() {
   CHECK(routes.withdraw(first.mount).code == Code::ok);
   auto second = routes.install({"owner", {{RouteKind::command, "name", 1}, {RouteKind::action, "action", 2}}});
   CHECK(second.code == Code::ok && second.mount != first.mount && !routes.matches({{RouteKind::action, "action"}, first.mount, 2}));
+
+  auto panel = project_panel({{{"name", "/name <x>", "  Alpha [a] *b*  "}, {"empty", "", ""}}});
+  CHECK(panel.text == "# Pal Control Panel\n\n**Commands**\n- **/name &#60;x&#62;** —   Alpha &#91;a&#93; \\*b\\*  \n- **/empty** — No description\\.");
+  CHECK(panel.menu.size() == 1 && panel.menu.front().name == "name" && panel.menu.front().description == "Alpha [a] *b*");
+  CHECK(project_panel({}).text == "# Pal Control Panel\n\n**Commands**");
 
   PendingControls pending;
   auto draft = pending.publish({{"scope", "model_switch"}, "request", 100, true, PendingStage::confirm});

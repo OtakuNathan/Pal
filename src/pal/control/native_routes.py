@@ -25,6 +25,7 @@ class _RoutesPort(Protocol):
     def resolve(self, query: tuple[int, str]) -> tuple[int, int, int]: ...
     def matches(self, exact: tuple[int, str, int, int]) -> bool: ...
     def command_catalogue(self) -> tuple[int, int, tuple[tuple[str, tuple[str, ...], int, int], ...]]: ...
+    def project_panel(self, rows: tuple[tuple[str, str, str], ...]) -> tuple[str, tuple[tuple[str, str], ...]]: ...
 
 
 class _ModulePort(Protocol):
@@ -48,7 +49,7 @@ class NativeControlRoutes:
         if port.CONTROL_ROUTES_ENABLED != 1:
             raise RuntimeError("native human-control routes unavailable")
         self._owner = port.HumanControlRoutes(1)
-        if not callable(getattr(self._owner, "command_catalogue", None)):
+        if not all(callable(getattr(self._owner, method, None)) for method in ("command_catalogue", "project_panel")):
             raise RuntimeError("native human-control command catalogue unavailable")
         self._payloads: dict[int, tuple[tuple[ControlRouteKind, object], ...]] = {}
         self.generation = 0
@@ -75,6 +76,13 @@ class NativeControlRoutes:
                 raise RuntimeError("native control catalogue declaration mismatch")
             result.append(payload)
         return tuple(result)
+
+    def panel_projection(self) -> tuple[str, tuple[tuple[str, str], ...]]:
+        # The original specs are opaque presentation payloads. The committed
+        # native snapshot selects them; projection accepts no callbacks.
+        rows = tuple((spec.name, spec.usage, spec.description)
+                     for spec in self.commands() if spec.show_in_panel)
+        return self._owner.project_panel(rows)
 
     def install(self, owner: str, commands: tuple[ControlCommandSpec, ...],
                 interactions: tuple[ControlInteractionSpec, ...],

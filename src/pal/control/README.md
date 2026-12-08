@@ -85,6 +85,14 @@ are not command-catalogue rows. The same read-only contract serves the
 independent native human command panel; it does not admit or invoke a
 command, and model requests do not consume this catalogue.
 
+In the mixed native composition, the same committed catalogue supplies the
+display-only fields for the C++ panel text and menu projection. The language
+facade attaches the immutable command specs using the exact mount/slot and
+converts the returned text and menu rows to channel-neutral delivery values.
+Markdown quoting, Unicode whitespace stripping, and menu-description
+projection are native. Button presentation and plugin parser callbacks remain
+separate; this projection carries no callback or action authority.
+
 The runtime snapshot includes prompt-log policy for module startup. Background
 work uses `delivery_binding_for_turn()` and `start_background_turn(owner=..., kind=...)`;
 Core owns admission and all turn initialization/teardown, while the module owns

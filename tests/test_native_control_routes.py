@@ -146,3 +146,89 @@ def test_native_control_action_cannot_enter_replacement_after_parser_queued(nati
         assert owner.resolve(ControlRouteKind.ACTION, "trial.action") is None
 
     asyncio.run(run())
+
+
+def test_native_panel_text_and_menu_match_independent_legacy_projection(native_module):
+    import random
+    from pal.control.interactions import build_control_catalog_payload
+
+    owner = NativeControlRoutes(native_module)
+    lexer = NativeCommandLexer(native_module)
+    native = ControlPlane(registry=NativeCommandRegistry(owner, lexer), lexer=lexer)
+    legacy = ControlPlane()
+
+    def no_dispatch(_):
+        pytest.fail("display must not invoke a parser")
+
+    assert native.render_panel_text() == legacy.render_panel_text()
+    assert build_control_catalog_payload(native) == build_control_catalog_payload(legacy)
+    rng = random.Random(2468)
+    alphabet = " abc\0\t\n\r\u00a0\u2003\u3000中文✨`*_~#+-.!|=\\[]<>&$"
+    mounts = []
+    for i in range(60):
+        name = f"display_{i}"
+        usage = rng.choice(("", f"/{name} [value]", "".join(rng.choices(alphabet, k=20))))
+        desc = "description" + "".join(rng.choices(alphabet, k=30))
+        spec = ControlCommandSpec(name, no_dispatch, aliases=(f"alias_{i}",),
+                                  usage=usage, description=desc, show_in_panel=i % 3 != 0)
+        lease = legacy.install_commands(name, (spec,))
+        mount = owner.install(name, (spec,), (), {})
+        assert mount is not None
+        mounts.append((mount, lease))
+        assert native.render_panel_text() == legacy.render_panel_text()
+        assert build_control_catalog_payload(native) == build_control_catalog_payload(legacy)
+    rng.shuffle(mounts)
+    for mount, lease in mounts:
+        owner.withdraw(mount)
+        lease.close()
+        assert native.render_panel_text() == legacy.render_panel_text()
+        assert build_control_catalog_payload(native) == build_control_catalog_payload(legacy)
+
+
+def test_native_panel_refuses_stale_catalogue(native_module):
+    owner = NativeControlRoutes(native_module)
+    lexer = NativeCommandLexer(native_module)
+    plane = ControlPlane(registry=NativeCommandRegistry(owner, lexer), lexer=lexer)
+    mount = owner.install("test", (ControlCommandSpec("panel", lambda _: None),), (), {})
+    assert mount is not None
+    owner._owner.withdraw(mount)
+    with pytest.raises(RuntimeError, match="catalogue unavailable"):
+        plane.render_panel_text()
+    with pytest.raises(RuntimeError, match="catalogue unavailable"):
+        plane.catalog_payload()
+
+
+def test_actual_native_bootstrap_uses_native_panel_projection(native_module, tmp_path, monkeypatch):
+    from pal.bootstrap import compose_runtime
+    from pal.core.native_profile import _PILOTS
+    from pal.wizard import WizardService
+
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+    async def run():
+        wizard = WizardService()
+        root = wizard.provision_stub_runtime(tmp_path / "runtime")
+        handle = compose_runtime(wizard=wizard, registration=root.registration,
+                                 database=root.database, native_core=True)
+        try:
+            plane = handle.core.context.require_port("control:control")
+            assert isinstance(plane.registry, NativeCommandRegistry)
+            spec = ControlCommandSpec("fixture_panel", lambda _: pytest.fail("display invoked parser"),
+                                      description="Entry [native]", show_in_panel=True)
+            candidate = ModuleHandle("fixture-panel", "fixture", control_commands=(spec,))
+            handle.core.context.register_module(candidate)
+            # If the Python presentation implementation is accidentally used,
+            # fail rather than letting the native differential pass incidentally.
+            import pal.control.service as control_service
+            monkeypatch.setattr(control_service, "markdown_literal",
+                                lambda _: pytest.fail("native panel used legacy rendering"))
+            assert "**/fixture\\_panel** — Entry &#91;native&#93;" in plane.render_panel_text()
+            assert {"command": "fixture_panel", "description": "Entry [native]"} in plane.catalog_payload()["commands"]
+            assert handle.core.context.unregister_module(candidate)
+            assert "fixture\\_panel" not in plane.render_panel_text()
+            assert not any(row["command"] == "fixture_panel" for row in plane.catalog_payload()["commands"])
+        finally:
+            await handle.stop_async()
+
+    asyncio.run(run())

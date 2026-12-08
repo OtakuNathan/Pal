@@ -181,6 +181,8 @@ class ControlPlane(ControlPlanePort):
         return self.registry.list_panel_commands()
 
     def render_panel_text(self) -> str:
+        if isinstance(self.registry, NativeCommandRegistry):
+            return self.registry.native_routes.panel_projection()[0]
         lines = [
             "# Pal Control Panel",
             "",
@@ -191,6 +193,18 @@ class ControlPlane(ControlPlanePort):
             description = spec.description or "No description."
             lines.append(f"- **{markdown_literal(usage)}** — {markdown_literal(description)}")
         return "\n".join(lines).strip()
+
+    def catalog_payload(self) -> dict[str, list[dict[str, str]]]:
+        if isinstance(self.registry, NativeCommandRegistry):
+            _, menu = self.registry.native_routes.panel_projection()
+            return {"commands": [{"command": name, "description": description} for name, description in menu]}
+        commands = []
+        for spec in self.list_panel_commands():
+            command = str(spec.name or "").strip().lower()
+            description = str(spec.description or "").strip()
+            if command and description:
+                commands.append({"command": command, "description": description})
+        return {"commands": commands}
 
     def pin_action(self, action: ControlAction) -> ControlAction:
         if self.registry.native_routes is None or action.delivery is not None:
