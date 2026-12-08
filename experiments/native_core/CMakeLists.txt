@@ -1449,3 +1449,42 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
 endif()
+
+# Explicit, relocatable native entry bundle. This component is not part of a
+# default install, Python wheel, service installation or runtime activation.
+# All native images and runtime libraries come from this one build graph.
+if(TARGET pal-native)
+    set(PAL_NATIVE_BOOTSTRAP_LIBDIR "lib/pal-native")
+    set(PAL_NATIVE_BOOTSTRAP_BINDIR "bin")
+    add_custom_target(pal-native-bundle DEPENDS pal-native)
+    if(APPLE)
+        set_target_properties(pal-native PROPERTIES INSTALL_RPATH "@loader_path/../${PAL_NATIVE_BOOTSTRAP_LIBDIR}")
+    elseif(UNIX)
+        set_target_properties(pal-native PROPERTIES INSTALL_RPATH "$ORIGIN/../${PAL_NATIVE_BOOTSTRAP_LIBDIR}")
+    endif()
+    install(TARGETS pal-native
+        RUNTIME DESTINATION "${PAL_NATIVE_BOOTSTRAP_BINDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
+    if(TARGET pal_native_cold_restore)
+        install(TARGETS pal_native_ir
+            LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
+    endif()
+    set(PAL_NATIVE_BUNDLE_DIALOGUE OFF)
+    if(TARGET pal_native_human_session)
+        set(PAL_NATIVE_BUNDLE_DIALOGUE ON)
+        set(PAL_NATIVE_BUNDLE_IMAGES
+            pal_model_openai_completion pal_model_openai_response
+            pal_model_anthropic_messages pal_model_gemini_interactions
+            pal_model_default_assembly pal_model_deepseek_assembly
+            pal_model_gemini_assembly pal_model_chatgpt_assembly pal_model_common_strategies)
+        add_dependencies(pal-native-bundle ${PAL_NATIVE_BUNDLE_IMAGES})
+        install(TARGETS pal_native_model_host ${PAL_NATIVE_BUNDLE_IMAGES}
+            LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
+    endif()
+    if(PAL_NATIVE_BUILD_TESTS)
+        add_test(NAME native_bootstrap_bundle_test
+            COMMAND "${CMAKE_COMMAND}" "-DPAL_BINARY_DIR=${CMAKE_BINARY_DIR}"
+                "-DPAL_CONFIG=$<CONFIG>" "-DPAL_DIALOGUE=${PAL_NATIVE_BUNDLE_DIALOGUE}"
+                "-DPAL_MODULE_SUFFIX=${CMAKE_SHARED_MODULE_SUFFIX}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/check_bundle_test.cmake")
+    endif()
+endif()

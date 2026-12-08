@@ -165,7 +165,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
         if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host"):
-            cli = root / "pal-native"
+            cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
             def artifact(name):

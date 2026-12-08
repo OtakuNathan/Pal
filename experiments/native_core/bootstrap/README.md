@@ -662,3 +662,39 @@ missing deployment, a late image admission failure, root lock contention,
 foreign-thread refusal, reentrant close/consume refusal, actual dialogue
 and durable recovery after a clean close. This does not compose the
 production plugin/channel graph or change the legacy activation.
+
+### Explicit native installation component
+
+The native bootstrap build also provides an aggregate target and an
+explicit CMake installation component. It does not install as part of
+a default CMake install, Python wheel, service setup or runtime
+activation:
+
+```sh
+cmake --build <native-build> --target pal-native-bundle
+cmake --install <native-build> --config Release \
+  --prefix <private-install-directory> --component NativeBootstrap
+<private-install-directory>/bin/pal-native --help
+```
+
+The diagnostic build installs only the corresponding executable and
+any required native recovery dependency. With the ordinary-dialogue
+composition enabled, the same component includes the versioned IR and
+Model Host shared libraries and the nine production shape/assembly/
+strategy images in `lib/pal-native`. No fixture images or CPython
+extension are installed. The executable resolves those libraries
+relative to its own location; module libraries use their existing
+relative dependency paths. A deployment manifest still explicitly
+names the trusted absolute image paths selected by the embedding; the
+installer does not select endpoint policy, modify runtime data, or
+provision credentials. System dependencies (libuv, OpenSSL, SQLite,
+libcurl, etc.) must be available on the destination system. This is a
+relocatable native artifact, not a self-contained cross-platform SDK.
+
+The CTest `native_bootstrap_bundle_test` stages this component under a
+private build directory, renames it, then checks the relocated entry,
+exact image inventory and read-only configuration inspection with
+loader/Python path overrides removed. Ordinary CLI fixtures can also
+test an installed image set via `PAL_NATIVE_MODEL_BUILD=<prefix>/lib/pal-native`
+and `PAL_NATIVE_DIALOGUE_CLI=<prefix>/bin/pal-native`. The native ordinary
+dialogue bundle does not replace the production `pal run` command.

@@ -4695,3 +4695,16 @@ contention, rejected wrong-thread and recursive access, clean close and
 reopening the same root with its durable ordinary dialogue. The
 production extension/Channel composition, remaining old Python owners
 and full release gate are still open.
+
+### Explicit isolated native install artifact
+
+Stage 0/6 artifact preparation: the independent native entry now has
+a CMake aggregate bundle target and explicit NativeBootstrap component.
+The rich bundle stages only the actual native executable, coherent
+versioned IR/Model Host libraries and all nine production shape/
+assembly/strategy images, excluding test images and Python. The
+minimal diagnostic build retains its smaller inventory. No service
+installation or live activation is implied. Actual ordinary CLI
+fixtures run against the relocated installed binary and installed
+images rather than the build-tree executable. The production
+composition and complete release gates remain open.

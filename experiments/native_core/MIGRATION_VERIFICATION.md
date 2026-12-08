@@ -9287,3 +9287,33 @@ SONAME 129 (additive native port symbols).
   be8a3d029e45158025ddd353917f6357357cd80bf0c2c68599c66d7e944776a1.
   Host ABI 139 and IR ABI 32; no libpython. Independent host only,
   no production graph acceptance or live activation.
+
+### Explicit isolated NativeBootstrap installation
+
+- Actual rich exception-disabled build aggregate target
+  `pal-native-bundle` completed. Private CMake component install and
+  relocation test passed. Separately rebuilt the diagnostic-only
+  profile and passed all three bootstrap config/checkpoint/bundle
+  CTests. No interpreter is needed at runtime.
+- Relocated the full artifact to a private directory whose name
+  contains a space; disallowed loader overrides. The installed CLI
+  RUNPATH is `$ORIGIN/../lib/pal-native`; ldd resolved host ABI 139
+  and IR ABI 32 exclusively from that relocated artifact. All nine
+  installed images were byte-identical to the actual built images;
+  their loaded native IR dependencies resolve from the same installed
+  directory. No missing dependencies or libpython.
+- Actual installed Linux CLI: 5 loopback pytest fixtures passed
+  (ordinary history/recovery, explicit Compact, persisted identity,
+  bounded ingress, and manual model/effort control). The installed
+  ordinary manual-control fixture also passed unsuppressed Memcheck,
+  zero definite/indirect/possible lost bytes and zero access errors.
+  Size of staged rich artifact: 17 MiB (including all images,
+  excluding system libraries). Installed CLI SHA256
+  e70d7789eb58f551ac0ed150aaf54ca74b4e23e7eb4723c6418ebf780335125f;
+  Model Host SHA256
+  4bc18732c4bb0aae7e86f39a587b29f153b8438b8a266e0eb0dde955fde4868e;
+  IR SHA256
+  2a9cadafdc8ba61da5fda440b9d65b68d502cd8a9176ea598e0254de9c290a9c.
+  macOS relocation is not verified on this Linux host. This is an
+  independently installable ordinary-dialogue artifact, not full
+  production graph acceptance or runtime activation.
