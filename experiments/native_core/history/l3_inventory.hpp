@@ -1,12 +1,11 @@
 #pragma once
 #include "../persistence/io.hpp"
 #include "l3_inventory_values.hpp"
+#include "embedding_identity.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
 #include "pal_native/runtime_config.hpp"
 #include "pal_native/sqlite_helpers.hpp"
-#include "pal_native/text_trim.hpp"
-#include <openssl/evp.h>
 #include <set>
 #include <array>
 
@@ -138,56 +137,6 @@ inline std::variant<std::string, Fault> migration(int memory_dir) {
   output += '}';
   return output;
 }
-inline std::string normalize_url(std::string value) {
-  value = text::strip(std::move(value));
-  while(value.ends_with('/')) value.pop_back();
-  if(!value.empty() && value.find("://") == value.npos) value = "http://" + value;
-  return value;
-}
-// Legacy fingerprint uses Python's ASCII JSON array spelling and comma-space
-// separators. These are configuration facts only; there is no provider I/O.
-inline std::string python_array(Json value) {
-  std::string result = "[";
-  for(auto const& item : value) {
-    if(result.size() != 1) result += ", ";
-    result += item.is_array() ? python_array(item) : item.dump(-1, ' ', true);
-  }
-  return result + ']';
-}
-inline std::optional<std::string> digest(Json value) {
-  if(ir::validate_wire_json(value)) return {};
-  auto bytes = python_array(std::move(value));
-  p::Hash hash{};
-  unsigned length = 0;
-  if(EVP_Digest(bytes.data(), bytes.size(), hash.data(), &length, EVP_sha256(), nullptr) != 1 || length != hash.size()) return {};
-  return p::hex(hash);
-}
-inline std::optional<EmbeddingIdentity> identity(config::RuntimeConfig config) {
-  constexpr std::string_view local_id = "ollama_local_embedding";
-  auto model = config.embedding_ollama_model_name.empty() ? "bge-m3" : std::move(config.embedding_ollama_model_name);
-  std::optional<std::string> revision;
-  if(!config.embedding_model_revision.empty()) revision = std::move(config.embedding_model_revision);
-  auto revision_json = revision ? Json(*revision) : Json(nullptr);
-  auto processing = std::move(config.embedding_text_processing_version);
-  auto local = normalize_url(config.embedding_ollama_local_base_url.empty() ? "http://127.0.0.1:11434" : std::move(config.embedding_ollama_local_base_url));
-  auto fingerprint = digest(Json::array({local_id, model, local, revision_json, processing}));
-  if(!fingerprint) return {};
-  Json remote = Json::array();
-  std::set<std::string, std::less<>> seen;
-  for(auto& value : config.embedding_ollama_remote_base_urls) {
-    auto url = normalize_url(std::move(value));
-    if(url.empty() || !seen.insert(url).second) continue;
-    auto next = digest(Json::array({"ollama_remote_embedding_" + std::to_string(remote.size() + 1), model, std::move(url), revision_json, processing}));
-    if(!next) return {};
-    remote.push_back(std::move(*next));
-  }
-  if(!remote.empty()) {
-    remote.push_back(std::move(*fingerprint));
-    fingerprint = digest(Json::array({local_id, model, revision_json, processing, std::move(remote)}));
-    if(!fingerprint) return {};
-  }
-  return EmbeddingIdentity{std::string(local_id), std::move(model), std::move(revision), std::move(processing), std::move(*fingerprint)};
-}
 inline std::optional<Fault> close_read(sqlite::Database db) {
   auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
   if(code != SQLITE_OK) return Fault{Stage::close, code};
@@ -198,6 +147,19 @@ inline std::optional<Fault> close_read(sqlite::Database db) {
   }
   return {};
 }
+}
+// Offline migration observation shares the inventory's exact public journal
+// projection. It does not read the generation or require it to exist.
+inline std::variant<std::string, Fault> migration_status(p::Descriptor directory) {
+  if(!directory.valid()) return Fault{Stage::migration, 0, EBADF};
+  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!memory.valid() && errno != ENOENT) return Fault{Stage::migration, 0, errno};
+  auto result = memory.valid() ? detail::migration(memory.get()) : std::variant<std::string, Fault>(std::string("{}"));
+  if(auto* fault = std::get_if<Fault>(&result)) return *fault;
+  if(memory.valid() && !detail::same_entry(directory.get(), "memory", memory.get())) return Fault{Stage::migration, 0, ESTALE};
+  if(auto error = memory.close()) return Fault{Stage::close, 0, error};
+  if(auto error = directory.close()) return Fault{Stage::close, 0, error};
+  return result;
 }
 // Provider roster observation does not read generation contents, embedding
 // vectors or migration reports. It needs only the committed binding.
@@ -248,7 +210,7 @@ inline Outcome inspect(std::string root, p::Descriptor directory, config::Runtim
   if(auto* fault = std::get_if<Fault>(&counts)) return *fault;
   auto journal = detail::migration(memory.get());
   if(auto* fault = std::get_if<Fault>(&journal)) return *fault;
-  auto identity = detail::identity(std::move(config));
+  auto identity = embedding_identity::from_configuration(std::move(config));
   if(!identity) return Fault{Stage::identity};
   if(!detail::same_entry(directory.get(), "memory", memory.get()) || !detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get()) ||
      !detail::same_entry(memory.get(), "generations", generations.get()) || !detail::same_entry(generations.get(), generation.c_str(), selected.get()) ||

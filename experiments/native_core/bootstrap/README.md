@@ -1876,3 +1876,24 @@ Parser refusals also publish their actual physical admission credit.
 The independent `dialogue-socket` remains a diagnostic comparison path.
 Missing production capabilities are explicitly refused, not silently
 redirected to Python. This is not a production `run` selection.
+
+### Offline embedding plan and status
+
+`pal-native memory embedding status --runtime-root <directory> [--json]`
+observes the existing public migration journal projection while holding the
+same offline runtime lease as the legacy maintenance CLI. It does not
+require a generation catalogue or open an embedding provider. With the
+HTTP dependency available to the native build,
+`pal-native memory embedding plan --patch-file <json-file> --runtime-root
+<directory> [--json]` uses the native configuration identity owner for
+both source and proposed settings. The patch is a strict, bounded JSON
+object; URL validation uses libcurl's URL parser without any network
+operation. Unknown, duplicate, null and malformed fields are refused;
+malformed URL syntax, embedded credentials, non-HTTP(S) URLs and
+unexpected patch/journal file types are refused. No configuration,
+generation, migration journal or embedding is created or changed by either
+command (the existing offline lease may establish its lock file).
+The installed Python CLI hands these two human commands to the native
+executable before loading Python memory business owners, and reports
+launch failure without retrying through legacy. Migration execution and
+resume are not implemented by these read-only commands.

@@ -9670,3 +9670,41 @@ The exact native executable SHA-256 for both runs is
 `ef47a63072e8c69edff0a1246fe7356375db5023408c822d8bd36ad7b06ea471`.
 Both authenticated legacy migration fixtures also passed after sharing
 the private endpoint declaration helper (2 passed, 19.12 s).
+
+### Native cold embedding configuration plan and status
+
+The installed human CLI now delegates the two offline advisory Memory
+operations `embedding plan` and `embedding status` to the independent
+native executable before Python business-owner imports. This is actual
+entrypoint handoff, not a Python bridge returning native helper values.
+An installed candidate launch failure cannot select Python on the same
+operation. Portable environments without a standalone artifact retain
+their existing CLI; the native branch does not claim that the rest of
+the old memory maintenance command graph has been retired.
+
+Extracted one provider-independent configuration identity implementation
+from L3 inventory for both native inspection and plan. The latter applies
+a strict typed patch to a detached config and emits the source/target
+identity and reembedding decision; libcurl's URL parser has no provider
+I/O. Status uses the existing raw exact-width public journal projection,
+without needing to open the generation or the embedding backend.
+Both hold the exact offline root/package lease; busy native and legacy
+owners refuse. No config, journal or generation mutation. Malformed
+TOML/JSON, duplicate keys, invalid or credential-bearing URLs, unexpected
+files and malformed journals refuse without returning private fields.
+No new lifecycle state topology.
+
+Actual exception-disabled Release/Lease-checked direct build:
+53 L3/inventory and installed public launch tests passed, including
+independent pinned Python plan/status comparisons, normalized identities,
+Unicode, remote order/dedup, exact large integers, malformed input,
+runtime locks and real installed command handoff without Python Memory
+imports. Two legacy CLI focused regression cases also passed. Native
+Valgrind on actual plan and status returned zero definite/indirect/
+possible losses (plan 200 bytes reachable in the pre-existing IR parser
+cache; status zero), zero access errors and only standard descriptors.
+
+This closes the two advisory offline configuration operations, not
+embedding execution/resume, installed L3 plugin lifecycle, tool dispatch,
+the Bunshin runtime or the full production Native graph. No online
+requests, live configuration changes, remote push or production activation.

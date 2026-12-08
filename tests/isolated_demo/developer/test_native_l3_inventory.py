@@ -256,3 +256,124 @@ def test_native_l3_inventory_ff_lane_exact_receipts(tmp_path):
     if memcheck:
         assert "ERROR SUMMARY: 0 errors" in result.stderr
     assert snapshot(storage, generation) == before
+
+
+def embedding_command(root, action, *extra, native=True):
+    if native:
+        args = [str(app())]
+        cwd = None
+        env = dict(os.environ, PYTHONPATH="/not-a-python-runtime", PYTHONHOME="/not-a-python-runtime")
+    else:
+        checkout = Path(os.environ["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"])
+        assert subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+        args = [sys.executable, "-m", "pal.main"]
+        cwd = checkout
+        env = dict(os.environ, PYTHONPATH=str(checkout / "src"))
+    return subprocess.run([*args, "memory", "embedding", action, "--runtime-root", str(root), "--json", *extra],
+                          cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+
+
+@pytest.mark.parametrize("patch,changed", [
+    ({"model_name": "模型🌈", "model_revision": "v2", "text_processing_version": "搜索"}, True),
+    ({"local_base_url": "http://127.0.0.1:11434/"}, False),
+    ({"remote_base_urls": ["http://127.0.0.1:11435", "https://example.invalid/", "http://127.0.0.1:11435/"]}, True),
+    ({"remote_base_urls": []}, False),
+])
+def test_native_embedding_plan_matches_legacy(tmp_path, patch, changed):
+    if not os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+        pytest.skip("pinned independent legacy checkout not supplied")
+    storage, generation = seed(tmp_path)
+    path = tmp_path / "patch.json"
+    path.write_text(json.dumps(patch, ensure_ascii=False))
+    before = snapshot(storage, generation)
+    actual = embedding_command(tmp_path, "plan", "--patch-file", str(path))
+    prior = embedding_command(tmp_path, "plan", "--patch-file", str(path), native=False)
+    assert actual.returncode == prior.returncode == 0, (actual.stderr, prior.stderr, actual.stdout)
+    assert json.loads(actual.stdout) == json.loads(prior.stdout)
+    assert json.loads(actual.stdout)["state"]["reembedding_required"] == changed
+    assert snapshot(storage, generation) == before
+    assert not (tmp_path / "config.toml").exists() and not (storage.root / "embedding-migration.json").exists()
+
+
+@pytest.mark.parametrize("raw", ["{}", '{"model_name":null}', '{"model_name":""}', '{"unknown":true}',
+                                  '{"model_name":"a","model_name":"b"}',
+                                  '{"remote_base_urls":["http://user:password@example.invalid"]}',
+                                  '{"local_base_url":"file:///tmp/data"}',
+                                  '{"remote_base_urls":[42]}', '{"local_base_url":"not-a-url"}'])
+def test_native_embedding_plan_rejects_invalid_patch(tmp_path, raw):
+    (tmp_path / "pal.sqlite3").touch()
+    path = tmp_path / "patch.json"
+    path.write_text(raw)
+    result = embedding_command(tmp_path, "plan", "--patch-file", str(path))
+    assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied", result
+    assert not (tmp_path / "memory").exists() and not (tmp_path / "config.toml").exists()
+    assert "password" not in result.stdout and "password" not in result.stderr
+
+
+def test_native_embedding_status_preserves_public_journal(tmp_path):
+    if not os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+        pytest.skip("pinned independent legacy checkout not supplied")
+    (tmp_path / "pal.sqlite3").touch()
+    for expected in [{}, {"stage": "completed", "refreshed": 2**150+1, "verification": {"nested": ["茶", None]}}]:
+        if expected:
+            (tmp_path / "memory").mkdir()
+            path = tmp_path / "memory/embedding-migration.json"
+            path.write_text(json.dumps({**expected, "private_patch": "not exposed"}))
+            before = path.read_bytes()
+        actual = embedding_command(tmp_path, "status")
+        prior = embedding_command(tmp_path, "status", native=False)
+        assert actual.returncode == prior.returncode == 0, (actual.stderr, prior.stderr)
+        assert json.loads(actual.stdout) == json.loads(prior.stdout) == {
+            "status": "ok", "activation": "on_start", "state": expected}
+        if expected:
+            assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ["plan", "status"])
+@pytest.mark.parametrize("legacy_lock", [False, True])
+def test_native_embedding_offline_lease_refuses_live_runtime(tmp_path, action, legacy_lock):
+    (tmp_path / "pal.sqlite3").touch()
+    extra = []
+    if action == "plan":
+        (tmp_path / "patch.json").write_text('{"model_name":"new"}')
+        extra = ["--patch-file", str(tmp_path / "patch.json")]
+    if legacy_lock:
+        (tmp_path / "packages").mkdir()
+        fd = os.open(tmp_path / "packages/.runtime.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    else:
+        fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = embedding_command(tmp_path, action, *extra)
+        assert result.returncode == 2 and json.loads(result.stdout)["stage"] == "root_lock"
+    finally:
+        os.close(fd)
+    assert not (tmp_path / "memory").exists() and not (tmp_path / "config.toml").exists()
+
+@pytest.mark.parametrize("kind", ["config", "patch_symlink", "journal_symlink", "journal_duplicate"])
+def test_native_embedding_refuses_unadmitted_input_without_mutating(tmp_path, kind):
+    (tmp_path / "pal.sqlite3").touch()
+    patch = tmp_path / "patch.json"
+    patch.write_text('{"model_name":"test"}')
+    action = "plan"
+    extra = ["--patch-file", str(patch)]
+    preserved = tmp_path / "config.toml"
+    if kind == "config":
+        preserved.write_text("[memory\n")
+    elif kind == "patch_symlink":
+        patch.rename(preserved)
+        patch.symlink_to(preserved)
+    else:
+        action, extra = "status", []
+        (tmp_path / "memory").mkdir()
+        journal = tmp_path / "memory/embedding-migration.json"
+        if kind == "journal_duplicate":
+            preserved = journal
+            preserved.write_text('{"stage":"copying","stage":"completed"}')
+        else:
+            preserved.write_text('{"stage":"completed"}')
+            journal.symlink_to(preserved)
+    before = preserved.read_bytes()
+    result = embedding_command(tmp_path, action, *extra)
+    assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied"
+    assert preserved.read_bytes() == before

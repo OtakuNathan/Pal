@@ -43,6 +43,7 @@ int configure_cache_reminder(std::string root, model::cache_configuration::Patch
 #ifdef PAL_NATIVE_MEMORY_INSPECT
 namespace pal::native_v1::bootstrap {
 int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms);
+int inspect_embedding_migration(std::string root, std::optional<std::string> patch, bool json);
 }
 #endif
 
@@ -77,6 +78,10 @@ constexpr char usage[] =
 #ifdef PAL_NATIVE_MEMORY_INSPECT
     "       pal-native memory inspect [provider] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory providers --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native memory embedding status --runtime-root <directory> [--json]\n"
+#ifdef PAL_NATIVE_EMBEDDING_PLAN
+    "       pal-native memory embedding plan --patch-file <file> --runtime-root <directory> [--json]\n"
+#endif
 #endif
 #ifdef PAL_NATIVE_STORAGE_INIT
     "       pal-native init-storage --runtime-root <new-private-directory>\n"
@@ -260,6 +265,26 @@ int main(int argc, char** argv) {
 #ifdef PAL_NATIVE_MEMORY_INSPECT
   if(argc >= 3 && std::string_view(argv[1]) == "memory") {
     auto operation = std::string_view(argv[2]);
+    if(operation == "embedding" && argc >= 4) {
+      auto action = std::string_view(argv[3]);
+      bool plan = action == "plan";
+      bool valid = action == "status";
+#ifdef PAL_NATIVE_EMBEDDING_PLAN
+      valid = valid || plan;
+#endif
+      std::string root;
+      std::optional<std::string> patch;
+      bool json = false;
+      for(int i = 4; i < argc && valid; ++i) {
+        auto flag = std::string_view(argv[i]);
+        if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+        else if(plan && flag == "--patch-file" && !patch && i + 1 < argc && argv[i + 1][0]) patch = argv[++i];
+        else if(flag == "--json" && !json) json = true;
+        else valid = false;
+      }
+      if(valid && !root.empty() && plan == patch.has_value())
+        return pal::native_v1::bootstrap::inspect_embedding_migration(std::move(root), std::move(patch), json);
+    }
     if(operation == "inspect" || operation == "providers") {
       std::string root;
       std::optional<std::string> provider;

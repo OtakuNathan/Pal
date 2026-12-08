@@ -34,3 +34,24 @@ def launch(executable: Path, root: Path) -> int:
               "Use --python-core for explicit rollback.", file=sys.stderr)
         return 2
     raise AssertionError("execv returned without an error")
+
+
+def launch_embedding_inspection(executable: Path, root: Path, operation: str,
+                                patch: Path | None, json_output: bool) -> int:
+    """Cold human configuration command; Native owns admission and projection."""
+    argv = [str(executable), "memory", "embedding", operation, "--runtime-root", str(root)]
+    if patch is not None:
+        argv += ["--patch-file", str(patch)]
+    if json_output:
+        argv.append("--json")
+    try:
+        os.execv(executable, argv)
+    except OSError:
+        message = "Pal native configuration executable is unavailable"
+        if json_output:
+            import json
+            print(json.dumps({"status": "error", "error": message, "outcome": "not_applied"}))
+        else:
+            print(message, file=sys.stderr)
+        return 2
+    raise AssertionError("execv returned without an error")

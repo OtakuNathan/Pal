@@ -216,6 +216,23 @@ def main() -> int:
         run_args.runtime_root = Path(run_args.runtime_root).expanduser().resolve()
         return _launch_run(run_args)
 
+    # Advisory embedding operations are cold native configuration commands
+    # in the installed bundle. Do not load a Python memory business owner
+    # before handing over to the executable, or fall back on exec failure.
+    if len(sys.argv) > 3 and sys.argv[1:3] == ["memory", "embedding"] and sys.argv[3] in {"plan", "status"}:
+        from pal.native_launch import installed_executable, launch_embedding_inspection
+        binary = installed_executable()
+        if os.path.lexists(binary):
+            operation = sys.argv[3]
+            parser = argparse.ArgumentParser(prog=f"pal memory embedding {operation}")
+            parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+            parser.add_argument("--json", action="store_true")
+            if operation == "plan":
+                parser.add_argument("--patch-file", type=Path, required=True)
+            options = parser.parse_args(sys.argv[4:])
+            return launch_embedding_inspection(binary, options.runtime_root.expanduser().resolve(),
+                                               operation, getattr(options, "patch_file", None), options.json)
+
     parser = _build_parser()
     args = parser.parse_args()
     if getattr(args, "runtime_root", None) is not None:
