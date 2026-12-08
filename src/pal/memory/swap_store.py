@@ -45,6 +45,7 @@ class SwapStore:
         self.storage = storage
         self.native = storage.catalogue_initializer.swap_store if storage.catalogue_initializer is not None else None
         self.data = storage.catalogue_initializer.data_owner if storage.catalogue_initializer is not None else None
+        self.archive = storage.catalogue_initializer.archive if storage.catalogue_initializer is not None else None
         if self.native is not None:
             self.native.perform(storage.root.parent, SwapOperation.INITIALIZE)
             return
@@ -207,21 +208,16 @@ class SwapStore:
         if (self._digest(source, job.source_generation) != job.source_digest
                 or self._digest(candidate, job.candidate_generation) != job.verified_digest):
             raise RuntimeError("Memory changed after publication verification")
-        revisions = candidate.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
+        if self.archive is not None:
+            identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
+            rows = self.archive.tokenized_revisions(self.storage.root.parent, identity)
+            revisions = []
+        else:
+            revisions = candidate.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
+            rows = []
         job.indexes_ready = candidate.inventory()["retryable_embeddings"] == 0
         self.storage.seal(candidate)
         if self.native is not None:
-            from pal.shared.text_search import jieba_fts_text
-            rows = []
-            for row in revisions:
-                # The backend retains the lexical tokenizer. Native owns
-                # deletion/identity checks and the atomic archive write.
-                try:
-                    doc = json.loads(row[2])
-                    body = jieba_fts_text("\n".join(str(doc.get(key) or "") for key in ("title", "summary", "search_text", "rendered"))) if isinstance(doc, dict) else None
-                except (TypeError, ValueError):
-                    body = None
-                rows.append([*row, body])
             payload = json.dumps({"job": asdict(job), "revisions": rows,
                                   "profile_json": json.dumps(job.profile, sort_keys=True)}, ensure_ascii=False)
             receipt = self._job(self.native.perform(self.storage.root.parent, SwapOperation.PUBLISH, payload, facts=facts)[0])

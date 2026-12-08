@@ -26,11 +26,10 @@ FACT = {"kind": "fact", "title": "API preference", "summary": TEXT,
 
 @pytest.fixture(params=["portable", "native"])
 def setup_review(tmp_path, request):
-    storage = MemoryStorage(tmp_path)
-    storage.create_initial()
-    repo = storage.open()
     options = {}
+    catalogue = None
     if request.param == "native":
+        from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
         from pal.memory.native_review_store import NativeReviewStoreFactory
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
@@ -39,6 +38,10 @@ def setup_review(tmp_path, request):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
         options["review_state_policy"] = NativeReviewStatePolicy(module)
+        catalogue = NativeMemoryCatalogueInitialization(module)
+    storage = MemoryStorage(tmp_path, catalogue_initializer=catalogue)
+    storage.create_initial()
+    repo = storage.open()
     memory = MemoryService(review_storage=storage, **options)
     provider = SQLiteVecL3Plugin(service=memory, repository=repo, embedder=HashingEmbedder())
     memory.l3_selector = L3ProviderSelector(resolver=lambda _: provider, active_provider_id=provider.provider_id)

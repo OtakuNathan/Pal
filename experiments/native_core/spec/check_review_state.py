@@ -58,6 +58,7 @@ def main() -> int:
             ('empty_accepted', ' /\\ Marked /\\ ~Accepted', ' /\\ Marked', 'EmptyExact'),
             ('missing_receipt', " /\\ receiptOK'=TRUE", '', 'ReceiptExact'),
             ('wrong_submission_digest', " /\\ digestOK'=TRUE", '', 'SubmissionExact'),
+            ('invalidate_retains_auth', 'auth\'=FALSE /\\ drafts\'= <<>> /\\ rev\'=rev+1 /\\ last\'="invalidated"', 'auth\'=auth /\\ drafts\'= <<>> /\\ rev\'=rev+1 /\\ last\'="invalidated"', 'CompletedExact'),
             ('wrong_revision', 'rev\'=rev+2 /\\ last\'="empty"', 'rev\'=rev+1 /\\ last\'="empty"', 'RevisionExact'),
         ):
             if old not in source:

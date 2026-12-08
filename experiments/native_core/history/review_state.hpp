@@ -505,4 +505,19 @@ inline Reply fail(std::string raw, std::string diagnostic, std::string provider_
   state->provider_result_json = std::move(*provider);
   return output(std::move(*state));
 }
+// Explicit forgetting is independent of approval/submission. It scrubs an
+// existing review in the same catalogue transaction as its tombstone.
+inline Reply invalidate(std::string raw) {
+  auto state = decode(std::move(raw));
+  if(!state || !transition(*state, E::Invalidate) || !advance(*state)) return malformed();
+  state->source_json = "{}";
+  state->provider_result_json.reset();
+  state->value["source"] = Json::object();
+  state->value["drafts"] = Json::array();
+  state->value["authorization"] = "";
+  state->value["result"] = {{"invalidated", true}};
+  state->value["error"] = "";
+  return output(std::move(*state));
+}
+
 }

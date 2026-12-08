@@ -512,20 +512,31 @@ class MemoryStorage:
             yield
 
     def deleted_refs(self) -> set[str]:
-        with self.connection() as connection:
-            refs = {str(row[0]) for row in connection.execute("SELECT document_id FROM deleted_memories")}
+        if self.catalogue_initializer is not None:
+            refs = self.catalogue_initializer.archive.deleted_refs(self.root.parent)
+        else:
+            with self.connection() as connection:
+                refs = {str(row[0]) for row in connection.execute("SELECT document_id FROM deleted_memories")}
         if self.deletion_source is not None:
             refs.update(self.deletion_source.deleted_refs())
         return refs
 
     def inherit_deletions(self, source) -> None:
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.archive.inherit(self.root.parent, source.deleted_refs())
+            return
         with self.connection(write=True) as connection:
             for ref in source.deleted_refs():
                 connection.execute("INSERT OR IGNORE INTO deleted_memories VALUES (?,?)", (ref, utc_now()))
 
     def is_deleted(self, ref: str) -> bool:
-        with self.connection() as connection:
-            deleted = connection.execute("SELECT 1 FROM deleted_memories WHERE document_id=?", (ref,)).fetchone() is not None
+        if self.catalogue_initializer is not None:
+            deleted = self.catalogue_initializer.archive.is_deleted(self.root.parent, ref)
+        else:
+            with self.connection() as connection:
+                deleted = connection.execute("SELECT 1 FROM deleted_memories WHERE document_id=?", (ref,)).fetchone() is not None
         return deleted or bool(self.deletion_source is not None and self.deletion_source.is_deleted(ref))
 
     @staticmethod
@@ -548,6 +559,11 @@ class MemoryStorage:
         a source ``archived=0`` is only a historical hint, not proof that its
         catalog projection is absent. Publication follows the same rule.
         """
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.archive.flush(self.root.parent, self.native_repository_identity(repo))
+            return
         rows = repo.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
         with self.connection(write=True) as connection:
             self._archive_rows(connection, rows)
@@ -580,6 +596,10 @@ class MemoryStorage:
             connection.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id=?", (json.dumps(profile, sort_keys=True), generation))
 
     def history(self, ref: str, *, repo=None) -> list[dict]:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(repo) if repo is not None else ""
+            external = self.deletion_source.deleted_refs() if self.deletion_source is not None else set()
+            return self.catalogue_initializer.archive.history(self.root.parent, identity, ref, external)
         if self.is_deleted(ref):
             return []
         with self.connection() as connection:
@@ -607,6 +627,10 @@ class MemoryStorage:
                 "successors": json.loads(row["successors_json"]), "reason": row["reason"]}
 
     def search_archive(self, query: str, *, limit=8, repo=None) -> list[dict]:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(repo) if repo is not None else ""
+            external = self.deletion_source.deleted_refs() if self.deletion_source is not None else set()
+            return self.catalogue_initializer.archive.search(self.root.parent, identity, query, limit, external)
         from pal.shared.text_search import compile_jieba_fts_queries, jieba_search_terms
         hits = {}
         with self.connection() as connection:
@@ -629,6 +653,10 @@ class MemoryStorage:
 
     def forget(self, repo: MemoryDurableRepository, ref: str) -> set[str]:
         # Only replacement ancestry, never topics or generic related links.
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            return self.catalogue_initializer.archive.forget(self.root.parent, self.native_repository_identity(repo), ref)
         pending = repo.database.execute_sql("SELECT document_id,successors_json FROM memory_revisions").fetchall()
         with self.connection(write=True) as connection:
             links = [*pending, *connection.execute("SELECT document_id,successors_json FROM archive_records").fetchall()]

@@ -417,7 +417,23 @@ collection markers are separate receipts; a failed marker commit is never
 reported as a successful collection. Retry can reconcile an already absent
 directory. The portable catalogue remains the independent oracle.
 Bunshin reconciles terminal and interrupted registrations independently of
-Dreaming. Global forget tombstones remain authoritative. See [managed swap](../../../docs/pal_memory_swap.md).
+Dreaming. Global forget tombstones remain authoritative. The Native revision
+archive owner reads the registered generation's actual pending revisions
+under a reader lease. The lexical adapter returns only tokenized text for
+the exact revision rows; flush, archive search and swap publication validate
+that input against a new native snapshot. Normal archive insertion and swap
+publication share the same transactional archive/FTS implementation.
+Historical selection, pending/archived identity deduplication, FTS ordering,
+limit handling and tombstone filtering are Native operations; the provider's
+existing Jieba tokenizer and outward document DTO remain adapter concerns.
+The forgetting transaction computes replacement ancestry across pending and
+archived revisions, marks tombstones and verifies removal from archive/FTS
+and Dreaming indexes; it also invalidates affected review states through
+the generated ReviewStatePhase relation and retains only the existing
+aggregate Dreaming report fields. A failed transaction never admits partial
+catalogue changes. Physical provider-content cleanup remains separate, after
+the tombstone commit, so old or partially cleaned generations cannot expose
+forgotten content. See [managed swap](../../../docs/pal_memory_swap.md).
 
 Explicitly cancelled migration jobs remain durably paused until resumed. Recovery
 retires superseded jobs before resolving their former backend. Memory's shared

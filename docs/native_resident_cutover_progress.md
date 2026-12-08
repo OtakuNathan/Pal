@@ -8366,3 +8366,66 @@ sites, so this is one completed data owner, not independent Native
 Resident completion. Revision archive and tombstone catalogue operations,
 remaining provider facets, formal production composition and acceptance
 are open. No service activation, push or remote CI.
+
+### Native revision archive and global tombstone catalogue
+
+The Native catalogue now owns tombstone observation/inheritance, revision
+snapshots, archive insertion, historical lookup and lexical result selection,
+and the atomic forgetting transaction. It reads the registered generation
+through a real reader lease and query-only database snapshot instead of
+requesting historical SQL rows from the Python repository. Native
+history merges archived and pending records by existing identity; Native
+archive search preserves the FTS query/rank order, pending term intersection,
+deduplication, deletion filtering and original limit semantics. The
+existing Jieba tokenizer is still an explicit lexical adapter, not a second
+archive owner. The outward provider DTO decodes the selected raw document
+and successor fields without losing opaque numeric values.
+
+Flush and swap publication use the same archive writer. The lexical
+adapter receives exact native revision rows and returns tokenized text.
+Flush/search refuse stale row snapshots; the swap transaction independently
+checks the exact unarchived rows while holding the candidate's exclusive
+lease before publication. It no longer reads those rows through Python SQL.
+An already tombstoned or archived identity is not reinserted; a silent
+insert refusal is not an idempotent success without the actual record.
+
+Forgetting computes replacement-ancestry closure (not generic related or
+topic links) across both durable sources, atomically inserts tombstones
+and removes archive/FTS and Dreaming index/batch entries. It verifies actual
+absence on deletion, including a silent trigger refusal. The review
+invalidation effect now uses the generated ReviewStatePhase Invalidate
+event, clearing drafts, source, authorization and provider receipt text
+while incrementing revision. Aggregate Dreaming diagnostics preserve
+their exact raw JSON values; the transaction strips other report fields.
+Failure rolls all catalogue changes back. Physical provider document
+purge remains a separate existing provider action after the tombstone
+commit; a private external deletion source supplies only tombstone IDs.
+No extension, sidecar, network or permission boundary changed; tests used
+private fixture catalogues only.
+
+The actual Portal extension and standalone no-exceptions revision,
+review and swap drivers rebuilt. Final 271 focused cases passed (nine
+existing croniter deprecation warnings), plus the added standalone
+driver test under Memcheck, the review-state CTest, 21 architecture
+and source-audit cases, strict binding and domain mypy. Actual review
+fixtures now use the Native catalogue in their Native variants, so
+invalidation exercises both real owners. Oracle tests preserve English
+and Chinese search, zero/negative limits, opaque large numeric JSON,
+pending/archived ancestry, idempotence, stale snapshot refusal, external
+tombstone inheritance, rollback, and ignored writes. The swap driver
+refuses changed revision input even if the job phase otherwise permits
+publication. The actual generated ReviewStatePhase relation and
+ReviewStateSafety model passed TLC with all eight expected mutants,
+including invalidation that retains authorization.
+
+Eight separate unsuppressed standalone revision Memcheck scenarios had
+zero definite/indirect/possible loss and zero errors. Seven freed every
+heap block; successful review invalidation retained 200 reachable bytes
+in the existing two JSON-scanner Lease allocation-pool blocks, reproduced
+at exactly the same size in the independent review driver. No suppressions
+used and no claim of whole-process leak freedom.
+
+The original-plan source inventory still reports 20 Python construction/
+effect sites. The remaining provider/offline publication facets and
+actual independent Resident composition/acceptance are not complete.
+No activation, push or remote CI.

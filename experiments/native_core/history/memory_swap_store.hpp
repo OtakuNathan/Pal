@@ -134,6 +134,29 @@ inline int exists(sqlite3* db, char const* sql, std::string value, bool& out) {
   out = true;
   return done(stmt.get());
 }
+// The lexical adapter contributes text only. Independently verify each
+// unarchived revision under the candidate's actual exclusive lease.
+inline int verify_revisions(sqlite3* db, Json const& rows) {
+  if(!rows.is_array()) return SQLITE_MISUSE;
+  auto prepared = statement(db, "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0");
+  if(auto* error = std::get_if<int>(&prepared)) return *error;
+  auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+  std::size_t at = 0;
+  int code;
+  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    if(at == rows.size()) return SQLITE_CONSTRAINT;
+    auto const& row = rows[at++];
+    if(!row.is_array() || row.size() != 6 || sqlite3_column_type(stmt.get(), 1) != SQLITE_INTEGER || !row[1].is_number_integer() ||
+       row[1] != sqlite3_column_int64(stmt.get(), 1))
+      return SQLITE_CONSTRAINT;
+    for(auto i : {0, 2, 3, 4}) {
+      auto value = sqlite::column_text(stmt.get(), i);
+      if(!value.valid || !value.value || !row[i].is_string() || row[i] != *value.value) return SQLITE_CONSTRAINT;
+    }
+  }
+  if(code != SQLITE_DONE) return code;
+  return at == rows.size() ? SQLITE_OK : SQLITE_CONSTRAINT;
+}
 inline int archive(sqlite3* db, Json rows, std::string stamp) {
   if(!rows.is_array()) return SQLITE_MISUSE;
   for(auto& row : rows) {
@@ -148,7 +171,12 @@ inline int archive(sqlite3* db, Json rows, std::string stamp) {
     auto revision = row[1].dump(), doc = row[2].get<std::string>(), successors = row[3].get<std::string>(), reason = row[4].get<std::string>();
     code = execute(db, "INSERT OR IGNORE INTO archive_records VALUES(?1,?2,?3,?4,?5,?6)", {id, revision, doc, successors, reason, stamp}, true);
     if(code != SQLITE_OK) return code;
-    if(!sqlite3_changes(db)) continue;
+    if(!sqlite3_changes(db)) {
+      bool present = false;
+      if((code = exists(db, "SELECT 1 FROM archive_records WHERE document_id=?1", id, present)) != SQLITE_OK) return code;
+      if(!present) return SQLITE_CONSTRAINT;
+      continue;
+    }
     if(!row[5].is_string()) return SQLITE_CORRUPT;
     auto body = row[5].get<std::string>();
     code = execute(db, "INSERT INTO archive_fts VALUES(?1,?2)", {id, body}, false, true);
@@ -267,6 +295,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     auto guard = fence::detail::guard_state(db.get());
     if(auto* error = std::get_if<int>(&guard)) return finish(Stage::candidate, *error);
     if(std::get<std::optional<bool>>(guard) != true) return finish(Stage::candidate, SQLITE_CORRUPT);
+    if(auto code = verify_revisions(db.get(), envelope["revisions"]); code != SQLITE_OK) return finish(Stage::archive, code);
   } else if(op == Operation::create || op == Operation::save || op == Operation::reserve || op == Operation::advance) {
     job = decode_job(std::move(payload));
     if(!job) return finish(Stage::input, SQLITE_MISUSE);

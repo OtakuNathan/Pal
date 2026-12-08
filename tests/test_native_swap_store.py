@@ -78,7 +78,7 @@ def test_native_job_state_without_python_catalogue_or_reducer(native_module, tmp
         store.load("missing")
 
 
-@pytest.mark.parametrize("kind", ["publish", "trigger", "stale", "unfenced", "busy"])
+@pytest.mark.parametrize("kind", ["publish", "trigger", "stale", "unfenced", "busy", "revision_payload"])
 def test_noexcept_swap_publication_driver(tmp_path, kind):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     driver = Path(build) / "native_memory_swap_store_driver" if build else None
@@ -123,6 +123,8 @@ def test_noexcept_swap_publication_driver(tmp_path, kind):
             other = sqlite3.connect(storage.catalog_path)
             other.execute("BEGIN IMMEDIATE")
         archive = [[*row, jieba_fts_text("old fixture\nold summary\n\n")] for row in rows]
+        if kind == "revision_payload":
+            archive[0][2] = '{"title":"forged"}'
         payload = json.dumps({"job": asdict(job), "revisions": archive, "profile_json": json.dumps(job.profile, sort_keys=True)})
         command = [str(driver), str(tmp_path), str(int(SwapOperation.PUBLISH)), payload, "stamp", "0", "3"]
         if memcheck:

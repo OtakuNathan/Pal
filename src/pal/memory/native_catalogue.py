@@ -12,6 +12,7 @@ from pal.memory.native_swap_store import NativeMemorySwapStore
 from pal.memory.native_generation_data import NativeGenerationData
 from pal.memory.native_generation_lifecycle import NativeGenerationLifecycle
 from pal.memory.native_generation_retention import NativeGenerationRetention
+from pal.memory.native_revision_archive import NativeRevisionArchive
 from pal.memory.native_fence import NativeMemoryFenceRecovery
 
 
@@ -137,6 +138,7 @@ class NativeMemoryCatalogueInitialization:
         self.data_owner = NativeGenerationData(module)
         self.lifecycle = NativeGenerationLifecycle(module)
         self.retention = NativeGenerationRetention(module)
+        self.archive = NativeRevisionArchive(module)
         self.recovery = NativeMemoryFenceRecovery(module)
 
     def initialize(self, root: Path) -> CatalogueReceipt:

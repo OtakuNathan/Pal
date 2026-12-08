@@ -44,6 +44,11 @@ FailReceipt ==
   /\ rev'=rev+1 /\ last'="fail"
   /\ UNCHANGED <<drafts,auth,requestRev,receiptOK,digestOK>>
 
+Invalidate ==
+  /\ rev<6 /\ Next /\ event'="Invalidate"
+  /\ auth'=FALSE /\ drafts'= <<>> /\ rev'=rev+1 /\ last'="invalidated"
+  /\ UNCHANGED <<requestRev,receiptOK,digestOK>>
+
 Resume ==
   /\ rev<6 /\ rev'=rev+1 /\ last'="resume"
   /\ UNCHANGED <<state,event,drafts,auth,requestRev,receiptOK,digestOK>>
@@ -59,7 +64,7 @@ AdmitSubmission ==
   /\ UNCHANGED <<state,event,rev,drafts,auth,requestRev,receiptOK>>
 
 SafetyNext ==
-  /\ (EditDraft \/ AuthorizeBatch \/ CompleteEmpty \/ CompleteReceipt \/ FailReceipt \/ Resume \/ Stale \/ AdmitSubmission)
+  /\ (EditDraft \/ AuthorizeBatch \/ CompleteEmpty \/ CompleteReceipt \/ FailReceipt \/ Invalidate \/ Resume \/ Stale \/ AdmitSubmission)
   /\ previousRev'=rev /\ previousDrafts'=drafts /\ previousAuth'=auth /\ previousState'=state
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 
@@ -67,7 +72,7 @@ ReviewType == TypeOK /\ rev \in 1..6 /\ drafts \in Seq(Decisions) /\ Len(drafts)
 RevisionExact ==
   /\ last \in {"edit","authorize","empty"} => requestRev=previousRev
   /\ last="empty" => rev=previousRev+2
-  /\ last \in {"edit","authorize","receipt","fail","resume"} => rev=previousRev+1
+  /\ last \in {"edit","authorize","receipt","fail","resume","invalidated"} => rev=previousRev+1
 EditClears == last="edit" => ~auth /\ state="Reviewing"
 AuthorizationExact == auth => state \in {"Authorized","Failed"} /\ Marked /\ Accepted
 SubmissionExact == last="admitted" => state="Authorized" /\ auth /\ digestOK /\ rev=previousRev
