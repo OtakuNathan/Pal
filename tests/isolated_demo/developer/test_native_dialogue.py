@@ -37,7 +37,7 @@ def assert_native_control_panel(panel):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
     assert [item["name"] for item in commands] == [
-        "btw", "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit",
+        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit",
     ]
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
@@ -350,7 +350,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE llm_endpoints SET thinking_levels_blob=? WHERE endpoint_id='fixture-offline'",
                                            ('["off","low","high"]',))
-                    refreshed = send("/model refresh", "model_refreshed")
+                    refreshed = send("/refresh_llm_endpoint", "model_refreshed")
                     assert refreshed["generation"] == 2 and refreshed["ready"] and refreshed["endpoint"] == ""
                     catalogue = send("/model", "models")
                     assert catalogue["selected"] == "" and len(catalogue["entries"]) == 2
@@ -534,9 +534,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit"])
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit"])
                             assert control_state == {"status": "ok", "activation": "live", "state": {
-                                "command_count": len(expected_commands), "alias_count": 0,
+                                "command_count": len(expected_commands), "alias_count": 2,
                                 "commands": expected_commands, "source": "resident_control_registry"}}
                             with pytest.raises(SidecarRpcError, match="inspect takes no arguments"):
                                 await config.request("control.inspect", {"name": "model"})
@@ -1214,7 +1214,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 "shapes": declared_spec["shapes"] + [artifact("anthropic_messages")],
                                 "assemblies": declared_spec["assemblies"] + [artifact("deepseek_assembly")]}
                     manifest.write_text(json.dumps(expanded))
-                    refreshed = send("/model refresh", "model_refreshed")
+                    refreshed = send("/refresh_llm_endpoint", "model_refreshed")
                     assert refreshed["generation"] == 2 and refreshed["ready"] and refreshed["published"]
                     assert refreshed["added"] == ["deepseek-deepseek-v4-pro"] and refreshed["endpoint"] == "fixture-offline"
                     assert refreshed["effort"] == "off" and refreshed["transports_retired"]
@@ -1223,7 +1223,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     # Active model removal is not an implicit handoff.
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE llm_endpoints SET enabled=0 WHERE endpoint_id='fixture-offline'")
-                    refused = send("/model refresh", "model_refresh_failed")
+                    refused = send("/REFRESH_LLM_ENDPOINTS@Pal", "model_refresh_failed")
                     assert refused["catalogue_code"] == 3 and refused["ready"] and refused["generation"] == 2
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE llm_endpoints SET enabled=1 WHERE endpoint_id='fixture-offline'")
@@ -1241,10 +1241,23 @@ def test_native_dialogue_owner(mode, tmp_path):
                     manifest.unlink()
                     manifest.write_text(json.dumps(expanded))
                     assert send("second question", "reply")["checkpoint"] == 2
+                    with sqlite3.connect(db) as connection:
+                        before = connection.execute("SELECT * FROM pal_runtime_settings ORDER BY setting_key").fetchall()
+                    target = send("/model mirror-offline", "effort_view")
+                    assert len(target["entries"]) == 1
+                    assert target["entries"][0]["endpoint"] == "mirror-offline"
+                    assert target["entries"][0]["levels"] == ["off", "low", "high"]
+                    assert target["entries"][0]["level"] == "off"
+                    assert send("/model missing-target", "refused")["reason"] == "unknown_endpoint"
+                    assert send("/confirm", "refused")["reason"] == "no_confirmation"
+                    assert send("/llm_refresh extra", "refused")["reason"] == "unknown_command"
+                    with sqlite3.connect(db) as connection:
+                        assert connection.execute("SELECT * FROM pal_runtime_settings ORDER BY setting_key").fetchall() == before
+                    assert len(seen) == 2
                     assert send("/model mirror-offline low", "advice")["confirmable"]
                     assert send("/confirm", "selected")["endpoint"] == "mirror-offline"
                     assert send("/think high", "effort")["level"] == "high"
-                    assert send("/model refresh", "model_refreshed")["generation"] == 3
+                    assert send("/llm_refresh", "model_refreshed")["generation"] == 3
                     assert send("third question", "reply")["checkpoint"] == 3
                     assert len(seen) == 3 and seen[0][1]["messages"][0] == seen[1][1]["messages"][0]
                     assert seen[2][1]["reasoning_effort"] == "high"

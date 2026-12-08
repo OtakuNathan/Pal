@@ -170,10 +170,11 @@ public:
     return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
   }
 };
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model };
 struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
+  std::array<std::string_view, 2> aliases{};
 };
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
@@ -182,7 +183,10 @@ constexpr std::array human_commands{
     CommandDeclaration{Command::control, "control", "/control", "Show the control panel and command help."},
     CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage."},
     CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary."},
-    CommandDeclaration{Command::model, "model", "/model [<endpoint> <effort> | refresh]", "List models, assess a model switch or refresh the catalogue."},
+    CommandDeclaration{Command::model, "model", "/model [<endpoint> [<effort>] | refresh]",
+                       "List models, show target thinking levels, or assess a model switch."},
+    CommandDeclaration{
+        Command::refresh_model, "refresh_llm_endpoint", "/refresh_llm_endpoint", "Refresh the model catalogue.", {"refresh_llm_endpoints", "llm_refresh"}},
     CommandDeclaration{Command::think, "think", "/think [<level>]", "Show or change the thinking level."},
     CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
@@ -392,11 +396,21 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     return std::move(*value);
   }
 
-  HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
+  HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
     if(args.empty()) {
       auto exchange = control(owner, joiner, m::HostCatalogueViewQuery{generation_});
       auto* value = receipt<m::HostCatalogueViewReceipt>(exchange);
       if(!value || value->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::catalogue_view, std::move(exchange)};
+      return std::move(*value);
+    }
+    if(args.size() == 1) {
+      auto exchange = control(owner, joiner, m::HostCatalogueEffortRead{generation_, args[0], false, std::move(now)});
+      auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
+      if(!value || value->code != m::HostCatalogCode::ok || !value->storage || value->storage.extent != m::settings::Extent::not_applied)
+        return HumanFailed{HumanError::effort_read, std::move(exchange)};
+      if(value->rejected) return HumanRefused{HumanRefusal::effort, std::move(exchange)};
+      if(value->entries.empty()) return HumanRefused{HumanRefusal::unknown_endpoint, std::move(exchange)};
+      if(value->entries.size() != 1 || value->entries.front().endpoint != args[0]) return HumanFailed{HumanError::effort_read, std::move(exchange)};
       return std::move(*value);
     }
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, args[0], false});
@@ -449,8 +463,12 @@ public:
     using K = control::RouteKind;
     control::Contribution contribution{"native.human.dialogue", {}};
     contribution.routes.reserve(human_commands.size());
-    for(auto declaration : human_commands)
-      contribution.routes.push_back({K::command, std::string(declaration.name), static_cast<std::uint64_t>(declaration.command)});
+    for(auto declaration : human_commands) {
+      auto slot = static_cast<std::uint64_t>(declaration.command);
+      contribution.routes.push_back({K::command, std::string(declaration.name), slot});
+      for(auto alias : declaration.aliases)
+        if(!alias.empty()) contribution.routes.push_back({K::command, std::string(alias), slot});
+    }
     auto mounted = routes_.install(std::move(contribution));
     if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
     mount_ = mounted.mount;
@@ -564,8 +582,11 @@ private:
           for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {
             auto& route = snapshot.rows[i];
             auto declaration = human_commands[i];
+            std::vector<std::string> aliases;
+            for(auto alias : declaration.aliases)
+              if(!alias.empty()) aliases.emplace_back(alias);
             if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name ||
-               !route.aliases.empty())
+               route.aliases != aliases)
               return HumanFailed{HumanError::not_ready};
             catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
           }
@@ -593,7 +614,10 @@ private:
         break;
       case Command::model:
         if(args.size() == 1 && args.front() == "refresh") return refresh_models(owner, joiner);
-        if(args.empty() || args.size() == 2) return model_control(owner, joiner, std::move(args));
+        if(args.size() <= 2) return model_control(owner, joiner, std::move(*now), std::move(args));
+        break;
+      case Command::refresh_model:
+        if(args.empty()) return refresh_models(owner, joiner);
         break;
       default:
         break;

@@ -411,10 +411,13 @@ are published only after join and durable checkpoint. No response is
 used as a command or subsequent input.
 
 Explicit user controls: `/think` reads effort and `/think <level>`
-commits effort, `/model` lists committed endpoints and
-`/model <endpoint> <level>` requests switch advice, `/model refresh`
-reloads the trusted model deployment and persisted catalogue without
-changing the active model/effort, `/confirm` consumes the current
+commits effort, `/model` lists committed endpoints,
+`/model <endpoint>` reads precisely that endpoint's thinking levels without
+persisting a setting, and `/model <endpoint> <level>` requests switch advice.
+`/refresh_llm_endpoint` (aliases `/refresh_llm_endpoints` and `/llm_refresh`,
+also accepted as `/model refresh`) reloads the trusted model deployment and
+persisted catalogue without changing the active model/effort.
+`/confirm` consumes the current
 one-use advice ticket, `/compact` requests explicit
 compaction, `/reset` offers a one-use 60-second reset confirmation,
 `/reset confirm <request_id>` consumes it, and `/quit` closes.
@@ -1038,10 +1041,11 @@ admission remains unchanged. No model output can trigger status.
 ### Native human catalogue refresh
 
 The actual owning HumanDialogueHost retains a typed model deployment
-source and the initial resident composition. `/model refresh` reads the
-same trusted manifest (bounded regular file, no FIFO wait), validates
-unchanged identity source and passive module roster, and submits the
-new inventory through the existing FF ModelControl receipt. Both
+source and the initial resident composition. Each spelling
+(`/refresh_llm_endpoint`, its two legacy aliases, or `/model refresh`) reads
+the same trusted manifest (bounded regular file, no FIFO wait), validates
+unchanged identity source and passive module roster, and submits the new
+inventory through the existing FF ModelControl receipt. Both
 explicit and declaration-authoritative model bindings reuse the
 same actual persisted catalogue compiler.
 
@@ -1089,8 +1093,10 @@ reads persisted data as a fallback for a failed live request.
 The private human Control Owner's `/control` command returns the names,
 actual invocation syntax and descriptions of its mounted built-in commands.
 One constexpr declaration supplies both route publication and the catalogue
-presentation; every returned command is checked against its exact admitted
-mount and slot. This is not a list of model tools or a plugin discovery API.
+presentation; every returned command and its declared aliases are checked
+against the exact admitted mount and slot. Aliases share the canonical
+command's slot and do not create separate catalogue entries. This is not a
+list of model tools or a plugin discovery API.
 The existing session scope and pending-confirmation retirement semantics are
 unchanged. Both the private stdin and local socket presentation paths consume
 the typed receipt. Displaying the catalogue does not submit a model request,

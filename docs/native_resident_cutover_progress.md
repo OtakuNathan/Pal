@@ -7756,3 +7756,37 @@ drops from 55 to 31, with zero new occurrences and no whitelist change.
 No native state machine changed. Full independent resident composition,
 20 known source sites and production run remain open; no deployment
 or remote CI.
+
+### Restore independent native human model command spellings
+
+The private independent human session now mounts the legacy canonical
+`refresh_llm_endpoint` and both aliases `refresh_llm_endpoints` and
+`llm_refresh` in the same Native control registry slot. The existing
+`/model refresh` spelling remains available. One declaration drives route
+publication and verifies canonical/alias identity for the control panel;
+aliases do not become separate commands or model tools.
+
+`/model <endpoint>` reads the exact target's thinking configuration via
+the existing typed ModelHost effort-read receipt, accepting only an
+unapplied storage extent and a matching single endpoint. Missing targets
+refuse, no fallback to the active endpoint occurs, and no setting,
+provider submission or confirmation is created. The subsequent explicit
+`/model <endpoint> <effort>` and `/confirm` retain their existing advice
+and selection contract. The pinned legacy 27874658 command declarations
+were inspected for the canonical names and one-argument entry. Legacy
+interactive switch-step request IDs and Channel presentation parity are
+not claimed by this private session change.
+
+The actual exception-disabled standalone executable was rebuilt. Six
+focused model refresh, human session, unselected resident and identity
+configuration cases passed, including existing local socket control
+status compatibility. The test checks aliases and exact target reads, no
+additional provider submission or SQLite settings change, unknown inputs,
+successful refresh, rejected refresh, model/effort selection and renewed
+generation. Five cases rerun under Memcheck passed; ten process reports
+contained zero definite/indirect/possible loss and zero memory errors.
+The unchanged Jacquard execution/control registry conformance harness
+passed eight actual TLC models and nine expected mutant counterexamples.
+No new state machine. The production source gate still reports 20 old
+construction/call sites; the private artifact still has no production
+run command. No production activation or remote CI.
