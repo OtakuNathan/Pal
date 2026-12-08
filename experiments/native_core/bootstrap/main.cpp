@@ -19,6 +19,7 @@ int inspect_identity(std::string root, bool json);
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
 namespace pal::native_v1::bootstrap {
 int inspect_endpoints(std::string root, bool all, bool json);
+int erase_endpoint(std::string root, std::string endpoint);
 }
 #endif
 
@@ -48,6 +49,7 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
                          "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
+                         "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
 #endif
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
@@ -128,6 +130,10 @@ int main(int argc, char** argv) {
       else valid = false;
     }
     if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_endpoints(std::move(root), all, json);
+  }
+  if(argc == 6 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "delete") {
+    if(std::string_view(argv[4]) == "--runtime-root" && argv[3][0] && argv[5][0]) return pal::native_v1::bootstrap::erase_endpoint(argv[5], argv[3]);
+    if(std::string_view(argv[3]) == "--runtime-root" && argv[4][0] && argv[5][0]) return pal::native_v1::bootstrap::erase_endpoint(argv[4], argv[5]);
   }
 #endif
   std::fputs(usage, stderr);

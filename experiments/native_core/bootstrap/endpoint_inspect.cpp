@@ -17,8 +17,12 @@ int error(std::string_view stage, int code, int system = 0) {
 }
 int inventory_error(e::InventoryFault fault) {
   static constexpr std::string_view stages[] = {"open", "begin", "schema", "catalogue", "active", "finish"};
-  auto output = Json{{"status", "error"}, {"stage", "inventory"}, {"inventory_stage", stages[static_cast<unsigned>(fault.stage)]},
-                     {"storage_code", static_cast<int>(fault.code)}, {"sqlite_code", fault.sqlite_code}}.dump();
+  auto output = Json{{"status", "error"},
+                     {"stage", "inventory"},
+                     {"inventory_stage", stages[static_cast<unsigned>(fault.stage)]},
+                     {"storage_code", static_cast<int>(fault.code)},
+                     {"sqlite_code", fault.sqlite_code}}
+                    .dump();
   std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
   return 2;
 }
@@ -111,8 +115,7 @@ int inspect_endpoints(std::string root, bool all, bool json) {
   auto database = directory / "pal.sqlite3";
   if(!std::filesystem::is_regular_file(database, ec) || ec) return error("database", 1, ec.value());
   auto outcome = e::inspect_persisted(database.string(), all);
-  if(auto* fault = std::get_if<e::InventoryFault>(&outcome))
-    return inventory_error(*fault);
+  if(auto* fault = std::get_if<e::InventoryFault>(&outcome)) return inventory_error(*fault);
   // Observe the same migration marker again after the coherent database
   // snapshot, before emitting any rows. Inspection never claims the
   // exclusive resident runtime lease or opens the credential store.

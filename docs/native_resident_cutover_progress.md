@@ -6773,3 +6773,37 @@ source cutover gate continues to refuse: 20 known Python construction
 or call sites remain, and the actual help now additionally advertises
 llm (not production run). No new state topology, live activation or
 remote CI.
+
+### Independent cold endpoint removal with one durable transaction
+
+The full native executable now implements explicit offline
+`llm delete`. The CLI takes the exact existing runtime lease and
+migration fence before any write. It shares the persisted schema,
+native data-only declaration validation and inventory snapshot with
+the read-only list command, within one SQLite BEGIN IMMEDIATE
+transaction. One exact endpoint is removed, its thinking setting is
+cleared, and the active setting is removed only if it names that
+endpoint. There is no replacement selection, credential-file access,
+model image loading or provider request. The native settings Store
+and this command share the original typed commit/rollback settlement
+code, including unknown extent and cleanup evidence. The connection
+enforces the same foreign-key policy as the existing repository.
+The human acknowledgement follows settlement, not initial admission.
+
+Actual 12 private endpoint removal regressions pass, including three
+independent pinned legacy comparisons (exact durable rows/settings,
+credential sentinel bytes and human output), repeat/missing removal,
+offline lease/pending marker/schema rejection, statement abort,
+automatic rollback, active-setting failure, immediate foreign-key
+failure and deferred constraint failure at COMMIT. Failure paths
+retain the original database state and release the lease. All 12
+cases pass under Memcheck. Broader focused independent regression
+40 passed, including inventory, identity and model-refresh cases.
+Nine native bootstrap/restore/settings/control CTests pass; the
+exception-disabled settings driver frees all heap blocks under
+Memcheck, zero errors, three standard descriptors. No new state
+machine topology; this is a synchronous cold SQLite transaction.
+The private independent host still requires an active model on
+startup, unlike the desired unselected-model human control flow.
+Live configuration mutation and production CLI replacement remain
+unimplemented. No live activation or remote CI.

@@ -1,6 +1,7 @@
 #pragma once
 #include "../persistence/io.hpp"
 #include "endpoint_migration_fence.hpp"
+#include <variant>
 
 namespace pal::native_v1::bootstrap {
 enum class RuntimeLeaseCode { root_open, native_busy, package_directory, lock_open, lock_type, legacy_busy, io, replaced };

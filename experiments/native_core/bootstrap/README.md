@@ -1103,3 +1103,31 @@ the inspector does not create missing schema. It validates the existing
 native data-only declaration, not the full legacy provider-policy checks
 or actual image loadability. The production Python CLI and the complete
 configuration-write/migration owner remain cutover requirements.
+
+### Explicit offline endpoint removal
+
+The full independent build also implements
+
+```sh
+pal-native llm delete <endpoint-id> --runtime-root <offline-directory>
+```
+
+Unlike the old live-capable Python CLI, this standalone mutation requires
+the exact existing offline runtime lease and refuses a pending endpoint
+migration. It does not remove a live model generation or call an
+extension. The existing native persisted inventory and settings reader
+validate the source within the same SQLite BEGIN IMMEDIATE transaction.
+Deletion removes exactly one endpoint and its per-endpoint thinking
+setting, and clears the active identity only when it names that endpoint
+after the established whitespace normalization. It never selects a
+replacement or reads/writes the credential store. SQLite foreign-key
+enforcement matches the original repository. The transaction uses the
+same explicit commit/rollback settlement as Model settings; errors
+include the observed durable extent and any cleanup failure. A success
+acknowledgement is emitted only after commit and lease release.
+
+This preserves the durable semantics of the legacy command for the
+supported canonical configurations, not the still-unimplemented live
+configuration-write owner. In particular the independent human host
+currently refuses startup without an active endpoint; the native
+unselected-model startup/control flow remains a cutover requirement.

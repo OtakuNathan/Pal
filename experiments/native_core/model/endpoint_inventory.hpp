@@ -96,6 +96,29 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
 }
 }
 
+// Caller owns the transaction (read or explicit cold administrative write).
+inline InventoryOutcome read_inventory(sqlite3* db, bool all) {
+  using Stage = InventoryStage;
+  if(!db) return InventoryFault{Stage::open, settings::Code::unavailable};
+  if(auto error = inventory_detail::schema(db)) return *error;
+  auto catalogue = read_catalog(db, {false});
+  if(!catalogue) return InventoryFault{Stage::catalogue, catalogue.code, catalogue.sqlite_code};
+  PersistedInventory result;
+  // Validate all rows including disabled rows. The native declaration
+  // contract is data-only; this does not claim that any endpoint is usable.
+  for(auto& row : catalogue.rows) {
+    auto decoded = decode_declaration(std::move(row));
+    auto* declaration = std::get_if<Declaration>(&decoded);
+    if(!declaration) return InventoryFault{Stage::catalogue, settings::Code::invalid};
+    if(all || declaration->persisted.enabled) result.rows.push_back(std::move(declaration->persisted));
+  }
+  auto active = settings::read_persisted(db, {{settings::Kind::active, ""}});
+  if(!active) return InventoryFault{Stage::active, active.code, active.sqlite_code};
+  result.active = settings::detail::normalized_active(std::move(active.value));
+  if(result.active && !ir::valid_utf8(*result.active)) return InventoryFault{Stage::active, settings::Code::invalid};
+  return result;
+}
+
 // One read transaction covers schema, all endpoint declarations and active
 // selection. This never provisions, repairs, loads SOs or contacts a provider.
 inline InventoryOutcome inspect_persisted(std::string path, bool all) {
@@ -108,22 +131,8 @@ inline InventoryOutcome inspect_persisted(std::string path, bool all) {
   if((code = sqlite3_busy_timeout(db.get(), 5000)) != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
   if((code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
     return inventory_detail::storage(Stage::begin, sqlite3_extended_errcode(db.get()));
-  if(auto error = inventory_detail::schema(db.get())) return *error;
-  auto catalogue = read_catalog(db.get(), {false});
-  if(!catalogue) return InventoryFault{Stage::catalogue, catalogue.code, catalogue.sqlite_code};
-  PersistedInventory result;
-  // Validate all rows including disabled rows. The native declaration
-  // contract is data-only; this does not claim that any endpoint is usable.
-  for(auto& row : catalogue.rows) {
-    auto decoded = decode_declaration(std::move(row));
-    auto* declaration = std::get_if<Declaration>(&decoded);
-    if(!declaration) return InventoryFault{Stage::catalogue, settings::Code::invalid};
-    if(all || declaration->persisted.enabled) result.rows.push_back(std::move(declaration->persisted));
-  }
-  auto active = settings::read_persisted(db.get(), {{settings::Kind::active, ""}});
-  if(!active) return InventoryFault{Stage::active, active.code, active.sqlite_code};
-  result.active = settings::detail::normalized_active(std::move(active.value));
-  if(result.active && !ir::valid_utf8(*result.active)) return InventoryFault{Stage::active, settings::Code::invalid};
+  auto result = read_inventory(db.get(), all);
+  if(std::holds_alternative<InventoryFault>(result)) return result;
   if((code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
     return inventory_detail::storage(Stage::finish, sqlite3_extended_errcode(db.get()));
   return result;

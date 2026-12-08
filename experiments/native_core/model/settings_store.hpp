@@ -55,6 +55,24 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
   return read_persisted_key(database, std::move(*key));
 }
 
+inline Reply rollback_transaction(detail::Database& database, Reply cause, bool commit_attempted = false) noexcept {
+  if(sqlite3_get_autocommit(database.get())) {
+    if(commit_attempted) cause.extent = Extent::unknown;
+    return cause;
+  }
+  auto code = sqlite3_exec(database.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+  if(code == SQLITE_OK) return cause;
+  cause.cleanup_code = sqlite3_extended_errcode(database.get());
+  cause.extent = Extent::unknown;
+  database.reset(); // do not use a connection whose transaction could not be settled
+  return cause;
+}
+inline Reply commit_transaction(detail::Database& database) noexcept {
+  auto code = sqlite3_exec(database.get(), "COMMIT", nullptr, nullptr, nullptr);
+  if(code != SQLITE_OK) return rollback_transaction(database, detail::sqlite_failure(sqlite3_extended_errcode(database.get())), true);
+  return {Code::ok, 0, 0, Extent::committed};
+}
+
 class Store {
   // Single model FF owner lane. SQLite handles are not shared with the
   // Python provisioning connection or another owner thread.
@@ -73,23 +91,8 @@ class Store {
     if(code != SQLITE_DONE) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
     return {};
   }
-  Reply rollback(Reply cause, bool commit_attempted = false) noexcept {
-    if(sqlite3_get_autocommit(database_.get())) {
-      if(commit_attempted) cause.extent = Extent::unknown;
-      return cause;
-    }
-    auto code = sqlite3_exec(database_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
-    if(code == SQLITE_OK) return cause;
-    cause.cleanup_code = sqlite3_extended_errcode(database_.get());
-    cause.extent = Extent::unknown;
-    database_.reset(); // do not use a connection whose transaction could not be settled
-    return cause;
-  }
-  Reply finish_transaction() noexcept {
-    auto code = sqlite3_exec(database_.get(), "COMMIT", nullptr, nullptr, nullptr);
-    if(code != SQLITE_OK) return rollback(detail::sqlite_failure(sqlite3_extended_errcode(database_.get())), true);
-    return {Code::ok, 0, 0, Extent::committed};
-  }
+  Reply rollback(Reply cause, bool commit_attempted = false) noexcept { return rollback_transaction(database_, std::move(cause), commit_attempted); }
+  Reply finish_transaction() noexcept { return commit_transaction(database_); }
 
 public:
   [[nodiscard]] Reply configure(Configure value) {
