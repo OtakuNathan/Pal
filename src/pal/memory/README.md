@@ -150,10 +150,16 @@ state using its Jacquard phase relation. Pending selection consumes the
 durable listing order and normalized owner facts. Accepted requests are
 projected natively, including source Task precedence, scope, stable
 mutation identity, STAR fields and edited provenance; skipped/pending
-drafts never enter the provider batch. The provider-facing dataclass and
-canonical JSON encoder retain the original cross-version digest contract;
-the Native submission gate checks the exact supplied digest and
-authorized phase. Native also decides whether a durable provider receipt
+drafts never enter the provider batch. ReviewState ABI v4 returns the
+detached projected request batch and its Native-computed SHA-256 digest
+in one typed receipt. The canonical encoder shares the existing lossless
+JSON lexical parser and matches the original compact sorted-key
+ensure_ascii=False byte contract, including Unicode and finite binary64
+number spelling. The provider-facing dataclasses remain unchanged;
+the provider independently retains its original digest verification.
+The facade no longer re-encodes the provider batch for submission or
+reconciliation. The Native submission gate checks the exact supplied
+digest and authorized phase. Native also decides whether a durable provider receipt
 can be consulted, matches the original provider identity, checks the exact
 request hash, and settles the recovered result without replaying the
 provider. Review card text, candidate selection, final-review buttons,

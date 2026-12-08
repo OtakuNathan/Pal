@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/review_presentation.hpp"
+#include "../history/review_request_batch.hpp"
 
 namespace portal::pal_live {
 class MemoryReviewState {
@@ -11,7 +12,7 @@ class MemoryReviewState {
   }
 
 public:
-  explicit MemoryReviewState(unsigned version) : valid_(version == 3) {}
+  explicit MemoryReviewState(unsigned version) : valid_(version == 4) {}
   Reply create(std::string batch, std::string provider, std::string source, std::string route, std::string candidates, bool legacy) const {
     return invoke(::pal::native_v1::memory::review_state::create, std::move(batch), std::move(provider), std::move(source), std::move(route),
                   std::move(candidates), legacy);
@@ -22,8 +23,10 @@ public:
   Reply select_pending(::pal::native_v1::memory::review_state::PendingQuery value) const {
     return invoke(::pal::native_v1::memory::review_state::select_pending, std::move(value));
   }
-  Reply requests(std::string state, std::string source_task) const {
-    return invoke(::pal::native_v1::memory::review_state::requests, std::move(state), std::move(source_task));
+  ::pal::native_v1::memory::review_state::BatchReply requests(std::string state, std::string source_task) const {
+    using namespace ::pal::native_v1::memory::review_state;
+    if(!valid_) return {Code::invalid_version, "unsupported native memory review state contract", {}, {}};
+    return request_batch(std::move(state), std::move(source_task));
   }
   Reply resume(std::string state, std::string route) const {
     return invoke(::pal::native_v1::memory::review_state::resume, std::move(state), std::move(route));

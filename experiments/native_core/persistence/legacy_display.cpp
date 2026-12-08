@@ -227,6 +227,53 @@ bool render_impl(Node const& node, std::string_view input, std::string& out, boo
   }
   return false;
 }
+bool canonical_impl(Node const& node, std::string_view input, std::string& out) {
+  switch(node.kind) {
+  case Kind::string:
+    out += Json(node.text).dump();
+    return true;
+  case Kind::constant:
+    out.append(input.substr(node.first, node.last - node.first));
+    return true;
+  case Kind::number: {
+    auto formatted = number(input.substr(node.first, node.last - node.first));
+    if(!formatted) return false;
+    if(*formatted == "inf") out += "Infinity";
+    else if(*formatted == "-inf") out += "-Infinity";
+    else out += *formatted;
+    return true;
+  }
+  case Kind::array:
+  case Kind::object: {
+    bool object = node.kind == Kind::object;
+    out += object ? '{' : '[';
+    std::vector<std::size_t> indices(node.children.size());
+    for(std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    if(object) std::sort(indices.begin(), indices.end(), [&](auto a, auto b) { return node.keys[a] < node.keys[b]; });
+    bool first = true;
+    for(auto index : indices) {
+      if(!first) out += ',';
+      first = false;
+      if(object) {
+        out += Json(node.keys[index]).dump();
+        out += ':';
+      }
+      if(!canonical_impl(node.children[index], input, out)) return false;
+    }
+    out += object ? '}' : ']';
+    return true;
+  }
+  }
+  return false;
+}
+}
+std::optional<std::string> canonical_json(std::string_view source) {
+  auto root = Decoder(source).parse();
+  if(!root) return {};
+  std::string out;
+  out.reserve(source.size());
+  if(!canonical_impl(*root, source, out)) return {};
+  return out;
 }
 std::optional<Node> parse(std::string_view source) { return Decoder(source).parse(); }
 std::optional<std::string> render(Node const& node, std::string_view source) {

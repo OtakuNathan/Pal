@@ -1,4 +1,7 @@
 #include "review_presentation.hpp"
+#ifdef PAL_NATIVE_REVIEW_BATCH_DIGEST
+#include "review_request_batch.hpp"
+#endif
 #include <cassert>
 
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -33,6 +36,13 @@ int main() {
   auto marked = apply(again.state, {"4", "skip", "c2", ""});
   auto projected = requests(marked.state, "");
   assert(projected.code == Code::ok);
+#ifdef PAL_NATIVE_REVIEW_BATCH_DIGEST
+  auto batch = request_batch(marked.state, "");
+  assert(batch.code == Code::ok && batch.requests == projected.state && digest_string(batch.digest));
+  auto canonical = pal::native_v1::persistence::legacy_display::canonical_json(R"({"z":-0.0,"a":123456789012345678901234567890,"😀":1e-7})");
+  assert(canonical && *canonical == R"({"a":123456789012345678901234567890,"z":-0.0,"😀":1e-07})");
+  assert(!pal::native_v1::persistence::legacy_display::canonical_json("{"));
+#endif
   auto rows = parsed(projected.state);
   assert(rows && rows->size() == 1 && rows->at(0).at("mutation_id") == "batch:c1");
   assert(rows->at(0).at("scope") == "system" && rows->at(0).at("task_id").is_null());

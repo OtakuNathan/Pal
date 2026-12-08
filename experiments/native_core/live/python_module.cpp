@@ -1719,7 +1719,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_REVIEW_STATE_ENABLED", payload_enabled ? 3 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_REVIEW_STATE_ENABLED", payload_enabled ? 4 : 0) != 0 ||
        PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||

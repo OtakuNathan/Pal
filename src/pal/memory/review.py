@@ -89,7 +89,7 @@ class MemoryReviewService:
             return state
         receipt = repo.database.execute_sql("SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()
         if receipt is not None:
-            digest = content_hash([asdict(item) for item in self._requests(state)])
+            digest = self.state_policy.request_batch(state).digest
             return self.state_policy.reconcile(state, digest, receipt[0], receipt[1])
         return state
 
@@ -101,11 +101,8 @@ class MemoryReviewService:
             action = self.state_policy.apply(state, args)
             state = action.state
             if action.submit:
-                # Canonical request bytes are the original provider-facing
-                # digest contract, shared with independent legacy receipts.
-                requests = self._requests(state)
-                digest = content_hash([asdict(item) for item in requests]) if requests else ""
-                state = self.state_policy.submit(state, args, len(requests), digest)
+                batch = self.state_policy.request_batch(state)
+                state = self.state_policy.submit(state, args, len(batch.requests), batch.digest if batch.requests else "")
             self._save(db, state)
             return state
 
@@ -117,9 +114,9 @@ class MemoryReviewService:
                 if state["status"] == "completed":
                     self._save(db, state)
                     return {"status": "ok", **state["result"]}
-                requests = self._requests(state)
-                digest = content_hash([asdict(item) for item in requests])
-                self.state_policy.check_submission(state, digest)
+                batch = self.state_policy.request_batch(state)
+                requests = batch.requests
+                self.state_policy.check_submission(state, batch.digest)
             provider = self.memory._resolve_l3_provider()
             commit = getattr(provider, "commit_batch", None)
             if not callable(commit) or not self.state_policy.matches_provider(state, getattr(provider, "provider_id", None)):

@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from pal.control.contracts import ControlDelivery, ControlRoute
 from pal.memory.contracts import L3CommitRequest
+from pal.memory.mutations import content_hash
 from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryCandidateNormalizer, STAR_FIELDS
 from pal.memory.review_presentation import editable_fields, portable_delivery
 
@@ -20,12 +21,19 @@ class ReviewAction:
     submit: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewRequestBatch:
+    requests: tuple[L3CommitRequest, ...]
+    digest: str
+
+
 class ReviewStatePolicy(Protocol):
     def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
                candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState: ...
     def check_owner(self, state: ReviewState, route: ControlRoute | None) -> None: ...
     def select_pending(self, states: list[ReviewState], route: ControlRoute | None) -> ReviewState: ...
     def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]: ...
+    def request_batch(self, state: ReviewState) -> ReviewRequestBatch: ...
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState: ...
     def apply(self, state: ReviewState, args: dict[str, Any]) -> ReviewAction: ...
     def submit(self, state: ReviewState, args: dict[str, Any], requests: int, digest: str) -> ReviewState: ...
@@ -95,6 +103,10 @@ class PortableReviewStatePolicy:
                     "source_excerpt": item["source_excerpt"], "user_edited": draft["edited"], **star},
                 **{f"{key}_text": star.get(key, "") for key in STAR_FIELDS}))
         return tuple(requests)
+
+    def request_batch(self, state: ReviewState) -> ReviewRequestBatch:
+        requests = self.requests(state)
+        return ReviewRequestBatch(requests, content_hash([asdict(row) for row in requests]))
 
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
         state["route"] = asdict(route)

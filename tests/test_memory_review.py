@@ -35,7 +35,7 @@ def setup_review(tmp_path, request):
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
         if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 2
-                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 3):
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 4):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
         options["review_state_policy"] = NativeReviewStatePolicy(module)
@@ -133,6 +133,11 @@ def test_review_operation_remains_owned_across_provider_receipt(setup_review, mo
 
     reviews, provider, _ = setup_review
     state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    if isinstance(reviews.store, NativeReviewStore):
+        def no_facade_digest(*args, **kwargs):
+            pytest.fail("native review re-encoded the provider batch in Python")
+        monkeypatch.setattr("pal.memory.review.content_hash", no_facade_digest)
+        monkeypatch.setattr("pal.memory.review_state.content_hash", no_facade_digest)
     state = decision(reviews, state, "submit")
     commit_batch = provider.commit_batch
     callbacks = []

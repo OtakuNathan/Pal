@@ -853,7 +853,7 @@ BEGIN_CLASS(pal_live, MemoryReviewState)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, ::pal::native_v1::memory::review_state::PendingQuery)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(requests)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::BatchReply, std::string, std::string)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(resume)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)

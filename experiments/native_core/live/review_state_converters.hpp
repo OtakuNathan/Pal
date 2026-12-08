@@ -84,4 +84,11 @@ template <> struct py_backend::converter<::pal::native_v1::memory::review_state:
                                                     converter<std::string>::to(ctx, std::move(value.state)), value.submit ? Py_True : Py_False));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::memory::review_state::BatchReply> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::memory::review_state::BatchReply value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), converter<std::string>::to(ctx, std::move(value.diagnostic)),
+                                                    converter<std::string>::to(ctx, std::move(value.requests)),
+                                                    converter<std::string>::to(ctx, std::move(value.digest))));
+  }
+};
 }

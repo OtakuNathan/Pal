@@ -17,4 +17,8 @@ struct Node {
 [[nodiscard]] std::optional<Node> parse(std::string_view source);
 [[nodiscard]] std::optional<std::string> render(Node const& node, std::string_view source);
 [[nodiscard]] std::optional<std::string> display(std::string source);
+// Original Python compact, sorted-key, ensure_ascii=False JSON spelling.
+// This is distinct from the human display representation and preserves
+// arbitrary integer tokens rather than routing them through binary64.
+[[nodiscard]] std::optional<std::string> canonical_json(std::string_view source);
 }

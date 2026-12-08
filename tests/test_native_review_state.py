@@ -23,7 +23,7 @@ DIGEST = "a" * 64
 
 @pytest.fixture
 def native_policy(native_module):
-    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 3:
+    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 4:
         pytest.skip("native review state requires the full history image")
     return NativeReviewStatePolicy(native_module)
 
@@ -168,7 +168,9 @@ def test_native_review_request_projection_retains_provider_digest(native_policy,
     state["drafts"][0]["edited"] = True
     state["drafts"][2]["decision"] = "skipped"
     expected = portable.requests(state)
-    actual = native_policy.requests(state)
+    batch = native_policy.request_batch(state)
+    actual = batch.requests
+    assert batch.digest == content_hash([asdict(row) for row in actual])
     assert actual == expected
     assert content_hash([asdict(row) for row in actual]) == content_hash([asdict(row) for row in expected])
     assert [row.mutation_id for row in actual] == ["batch:c1", "batch:c2"]
@@ -252,3 +254,37 @@ def test_native_review_receipt_recovery_checks_exact_digest(native_policy):
         result = native_policy.reconcile(value, DIGEST, DIGEST, '["ref"]')
         assert result == portable.reconcile(copy.deepcopy(value), DIGEST, DIGEST, '["ref"]')
         assert not native_policy.should_reconcile(result)
+
+def test_native_review_request_digest_matches_python_numeric_and_unicode_corpus(native_policy):
+    import math
+    import random
+    import struct
+    from dataclasses import asdict
+    from pal.memory.mutations import content_hash
+
+    randomizer = random.Random(2101)
+    floats = [-0.0, 0.0, 1e-4, 1e-5, 1e15, 1e16, 5e-324, 1.7976931348623157e308]
+    for _ in range(4000):
+        value = struct.unpack(">d", randomizer.getrandbits(64).to_bytes(8, "big"))[0]
+        if math.isfinite(value):
+            floats.append(value)
+    # Batches keep the existing bounded review payload and compare the
+    # canonical bytes of the actual projected DTO, not an approximate float.
+    for offset in range(0, len(floats), 64):
+        source = {"z": floats[offset:offset+64], "é": {"😀": 18446744073709551615,
+                  "a": -9223372036854775808, "中": "\t\n\r\b\f\x00\x1f\"\\",
+                  "a\x7f": True}, "空": None}
+        state = stage(PortableReviewStatePolicy(), source)
+        state["drafts"][0]["decision"] = "accepted"
+        batch = native_policy.request_batch(state)
+        assert batch.digest == content_hash([asdict(row) for row in batch.requests])
+        assert batch.digest == PortableReviewStatePolicy().request_batch(state).digest
+
+
+def test_native_review_request_digest_preserves_strict_state_refusal(native_policy):
+    # The existing strict native state decoder has a bounded numeric
+    # domain. Refuse rather than hashing a silently rounded source integer.
+    state = stage(PortableReviewStatePolicy(), {"large": 2**100 + 1})
+    state["drafts"][0]["decision"] = "accepted"
+    with pytest.raises(RuntimeError, match="invalid durable"):
+        native_policy.request_batch(state)

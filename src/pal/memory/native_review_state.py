@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from typing import Any, Protocol, cast
 
@@ -12,7 +13,7 @@ from pal.memory.contracts import L3CommitRequest
 from pal.memory.native_proposals import encode_json_value
 from pal.memory.proposals import MemoryCandidateNormalizer
 from pal.memory.review_presentation import panel_notice
-from pal.memory.review_state import ReviewAction, ReviewState
+from pal.memory.review_state import ReviewAction, ReviewRequestBatch, ReviewState
 
 
 Receipt = tuple[int, str, str, bool]
@@ -26,7 +27,7 @@ class _Owner(Protocol):
     def create(self, batch: str, provider: str, source: str, route: str, candidates: str, legacy: bool) -> Receipt: ...
     def check_owner(self, value: tuple[Identity, Identity]) -> Receipt: ...
     def select_pending(self, value: PendingQuery) -> Receipt: ...
-    def requests(self, state: str, source_task: str) -> Receipt: ...
+    def requests(self, state: str, source_task: str) -> tuple[int, str, str, str]: ...
     def resume(self, state: str, route: str) -> Receipt: ...
     def apply(self, state: str, value: Action) -> Receipt: ...
     def submit(self, state: str, value: Action, requests: int, digest: str) -> Receipt: ...
@@ -99,9 +100,9 @@ class NativeReviewStatePolicy:
             enabled, factory = native.MEMORY_REVIEW_STATE_ENABLED, native.MemoryReviewState
         except AttributeError as error:
             raise RuntimeError("native memory review state contract unavailable") from error
-        if enabled != 3 or not callable(factory):
+        if enabled != 4 or not callable(factory):
             raise RuntimeError("native memory review state contract unavailable")
-        self._owner = factory(3)
+        self._owner = factory(4)
 
     def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
                candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState:
@@ -129,15 +130,15 @@ class NativeReviewStatePolicy:
             raise RuntimeError("native memory review pending selection receipt mismatch")
         return states[int(raw)]
 
-    def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]:
-        # The legacy provider hashes Python canonical JSON. Retain its exact
-        # encoder at that language edge; native owns the request field values.
-        receipt = self._owner.requests(_json(state), str(state["source"].get("task_id") or ""))
-        _check(receipt)
-        _, _, raw, submit = receipt
-        if not raw or submit:
+    def request_batch(self, state: ReviewState) -> ReviewRequestBatch:
+        code, diagnostic, raw, digest = self._owner.requests(_json(state), str(state["source"].get("task_id") or ""))
+        _check((code, diagnostic, "", False))
+        if not raw or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise RuntimeError("native memory review request receipt mismatch")
-        return tuple(L3CommitRequest(**row) for row in json.loads(raw))
+        return ReviewRequestBatch(tuple(L3CommitRequest(**row) for row in json.loads(raw)), digest)
+
+    def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]:
+        return self.request_batch(state).requests
 
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
         return _state(self._owner.resume(_json(state), _json(asdict(route))))

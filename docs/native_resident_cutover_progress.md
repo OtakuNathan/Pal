@@ -6654,3 +6654,42 @@ The refusal preserves the marker inode/content, database bytes and
 absence of journal or credential files, and relinquishes the exact
 legacy lease. No new state machine or change to generation, tool,
 plugin, or authorization behavior. No live activation/remote CI.
+
+### Native review provider request projection and canonical digest
+
+ReviewState ABI v4 returns the compiled accepted provider request rows
+and SHA-256 of their canonical byte representation in one typed receipt.
+The actual review facade uses this batch digest for final human
+authorization, provider submission verification and receipt reconciliation
+instead of constructing a second Python canonical request encoding.
+The independent portable policy and existing provider commit continue
+using the original content_hash contract. No provider authorization,
+source validation, forgetting boundary, callback or phase changed.
+
+The native encoder reuses the existing bounded lossless JSON lexical
+parser and finite-number canonical formatter; it sorts decoded UTF-8
+keys, preserves integer spellings and uses the original compact JSON
+string escapes. The detached provider projection remains subject to the
+existing strict state decoder (which explicitly refuses out-of-domain
+source integers; the new canonical encoder itself can preserve wider
+integer tokens). No rounding, fallback or hash is published for refused
+states. The canonical encoder is a cold value function, not a claim of
+new generic shape coverage.
+
+The actual rich extension and checked exception-disabled standalone
+driver rebuilt successfully. Focused regression 194 passed, plus the
+explicit out-of-domain refusal case. The suite includes more than 4,000
+seeded finite binary64 values, Unicode/key order/control escaping, the
+signed and unsigned 64-bit limits, portable/native authorization handoff,
+and a real authorized SQLite provider callback with Python review-side
+digest computation trapped. A separate pinned legacy process
+(278746586f47da59a16db6e36b60e8378a3792bf) independently confirmed
+100 batches containing 6,400 finite floating-point values and Unicode
+fields against its original content_hash. Standalone review CTest and
+Memcheck passed (zero definite/indirect/possible losses, zero errors,
+three standard descriptors and 200 still-reachable Lease registry
+bytes). Existing generated review relation and actual TLC passed two
+positive models and seven expected counterexamples. The changed typed
+modules pass mypy, and their import graph is acyclic. General architecture
+checks: 13 passed, one known pre-existing file_edit/native_file_async
+cycle remains outside these changes. No live activation or remote CI.
