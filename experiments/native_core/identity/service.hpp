@@ -18,7 +18,7 @@ class ResidentIdentityOwner {
   ServiceReply refresh(StorageReply prior = {});
 
 public:
-  StorageReply configure(std::string path);
+  StorageReply configure(std::string path, Access access = Access::read_write);
   ServiceReply apply(ServiceCommand command);
 };
 }

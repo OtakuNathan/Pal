@@ -961,3 +961,19 @@ frozen History during refresh. A new model/shape strategy which
 requires a different replay contract still needs the existing handoff
 or offline replacement. Actual local human input alone can trigger the
 control; model output never enters this namespace.
+
+### Read-only persisted identity inspection
+
+The independent identity-capable bootstrap accepts
+`pal-native identity show --runtime-root <dir> [--json]`. It is a
+read-only inspection of the configured database, not a live refresh
+request. The native identity repository opens with read-only authority
+and reads a coherent pair; the existing profile decoder and owner
+prepare the detached snapshot. No default provisioning or preference
+write is permitted through this connection. The independently running
+human host uses this same read-only binding for the cold candidate and
+explicit Compact. The committed prompt epoch remains History-owned.
+Missing, malformed, or invalid-UTF-8 data yields a typed refusal rather
+than partial success. The detached JSON state preserves the legacy
+profile fields and opaque preference values; the result explicitly
+labels the source and does not claim activation of a running host.

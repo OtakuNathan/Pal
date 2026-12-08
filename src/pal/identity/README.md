@@ -43,3 +43,15 @@ provider, not a second mutable persona. The native projection returns
 the current candidate for an explicit epoch refresh; L1 remains the
 authority that commits the new frozen preamble after successful Compact.
 A cancelled candidate does not alter the committed prefix.
+
+The independent human host binds the same repository in explicit read-only
+mode. SQLite uses `SQLITE_OPEN_READONLY`; write commands are rejected
+before beginning a transaction and no UPSERT statement is prepared.
+The native bootstrap's `identity show --runtime-root <dir> [--json]`
+reads both persisted identity rows in one transaction and uses the same
+profile codec. It reports `source=persisted` and
+`activation=not_requested`, never implying that a running resident
+refreshed its frozen system message. Wide integers and opaque preference
+values are not converted through floating-point or printed as prompt
+display text. The legacy online CLI remains distinct until a complete
+production resident configuration route exists.

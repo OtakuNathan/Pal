@@ -3,7 +3,7 @@
 #error Resident identity owner must compile without exceptions
 #endif
 namespace pal::native_v1::identity {
-StorageReply ResidentIdentityOwner::configure(std::string path) { return repository_.configure(std::move(path)); }
+StorageReply ResidentIdentityOwner::configure(std::string path, Access access) { return repository_.configure(std::move(path), access); }
 ServiceReply ResidentIdentityOwner::refresh(StorageReply prior) {
   if(!prior) return {std::move(prior)};
   auto read = repository_.read();

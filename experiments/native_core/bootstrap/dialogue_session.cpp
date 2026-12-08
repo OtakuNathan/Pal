@@ -30,7 +30,7 @@ public:
       return true;
     }
     owner_.emplace();
-    return bool(owner_->configure(std::move(database)));
+    return bool(owner_->configure(std::move(database), identity::Access::read_only));
   }
   [[nodiscard]] bool initialize(bool cold) {
     // Existing History is the authority for its fixed preamble. A broken

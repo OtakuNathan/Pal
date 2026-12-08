@@ -57,6 +57,7 @@ template <std::size_t N> FieldRow<N> read_columns(sqlite3_stmt* stmt) {
 
 class Repository {
   sqlite::Database database_;
+  Access access_ = Access::read_write;
   StorageReply sql_failure() const noexcept { return storage_detail::failure(sqlite3_extended_errcode(database_.get())); }
   // Every statement is confined to the cold database owner lane.
   StorageReply read_persona() {
@@ -125,24 +126,31 @@ class Repository {
   }
   StorageReply begin(bool write) noexcept {
     if(!database_) return {StorageCode::unavailable};
+    if(write && access_ == Access::read_only) return {StorageCode::invalid};
     return sqlite3_exec(database_.get(), write ? "BEGIN IMMEDIATE" : "BEGIN", nullptr, nullptr, nullptr) == SQLITE_OK ? StorageReply{} : sql_failure();
   }
 
 public:
-  [[nodiscard]] StorageReply configure(std::string path) {
+  [[nodiscard]] StorageReply configure(std::string path, Access access = Access::read_write) {
     if(path.empty() || path.find('\0') != std::string::npos || database_) return {StorageCode::invalid};
     sqlite3* raw = nullptr;
-    auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
+    auto code =
+        sqlite3_open_v2(path.c_str(), &raw, (access == Access::read_only ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX, nullptr);
     sqlite::Database candidate(raw);
     if(code != SQLITE_OK) return storage_detail::failure(code);
     if((code = sqlite3_busy_timeout(candidate.get(), 5000)) != SQLITE_OK) return storage_detail::failure(code);
-    for(auto sql : {storage_detail::select_persona, storage_detail::select_preferences, storage_detail::upsert_persona, storage_detail::upsert_preferences}) {
+    std::array statements{storage_detail::select_persona, storage_detail::select_preferences, storage_detail::upsert_persona,
+                          storage_detail::upsert_preferences};
+    auto count = access == Access::read_only ? 2u : statements.size();
+    for(std::size_t i = 0; i < count; ++i) {
+      auto sql = statements[i];
       sqlite3_stmt* test = nullptr;
       code = sqlite3_prepare_v2(candidate.get(), sql, -1, &test, nullptr);
       sqlite::Statement statement(test);
       if(code != SQLITE_OK) return storage_detail::failure(sqlite3_extended_errcode(candidate.get()));
     }
     database_ = std::move(candidate);
+    access_ = access;
     return {};
   }
   [[nodiscard]] StorageReply read() {

@@ -5621,3 +5621,32 @@ dialogue accounting, not complete production resident coverage.
 Rebuilt the Portal resident extension against Host ABI 143 and verified
 the dynamic dependency. Three focused Model Host and native strategy
 image refresh cases passed.
+
+### Native persisted Identity read authority
+
+The existing Native Identity Owner now supports a distinct read-only
+repository binding. The independent human host uses it for persisted
+cold startup and the explicit next-epoch Compact candidate. SQLite
+opens read-only, prepares only read statements, and write commands
+refuse before starting a transaction. The existing write-authorized
+Portal identity service retains its contract. No second persona
+authority or automatic refresh of the committed History epoch.
+
+The identity-capable native bootstrap exposes `identity show
+--runtime-root <dir> [--json]`. It renders the typed detached snapshot
+from the same codec, preserving wide integers and nested opaque
+preference JSON. Source is persisted; activation is not requested.
+This is not an assertion that the legacy online configuration service
+has moved or a running resident has refreshed its persona.
+
+The independent exception-disabled executable rebuilt with no
+libpython dependency. Seven direct inspection cases passed under
+Valgrind with errors enabled for definite, indirect and possible loss,
+including a read-only database, malformed profile, invalid UTF-8,
+missing schema/database, empty identity, and an actual pinned legacy
+CLI state comparison. Database bytes remain unchanged. Four focused
+native prompt/profile/model-refresh lifecycle cases passed alongside
+those inspection cases (11/11). The rich Portal extension was rebuilt;
+the two native identity CTests and seven repository/projection pytest
+cases passed. No generated state transition topology changed.
+Production runtime and configuration were not accessed or activated.

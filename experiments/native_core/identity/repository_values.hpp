@@ -16,6 +16,7 @@ struct Rows {
   std::optional<PersonaRow> persona;
   std::optional<PreferenceRow> preferences;
 };
+enum class Access { read_only, read_write };
 enum class StorageCode { ok, unavailable, invalid, storage, busy };
 enum class StorageExtent { not_applied, committed, unknown };
 struct StorageReply {

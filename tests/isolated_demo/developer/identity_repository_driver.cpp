@@ -78,4 +78,19 @@ int main() {
     auto repaired = lane.apply(ServiceCommand(RefreshIdentity{}));
     if(!repaired.storage || repaired.snapshot.preferences->timezone != "Europe/London") return 26;
   }
+  {
+    ResidentIdentityOwner cold;
+    if(!cold.configure(path, Access::read_only)) return 27;
+    auto initial = cold.apply(ReadProjection{});
+    if(!initial.storage || !initial.snapshot.persona || !initial.snapshot.preferences || initial.snapshot.preferences->timezone != "Europe/London") return 28;
+    auto refused = cold.apply(UpdateTimezone{std::string("UTC"), "read-only"});
+    if(refused.storage.code != StorageCode::invalid || refused.storage.extent != StorageExtent::not_applied) return 29;
+    auto defaults = cold.apply(EnsureDefaults{"read-only"});
+    if(defaults.storage.code != StorageCode::invalid || defaults.storage.extent != StorageExtent::not_applied) return 30;
+    auto stable = cold.apply(RefreshIdentity{});
+    if(!stable.storage || stable.snapshot.preferences->timezone != "Europe/London") return 31;
+    if(sqlite3_exec(db.get(), "UPDATE user_preferences SET timezone='UTC'", nullptr, nullptr, nullptr) != SQLITE_OK) return 32;
+    auto updated = cold.apply(RefreshIdentity{});
+    if(!updated.storage || updated.snapshot.preferences->timezone != "UTC") return 33;
+  }
 }
