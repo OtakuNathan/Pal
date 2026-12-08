@@ -19,7 +19,7 @@ MainBegin ==
   /\ M!Next /\ mainEvent'="Begin" /\ last'="main-begin"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 MainBoundary ==
-  /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'\in {"Prepared","DraftReady","AcceptDraft","CloseRecord"}
+  /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'\in {"RecordOpened","PrepareRecord","Prepared","DraftReady","AcceptDraft","CloseRecord"}
   /\ last'="main-boundary"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 MainArm ==
@@ -43,7 +43,7 @@ Exclusive ==
   /\ M!Next /\ mainEvent'="Control" /\ last'="exclusive"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideBegin ==
-  /\ main\in {"Ready","Preparing","Prepared","Opening","Observing","Joining","Draft","ClosingRecord","Saving"}
+  /\ main\in {"Ready","OpenedRecord","Preparing","Prepared","Opening","Observing","Joining","Draft","ClosingRecord","Saving"}
   /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'="Begin" /\ last'="side-begin"
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideArm ==

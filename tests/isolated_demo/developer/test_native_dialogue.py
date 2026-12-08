@@ -1637,6 +1637,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         before, after = [rows(body) for _, body in seen[-2:]]
         assert before[0] == ("system", "<identity>\nnative fixed prompt\n</identity>")
         assert "first question" in "".join(text for _, text in before)
+        assert "private opening clarification" in "".join(text for _, text in before)
         assert "private clarification" in "".join(text for _, text in before)
         assert "private later clarification" in "".join(text for _, text in before)
         assert after[:len(before)] == before

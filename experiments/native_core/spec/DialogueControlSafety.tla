@@ -54,6 +54,9 @@ UserTurn ==
   /\ observed /\ revision<2 /\ Next /\ event'="Begin"
   /\ permit'=0 /\ revision'=revision+1 /\ last'="turn"
   /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permitRevision,authorization,claimed>>
+TurnStep ==
+  /\ Next /\ event'\in {"RecordOpened","PrepareRecord"} /\ last'="turn-step"
+  /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permit,permitRevision,revision,authorization,claimed>>
 TurnFinish ==
   /\ state="Preparing" /\ Next /\ event'="Finish" /\ last'="turn-finish"
   /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permit,permitRevision,revision,authorization,claimed>>
@@ -64,7 +67,7 @@ Close ==
   /\ pending=0 /\ Next /\ event'="Close" /\ permit'=0 /\ last'="close"
   /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permitRevision,revision,authorization,claimed>>
 SafetyNext ==
-  /\ (Restore \/ Advice \/ Other \/ Confirm \/ Complete \/ TakeAdvice \/ TakeOther \/ TakeConfirm \/ UserTurn \/ TurnFinish \/ CatalogueChange \/ Close)
+  /\ (Restore \/ Advice \/ Other \/ Confirm \/ Complete \/ TakeAdvice \/ TakeOther \/ TakeConfirm \/ UserTurn \/ TurnStep \/ TurnFinish \/ CatalogueChange \/ Close)
   /\ priorPermit'=permit /\ priorActive'=active
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ExactConfirmation == last="confirm" => priorPermit#0 /\ claimed=priorPermit

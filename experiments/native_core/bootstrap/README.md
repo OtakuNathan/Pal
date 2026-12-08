@@ -1617,3 +1617,25 @@ The actual human consumer follows these distinct domain boundaries;
 none of the draft/close operations is reachable from model-authored
 commands. The common full Resident TurnProgram consumer is still separate
 integration work.
+
+### Ordinary opening before prompt preparation
+
+`begin(DialogueInput)` now publishes the actual user opening record
+and advances the resident's passive logical-turn observation, then
+returns a distinct `DialogueOpened` receipt. No Prompt epoch or Model
+lane measurement has been started by that return. Only
+`preflight(ticket)` consumes the exact opening receipt and enters
+native Prompt preparation. Clarification at the opening boundary is
+committed to R before its first measurement; cancellation consumes
+the receipt and closes without preparing or submitting a model
+request. The cold cancellation path requires no fabricated fixed
+preamble. Failure and stale/foreign receipt handling use the same
+existing closure and Jacquard ownership contracts.
+
+The opening receipt describes RAM publication, not a durable
+admission checkpoint. The common kernel's persistent Open effect
+currently requires an honest saved/degraded Point, and its separate
+SealRound/Reply/CloseTurn ordering must be preserved in the eventual
+direct port composition. The independent human dialogue currently
+checkpoints closure; these are unresolved integration obligations,
+not a reason to emit a synthetic persistence receipt.

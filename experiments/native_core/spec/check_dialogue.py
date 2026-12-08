@@ -96,6 +96,7 @@ def main() -> int:
             ("wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
             ("wrong_domain_ticket", r"/\ ticket=permit /\ claimedPermit'=ticket", r"/\ claimedPermit'=ticket", "ExactPermit"),
             ("stale_preparation", r"/\ observedRevision=revision /\ ~stopped", r"/\ ~stopped", "NoStalePreparation"),
+            ("preflight_after_stop", r'/\ state="OpenedRecord" /\ ~stopped', r'/\ state="OpenedRecord"', "NoPreflightAfterStop"),
             ("open_after_stop", r"/\ observedRevision=revision /\ ~stopped", r"/\ observedRevision=revision", "NoOpenAfterStop"),
             ("draft_without_join", r"/\ joined /\ terminal /\ ~stopped", r"/\ ~stopped", "DraftAfterJoin"),
             ("accept_after_stop", r'/\ state="Draft" /\ ~stopped /\ next<=Limit', r'/\ state="Draft" /\ next<=Limit', "AcceptedAfterJoin"),

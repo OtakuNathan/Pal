@@ -44,8 +44,11 @@ Finish ==
   /\ Next /\ event'="Finish"
   /\ candidate'=0 /\ staged'=0 /\ used'=0
   /\ UNCHANGED <<db,live,durable>>
+HumanOpening ==
+  /\ Next /\ event'\in {"Begin","RecordOpened"} /\ live#0
+  /\ UNCHANGED <<db,live,durable,candidate,staged,used>>
 HumanTurn ==
-  /\ Next /\ event'="Begin" /\ live#0
+  /\ Next /\ event'="PrepareRecord" /\ live#0
   /\ used'=live
   /\ UNCHANGED <<db,live,durable,candidate,staged>>
 Crash ==
@@ -54,10 +57,10 @@ Crash ==
   /\ live'=0 /\ candidate'=0 /\ staged'=0 /\ used'=0
   /\ UNCHANGED <<db,durable>>
 SafetyNext == Edit \/ Restore \/ Restored \/ Bind \/ Progress \/ Stage \/ Install \/
-              SaveJoin \/ Reconcile \/ Finish \/ HumanTurn \/ Crash
+              SaveJoin \/ Reconcile \/ Finish \/ HumanOpening \/ HumanTurn \/ Crash
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 StagedExact == staged#0 => staged=candidate
 InstalledExact == state \in {"CompactSaving","CompactReconciling"} => live=staged /\ staged#0
-BeforeInstall == state \in {"Ready","Preparing","Prepared","Draft","ClosingRecord","CompactBinding","CompactPreparing","CompactOpening","CompactObserving","CompactJoining","CompactArchiving"} => live=durable
+BeforeInstall == state \in {"Ready","OpeningRecord","OpenedRecord","Preparing","Prepared","Draft","ClosingRecord","CompactBinding","CompactPreparing","CompactOpening","CompactObserving","CompactJoining","CompactArchiving"} => live=durable
 GenerationExact == used#0 => used=durable
 ====

@@ -4,7 +4,7 @@ EXTENDS DialoguePhase, Naturals
 \* companion variables describe the consumer's one exact outstanding credit.
 VARIABLES next, pending, ready, claimed, priorPending, revision, observedRevision,
           measured, stopped, stream, terminal, joined, closed, accepted, durable, last, permit, claimedPermit, priorPermit
-Limit == 12
+Limit == 13
 vars == <<state,event,next,pending,ready,claimed,priorPending,revision,observedRevision,
           measured,stopped,stream,terminal,joined,closed,accepted,durable,last,permit,claimedPermit,priorPermit>>
 SafetyInit ==
@@ -41,6 +41,24 @@ Begin ==
   /\ revision'=0 /\ observedRevision'=0 /\ measured'=FALSE /\ stopped'=FALSE
   /\ stream'=FALSE /\ terminal'=FALSE /\ joined'=FALSE /\ closed'=FALSE /\ accepted'=FALSE /\ durable'=FALSE
   /\ last'="begin" /\ UNCHANGED <<next,pending,ready,claimed,permit,claimedPermit>>
+SelectPermit ==
+  /\ permit#0 /\ pending=0
+  /\ \E ticket \in 1..Limit:
+       /\ ticket=permit /\ claimedPermit'=ticket
+ClaimPermit == SelectPermit /\ permit'=0
+OpenRecord ==
+  /\ state="OpeningRecord" /\ pending=0 /\ permit=0 /\ next<=Limit
+  /\ Next /\ event'="RecordOpened" /\ last'="record-opened"
+  /\ permit'=next /\ next'=next+1
+  /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,claimedPermit>>
+Preflight ==
+  /\ state="OpenedRecord" /\ ~stopped
+  /\ ClaimPermit /\ Next /\ event'="PrepareRecord" /\ last'="preflight"
+  /\ UNCHANGED <<next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
+CancelOpening ==
+  /\ state="OpenedRecord" /\ stopped
+  /\ ClaimPermit /\ last'="cancel-opening"
+  /\ UNCHANGED <<state,event,next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
 Measure ==
   /\ state="Preparing" /\ (~measured \/ observedRevision#revision) /\ ~closed /\ permit=0
   /\ Next /\ event'="Measure" /\ Arm /\ observedRevision'=revision /\ measured'=FALSE /\ last'="measure"
@@ -49,11 +67,11 @@ TakeMeasure ==
   /\ state="Preparing" /\ Claim /\ measured'=TRUE /\ last'="take"
   /\ UNCHANGED <<state,event,revision,observedRevision,stopped,stream,terminal,joined,closed,accepted,durable,permit,claimedPermit>>
 Clarify ==
-  /\ ((state="Preparing" /\ pending#0) \/ (state="Prepared" /\ permit#0)) /\ revision<1 /\ ~stopped
+  /\ ((state="Preparing" /\ pending#0) \/ (state \in {"OpenedRecord","Prepared"} /\ permit#0)) /\ revision<1 /\ ~stopped
   /\ revision'=revision+1 /\ last'="clarify"
   /\ UNCHANGED <<state,event,next,pending,ready,claimed,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,permit,claimedPermit>>
 Stop ==
-  /\ ((state \in {"Preparing","Opening","Observing","Joining"} /\ pending#0) \/ (state \in {"Prepared","Draft"} /\ permit#0))
+  /\ ((state \in {"Preparing","Opening","Observing","Joining"} /\ pending#0) \/ (state \in {"OpenedRecord","Prepared","Draft"} /\ permit#0))
   /\ stopped'=TRUE /\ last'="stop"
   /\ UNCHANGED <<state,event,next,pending,ready,claimed,revision,observedRevision,measured,stream,terminal,joined,closed,accepted,durable,permit,claimedPermit>>
 \* A joined read-only preparation issues a separate, one-use receipt.
@@ -63,11 +81,6 @@ PreparePermit ==
   /\ Next /\ event'="Prepared" /\ last'="prepared"
   /\ permit'=next /\ next'=next+1
   /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,claimedPermit>>
-SelectPermit ==
-  /\ permit#0 /\ pending=0
-  /\ \E ticket \in 1..Limit:
-       /\ ticket=permit /\ claimedPermit'=ticket
-ClaimPermit == SelectPermit /\ permit'=0
 Remeasure ==
   /\ state="Prepared" /\ ~closed /\ ~stopped /\ observedRevision#revision
   /\ ClaimPermit /\ Next /\ event'="Measure" /\ Arm
@@ -117,7 +130,7 @@ DiscardDraft ==
   /\ accepted'=FALSE /\ permit'=next /\ next'=next+1 /\ last'="discard-draft"
   /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,durable>>
 RequestClose ==
-  /\ state \in {"Preparing","Prepared","Opening","Joining"} /\ pending=0 /\ permit=0 /\ ~stream /\ ~closed /\ next<=Limit
+  /\ state \in {"OpeningRecord","OpenedRecord","Preparing","Prepared","Opening","Joining"} /\ pending=0 /\ permit=0 /\ ~stream /\ ~closed /\ next<=Limit
   /\ Next /\ event'="CloseRecord" /\ accepted'=FALSE
   /\ permit'=next /\ next'=next+1 /\ last'="close-ready"
   /\ UNCHANGED <<pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,durable,claimedPermit>>
@@ -136,16 +149,17 @@ Close ==
   /\ pending=0 /\ permit=0 /\ ~stream /\ Next /\ event'="Close" /\ last'="close"
   /\ UNCHANGED <<next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable,permit,claimedPermit>>
 SafetyNext ==
-  /\ (Restore \/ Complete \/ TakeRestore \/ Control \/ TakeControl \/ Begin \/ Measure \/ TakeMeasure \/ Clarify \/ Stop \/ PreparePermit \/ Remeasure \/ CancelPrepared \/ Open \/ TakeOpen
+  /\ (Restore \/ Complete \/ TakeRestore \/ Control \/ TakeControl \/ Begin \/ OpenRecord \/ Preflight \/ CancelOpening \/ Measure \/ TakeMeasure \/ Clarify \/ Stop \/ PreparePermit \/ Remeasure \/ CancelPrepared \/ Open \/ TakeOpen
        \/ Observe \/ TakeObserve \/ Join \/ TakeJoin \/ DraftPermit \/ AcceptDraft \/ DiscardDraft \/ RequestClose \/ CloseRecord \/ Save \/ TakeSave \/ Close)
   /\ priorPending'=pending /\ priorPermit'=permit
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ExactJoin == last="take" => claimed=priorPending
-ExactPermit == last \in {"open","remeasure","cancel-prepared","accept","discard-draft","close-record"} => claimedPermit=priorPermit /\ priorPermit#0
+ExactPermit == last \in {"preflight","cancel-opening","open","remeasure","cancel-prepared","accept","discard-draft","close-record"} => claimedPermit=priorPermit /\ priorPermit#0
 NoStalePreparation == last="open" => observedRevision=revision
+NoPreflightAfterStop == last="preflight" => ~stopped
 NoOpenAfterStop == last="open" => ~stopped
 DraftAfterJoin == state="Draft" => joined /\ terminal /\ ~stream
 AcceptedAfterJoin == accepted => joined /\ terminal /\ ~stopped /\ ~stream
 SaveAfterClose == state="Saving" \/ durable => closed
-SingleCredit == (permit#0 => state \in {"Prepared","Draft","ClosingRecord"} /\ pending=0 /\ ~stream) /\ (ready => pending#0) /\ (state \in {"Ready","Closed"} => pending=0 /\ ~stream)
+SingleCredit == (permit#0 => state \in {"OpenedRecord","Prepared","Draft","ClosingRecord"} /\ pending=0 /\ ~stream) /\ (ready => pending#0) /\ (state \in {"Ready","Closed"} => pending=0 /\ ~stream)
 ====

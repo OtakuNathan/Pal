@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Resetting", "Preparing", "Prepared", "Opening", "Observing", "Joining", "Draft", "ClosingRecord", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Reset", "Begin", "Measure", "Prepared", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "CloseRecord", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "Preparing", "Prepared", "Opening", "Observing", "Joining", "Draft", "ClosingRecord", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "PrepareRecord", "Measure", "Prepared", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "CloseRecord", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -22,7 +22,9 @@ Next ==
   \/ /\ state = "Ready" /\ state' = "Controlling" /\ event' = "Control"
   \/ /\ state = "Controlling" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Controlling" /\ state' = "Faulted" /\ event' = "Fault"
-  \/ /\ state = "Ready" /\ state' = "Preparing" /\ event' = "Begin"
+  \/ /\ state = "Ready" /\ state' = "OpeningRecord" /\ event' = "Begin"
+  \/ /\ state = "OpeningRecord" /\ state' = "OpenedRecord" /\ event' = "RecordOpened"
+  \/ /\ state = "OpenedRecord" /\ state' = "Preparing" /\ event' = "PrepareRecord"
   \/ /\ state = "Preparing" /\ state' = "Preparing" /\ event' = "Measure"
   \/ /\ state = "Preparing" /\ state' = "Prepared" /\ event' = "Prepared"
   \/ /\ state = "Prepared" /\ state' = "Preparing" /\ event' = "Measure"
@@ -33,18 +35,23 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Joining" /\ event' = "Join"
   \/ /\ state = "Joining" /\ state' = "Draft" /\ event' = "DraftReady"
   \/ /\ state = "Draft" /\ state' = "ClosingRecord" /\ event' = "AcceptDraft"
+  \/ /\ state = "OpeningRecord" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
+  \/ /\ state = "OpenedRecord" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "Preparing" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "Prepared" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "Opening" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "Joining" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "Draft" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "ClosingRecord" /\ state' = "Saving" /\ event' = "Save"
+  \/ /\ state = "OpeningRecord" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Preparing" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Prepared" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Saving" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Boot" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Restoring" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Ready" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "OpeningRecord" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "OpenedRecord" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Preparing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Prepared" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Opening" /\ state' = "Faulted" /\ event' = "Fault"

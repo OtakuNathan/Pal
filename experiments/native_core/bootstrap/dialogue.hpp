@@ -77,7 +77,8 @@ enum class DialogueOperation {
   reset_commit,
   submit_generation,
   accept_draft,
-  close_record
+  close_record,
+  preflight
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -88,6 +89,11 @@ struct DialogueWait {
   DialogueTicket ticket;
   int fd = -1;
   std::optional<model::TextDelta> delta;
+};
+// The actual opening record has been published, but no preparation or
+// generation was submitted. The same owner consumes this exact receipt.
+struct DialogueOpened {
+  DialogueTicket ticket;
 };
 // Completed read-only preparation of an ordinary human round. It is not
 // an FF wait, a provider submission, or a transferable model capability.
@@ -227,7 +233,7 @@ struct DialogueResetReport {
   std::optional<persistence::ResetStorageReceipt> storage;
 };
 using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
-                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady>;
+                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -273,6 +279,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep preflight(DialogueTicket);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket);
   [[nodiscard]] DialogueStep close_turn(DialogueTicket);

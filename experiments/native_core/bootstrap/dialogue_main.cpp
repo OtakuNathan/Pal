@@ -414,9 +414,10 @@ class Consumer final : public DialogueJoiner {
   };
   bool service_immediate(DialogueOwner& owner, DialogueTicket ticket, HumanSideIngress* ingress, bool side_only) {
     if(stopping_ || !socket_ || (!presentation_route_ && !side_)) return false;
-    auto interrupt_allowed = ticket.operation == DialogueOperation::prepare || ticket.operation == DialogueOperation::submit_generation ||
-                             ticket.operation == DialogueOperation::accept_draft || ticket.operation == DialogueOperation::open ||
-                             ticket.operation == DialogueOperation::observe || ticket.operation == DialogueOperation::join;
+    auto interrupt_allowed = ticket.operation == DialogueOperation::preflight || ticket.operation == DialogueOperation::prepare ||
+                             ticket.operation == DialogueOperation::submit_generation || ticket.operation == DialogueOperation::accept_draft ||
+                             ticket.operation == DialogueOperation::open || ticket.operation == DialogueOperation::observe ||
+                             ticket.operation == DialogueOperation::join;
     if(auto request = socket_->take_immediate(interrupt_allowed, ingress && !side_ && !side_only)) {
       if(request->command == HumanImmediateControl::side_question) {
         // The mailbox has admitted a distinct, exact peer route. Only
@@ -681,6 +682,11 @@ public:
     if(!ready_) return {};
     ReceiptWatch main_watch(&loop_), side_watch(&loop_);
     for(;;) {
+      if(auto* opened = std::get_if<DialogueOpened>(&step)) {
+        if(!side_only) (void)service_immediate(owner, opened->ticket, nullptr, false);
+        step = owner.preflight(opened->ticket);
+        continue;
+      }
       if(auto* prepared = std::get_if<DialoguePrepared>(&step)) {
         // Preparation is a joined read-only operation. At this explicit
         // boundary the enclosing human turn may latch one already-buffered

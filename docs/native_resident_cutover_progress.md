@@ -8800,3 +8800,30 @@ construction/effect sites and no implemented production run. This
 separates actual Generate/Accept/Close effect boundaries; common
 Resident TurnProgram integration and complete graph remain open.
 No deployment, push or remote CI.
+
+### Publish the real opening before ordinary preflight
+
+The actual dialogue owner now publishes the user's RAM record and advances
+the passive logical clock before returning an exact, private
+`DialogueOpened` ticket. A separate `preflight(ticket)` consumes that
+ticket and enters prompt preparation and measurement. The human consumer
+uses this same boundary: a buffered status or interrupt can be handled
+before preparation, a clarification is admitted there, and stop closes
+the actual record without prompt work or provider submission. Foreign,
+stale, duplicate and wrong-operation tickets are rejected. The actual
+cold-cancel fixture closes/saves the record, then completes another
+turn without an extra provider request.
+
+Rebuilt native dialogue/side suites: 57 passed; independent pinned
+legacy oracle and four-shape stream suites: 18 passed, one intentionally
+skipped benchmark. Five focused CTests passed. Generated DialoguePhase
+relation and full affected TLC: 29 safe models, 95 expected mutant
+counterexamples including preflight after stop. Two actual native
+Memcheck cases passed with zero definite, indirect or possible losses
+and zero memory errors (896 and 2,548 still-reachable bytes).
+Source audit remains at 18 legacy construction/effect sites, with no
+production run enabled. The opening receipt attests RAM publication,
+not checkpoint durability; the common persistent Resident Open,
+SealRound and Reply/CloseTurn ordering must still be implemented against
+actual storage receipts before direct TurnProgram composition.
+No deployment, push or remote CI.

@@ -121,7 +121,8 @@ int wait_identity_fixture(int fd) {
 // same ordinary sequence as the actual local human consumer.
 b::DialogueStep consume_boundaries(b::DialogueOwner& owner, b::DialogueStep step) {
   for(;;) {
-    if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) step = owner.submit(prepared->ticket);
+    if(auto* opened = std::get_if<b::DialogueOpened>(&step)) step = owner.preflight(opened->ticket);
+    else if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) step = owner.submit(prepared->ticket);
     else if(auto* draft = std::get_if<b::DialogueDraft>(&step)) step = owner.accept(draft->ticket);
     else if(auto* closing = std::get_if<b::DialogueCloseReady>(&step)) step = owner.close_turn(closing->ticket);
     else return step;
@@ -168,6 +169,10 @@ public:
   }
   b::DialoguePrepared prepare(b::DialogueOwner& owner, b::DialogueStep step) {
     for(unsigned i = 0; i < 1000; ++i) {
+      if(auto* opened = std::get_if<b::DialogueOpened>(&step)) {
+        step = owner.preflight(opened->ticket);
+        continue;
+      }
       if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) return *prepared;
       auto waiting = take<b::DialogueWait>(std::move(step));
       check(waiting.ticket.operation == b::DialogueOperation::prepare);
@@ -177,6 +182,10 @@ public:
   }
   b::DialogueDraft draft(b::DialogueOwner& owner, b::DialogueStep step, std::string* preview = nullptr) {
     for(unsigned i = 0; i < 1000; ++i) {
+      if(auto* opened = std::get_if<b::DialogueOpened>(&step)) {
+        step = owner.preflight(opened->ticket);
+        continue;
+      }
       if(auto* prepared = std::get_if<b::DialoguePrepared>(&step)) {
         step = owner.submit(prepared->ticket);
         continue;
@@ -425,6 +434,7 @@ void human_parallel_side(std::string directory, m::MountInput config) {
                                                                     b::ConfigurationPort&) override {
         ++count;
         if(count == 1) return finish(owner, std::move(main));
+        main = consume_boundaries(owner, std::move(main));
         check(take<b::HumanFailed>(session_.consume(owner, *this, {"/quit", 1})).stage == b::HumanError::not_ready);
         check(take<b::HumanFailed>(ingress.begin(owner, {"/btw forbidden same-peer", 1})).stage == b::HumanError::invalid_input);
         check(take<b::HumanFailed>(ingress.begin(owner, {"/btw missing scope", 0})).stage == b::HumanError::invalid_input);
@@ -505,7 +515,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     auto side_input = bound_input(owner, generation, 'a', "parallel-side", "parallel side question");
     side_input.transient = true;
     auto main_input = bound_input(owner, generation, 'a', "parallel-main", "parallel main question");
-    b::DialogueStep main = owner.begin(std::move(main_input));
+    b::DialogueStep main = consume_boundaries(owner, owner.begin(std::move(main_input)));
     auto main_ticket = std::get<b::DialogueWait>(main).ticket;
     check(take<pr::EpochObservation>(owner.side_epoch()).same(side_input.epoch));
     b::DialogueStep side = owner.begin(std::move(side_input));
@@ -534,7 +544,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     // measurement only after that ordinary record is durably published.
     auto late_side = bound_input(owner, generation, 'a', "late-side", "late side question");
     late_side.transient = true;
-    main = owner.begin(bound_input(owner, generation, 'a', "late-main", "late main question"));
+    main = consume_boundaries(owner, owner.begin(bound_input(owner, generation, 'a', "late-main", "late main question")));
     check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
     side = owner.begin(std::move(late_side));
     check(std::holds_alternative<b::DialogueWait>(side));
@@ -1727,10 +1737,20 @@ int main(int argc, char** argv) {
     check(!started.restored && started.sequence == 0);
     auto generation = configure(owner, mount(argv[1], argv[2]));
     if(failures) {
+      auto cold = take<b::DialogueOpened>(owner.begin(input(owner, generation, "cancel-opening", "cancel before preflight", false)));
+      auto opening_busy = owner.close_refusal();
+      check(cold.ticket.operation == b::DialogueOperation::preflight && opening_busy && opening_busy->code == b::DialogueCode::busy);
+      check(take<b::DialogueFault>(owner.submit(cold.ticket)).code == b::DialogueCode::stale);
+      check(!owner.stop(cold.ticket));
+      auto opening_close = take<b::DialogueCloseReady>(owner.preflight(cold.ticket));
+      check(!opening_close.accepted);
+      rejected(take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(opening_close.ticket))), ++sequence, true, m::Extent::not_submitted);
+      check(take<b::DialogueFault>(owner.preflight(cold.ticket)).code == b::DialogueCode::stale);
       auto bad = input(owner, generation, "stale", "stale catalogue", false);
       bad.policy.digest = std::string(64, 'b');
       rejected(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(bad)))), ++sequence, false, m::Extent::not_submitted);
-      auto cancel = take<b::DialogueWait>(owner.begin(input(owner, generation, "cancel-before", "cancel before", false)));
+      auto opening = take<b::DialogueOpened>(owner.begin(input(owner, generation, "cancel-before", "cancel before", false)));
+      auto cancel = take<b::DialogueWait>(owner.preflight(opening.ticket));
       check(!owner.stop(cancel.ticket));
       rejected(take<b::DialogueTurn>(consumer.finish(owner, cancel)), ++sequence, true, m::Extent::not_submitted);
       auto ready = consumer.prepare(owner, owner.begin(input(owner, generation, "cancel-prepared", "cancel after preparation", false)));
@@ -1770,8 +1790,20 @@ int main(int argc, char** argv) {
       rejected(std::move(canceled), ++sequence, true, m::Extent::submitted);
     }
     auto outdated = input(owner, generation, "old-epoch", "must not be sent", stream);
-    auto first = take<b::DialogueWait>(owner.begin(input(owner, generation, "first", "first question", stream)));
+    auto opening = take<b::DialogueOpened>(owner.begin(input(owner, generation, "first", "first question", stream)));
+    check(opening.ticket.operation == b::DialogueOperation::preflight);
+    auto wrong_opening = opening.ticket;
+    wrong_opening.operation = b::DialogueOperation::submit_generation;
+    check(take<b::DialogueFault>(owner.preflight(wrong_opening)).code == b::DialogueCode::stale);
+    check(take<b::DialogueFault>(owner.advance(opening.ticket)).code == b::DialogueCode::stale);
+    std::thread foreign_opening([&] { check(take<b::DialogueFault>(owner.preflight(opening.ticket)).code == b::DialogueCode::wrong_owner); });
+    foreign_opening.join();
+    auto first_extra = take<b::DialogueClarified>(
+        owner.clarify(opening.ticket, {{"opening-clarification", "private opening clarification", "2026-12-07T00:00:00+00:00"}}, "2026-12-07T00:00:00+00:00"));
+    check(first_extra.changed);
+    auto first = take<b::DialogueWait>(owner.preflight(opening.ticket));
     check(first.ticket.operation == b::DialogueOperation::prepare);
+    check(take<b::DialogueFault>(owner.preflight(opening.ticket)).code == b::DialogueCode::stale);
     auto clarified = take<b::DialogueClarified>(
         owner.clarify(first.ticket, {{"clarification-one", "private clarification", "2026-12-07T00:00:01+00:00"}}, "2026-12-07T00:00:01+00:00"));
     check(clarified.changed);
