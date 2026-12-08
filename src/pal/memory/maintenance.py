@@ -39,6 +39,7 @@ class MemoryBackendOwner:
             self.timers.close()
         self.service.on_generation_work = None
         await self.swaps.close()
+        self.service.close_reviews()
 
     @property
     def runtime(self):

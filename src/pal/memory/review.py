@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import asdict
 
 from pal.control.contracts import (ControlRoute, InteractionButtonSpec, InteractionInputSpec,
@@ -15,11 +14,8 @@ from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.contracts import L3BatchCommitRequest, L3CommitRequest
 from pal.memory.mutations import content_hash
 from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryProposalBatch, STAR_FIELDS
+from pal.memory.review_store import ReviewRecord
 
-SCHEMA = """CREATE TABLE IF NOT EXISTS memory_reviews (
- batch_id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, state_json TEXT NOT NULL,
- updated_at TEXT NOT NULL
-)"""
 FIELD_LABELS = {"title": "Title", "summary": "Body", "search_text": "Search text", "topics": "Topics",
     "situation": "Situation", "task": "Task", "action": "Action", "result": "Result"}
 
@@ -42,28 +38,20 @@ class MemoryReviewService:
         self.normalizer = memory.memory_candidate_normalizer
         self.storage = storage
         self.lock = threading.RLock()
-        self._ephemeral = sqlite3.connect(":memory:", check_same_thread=False) if storage is None else None
-        with self.connection() as db:
-            db.execute(SCHEMA)
+        self.store = memory.review_store_factory(storage)
 
-    @contextmanager
-    def connection(self):
-        if self.storage is not None:
-            with self.storage.connection(write=True) as db:
-                yield db
-        else:
-            with self._ephemeral as db:
-                yield db
+    def close(self) -> None:
+        with self.lock:
+            self.store.close()
 
     def _read(self, db, batch_id):
-        row = db.execute("SELECT state_json FROM memory_reviews WHERE batch_id=?", (batch_id,)).fetchone()
+        row = db.read(batch_id)
         if row is None:
             raise ValueError("Memory review batch not found.")
-        return json.loads(row[0])
+        return json.loads(row.state_json)
 
     def _save(self, db, state):
-        db.execute("UPDATE memory_reviews SET state_json=?,updated_at=? WHERE batch_id=?",
-            (json.dumps(state, ensure_ascii=False), utc_now(), state["batch_id"]))
+        db.save(state["batch_id"], json.dumps(state, ensure_ascii=False), utc_now())
 
     def stage(self, proposal: MemoryProposalBatch, route: ControlRoute, *, legacy=False):
         if route is None:
@@ -71,12 +59,12 @@ class MemoryReviewService:
         source = dict(proposal.source)
         digest = content_hash({"candidates": proposal.candidates, "source": source})
         batch_id = "mr_" + content_hash(proposal.batch_id)[:20]
-        with self.lock, self.connection() as db:
-            row = db.execute("SELECT source_hash,state_json FROM memory_reviews WHERE batch_id=?", (batch_id,)).fetchone()
-            if row:
-                state = json.loads(row[1])
+        with self.lock, self.store.transaction() as db:
+            row = db.read(batch_id)
+            if row is not None:
+                state = json.loads(row.state_json)
                 self._check_owner(state, route)
-                if row[0] != digest:
+                if row.source_hash != digest:
                     raise ValueError("Proposal content changed under the same ID; use a new proposal version.")
                 return state
             candidates, diagnostics = self.normalizer(list(proposal.candidates), limit=None if legacy else MAX_MEMORY_CANDIDATES)
@@ -89,7 +77,7 @@ class MemoryReviewService:
             state = {"batch_id": batch_id, "revision": 1, "status": "reviewing" if drafts else "completed",
                 "source": source, "route": asdict(route), "drafts": drafts, "diagnostics": diagnostics,
                 "provider_id": self.memory.l3_selector.active_provider_id, "authorization": "", "result": {}, "error": ""}
-            db.execute("INSERT INTO memory_reviews VALUES (?,?,?,?)", (batch_id, digest, json.dumps(state, ensure_ascii=False), utc_now()))
+            db.insert(ReviewRecord(batch_id, digest, json.dumps(state, ensure_ascii=False), utc_now()))
             return state
 
     def stage_payload(self, payload, route, *, legacy=False):
@@ -111,10 +99,9 @@ class MemoryReviewService:
                 raise ValueError("This review belongs to a different user or conversation.")
 
     def get(self, batch_id, route, *, resume=False):
-        with self.lock, self.connection() as db:
+        with self.lock, self.store.transaction() as db:
             if not batch_id:
-                rows = db.execute("SELECT state_json FROM memory_reviews ORDER BY updated_at DESC").fetchall()
-                states = [json.loads(row[0]) for row in rows]
+                states = [json.loads(row.state_json) for row in db.list()]
                 state = None
                 for item in states:
                     if item["status"] == "completed":
@@ -182,7 +169,7 @@ class MemoryReviewService:
         state["revision"] += 1
 
     def apply(self, batch_id, args, route):
-        with self.lock, self.connection() as db:
+        with self.lock, self.store.transaction() as db:
             state = self._read(db, batch_id)
             self._check_owner(state, route)
             self._reconcile(state)
@@ -233,7 +220,7 @@ class MemoryReviewService:
 
     def commit(self, batch_id, *, validate_source=None):
         with self.lock:
-            with self.connection() as db:
+            with self.store.transaction() as db:
                 state = self._read(db, batch_id)
                 self._reconcile(state)
                 if state["status"] == "completed":
@@ -258,7 +245,7 @@ class MemoryReviewService:
                 if catalog and any(catalog.is_deleted(ref) for ref in state["source"].get("memory_refs", [])):
                     raise ValueError("The proposal references forgotten content; review its source again.")
                 result = commit(L3BatchCommitRequest(batch_id, requests))
-            with self.connection() as db:
+            with self.store.transaction() as db:
                 if result.status == "ok":
                     self._finish(state, [item.document_id for item in result.results])
                 else:

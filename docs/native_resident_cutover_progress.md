@@ -6220,3 +6220,51 @@ native compaction CTest registration includes the checkpoint suite.
 No live activation or remote CI. This retires the candidate-data
 and compact validation adapter boundary, not the whole Memory Review
 owner or independent resident production composition.
+
+### Native durable review-record storage
+
+Actual Native Memory Bootstrap now requires and injects the native
+review store factory. Review persistence uses the same
+`memory_reviews` table and `BEGIN IMMEDIATE` catalog isolation,
+but C++ opens SQLite, owns all statement and transaction lifetimes,
+and returns typed exact transaction receipts for read/list/insert/save
+and commit/rollback. The dedicated FF/libuv consumer owns the database
+and scoped Lease; the existing synchronous Portal facade joins only
+its exact local storage receipt with the interpreter released. The
+Python review service no longer opens SQL connections or issues SQL
+for its review records. Its review decisions, human authorization,
+provider mutation and receipt-reconciliation callbacks remain their
+existing contracts. The catalog's separate forgetting operation remains
+unchanged. A transaction refusal/unknown commit retains SQLite code,
+cleanup code and extent; unknown cleanup poisons the store. Lost begin
+and completion receipts reconcile local transaction evidence without
+replaying domain operations. Native Memory quiesce/shutdown explicitly
+closes and joins an opened review store.
+
+Jacquard-generated ReviewStorePhase relation conformance and actual TLC
+passed two positive models and six expected counterexamples (stale
+write/settlement, early durable mutation, abort publication, uncertain
+store reuse, wrong committed value). The existing legacy TLC inventory
+and generated relations check also passed. Independent checked-Lease,
+exception-disabled native CTest passed; actual deferred SQLite foreign
+key commit refusal rolls back and reopens the exact transaction scope.
+Memcheck found zero definite, indirect or possible loss and zero memory
+errors; 200 bytes are still reachable in the checked Lease registry
+cache, observed with all leak kinds.
+
+Four seeded transaction comparisons exercised 800 portable/native
+transactions with identical record/order/commit/rollback observations.
+Additional tests cover stale and lost receipts, read-only refusal,
+independent portable/native durable handoff (Unicode path and state),
+cross-instance catalog serialization, exact active close refusal and
+actual Native Bootstrap's review stage with the Python catalog
+connection explicitly trapped. Existing human review service tests run
+against both storage implementations, including final authorization,
+edit/stale button, durable recovery after provider commit and forgetting.
+Final focused suite 165 passed, including compact, L3, memory swap and
+both real-local-HTTP dialogue/restore cases. Focused mypy on the two new
+adapter contracts passed; exact parent comparison for changed existing
+files: 117 vs 120 diagnostics, no new diagnostics. New native CTest
+registration includes the storage and review suite. No live activation
+or remote CI. This retires the review-record persistence boundary, not
+the remaining review domain owner or independent production cutover.

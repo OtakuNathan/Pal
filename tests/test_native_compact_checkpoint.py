@@ -238,7 +238,9 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
         try:
             memory = handle.memory_service
             assert isinstance(memory.memory_candidate_normalizer, NativeMemoryCandidateNormalizer)
+            from pal.memory.native_review_store import NativeReviewStore
             review = memory.reviews
+            assert isinstance(review.store, NativeReviewStore)
             assert review.normalizer is memory.memory_candidate_normalizer
             normalizer = review.normalizer
             owner = normalizer._owner
@@ -252,7 +254,10 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
             normalizer._owner = Observed()
             route = ControlRoute("local", "socket", {"session_id": "fixture"})
             candidates = checkpoint()["memory_candidates"]
-            staged = review.stage(MemoryProposalBatch("native-review", tuple([None, *candidates]), {}), route)
+            with monkeypatch.context() as guard:
+                guard.setattr(memory.review_storage, "connection",
+                              lambda **_: pytest.fail("native review entered portable catalog connection"))
+                staged = review.stage(MemoryProposalBatch("native-review", tuple([None, *candidates]), {}), route)
             assert calls == [(True, 5)]
             assert staged["status"] == "reviewing"
             assert len(staged["drafts"]) == 1
@@ -261,5 +266,6 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
             assert staged["authorization"] == ""
         finally:
             await handle.stop_async()
+        assert review.store._owner is None
 
     asyncio.run(run())

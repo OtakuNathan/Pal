@@ -121,6 +121,19 @@ uses the same normalizer via Portal. The language edge accepts JSON
 values only (no implicit tuple-to-array or key coercion). The portable
 normalizer remains an independent comparison implementation.
 
+Native review persistence uses one dedicated FF SQLite owner lane and the
+existing `memory_reviews` table. Its typed transaction ticket is the sole
+authority for read/list/insert/update/commit/rollback. The Portal boundary
+joins its exact local storage receipt with the interpreter released; the
+review facade retains its existing synchronous domain contract and does
+not open Python SQLite connections for this table. A failed or unknown
+commit preserves its explicit extent; an unproven cleanup poisons the
+store rather than admitting another transaction. The existing catalog
+transaction semantics also serialize with portable/other catalog writers.
+The resident Memory quiesce/shutdown joins the review store owner. Human
+decision semantics, provider mutation/receipt reconciliation and
+forgetting remain the existing separate domain operations.
+
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and
   `MemoryPromptFragmentProvider`

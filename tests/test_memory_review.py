@@ -16,6 +16,7 @@ from pal.memory.review import MemoryReviewService
 from pal.memory.service import MemoryService
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 ROUTE = ControlRoute("tty", "socket", {"session_id": "first"})
 TEXT = "def f():\n    return 'a,}'\n"
@@ -23,16 +24,26 @@ FACT = {"kind": "fact", "title": "API preference", "summary": TEXT,
         "source_excerpt": "Keep explicit public APIs.", "topics": ["API"]}
 
 
-@pytest.fixture
-def setup_review(tmp_path):
+@pytest.fixture(params=["portable", "native"])
+def setup_review(tmp_path, request):
     storage = MemoryStorage(tmp_path)
     storage.create_initial()
     repo = storage.open()
-    memory = MemoryService(review_storage=storage)
+    options = {}
+    if request.param == "native":
+        from pal.memory.native_review_store import NativeReviewStoreFactory
+        module = request.getfixturevalue("native_module")
+        if getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1:
+            pytest.skip("native review storage requires the full history image")
+        options["review_store_factory"] = NativeReviewStoreFactory(module)
+    memory = MemoryService(review_storage=storage, **options)
     provider = SQLiteVecL3Plugin(service=memory, repository=repo, embedder=HashingEmbedder())
     memory.l3_selector = L3ProviderSelector(resolver=lambda _: provider, active_provider_id=provider.provider_id)
-    yield memory.reviews, provider, storage
-    repo.close()
+    try:
+        yield memory.reviews, provider, storage
+    finally:
+        memory.close_reviews()
+        repo.close()
 
 
 def stage(reviews, *, candidates=None, source=None, identity="batch", route=ROUTE):
@@ -161,13 +172,16 @@ def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setu
         with pytest.raises(RuntimeError):
             reviews.commit(state["batch_id"])
     restored = MemoryReviewService(reviews.memory, storage)
-    recovered = restored.get(state["batch_id"], ROUTE)
-    assert recovered["status"] == "completed"
-    assert len(provider.repository.list_projection_rows()) == 1
-    ref = recovered["result"]["references"][0]
-    provider.delete(L3DeleteRequest(ref))
-    restored.commit(state["batch_id"])
-    assert provider.repository.list_projection_rows() == []
+    try:
+        recovered = restored.get(state["batch_id"], ROUTE)
+        assert recovered["status"] == "completed"
+        assert len(provider.repository.list_projection_rows()) == 1
+        ref = recovered["result"]["references"][0]
+        provider.delete(L3DeleteRequest(ref))
+        restored.commit(state["batch_id"])
+        assert provider.repository.list_projection_rows() == []
+    finally:
+        restored.close()
 
 
 def test_skip_all_stale_buttons_and_reconnect_owner(setup_review):

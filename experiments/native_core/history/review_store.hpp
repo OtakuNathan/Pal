@@ -1,0 +1,249 @@
+#pragma once
+#include "pal_native/sqlite_helpers.hpp"
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+#define SM_DEF "review_store_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::memory::review {
+using Phase = jacquard::ReviewStorePhase;
+enum class Code { ok, invalid, busy, stale, missing, storage, read_only, exhausted, unavailable, foreign_owner };
+enum class Extent { not_applied, committed, rolled_back, unknown };
+struct Status {
+  Code code = Code::ok;
+  int sqlite_code = 0, cleanup_code = 0;
+  Extent extent = Extent::not_applied;
+  [[nodiscard]] bool ok() const noexcept { return code == Code::ok; }
+};
+struct Open {
+  std::string path;
+  bool ephemeral = false, read_only = false;
+};
+struct Row {
+  std::string batch, source_hash, state, updated_at;
+};
+struct Begin {};
+struct Inspect {};
+struct Read {
+  std::uint64_t ticket;
+  std::string batch;
+};
+struct List {
+  std::uint64_t ticket;
+};
+struct Insert {
+  std::uint64_t ticket;
+  Row row;
+};
+struct Save {
+  std::uint64_t ticket;
+  std::string batch, state, updated_at;
+};
+struct Finish {
+  std::uint64_t ticket;
+  bool commit;
+};
+using Command = std::variant<Begin, Read, List, Insert, Save, Finish, Inspect>;
+struct Reply {
+  Status status{};
+  std::uint64_t ticket = 0;
+  std::vector<Row> rows{};
+};
+inline constexpr char schema[] = "CREATE TABLE IF NOT EXISTS memory_reviews ("
+                                 " batch_id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, state_json TEXT NOT NULL,"
+                                 " updated_at TEXT NOT NULL)";
+inline Status failure(int code, Extent extent = Extent::not_applied) noexcept {
+  auto primary = code & 0xff;
+  return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, code, 0, extent};
+}
+inline std::optional<Phase::State> target(Phase::State phase, Phase::Event event) noexcept {
+  auto edges = Phase::edges();
+  for(std::size_t i = 0; i < Phase::kNumEdges; ++i)
+    if(edges[i].from == phase && edges[i].event == event) return edges[i].to;
+  return {};
+}
+
+// Only one owner thread opens, executes and closes statements. The on-disk
+// schema and BEGIN IMMEDIATE isolation match the portable catalog. The
+// state JSON is an opaque record here; the review domain owns its meaning.
+class Store final {
+  const std::thread::id owner_ = std::this_thread::get_id();
+  Phase::State phase_ = Phase::State::Idle;
+  std::optional<Open> configuration_;
+  sqlite::Database db_;
+  std::uint64_t next_ = 1, active_ = 0;
+  [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  [[nodiscard]] bool exact(std::uint64_t ticket) const noexcept { return ticket && ticket == active_ && phase_ == Phase::State::Active && db_; }
+  static bool identity(std::string_view value) noexcept { return !value.empty() && value.find('\0') == value.npos; }
+  static Status sql(sqlite3* db, char const* command) noexcept {
+    auto code = sqlite3_exec(db, command, nullptr, nullptr, nullptr);
+    return code == SQLITE_OK ? Status{} : failure(sqlite3_extended_errcode(db));
+  }
+  static std::variant<sqlite::Database, Status> open(Open value) {
+    sqlite3* raw = nullptr;
+    auto path = value.ephemeral ? ":memory:" : value.path.c_str();
+    auto code = sqlite3_open_v2(path, &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+    sqlite::Database candidate(raw);
+    if(code != SQLITE_OK) return failure(code);
+    if((code = sqlite3_extended_result_codes(candidate.get(), 1)) != SQLITE_OK) return failure(code);
+    if((code = sqlite3_busy_timeout(candidate.get(), 30000)) != SQLITE_OK) return failure(code);
+    if(auto status = sql(candidate.get(), "PRAGMA foreign_keys=ON"); !status.ok()) return status;
+    return candidate;
+  }
+  static Status rollback(sqlite3* db, Status status, bool commit_attempted = false) noexcept {
+    if(sqlite3_get_autocommit(db)) {
+      status.extent = commit_attempted ? Extent::unknown : Extent::rolled_back;
+      return status;
+    }
+    auto cleanup = sql(db, "ROLLBACK");
+    if(cleanup.ok()) status.extent = Extent::rolled_back;
+    else {
+      status.cleanup_code = cleanup.sqlite_code;
+      status.extent = Extent::unknown;
+    }
+    return status;
+  }
+  static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, char const* statement) {
+    sqlite3_stmt* raw = nullptr;
+    auto code = sqlite3_prepare_v2(db, statement, -1, &raw, nullptr);
+    sqlite::Statement result(raw);
+    if(code != SQLITE_OK) return failure(sqlite3_extended_errcode(db));
+    return result;
+  }
+  static std::optional<Row> read_row(sqlite3_stmt* statement) {
+    auto batch = sqlite::column_text(statement, 0), hash = sqlite::column_text(statement, 1), state = sqlite::column_text(statement, 2),
+         updated = sqlite::column_text(statement, 3);
+    if(!batch.valid || !hash.valid || !state.valid || !updated.valid || !batch.value || !hash.value || !state.value || !updated.value) return {};
+    return Row{std::move(*batch.value), std::move(*hash.value), std::move(*state.value), std::move(*updated.value)};
+  }
+  [[nodiscard]] Reply query(std::uint64_t ticket, char const* statement, std::optional<std::string> batch) {
+    auto prepared = prepare(db_.get(), statement);
+    if(auto* error = std::get_if<Status>(&prepared)) return {*error, ticket};
+    auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+    if(batch) {
+      auto code = sqlite::bind_text(stmt.get(), 1, *batch);
+      if(code != SQLITE_OK) return {failure(code), ticket};
+    }
+    Reply result{{}, ticket};
+    for(;;) {
+      auto code = sqlite3_step(stmt.get());
+      if(code == SQLITE_DONE) {
+        if(batch && result.rows.empty()) result.status.code = Code::missing;
+        return result;
+      }
+      if(code != SQLITE_ROW) return {failure(sqlite3_extended_errcode(db_.get())), ticket};
+      auto row = read_row(stmt.get());
+      if(!row) return {{Code::invalid}, ticket};
+      result.rows.push_back(std::move(*row));
+    }
+  }
+  [[nodiscard]] Reply mutate(std::uint64_t ticket, char const* statement, std::vector<std::string> fields) {
+    auto prepared = prepare(db_.get(), statement);
+    if(auto* error = std::get_if<Status>(&prepared)) return {*error, ticket};
+    auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+    int at = 1;
+    for(auto const& field : fields)
+      if(auto code = sqlite::bind_text(stmt.get(), at++, field); code != SQLITE_OK) return {failure(code), ticket};
+    if(sqlite3_step(stmt.get()) != SQLITE_DONE) return {failure(sqlite3_extended_errcode(db_.get())), ticket};
+    if(sqlite3_changes(db_.get()) != 1) return {{Code::missing}, ticket};
+    return {{}, ticket};
+  }
+
+public:
+  Store() = default;
+  Store(Store const&) = delete;
+  Store& operator=(Store const&) = delete;
+  [[nodiscard]] Status configure(Open value) {
+    if(!on_owner()) return {Code::foreign_owner};
+    if(configuration_ || (!value.ephemeral && !identity(value.path)) || (value.ephemeral && !value.path.empty())) return {Code::invalid};
+    if(value.read_only) return {Code::read_only};
+    auto opened = open(value);
+    if(auto* error = std::get_if<Status>(&opened)) return *error;
+    auto candidate = std::get<sqlite::Database>(std::move(opened));
+    if(auto status = sql(candidate.get(), "BEGIN IMMEDIATE"); !status.ok()) return status;
+    if(auto status = sql(candidate.get(), schema); !status.ok()) return rollback(candidate.get(), status);
+    if(auto status = sql(candidate.get(), "COMMIT"); !status.ok()) return rollback(candidate.get(), status, true);
+    if(value.ephemeral) db_ = std::move(candidate);
+    configuration_ = std::move(value);
+    return {};
+  }
+  [[nodiscard]] Reply apply(Begin) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!configuration_) return {{Code::unavailable}};
+    auto next = target(phase_, Phase::Event::Begin);
+    if(!next || active_) return {{Code::busy}};
+    if(next_ == std::numeric_limits<std::uint64_t>::max()) return {{Code::exhausted}};
+    if(!configuration_->ephemeral) {
+      auto opened = open(*configuration_);
+      if(auto* error = std::get_if<Status>(&opened)) return {*error};
+      db_ = std::get<sqlite::Database>(std::move(opened));
+    }
+    if(!db_) return {{Code::unavailable}};
+    if(auto status = sql(db_.get(), "BEGIN IMMEDIATE"); !status.ok()) {
+      if(!configuration_->ephemeral) db_.reset();
+      return {status};
+    }
+    active_ = next_++;
+    phase_ = *next;
+    return {{}, active_};
+  }
+  [[nodiscard]] Reply apply(Read value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact(value.ticket)) return {{Code::stale}};
+    if(!identity(value.batch)) return {{Code::invalid}, value.ticket};
+    return query(value.ticket, "SELECT batch_id,source_hash,state_json,updated_at FROM memory_reviews WHERE batch_id=?1", std::move(value.batch));
+  }
+  [[nodiscard]] Reply apply(List value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact(value.ticket)) return {{Code::stale}};
+    return query(value.ticket, "SELECT batch_id,source_hash,state_json,updated_at FROM memory_reviews ORDER BY updated_at DESC", {});
+  }
+  [[nodiscard]] Reply apply(Insert value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact(value.ticket)) return {{Code::stale}};
+    auto& row = value.row;
+    if(!identity(row.batch) || !identity(row.source_hash) || row.state.empty() || !identity(row.updated_at)) return {{Code::invalid}, value.ticket};
+    return mutate(value.ticket, "INSERT INTO memory_reviews VALUES (?1,?2,?3,?4)",
+                  {std::move(row.batch), std::move(row.source_hash), std::move(row.state), std::move(row.updated_at)});
+  }
+  [[nodiscard]] Reply apply(Save value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact(value.ticket)) return {{Code::stale}};
+    if(!identity(value.batch) || value.state.empty() || !identity(value.updated_at)) return {{Code::invalid}, value.ticket};
+    return mutate(value.ticket, "UPDATE memory_reviews SET state_json=?1,updated_at=?2 WHERE batch_id=?3",
+                  {std::move(value.state), std::move(value.updated_at), std::move(value.batch)});
+  }
+  [[nodiscard]] Reply apply(Finish value) {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!exact(value.ticket)) return {{Code::stale}};
+    auto event = value.commit ? Phase::Event::Commit : Phase::Event::Abort;
+    auto next = target(phase_, event);
+    if(!next) return {{Code::invalid}, value.ticket};
+    auto status = sql(db_.get(), value.commit ? "COMMIT" : "ROLLBACK");
+    if(status.ok()) status.extent = value.commit ? Extent::committed : Extent::rolled_back;
+    else status = rollback(db_.get(), status, value.commit);
+    if(status.extent == Extent::unknown) {
+      // No new transaction may hide an unproven cleanup.
+      db_.reset();
+      configuration_.reset();
+    } else if(!configuration_->ephemeral) db_.reset();
+    active_ = 0;
+    phase_ = *next;
+    return {status, value.ticket};
+  }
+  [[nodiscard]] Reply apply(Inspect) const {
+    if(!on_owner()) return {{Code::foreign_owner}};
+    if(!configuration_) return {{Code::unavailable}};
+    return {{}, active_};
+  }
+  [[nodiscard]] Reply dispatch(Command value) {
+    return std::visit([this](auto item) { return apply(std::move(item)); }, std::move(value));
+  }
+};
+}

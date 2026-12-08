@@ -333,7 +333,10 @@ def compose_runtime(
     from pal.memory.native_providers import NativeL3PluginRegistry
     from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
     from pal.memory.proposals import normalize_memory_candidates
+    from pal.memory.native_review_store import NativeReviewStoreFactory
+    from pal.memory.review_store import PortableReviewStore
     memory_service = MemoryService(
+        review_store_factory=NativeReviewStoreFactory(native_module) if native_core else PortableReviewStore,
         memory_candidate_normalizer=NativeMemoryCandidateNormalizer(native_module) if native_core else normalize_memory_candidates,
         providers=NativeL3PluginRegistry(native_module) if native_core else L3PluginRegistry(),
         metadata_state=NativeMemoryMetadataState(native_module) if native_core else PortableMemoryMetadataState(),

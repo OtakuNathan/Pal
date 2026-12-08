@@ -581,6 +581,20 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_test(NAME native_reply_stream_test COMMAND native_reply_stream_driver)
     endif()
+    if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_LEASE_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY)
+        find_package(SQLite3 3.24 REQUIRED)
+        add_executable(native_review_store_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/review_store_driver.cpp)
+        target_include_directories(native_review_store_driver PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_review_store_driver PRIVATE SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_review_store_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_review_store_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_review_store_test COMMAND native_review_store_driver)
+    endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_executable(native_identity_repository_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_repository_driver.cpp)
@@ -881,6 +895,12 @@ if(PAL_NATIVE_BUILD_TESTS)
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
                 ${Python3_EXECUTABLE} -m pytest -q tests/test_native_compaction_policy.py tests/test_native_compact_checkpoint.py)
         set_tests_properties(native_live_compaction_policy PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        add_test(NAME native_live_review_store
+            COMMAND ${CMAKE_COMMAND} -E env
+                PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_review_store.py tests/test_memory_review.py)
+        set_tests_properties(native_live_review_store PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_control
             COMMAND ${CMAKE_COMMAND} -E env
