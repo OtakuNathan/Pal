@@ -1,6 +1,6 @@
 # Native resident owner-loop transport
 
-This is the asynchronous transport used by the production native resident,
+This is the asynchronous transport used by the transitional native resident,
 not the fixture's blocking embedded interpreter owner. The same `Resident`
 uses the pinned FF executor and Jacquard phase relation in both transports.
 
@@ -20,13 +20,14 @@ cmake --build build/native-live --target _pal_native_resident
 ctest --test-dir build/native-live -R 'native_live_' --output-on-failure
 ```
 
-No runtime configuration or live services are changed by this build. To
-exercise it in a private runtime, add the build directory to `PYTHONPATH` and
-use `pal run --native-core --runtime-root <private-root>`.
+No runtime configuration or live services are changed by this build.
+Use the existing focused live binding and private differential tests
+to exercise the transitional mixed host. Public `pal run --native-core`
+does not select the extension or the mixed composition.
 
 ## Native wheel
 
-The native wheel incorporates the same extension and defaults to this resident.
+The transitional native wheel incorporates the same extension for regression tests.
 Set the local header/source roots to the revisions declared in the parent CMake file;
 the build requires CMake, a C++20 compiler, libuv and the selected CPython's
 development headers, and performs no dependency checkout or service changes.
@@ -81,17 +82,18 @@ file ownership is unchanged.
 See [Execution routing and lifecycle](../execution/README.md).
 
 Install the resulting platform-specific wheel into an isolated interpreter for
-verification. Plain `pal run --runtime-root <private-root>` selects native
-when the compatible extension is present; `--python-core` explicitly selects
-the legacy resident. `--native-core` fails before opening runtime state if the
-extension is missing or incompatible. A portable wheel built without
-`PAL_BUILD_NATIVE=1` retains Python behavior. An installed incompatible native
-extension is an explicit startup error, not a silent fallback. The current
-receipt contract is version 2; rebuild ABI-v1 native extensions before using
-this checkout. Optional native HTTP requires `PAL_BUILD_NATIVE_HTTP=1` at
-wheel build and `PAL_NATIVE_HTTP_PILOT=1` at native runtime startup (see
-[transport build and gates](../transport/README.md)). Neither wheel changes a
-running process or its selected runtime configuration.
+verification. Native public launch now requires the independent bundle,
+not this extension. It uses the exact executable in the CLI interpreter's
+installation scripts directory; it does not search PATH, load the extension,
+or fall back to the old mixed host. This development artifact refuses
+production run until its complete graph is implemented. A portable wheel
+without a native installation retains Python behavior, and
+`--python-core` explicitly selects the legacy resident. The transitional
+receipt contract is version 2; rebuild ABI-v1 native extensions before
+using the private comparison fixtures. Optional native HTTP requires
+`PAL_BUILD_NATIVE_HTTP=1` at wheel build and `PAL_NATIVE_HTTP_PILOT=1` in
+the explicit private fixture (see [transport build and gates](../transport/README.md)).
+Neither wheel changes a running process or its selected runtime configuration.
 
 ## Contract
 

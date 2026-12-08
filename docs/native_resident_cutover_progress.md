@@ -8633,3 +8633,37 @@ possible loss and zero errors; still-reachable dependency allocations
 528 or 2,548 bytes. No suppression. The source audit still reports
 20 old production construction/effect sites and no production run.
 No deployment, push or remote CI.
+
+### Retire the mixed native public launch path
+
+The public `pal.main:main` entry now separates the cold `run` argument
+parser from all CLI/business module assembly. Native intent is determined
+without loading the transitional extension, and hands off through execv
+to the independent executable's fixed installation-prefix path. It
+neither constructs a mixed profile nor enters Python foreground/asyncio
+business ownership. Missing executable and incomplete artifact are
+explicit refusals. The native binary explicitly rejects production
+`run` before opening any runtime state; it still does not advertise an
+implemented run command. The portable legacy route remains explicit
+(`--python-core` or a portable installation), and the transitional
+mixed host is exercised only through the private comparison runner.
+
+Rebuilt the real exception-disabled bootstrap executable. The public
+launch integration tests install actual NativeBootstrap artifacts in
+private prefixes, enter the real CLI in isolated fresh interpreters,
+verify only the launcher/CLI path modules have been imported before
+execv (no extension or Python business owner), and check explicit and
+default Native intent refuse the incomplete graph without modifying
+the runtime directory. A live local-dialogue bundle regression also
+passes, confirming the experimental entry remains available independently.
+3 focused actual bundle/launcher tests and 3 bootstrap CTests passed.
+41 focused CLI/architecture/source audit tests passed. The explicit
+transitional private launch and pinned independent legacy ordinary-text
+loopback observations agree (existing checked live extension, current
+development Python sources; not final coherent build provenance).
+The actual source audit reports 18 remaining old construction/effect
+sites (down from 20), no changed/missing probes, and
+`resident_run_advertised=false`. The explicit legacy construction site
+remains inventoried until the final separate-branch removal. This is
+only retirement of an incorrect production selection path, not
+completion of the independent graph. No deployment, push or remote CI.

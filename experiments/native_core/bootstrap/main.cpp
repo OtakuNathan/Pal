@@ -140,6 +140,13 @@ int check_config(std::string root) {
 }
 
 int main(int argc, char** argv) {
+  // This partial bootstrap is not the full production graph. The public
+  // launcher must not silently start dialogue or the old mixed host.
+  if(argc > 1 && std::string_view(argv[1]) == "run") {
+    std::fputs("Pal native production run is unavailable in this build: the complete resident graph is not linked.\n", stderr);
+    return 2;
+  }
+
   if(argc == 2 && std::string_view(argv[1]) == "--help") {
     std::fputs(usage, stdout);
     return 0;

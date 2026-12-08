@@ -1,8 +1,8 @@
 """Actual CLI/socket turns with separate legacy and native checkout processes.
 
 No real provider, tool invocation, user runtime or credentials are involved.
-The native command currently selects the candidate native resident entrypoint;
-this test does not assert that the remaining Python owners have been retired.
+The native fixture explicitly exercises the transitional mixed resident;
+it is not the public production Native entry or an independent C++ graph.
 """
 from __future__ import annotations
 

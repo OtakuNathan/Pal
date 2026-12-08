@@ -1549,3 +1549,18 @@ unconsumed drafts. Actual domain ticket validation, reset expiry and
 storage/model commit remain with the corresponding owner; model output
 cannot enter this human command namespace. This is the existing
 independent human composition, not a generic plugin control host.
+
+### Public native launch boundary
+
+On the development tree, the public Python CLI parses the `run` flags before
+importing business modules. Native intent (explicit native flag, installed
+bundle, or installed transitional native extension) selects only
+`<installation scripts directory>/pal-native run --runtime-root <root>`
+and replaces the launcher process. No PATH search, extension import,
+Python business composition, pilot matrix, or fallback occurs in this
+branch. The present independent executable explicitly refuses production
+`run` because the complete graph is not linked; neither `dialogue` nor
+`dialogue-socket` is advertised as a replacement. The existing portable
+release remains separate, and the development tree retains explicit
+`--python-core` rollback. The transitional mixed comparison fixture is
+invoked explicitly by its isolated test entry, not the public launcher.

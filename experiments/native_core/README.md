@@ -5,14 +5,16 @@ resident runtime, including the separate sidecar RPC boundary.
 
 The standalone C++20 experiment runs the native resident loop against the
 production Python effect implementations and compares both sides. The same
-kernel is used by the explicitly built production native wheel; the standalone
+kernel is used by the explicitly built transitional native wheel; the standalone
 comparison driver itself is not a deployed runtime.
 
 In addition to the differential executable, the [live Portal transport](live/README.md)
 builds `_pal_native_resident`, an event-driven native session consumed by the
-real Python business owners on their existing asyncio loop. The actual
-production host and native wheel can select it at `pal run`, with explicit
-`--python-core` rollback.
+legacy Python business owners on their existing asyncio loop. The
+mixed host remains an explicit private differential fixture, not a
+public native launch path. The public CLI hands off to the independent
+executable in the installation prefix and refuses when the complete
+artifact is unavailable.
 
 The independent [native CLI entry](bootstrap/README.md) is opt-in via
 `PAL_NATIVE_BUILD_BOOTSTRAP=ON`. It shares the actual configuration

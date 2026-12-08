@@ -84,14 +84,18 @@ registration. Windows is not currently supported.
 
 ### Native resident candidate
 
-An explicit native wheel builds the resident scheduling kernel in C++20 on
-Flux Foundry, with the Jacquard state topology and Portal business-effect
-contracts. It uses the same services and persisted runtime state, with sidecars
-remaining separate RPC processes. In a native wheel, `pal run` selects the
-native resident and `--python-core` selects the portable rollback path. See the
-[native build and verification guide](experiments/native_core/live/README.md)
-and [migration evidence](experiments/native_core/MIGRATION.md) before using it
-with a real runtime.
+The transitional native wheel builds the C++20 Flux Foundry scheduling
+kernel, Jacquard state topology and Portal adapter for isolated regression
+tests. The independent executable is being completed under the
+[native resident cutover plan](docs/native_resident_cutover_plan.md).
+On this development tree, `pal run --native-core` (or a native installation's
+default `pal run`) hands off to the independent executable in the CLI's
+installation prefix. An absent or incomplete bundle refuses rather than
+running the mixed Python/native business host. The current native artifact
+does not yet provide a production `run` command. Use the existing stable
+legacy release for a real runtime; `--python-core` remains an explicit
+portable rollback on the development tree. See the
+[native build and verification guide](experiments/native_core/live/README.md).
 
 ## Explore the Documentation
 

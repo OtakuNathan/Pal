@@ -21,7 +21,7 @@ endfunction()
 
 check(0 "Usage: pal-native" --help)
 check(2 "Usage: pal-native" check-config)
-check(2 "Usage: pal-native" run --runtime-root "${root}")
+check(2 "complete resident graph is not linked" run --runtime-root "${root}")
 check(0 "config: missing" check-config --runtime-root "${root}")
 file(GLOB entries "${root}/*")
 if(entries)

@@ -1,7 +1,7 @@
 """Drive one explicitly selected checkout through its real CLI in isolation.
 
-Only fixture provisioning is done here. The service and client use pal.main
-instead of importing the invoking project's runtime or owner implementations.
+Fixture provisioning and the transitional mixed-native launch are explicit
+private comparison paths. The legacy service and both clients use pal.main.
 """
 from __future__ import annotations
 
@@ -61,6 +61,31 @@ def main() -> int:
         RuntimeSettingRepository().set_active_llm_endpoint_id("openai-gpt-6.2-sol")
         provisioned.database.close()
         return 0
+
+    if mode == "run" and artifact != "-":
+        # The old mixed-native host is retained only as an explicit
+        # differential fixture. Never route the public native CLI here.
+        if args != ["--native-core"]:
+            raise ValueError("explicit private mixed-native launch is required")
+        import asyncio
+        from pal.core.native_backend import load_native_extension
+        from pal.core.native_foreground import run_foreground
+        from pal.foundation.service_logging import NativeServiceLogRedactor, configure_process_logging
+        from pal.packages.process import runtime_lease
+        from pal.runtime_app import build_runtime_app
+
+        native = load_native_extension()
+
+        async def start() -> int:
+            configure_process_logging(component="pal", redactor=NativeServiceLogRedactor(native))
+            with runtime_lease(root):
+                app = build_runtime_app(root, native_core=True)
+                await app.run()
+            return 0
+
+        if "make_foreground" in native.__dict__:
+            return run_foreground(native, start)
+        return asyncio.run(start())
 
     from pal.main import main as cli
     if mode not in {"run", "client"}:

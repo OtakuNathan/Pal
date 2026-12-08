@@ -157,7 +157,7 @@ def test_setup_default_and_quoted_tilde_are_normalized(tmp_path, monkeypatch):
 def test_missing_default_runtime_does_not_create_another_pal(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(sys, 'argv', ['pal', 'run'])
-    with patch('pal.main.build_runtime_app') as build:
+    with patch('pal.runtime_app.build_runtime_app') as build:
         assert main() == 2
         build.assert_not_called()
     assert not (tmp_path / '.pal').exists()
@@ -210,15 +210,15 @@ def test_stale_tty_socket_returns_failure(monkeypatch):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.bind(str(path))
         monkeypatch.setattr(sys, 'argv', ['pal', 'tty', '--runtime-root', str(runtime_root)])
-        with patch('pal.main.run_tty', new=AsyncMock(return_value=False)):
+        with patch('pal.socket_client.run_tty', new=AsyncMock(return_value=False)):
             assert main() == 2
 
 
 def test_legacy_schema_startup_reports_offline_upgrade_without_traceback(tmp_path, monkeypatch, capsys):
     from pal.llm.schema import LLMEndpointSchemaError
     (tmp_path / "pal.sqlite3").touch()
-    monkeypatch.setattr(sys, "argv", ["pal", "run", "--runtime-root", str(tmp_path)])
-    with patch("pal.main.build_runtime_app", side_effect=LLMEndpointSchemaError("run offline pal llm migrate-ids")):
+    monkeypatch.setattr(sys, "argv", ["pal", "run", "--python-core", "--runtime-root", str(tmp_path)])
+    with patch("pal.runtime_app.build_runtime_app", side_effect=LLMEndpointSchemaError("run offline pal llm migrate-ids")):
         assert main() == 2
     err = capsys.readouterr().err
     assert "Pal cannot start:" in err and "migrate-ids" in err and "Traceback" not in err

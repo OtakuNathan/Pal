@@ -56,8 +56,9 @@ this is not yet independent Native LLM or resident composition.
 
 `NativeStartupSelection` transfers the one selected ABI inventory and
 already-bound persistence, Prompt, History, passive and Model data owners across
-provisioning into composition. Both public startup and direct composition
-use this same entry, with no second owner selection. The selected History
+provisioning into transitional composition. The explicit private mixed-host
+regression and direct experimental composition use this same entry, with no
+second owner selection. The public native run no longer uses this selector. The selected History
 table and model data contract are created without opening provider access
 or touching the runtime database; their exact identities reach Memory and
 ModelHost. Default Native startup refuses an unmigrated legacy

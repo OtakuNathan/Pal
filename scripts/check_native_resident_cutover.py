@@ -39,8 +39,12 @@ class Probe:
 PROBES = (
     Probe("0/6", "src/pal/main.py", "main", ("select_native_module", "run_foreground"),
           "Public native run must enter the independent native executable, not a Python host with a native extension."),
+    Probe("0/6", "src/pal/main.py", "_launch_run", ("select_native_module", "run_foreground", "build_runtime_app"),
+          "Public Native startup must not construct or drive the mixed Python resident."),
+    Probe("0/6", "src/pal/native_launch.py", "launch", ("select_native_module", "run_foreground", "build_runtime_app"),
+          "The independent executable handoff must not construct a Python resident on launch failure."),
     Probe("0/6", "src/pal/main.py", "_run_resident", ("build_runtime_app",),
-          "The existing Python resident launch remains a business composition path; prove any replacement's actual reachability."),
+          "The explicit legacy launch and business implementation still remain in this development tree; retire them when the independent graph is complete."),
     Probe("0/6", "src/pal/bootstrap/native_startup.py", "NativeStartupSelection.select", ("select_native_profile",),
           "Native composition must not select a matrix of mixed Python/native owners."),
     Probe("0/6", "src/pal/bootstrap/service.py", "compose_runtime", ("MainContext",),
