@@ -98,6 +98,7 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
     facts.compact_route = HostCompactRoute{route.compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint : HostCompactMode::opaque_window,
                                            target ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, target / 2)) : 20000};
     facts.supports_vision = row.supports_vision;
+    facts.supports_streaming = row.supports_streaming;
     facts.recovery_rules = HostRecoveryRules{cold.recovery_enabled, std::min(output, ::pal::native_v1::model::policy::maximum_output_tokens),
                                              std::min(cold.recovery_upper, ::pal::native_v1::model::policy::maximum_output_tokens), cold.recovery_attempts};
     auto cache = caps.value("prompt_cache", ir::Json::object());

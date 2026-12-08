@@ -32,14 +32,14 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
@@ -50,6 +50,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     mailbox_release = threading.Event()
     socket_disconnected_entered = threading.Event()
     socket_disconnected_release = threading.Event()
+    socket_preview_sent = threading.Event()
+    socket_preview_release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -69,8 +71,10 @@ def test_native_dialogue_owner(mode, tmp_path):
                 answer = "/think high"
             if mode == "cli-reset":
                 answer = {1: "/reset", 2: "private second answer", 3: "private third answer"}[number]
-            if mode == "cli-socket-timeout":
+            if mode in ("cli-socket-timeout", "cli-socket-stream-timeout"):
                 answer = "x" * (512 * 1024)
+            if mode == "cli-socket-stream-failure":
+                answer = "partial preview" if number == 1 else "recovered answer"
             if mode == "cli-socket":
                 if number == 4:
                     socket_disconnected_entered.set()
@@ -125,6 +129,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "continuity": {"constraints": [], "state": ["Two ordinary questions answered"],
                                    "decisions": [], "references": []},
                 }), 4: "private third answer"}[number]
+            stream = mode == "stream" or (mode in ("cli-socket", "cli-socket-stream-timeout", "cli-socket-stream-failure") and body.get("stream"))
+            preview_split = 0
             if (mode == "failures" and number == 1) or (mode == "cli" and number == 3):
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
@@ -135,24 +141,40 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{
                         "id": "fixture", "type": "function", "function": {"name": "fixture_noop", "arguments": "{}"}}]},
                     "finish_reason": "tool_calls"}]}).encode()
-            elif mode == "stream":
-                frames = [
-                    {"id": f"provider-{number}", "model": "offline", "choices": [
-                        {"index": 0, "delta": {"role": "assistant", "content": None}}]},
-                    {"choices": [{"index": 0, "delta": {"content": answer}}]},
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-                    {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 4}},
-                ]
-                data = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for frame in frames) + b"data: [DONE]\n\n"
+            elif stream:
+                chunks = [answer[i:i + 32 * 1024] for i in range(0, len(answer), 32 * 1024)]
+                if mode == "cli-socket" and number == 1:
+                    chunks = ["/", "reset"]
+                frames = [{"id": f"provider-{number}", "model": body["model"], "choices": [
+                    {"index": 0, "delta": {"role": "assistant", "content": None}}]}]
+                frames.extend({"choices": [{"index": 0, "delta": {"content": chunk}}]} for chunk in chunks)
+                frames.extend([{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                               {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 4}}])
+                encoded = [f"data: {json.dumps(frame)}\n\n".encode() for frame in frames]
+                if mode in ("cli-socket", "cli-socket-stream-failure") and number == 1:
+                    # Physically hold back the provider terminal until the
+                    # local TTY has observed the actual first preview.
+                    preview_split = len(encoded[0]) + len(encoded[1])
+                if mode == "cli-socket-stream-failure" and number == 1:
+                    data = b"".join(encoded[:2]) + b"data: not valid json\n\n"
+                else:
+                    data = b"".join(encoded) + b"data: [DONE]\n\n"
             else:
                 data = json.dumps({"id": f"provider-{number}", "model": body["model"], "choices": [
                     {"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 20, "completion_tokens": 4}}).encode()
             self.send_response(status)
-            self.send_header("Content-Type", "text/event-stream" if mode == "stream" else "application/json")
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if preview_split:
+                self.wfile.write(data[:preview_split])
+                self.wfile.flush()
+                socket_preview_sent.set()
+                assert socket_preview_release.wait(15), "TTY never observed the first native preview"
+                self.wfile.write(data[preview_split:])
+            else:
+                self.wfile.write(data)
 
         def log_message(self, *args):
             pass
@@ -163,8 +185,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -187,8 +209,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                     ("mirror-offline","mirror","offline",None,"openai_completion","http",
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
+            if mode == "cli-socket-timeout":
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET supports_streaming=0")
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -251,7 +276,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:mirror-offline'").fetchone() == ("low",)
                 return
-            if mode in ("cli-socket", "cli-socket-timeout"):
+            if mode in ("cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure"):
                 import asyncio
                 from itertools import count
                 import signal
@@ -297,7 +322,25 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert ready["event"] == "ready", ready
                         assert socket_path.stat().st_mode & 0o777 == 0o600
                         first = await connect()
-                        if mode == "cli-socket-timeout":
+                        if mode == "cli-socket-stream-failure":
+                            request = await first.send("first question")
+                            iterator = first.stream_response(request)
+                            preview = await asyncio.wait_for(iterator.__anext__(), 30)
+                            assert preview == {"type": "text_delta", "request_id": request, "text": "partial preview"}
+                            assert socket_preview_sent.is_set() and not socket_preview_release.is_set()
+                            socket_preview_release.set()
+                            result = [frame async for frame in iterator]
+                            assert result[-1]["type"] == "error" and result[-1]["request_id"] == request
+                            assert not any(frame["type"] == "llm_done" for frame in result)
+                            recovered = await send(first, "second question")
+                            assert "".join(frame.get("text", "") for frame in recovered if frame["type"] == "text_delta") == "recovered answer"
+                            assert recovered[-1]["type"] == "llm_done" and len(seen) == 2
+                            assert all(body.get("stream") for _, body in seen)
+                            assert (await send(first, "/quit"))[-1]["type"] == "done"
+                            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                            assert await asyncio.wait_for(proc.wait(), 30) == 0
+                            return
+                        if mode in ("cli-socket-timeout", "cli-socket-stream-timeout"):
                             reader, writer = await asyncio.open_unix_connection(socket_path)
                             writer.transport.pause_reading()
                             writer.write(pack_socket_message({"type": "user_message", "request_id": "timeout",
@@ -316,11 +359,22 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 assert fast[-1]["type"] == "done"
                                 failure = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                                 assert failure["event"] == "delivery_failed" and failure["accepted"]
-                                assert failure["code"] == 7 and 0 < failure["written"] < failure["total"]
+                                assert failure["code"] == 7 and 0 <= failure["written"] < failure["total"]
+                                if mode == "cli-socket-timeout":
+                                    assert failure["written"] > 0
                                 assert len(seen) == 1
+                                streaming = mode == "cli-socket-stream-timeout"
+                                assert bool(seen[0][1].get("stream")) == streaming
+                                if streaming:
+                                    # The partial accepted preview wave was
+                                    # sealed with the terminal; the receipt
+                                    # records its exact prior preview extent.
+                                    assert failure["preview_bytes"] > 0
                                 writer.transport.resume_reading()
                                 partial = await asyncio.wait_for(reader.read(), 10)
-                                assert 0 < len(partial) <= failure["written"]
+                                assert len(partial) > 0
+                                if not streaming:
+                                    assert len(partial) <= failure["written"]
                             finally:
                                 writer.close()
                                 await writer.wait_closed()
@@ -337,10 +391,17 @@ def test_native_dialogue_owner(mode, tmp_path):
                         await asyncio.sleep(0.05)
                         assert len(seen) == 1
                         mailbox_release.set()
-                        one, two = await asyncio.gather(receive(first, r1), receive(second, r2))
-                        assert one == [{"type": "text_delta", "request_id": r1, "text": "/reset"},
-                                       {"type": "llm_done", "request_id": r1, "finish_reason": "stop"}]
-                        assert two[0]["text"] == "private second answer"
+                        iterator = first.stream_response(r1)
+                        preview = await asyncio.wait_for(iterator.__anext__(), 30)
+                        assert preview == {"type": "text_delta", "request_id": r1, "text": "/"}
+                        assert socket_preview_sent.is_set() and not socket_preview_release.is_set()
+                        socket_preview_release.set()
+                        async def rest():
+                            return [preview, *[frame async for frame in iterator]]
+                        one, two = await asyncio.gather(rest(), receive(second, r2))
+                        assert "".join(frame.get("text", "") for frame in one if frame["type"] == "text_delta") == "/reset"
+                        assert one[-1] == {"type": "llm_done", "request_id": r1, "finish_reason": "stop"}
+                        assert "".join(frame.get("text", "") for frame in two if frame["type"] == "text_delta") == "private second answer"
                         advice = await send(first, "/model mirror-offline low")
                         assert "/confirm" in advice[0]["text"]
                         assert (await send(second, "/confirm"))[-1]["type"] == "error"
@@ -373,9 +434,16 @@ def test_native_dialogue_owner(mode, tmp_path):
                                                        "text": "third question", "session_id": "external-only"})]
                         writer.write(b"".join(frames))
                         await writer.drain()
-                        got = await asyncio.wait_for(read_socket_message(reader), 30)
-                        assert got == {"type": "text_delta", "request_id": "third", "text": "private third answer"}
-                        assert (await asyncio.wait_for(read_socket_message(reader), 10))["type"] == "llm_done"
+                        async def raw_reply(reader, request_id):
+                            text = []
+                            while True:
+                                frame = await asyncio.wait_for(read_socket_message(reader), 30)
+                                assert frame["request_id"] == request_id
+                                if frame["type"] == "llm_done":
+                                    return "".join(text)
+                                assert frame["type"] == "text_delta", frame
+                                text.append(frame["text"])
+                        assert await raw_reply(reader, "third") == "private third answer"
                         writer.close()
                         await writer.wait_closed()
                         assert len(seen) == 3 and all(not body.get("tools") for _, body in seen)
@@ -390,8 +458,15 @@ def test_native_dialogue_owner(mode, tmp_path):
                         await departed.aclose()
                         socket_disconnected_release.set()
                         failure = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
-                        assert failure["event"] == "delivery_failed" and failure["accepted"], failure
-                        assert failure["written"] < failure["total"]
+                        # If the preview already hit the disconnected peer,
+                        # its physical receipt precedes terminal refusal.
+                        if failure["event"] == "presentation_failed":
+                            assert failure["accepted"] and failure["written"] < failure["total"]
+                            failure = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                            assert not failure["accepted"]
+                        else:
+                            assert failure["accepted"] and failure["written"] < failure["total"]
+                        assert failure["event"] == "delivery_failed", failure
                         assert (await send(second, "/think"))[-1]["type"] == "done"
                         assert len(seen) == 4
                         # Exercise physical write backpressure with an actual
@@ -414,19 +489,18 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert fast[-1]["type"] == "done"
                         proc.send_signal(signal.SIGTERM)
                         writer.transport.resume_reading()
-                        got = await asyncio.wait_for(read_socket_message(reader), 30)
-                        assert got == {"type": "text_delta", "request_id": "large", "text": "x" * (512 * 1024)}
-                        assert (await asyncio.wait_for(read_socket_message(reader), 10))["type"] == "llm_done"
+                        assert await raw_reply(reader, "large") == "x" * (512 * 1024)
                         writer.close()
                         await writer.wait_closed()
                         assert "durable undeliverable reply" in json.dumps(seen[4])
-                        assert len(seen) == 5
+                        assert len(seen) == 5 and all(body.get("stream") for _, body in seen)
                         assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
                         assert await asyncio.wait_for(proc.wait(), 30) == 0
                         assert not socket_path.exists()
                     finally:
                         mailbox_release.set()
                         socket_disconnected_release.set()
+                        socket_preview_release.set()
                         for session in sessions:
                             await session.aclose()
                         if proc.returncode is None:

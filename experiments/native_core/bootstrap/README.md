@@ -811,8 +811,9 @@ at human operation boundaries. The legacy socket request ID is adapter
 state; only normalized text and the admitted scope enter HumanDialogueHost.
 The same typed receipt presentation drives stdin and the socket terminal
 frames. Local model/reset offers cannot be consumed by another connection.
-Each accepted reply owns one bounded terminal frame batch (at most
-16 MiB + 64 KiB of wire bytes) in its exact peer's outbox. Admission is
+Each peer owns at most one bounded physical output wave. A terminal
+batch is bounded to 16 MiB + 64 KiB of wire bytes; at most 64 KiB of
+already admitted preview wire bytes may precede it. Admission is
 separate from physical delivery: a per-peer libuv poll/timer advances
 nonblocking writes in bounded slices on the same resident loop, with
 the original five-second physical delivery deadline. A peer with an
@@ -834,8 +835,20 @@ The adapter supports ordinary text and built-in human controls, not
 attachments, active sends, application-level delivery acknowledgement/
 recovery, generic plugin controls, or the full production Channel Hub.
 The physical receipt describes local socket writes, not user receipt.
-Replies are emitted after the native operation completes, not
-provider-streamed deltas.
+For ordinary socket turns, the published endpoint streaming capability
+selects stream mode. Model receipts deliver text deltas to the exact
+outstanding human route, never to a new connection. A preview is optional:
+after its first busy or size refusal, previewing stops for that turn.
+The accepted text prefix is bounded and checked against canonical terminal
+text. The terminal batch supplies only the remaining suffix; it may seal
+an ongoing preview wave without rewinding the physical cursor or extending
+its deadline. Its admission waits for the real model and durable Memory
+receipt. Preview delivery is not generation success, and early failure is
+reported separately from terminal delivery failure. A nonstreaming endpoint
+and the stdin adapter retain terminal-only presentation. The state safety
+models check same-scope preview admission, terminal-once sealing, monotone
+physical progress and exact receipt conservation; text-prefix equality
+and actual wire delivery remain runtime obligations.
 
 
 ### Native human catalogue refresh

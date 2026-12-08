@@ -18,7 +18,7 @@ bool emit(Json value) {
   return std::fputs(text.c_str(), stdout) >= 0 && std::fputc('\n', stdout) != EOF && std::fflush(stdout) == 0;
 }
 bool delivery_diagnostic(LocalDeliveryAdmission admission) {
-  return admission.accepted() || emit({{"event", "delivery_failed"},
+  return admission.accepted() || emit({{"event", admission.kind == LocalDeliveryKind::preview ? "presentation_failed" : "delivery_failed"},
                                        {"accepted", false},
                                        {"code", static_cast<int>(admission.code)},
                                        {"scope", admission.route.scope},
@@ -26,7 +26,7 @@ bool delivery_diagnostic(LocalDeliveryAdmission admission) {
                                        {"total", admission.total}});
 }
 bool delivery_diagnostic(LocalDeliveryReceipt receipt) {
-  return receipt.code == LocalDeliveryCode::ok || emit({{"event", "delivery_failed"},
+  return receipt.code == LocalDeliveryCode::ok || emit({{"event", receipt.kind == LocalDeliveryKind::preview ? "presentation_failed" : "delivery_failed"},
                                                         {"accepted", true},
                                                         {"code", static_cast<int>(receipt.code)},
                                                         {"scope", receipt.route.scope},
@@ -34,7 +34,8 @@ bool delivery_diagnostic(LocalDeliveryReceipt receipt) {
                                                         {"written", receipt.written},
                                                         {"total", receipt.total},
                                                         {"system", receipt.system},
-                                                        {"cleanup", receipt.cleanup}});
+                                                        {"cleanup", receipt.cleanup},
+                                                        {"preview_bytes", receipt.preview_bytes}});
 }
 int error(std::string stage) {
   emit({{"event", "error"}, {"stage", std::move(stage)}});
@@ -110,6 +111,28 @@ class Consumer final : public DialogueJoiner {
   };
   std::array<StopWatch, 2> signals_;
   bool stopping_ = false;
+  std::optional<HumanReplyRoute> presentation_route_;
+  std::string preview_prefix_;
+  bool preview_paused_ = false, presentation_ok_ = true;
+
+  void collect_socket_receipts() {
+    if(!socket_) return;
+    while(auto receipt = socket_->take_delivery()) presentation_ok_ = delivery_diagnostic(std::move(*receipt)) && presentation_ok_;
+  }
+  void preview(std::string text) {
+    if(!socket_ || !presentation_route_ || preview_paused_ || text.empty()) return;
+    collect_socket_receipts();
+    constexpr std::size_t limit = 16 * 1024 * 1024;
+    if(text.size() > limit - preview_prefix_.size()) {
+      preview_paused_ = true;
+      return;
+    }
+    auto admitted = socket_->present_delta(*presentation_route_, text);
+    if(admitted.accepted()) preview_prefix_ += text;
+    // Optional previews stop at the first unavailable slice. The exact
+    // canonical remainder is delivered only after the durable terminal.
+    else preview_paused_ = true;
+  }
   struct Waiter {
     DialogueOwner* owner;
     DialogueTicket ticket;
@@ -195,6 +218,19 @@ public:
       }
     }
   }
+  bool begin_presentation(HumanReplyRoute route) {
+    if(!socket_ || presentation_route_ || !route.scope || !route.request) return false;
+    presentation_route_ = route;
+    preview_prefix_.clear();
+    preview_paused_ = false;
+    presentation_ok_ = true;
+    return true;
+  }
+  std::pair<std::string, bool> finish_presentation() {
+    collect_socket_receipts();
+    presentation_route_.reset();
+    return {std::move(preview_prefix_), presentation_ok_};
+  }
   LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, std::vector<Json> frames) {
     return socket_ ? socket_->deliver(route, std::move(request), std::move(frames)) : LocalDeliveryAdmission{LocalDeliveryCode::wrong_route, route};
   }
@@ -228,6 +264,7 @@ public:
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->fd < 0) return {};
+      if(wait->delta) preview(std::move(wait->delta->text));
       uv_poll_t watch{};
       Waiter pending{&owner, wait->ticket, {}};
       if(uv_poll_init(&loop_, &watch, wait->fd)) return {};
@@ -251,6 +288,7 @@ public:
           std::fputs("native dialogue receipt watch not joined\n", stderr);
           std::terminate();
         }
+        collect_socket_receipts();
       }
       if(code || pending.status || !pending.result) return {};
       step = std::move(*pending.result);
@@ -540,7 +578,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
 }
 // Adapt presentation only. Native receipts and admission stay exactly
 // the same for stdin and local TTY; the socket protocol sees no owner metadata.
-std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result) {
+std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
   std::vector<Json> frames;
   bool failed = result == DisplayResult::failed, generated = false;
   Json diagnostics = Json::array();
@@ -549,7 +587,15 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
     auto kind = item.kind;
     if(kind == DisplayKind::reply) {
       generated = true;
-      frames.push_back({{"type", "text_delta"}, {"text", std::move(event["text"])}});
+      auto text = std::move(event["text"].get_ref<std::string&>());
+      if(!text.starts_with(prefix)) {
+        failed = true;
+        diagnostics.push_back({{"event", "presentation_prefix_mismatch"}});
+      } else if(text.size() > prefix.size()) {
+        text.erase(0, prefix.size());
+        frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+      }
+      prefix.clear();
     } else if(kind == DisplayKind::reset_offer) {
       frames.push_back({{"type", "text_delta"}, {"text", event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()}});
     } else if(kind == DisplayKind::model_advice) {
@@ -562,6 +608,10 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
     } else {
       frames.push_back({{"type", "text_delta"}, {"text", event.dump()}});
     }
+  }
+  if(!prefix.empty() && !failed) {
+    failed = true;
+    diagnostics.push_back({{"event", "presentation_without_terminal"}});
   }
   if(failed)
     frames.push_back(
@@ -606,7 +656,7 @@ int startup_error(HumanStartupFailure failure) {
 
 int run_dialogue(std::string root, std::string manifest, bool socket) {
   Consumer consumer;
-  auto startup = HumanDialogueHost::open(root, std::move(manifest), consumer);
+  auto startup = HumanDialogueHost::open(root, std::move(manifest), consumer, socket);
   if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure));
   auto ready = std::get<HumanHostReady>(std::move(startup));
   auto session = [&]() -> int {
@@ -630,7 +680,9 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
         }
         auto* message = std::get_if<LocalSocketMessage>(&input);
         if(!message) return std::get<LocalSocketError>(input) == LocalSocketError::stopped ? 0 : error("socket_receive");
+        if(!consumer.begin_presentation(message->envelope.route)) return error("socket_presentation");
         auto delivery = ready.host->consume(consumer, std::move(message->envelope));
+        auto [prefix, presentation_ok] = consumer.finish_presentation();
         std::vector<DisplayEvent> events;
         auto shown = present(
             [&events](DisplayKind kind, Json event) {
@@ -638,8 +690,8 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
               return true;
             },
             std::move(delivery.reply));
-        auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown));
-        if(!delivery_diagnostic(std::move(admitted))) return 1;
+        auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown, std::move(prefix)));
+        if(!delivery_diagnostic(std::move(admitted)) || !presentation_ok) return 1;
         if(shown == DisplayResult::failed) return 1;
         if(shown == DisplayResult::quit) return 0;
       }

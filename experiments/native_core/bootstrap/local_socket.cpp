@@ -13,7 +13,7 @@
 namespace pal::native_v1::bootstrap {
 namespace {
 using Json = ir::Json;
-constexpr std::size_t max_peers = 8, max_wire = 16 * 1024 * 1024;
+constexpr std::size_t max_peers = 8, max_wire = 16 * 1024 * 1024, max_preview = 64 * 1024;
 constexpr std::uint64_t write_timeout_ms = 5000;
 bool configure_socket(int fd) noexcept {
   auto flags = ::fcntl(fd, F_GETFL);
@@ -64,6 +64,8 @@ class SocketReplyOutbox {
   WireBatch bytes_;
   std::size_t offset_ = 0;
   HumanReplyRoute route_{};
+  LocalDeliveryKind kind_ = LocalDeliveryKind::terminal;
+  std::size_t preview_bytes_ = 0;
   std::optional<LocalDeliveryReceipt> receipt_;
 
   template <E event> void move() noexcept {
@@ -86,7 +88,7 @@ class SocketReplyOutbox {
     if(phase_.state() != S::Writing) std::terminate();
     auto cleanup = disarm();
     if(code == LocalDeliveryCode::ok && cleanup) code = LocalDeliveryCode::cleanup;
-    receipt_.emplace(LocalDeliveryReceipt{code, route_, offset_, bytes_.size(), system, cleanup});
+    receipt_.emplace(LocalDeliveryReceipt{code, route_, offset_, bytes_.size(), system, cleanup, kind_, preview_bytes_});
     if(code == LocalDeliveryCode::ok) move<E::Deliver>();
     else move<E::Fail>();
   }
@@ -153,11 +155,13 @@ public:
   }
   [[nodiscard]] bool available() const noexcept { return phase_.state() == S::Idle; }
   [[nodiscard]] bool pending() const noexcept { return phase_.state() == S::Writing || receipt_.has_value(); }
-  LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes) {
-    if(!available()) return {LocalDeliveryCode::busy, route};
-    if(!route.scope || !route.request || bytes.empty()) return {LocalDeliveryCode::invalid_frame, route};
+  LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes, LocalDeliveryKind kind = LocalDeliveryKind::terminal) {
+    if(!available()) return {LocalDeliveryCode::busy, route, 0, kind};
+    if(!route.scope || !route.request || bytes.empty()) return {LocalDeliveryCode::invalid_frame, route, 0, kind};
     auto size = bytes.size();
     route_ = route;
+    kind_ = kind;
+    preview_bytes_ = 0;
     bytes_ = std::move(bytes);
     offset_ = 0;
     move<E::Accept>();
@@ -170,6 +174,18 @@ public:
       timing_ = true;
       pump();
     }
+    return {LocalDeliveryCode::ok, route, size, kind};
+  }
+  LocalDeliveryAdmission append_terminal(HumanReplyRoute route, WireBatch bytes) {
+    // The current preview is part of the same physical byte sequence.
+    // It may be sealed with one terminal batch, never a new request.
+    if(phase_.state() != S::Writing || kind_ != LocalDeliveryKind::preview || route_ != route) return {LocalDeliveryCode::busy, route};
+    if(bytes.empty() || bytes_.size() > max_preview || bytes.size() > max_wire + 64 * 1024) return {LocalDeliveryCode::frame_limit, route};
+    auto size = bytes.size();
+    preview_bytes_ = bytes_.size();
+    bytes_.insert(bytes_.end(), bytes.begin(), bytes.end());
+    kind_ = LocalDeliveryKind::terminal;
+    pump();
     return {LocalDeliveryCode::ok, route, size};
   }
   std::optional<LocalDeliveryReceipt> take() {
@@ -233,6 +249,7 @@ struct Peer {
   std::uint64_t scope;
   DialogueIngress ingress;
   SocketReplyOutbox outbox;
+  bool retire_after_output = false;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
   [[nodiscard]] bool close() noexcept {
     bool ok = outbox.close();
@@ -385,7 +402,7 @@ public:
       if(!peer) continue;
       auto receipt = peer->outbox.take();
       if(!receipt) continue;
-      if(receipt->code != LocalDeliveryCode::ok) retire(index);
+      if(receipt->code != LocalDeliveryCode::ok || peer->retire_after_output) retire(index);
       return receipt;
     }
     return {};
@@ -396,7 +413,24 @@ public:
   LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames) {
     auto packed = encode_batch(std::move(id), std::move(frames));
     if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
-    return peer.outbox.begin(route, std::get<WireBatch>(std::move(packed)));
+    auto bytes = std::get<WireBatch>(std::move(packed));
+    if(peer.outbox.available()) return peer.outbox.begin(route, std::move(bytes));
+    return peer.outbox.append_terminal(route, std::move(bytes));
+  }
+  LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) {
+    constexpr auto kind = LocalDeliveryKind::preview;
+    if(!outstanding_ || route != *outstanding_) return {LocalDeliveryCode::wrong_route, route, 0, kind};
+    if(text.empty() || text.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
+    for(auto& peer : peers_) {
+      if(!peer || peer->scope != route.scope) continue;
+      if(!peer->outbox.available()) return {LocalDeliveryCode::busy, route, 0, kind};
+      auto packed = encode_batch(external_id_, {{{"type", "text_delta"}, {"text", std::move(text)}}});
+      if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route, 0, kind};
+      auto bytes = std::get<WireBatch>(std::move(packed));
+      if(bytes.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
+      return peer->outbox.begin(route, std::move(bytes), kind);
+    }
+    return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
   LocalSocketInput take() {
     if(auto receipt = take_delivery()) return std::move(*receipt);
@@ -467,7 +501,12 @@ public:
       auto& peer = peers_[index];
       if(!peer || peer->scope != route.scope) continue;
       auto admitted = enqueue(*peer, route, std::move(id), std::move(frames));
-      if(!admitted.accepted()) retire(index);
+      if(!admitted.accepted()) {
+        // A previously accepted preview still owns its exact receipt.
+        // Retire after that output settles rather than dropping it.
+        if(peer->outbox.pending()) peer->retire_after_output = true;
+        else retire(index);
+      }
       return admitted;
     }
     return {LocalDeliveryCode::wrong_route, route};
@@ -503,6 +542,7 @@ LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Imp
 LocalHumanSocket::~LocalHumanSocket() = default;
 bool LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
 LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
+LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, std::string text) { return impl_->present_delta(route, std::move(text)); }
 LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
   return impl_->deliver(route, std::move(id), std::move(frames));
 }

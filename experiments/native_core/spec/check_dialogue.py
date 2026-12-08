@@ -290,10 +290,13 @@ def main() -> int:
         for name, before, after, invariant in (
             ("socket_wrong_delivery", "delivered'=r", "delivered'=NoRoute", "ExactDelivery"),
             ("socket_reused_scope", "peers'=peers \\cup {scope'}", "peers'=peers \\cup {1}", "ScopeNeverReused"),
-            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ outbox={} /\ Next",
-             r"/\ pending=NoRoute /\ outbox={} /\ Next", "ClosedPhysically"),
+            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ preview=NoRoute /\ outbox={} /\ Next",
+             r"/\ pending=NoRoute /\ preview=NoRoute /\ outbox={} /\ Next", "ClosedPhysically"),
             ("socket_overlapping_peer", r"/\ ~HasBatch(p)" + "\n      " + r"/\ request'=request+1",
              r"/\ request'=request+1", "NoOverlappingPeerOutput"),
+            ("socket_retired_preview_retarget", "Enqueue ==" + "\n  " + r"/\ pending#NoRoute /\ pending.scope \in peers",
+             "Enqueue ==" + "\n  " + r"/\ pending#NoRoute", "PinnedRoute"),
+            ("socket_foreign_preview", "preview'=pending", "preview'=[scope |-> 0, request |-> pending.request]", "PreviewBound"),
         ):
             assert source.count(before) == 1
             mutant = work / name
@@ -317,13 +320,19 @@ def main() -> int:
             ("outbox_partial_delivered", r'/\ written=total /\ Next /\ event' + "'=\"Deliver\"",
              r'/\ Next /\ event' + "'=\"Deliver\"", "DeliveredAllBytes"),
             ("outbox_discard_receipt", r"/\ taken'=taken+1 /\ receipt'=FALSE" + "\n  " +
-             r"/\ UNCHANGED <<accepted,terminal,total,written,handles>>",
+             r"/\ UNCHANGED <<accepted,terminal,total,written,handles,kind,seals,sealAt>>",
              r"/\ taken'=taken /\ receipt'=FALSE" + "\n  " +
-             r"/\ UNCHANGED <<accepted,terminal,total,written,handles>>", "ExactCompletion"),
+             r"/\ UNCHANGED <<accepted,terminal,total,written,handles,kind,seals,sealAt>>", "ExactCompletion"),
             ("outbox_unjoined_close", r'/\ handles=0 /\ Next /\ event' + "'=\"Joined\"",
              r'/\ Next /\ event' + "'=\"Joined\"", "ClosedPhysically"),
             ("outbox_drop_accepted", r'/\ state#"Writing" /\ ~receipt /\ Next /\ event' + "'=\"Close\"",
              r'/\ Next /\ event' + "'=\"Close\"", "ClosedReceipts"),
+            ("outbox_double_terminal", r'/\ state="Writing" /\ kind="preview" /\ total<Limit',
+             r'/\ state="Writing" /\ total<Limit', "TerminalOnce"),
+            ("outbox_rewind_seal", r"/\ seals'=seals+1 /\ sealAt'=written" + "\n  " +
+             r"/\ UNCHANGED <<state,event,accepted,terminal,taken,written,handles,receipt>>",
+             r"/\ seals'=seals+1 /\ sealAt'=written /\ written'=0" + "\n  " +
+             r"/\ UNCHANGED <<state,event,accepted,terminal,taken,handles,receipt>>", "SealPreservesProgress"),
         ):
             assert source.count(before) == 1
             mutant = work / name

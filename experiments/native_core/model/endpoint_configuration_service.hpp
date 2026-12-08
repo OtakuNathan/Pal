@@ -325,7 +325,7 @@ public:
     if(route.code != HostCatalogCode::ok || !route.endpoint) return {route.code};
     auto const& row = entries_.find(*route.endpoint)->second;
     if(!row.mount || !row.access) return {HostCatalogCode::invalid};
-    return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row.endpoint, row.digest}, row.compact_route};
+    return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row.endpoint, row.digest}, row.compact_route, row.supports_streaming};
   }
   [[nodiscard]] HostCatalogueMetadataReceipt metadata_snapshot(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     if(query.requires_vision) return {HostCatalogCode::invalid};

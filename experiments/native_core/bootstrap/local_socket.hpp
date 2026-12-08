@@ -11,10 +11,12 @@ struct LocalSocketMessage {
 };
 enum class LocalSocketError { pending, again, stopped, listener_failed };
 enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
+enum class LocalDeliveryKind { terminal, preview };
 struct LocalDeliveryAdmission {
   LocalDeliveryCode code;
   HumanReplyRoute route;
   std::size_t total{};
+  LocalDeliveryKind kind = LocalDeliveryKind::terminal;
   [[nodiscard]] bool accepted() const noexcept { return code == LocalDeliveryCode::ok; }
 };
 struct LocalDeliveryReceipt {
@@ -22,6 +24,8 @@ struct LocalDeliveryReceipt {
   HumanReplyRoute route;
   std::size_t written{}, total{};
   int system{}, cleanup{};
+  LocalDeliveryKind kind = LocalDeliveryKind::terminal;
+  std::size_t preview_bytes{};
 };
 using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 class LocalHumanSocket final {
@@ -36,6 +40,8 @@ public:
   [[nodiscard]] LocalSocketInput take();
   // Admission transfers one bounded batch into the exact peer outbox.
   // Physical send/completion is independent; no provider operation retries.
+  // A preview is optional local presentation, not terminal admission.
+  [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;

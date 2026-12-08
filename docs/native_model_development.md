@@ -270,6 +270,16 @@ generation；发布前失败保留旧 registry，发布后如果设置守卫失�
 已发布但不可继续的真实结果。刷新不写模型选择、不提交 LLM generation、
 不重组 L，也不替代跨模型 Compact/确认操作。该操作没有模型工具入口。
 
+### Native 人工会话流式能力（Host ABI 142）
+
+Model Owner 的 catalogue binding receipt 直接公开持久 endpoint 的
+`supports_streaming` typed fact。独立 human host 按 adapter presentation
+需求与该能力组合选择 stream，不按 provider 名字猜测，不在 HTTP transport
+层加入业务策略。模型已解析的 text delta 是可放弃的预览；终局仍以真实
+typed settlement 和 durable history publication 为准。旧 stdin 入口及
+不支持 streaming 的 endpoint 继续只交付终局。Host ABI 142 与配套
+module/consumer 一起构建，image ABI 和 IR 不变。
+
 ### 当前可操作的热加载路径
 
 Python 冷 facade 的 `src/pal/llm/native_model_service.py::NativeModelHost._image` 将可信 identity 限定为 `[a-z0-9_]{1,64}`，解析同一 image root 里的 `pal_model_<identity>.so`，不允许越出 root。 `_encode_mount_config` 传入三个明确路径， `prepare_endpoint_plan` 构建 native binding pin。实际 endpoint 更新通过已有 endpoint repository/refresh owner，`LLMRuntime.refresh_llm_endpoints()` 处理相容性；不是直接修改 resident registry 内存。

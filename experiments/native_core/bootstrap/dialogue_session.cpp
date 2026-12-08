@@ -443,7 +443,7 @@ private:
                                                   surface(),
                                                   limits(),
                                                   options_.request_ms,
-                                                  false}));
+                                                  options_.stream && route->supports_streaming}));
     if(!step) return HumanFailed{HumanError::turn_wait};
     if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
     auto* result = std::get_if<DialogueTurn>(&*step);

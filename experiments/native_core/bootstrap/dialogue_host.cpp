@@ -196,7 +196,7 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope i
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 
-HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner) {
+HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner, bool stream) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -225,7 +225,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
   auto refresh = std::make_unique<ManifestModelRefreshSource>(std::move(manifest), spec->system, spec->modules, cfg->recovery_attempts);
-  impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms});
+  impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream});
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);

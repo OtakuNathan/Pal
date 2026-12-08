@@ -69,7 +69,7 @@ public:
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
-  [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&);
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&, bool stream = false);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   [[nodiscard]] HumanHostClose close();
 };

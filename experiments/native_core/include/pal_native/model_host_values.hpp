@@ -172,6 +172,7 @@ struct HostEndpointFacts {
   std::optional<MountPin> mount{};
   std::optional<HostAccessSelection> access{};
   std::optional<HostCompactRoute> compact_route{};
+  bool supports_streaming = false;
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -200,6 +201,7 @@ struct HostCatalogueBindingReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<replay::CatalogBinding> binding{};
   std::optional<HostCompactRoute> compact_route{};
+  bool supports_streaming = false;
 };
 // Passive committed catalogue view. No settings refresh, endpoint activation
 // or provider operation is performed by this query.

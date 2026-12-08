@@ -5313,3 +5313,34 @@ premature logical close and physical join mutants. This is the
 native local reply-outbox owner, not the complete production
 provider/plugin graph or durable reconnect delivery. No release or
 runtime activation.
+
+### Scoped streaming presentation for the independent native human socket
+
+Host ABI 142 exposes the persisted endpoint streaming capability through
+the typed catalogue binding receipt; the image ABI and IR version are
+unchanged. The actual private TTY adapter chooses streaming only when
+supported. Its FF receipt joiner forwards parsed text deltas while the
+model runs, with one bounded preview wave on the exact human reply route.
+Admission and physical receipt remain distinct. At the first unavailable
+preview slice, the adapter stops previewing for that turn and checks the
+accepted prefix against the canonical terminal text. The durable terminal
+then supplies only the missing suffix. It may seal an in-flight preview
+wave once, without changing the existing write cursor or deadline.
+Preview failure is not generation failure; model failure after preview
+cannot produce a successful terminal; delivery failure never resubmits.
+
+Focused exception-disabled, checked-Lease dialogue, endpoint-policy and
+declaration regressions: 38/38. The actual local TTY fixtures require a
+preview before allowing the synthetic provider to terminate, verify complete
+text equality, malformed-stream failure and subsequent recovery, slow-peer
+isolation, nonstreaming timeout and timeout after a sealed preview. All
+four socket fixtures pass under Memcheck: zero definite, indirect or
+possible losses, zero memory errors (2,548–2,676 bytes still reachable).
+Bootstrap config/checkpoint/bundle CTest: 3/3. Rich Portal consumer rebuilt
+against Host ABI 142; native model submission and strategy refresh: 3/3.
+Generated relation checks
+and integrated dialogue TLC: 23 safe models and 72 expected mutant
+counterexamples, including retired/foreign preview routing, duplicate
+terminal sealing and rewound write cursor. This is scoped presentation for
+the independent human host, not full production Channel Hub, plugin graph
+or release acceptance. No live provider use or runtime activation.
