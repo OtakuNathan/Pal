@@ -99,11 +99,22 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     import asyncio
 
     from pal.bootstrap import compose_runtime
+    from pal.bootstrap.native_passive import NativePassiveOwners
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
+
+    bundles = []
+    bind = NativePassiveOwners.bind
+
+    def capture(module, root, database):
+        bundle = bind(module, root, database)
+        bundles.append(bundle)
+        return bundle
+
+    monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(capture))
 
     async def run():
         wizard = WizardService()
@@ -111,7 +122,19 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
         handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
                                  database=provisioned.database, native_core=True)
         try:
+            assert len(bundles) == 1
+            bundle = bundles[0]
             runtime = handle.channel_runtime
+            assert handle.native_configuration is bundle.configuration
+            assert handle.identity_service is bundle.identity
+            assert runtime.native_hub_directory is bundle.hubs
+            assert runtime.native_user_route is bundle.user_route
+            assert handle.memory_service.metadata_state is bundle.memory_metadata
+            assert handle.core.context.port_registry is bundle.ports
+            assert handle.core.context.module_registry is bundle.modules
+            assert handle.core.context.module_publications is bundle.publications
+            assert handle.core.context.lifecycle_owner_registry is bundle.lifecycles
+            assert handle.core.context.prompt_fragment_registry is bundle.prompt_fragments
             assert isinstance(runtime.native_user_route, NativeUserRoute)
             from pal.channel.native_hub import NativeHubDirectory, NativeDirectoryLifecycle
             assert isinstance(runtime.native_hub_directory, NativeHubDirectory)

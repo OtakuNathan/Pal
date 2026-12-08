@@ -6,6 +6,8 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.foundation import utc_now
 from pal.identity.contracts import PalPersonaProfile, PalPreferencesProfile
 
@@ -52,9 +54,9 @@ class NativeIdentityRepository:
 
     def __init__(self, module: object, database: Path) -> None:
         native = cast(IdentityRepositoryModule, module)
-        if getattr(native, "IDENTITY_REPOSITORY_ENABLED", 0) != 1:
-            raise RuntimeError("native durable identity contract unavailable")
-        owner = native.IdentityRepository(str(database.resolve()))
+        factory = bind_native_factory(lambda: ((native.IDENTITY_REPOSITORY_ENABLED,), native.IdentityRepository),
+                                      (1,), "native durable identity contract unavailable")
+        owner = factory(str(database.resolve()))
         self._unpack(owner.status(), committed=False)
         self._owner: RepositoryBinding | None = owner
 

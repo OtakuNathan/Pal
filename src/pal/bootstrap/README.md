@@ -22,3 +22,12 @@ Optional service startup belongs to plugin declarations. Dreaming is composed by
 PluginHost with its explicit L3 dependency, rather than by backend inspection in
 Bootstrap. Configuration RPC receives the live operation registry; each resident
 module contributes its own operations.
+
+Native-profile cold composition binds the required passive owner bundle
+(`NativePassiveOwners`) before memory storage reconciliation. Configuration,
+identity, channel directory and route, registries, and passive memory state
+are transferred as the same object identities into their consuming facades.
+Checklist and hub buffer factories retain the admitted constructor rather
+than probing the module again on future creation. This is a passive ABI
+boundary, not the complete independent resident bootstrap; remaining
+business owner composition is tracked in the cutover plan.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.channel.lifecycle import (
     EndpointHubAction,
     EndpointHubInvariantError,
@@ -28,6 +29,15 @@ class _HubPort(Protocol):
 class _HubModule(Protocol):
     def ChannelHubLifecycle(self, version: int) -> _HubPort: ...
     def reduce_channel_hub(self, value: tuple[HubValue, int, bool]) -> HubReceipt: ...
+
+
+HubFactory = Callable[[int], _HubPort]
+
+
+def _bind_hub_factory(module: object) -> HubFactory:
+    native = cast(_HubModule, module)
+    return bind_native_factory(lambda: ((), native.ChannelHubLifecycle), (),
+                               "native endpoint hub owner contract unavailable")
 
 
 def encode_snapshot(snapshot: EndpointHubSnapshot) -> HubValue:
@@ -77,9 +87,9 @@ def reduce_native_endpoint_hub(module: object, source: EndpointHubSnapshot, acti
 class NativeEndpointHubLifecycle:
     """The native owner retains committed/candidate snapshots; no Python reducer."""
 
-    def __init__(self, module: object) -> None:
-        native = cast(_HubModule, module)
-        self._owner = native.ChannelHubLifecycle(1)
+    def __init__(self, module: object, *, _factory: HubFactory | None = None) -> None:
+        factory = _bind_hub_factory(module) if _factory is None else _factory
+        self._owner = factory(1)
         self._ticket = 0
         self._prior: EndpointHubSnapshot | None = None
 
@@ -118,9 +128,10 @@ class NativeEndpointHubLifecycle:
 
 
 def native_endpoint_hub_factory(module: object) -> Callable[[], NativeEndpointHubLifecycle]:
-    if not callable(getattr(module, "ChannelHubLifecycle", None)) or not callable(getattr(module, "reduce_channel_hub", None)):
-        raise RuntimeError("native endpoint hub owner contract unavailable")
-    return lambda: NativeEndpointHubLifecycle(module)
+    factory = _bind_hub_factory(module)
+    native = cast(_HubModule, module)
+    bind_native_factory(lambda: ((), native.reduce_channel_hub), (), "native endpoint hub owner contract unavailable")
+    return lambda: NativeEndpointHubLifecycle(module, _factory=factory)
 
 
 # The physical catalogue holds only native identity/lifecycle facts. The
@@ -170,10 +181,9 @@ def _decode_row(row: HubRow) -> NativeHubRow:
 
 class NativeHubDirectory:
     def __init__(self, module: object) -> None:
-        try:
-            factory = cast(_DirectoryModule, module).ChannelHubDirectory
-        except AttributeError as exc:
-            raise RuntimeError("native endpoint hub directory contract unavailable") from exc
+        native = cast(_DirectoryModule, module)
+        factory = bind_native_factory(lambda: ((), native.ChannelHubDirectory), (),
+                                      "native endpoint hub directory contract unavailable")
         self._owner = factory(1)
 
     @classmethod

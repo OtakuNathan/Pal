@@ -5,6 +5,8 @@ import logging
 from enum import IntEnum
 from typing import Any, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -40,11 +42,9 @@ class NativeRuntimeConfiguration:
 
     def __init__(self, module: object, path: str) -> None:
         native = cast(ConfigModule, module)
-        if (getattr(native, "RUNTIME_CONFIG_ENABLED", 0) != 1
-                or getattr(native, "RUNTIME_CONFIG_OWNER_ENABLED", 0) != 1
-                or not callable(getattr(native, "RuntimeConfiguration", None))):
-            raise RuntimeError("native runtime configuration owner contract unavailable")
-        self._owner = native.RuntimeConfiguration(path)
+        factory = bind_native_factory(lambda: ((native.RUNTIME_CONFIG_ENABLED, native.RUNTIME_CONFIG_OWNER_ENABLED), native.RuntimeConfiguration),
+                                      (1, 1), "native runtime configuration owner contract unavailable")
+        self._owner = factory(path)
 
     def receipt(self) -> ConfigReceipt:
         return self._owner.read()

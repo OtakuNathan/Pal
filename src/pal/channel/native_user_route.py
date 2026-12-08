@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.control.contracts import ControlRoute
 
 RouteValue = tuple[str, str, str, str, str | None]
@@ -31,9 +32,10 @@ class NativeUserRoute:
     """Pure provider DTO converter; native owns disk publication and cache."""
 
     def __init__(self, module: object, root: str) -> None:
-        if not callable(getattr(module, "ChannelUserRoute", None)):
-            raise RuntimeError("native user route owner contract unavailable")
-        self._owner = cast(_Module, module).ChannelUserRoute(root)
+        native = cast(_Module, module)
+        factory = bind_native_factory(lambda: ((), native.ChannelUserRoute), (),
+                                      "native user route owner contract unavailable")
+        self._owner = factory(root)
 
     @staticmethod
     def _value(operation: str, receipt: RouteReceipt) -> RouteValue | None:

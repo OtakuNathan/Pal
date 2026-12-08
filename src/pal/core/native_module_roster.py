@@ -6,6 +6,7 @@ from enum import IntEnum
 from threading import RLock
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.core.module_registry import ModuleHandle
 from pal.core.module_background import BUSY_MODULE_WORK, ModuleBackgroundWork
 
@@ -119,13 +120,10 @@ class NativeModuleRegistry:
 
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "MODULE_ROSTER_ENABLED", 0) != 1
-                or getattr(native, "MODULE_BACKGROUND_GATE_ENABLED", 0) != 1
-                or not callable(getattr(native, "ModuleRoster", None))):
-            raise RuntimeError("native module roster/work gate contract unavailable")
-        self._owner = native.ModuleRoster(1)
-        if not callable(getattr(self._owner, "background", None)):
-            raise RuntimeError("native module work gate contract unavailable")
+        factory = bind_native_factory(lambda: ((native.MODULE_ROSTER_ENABLED, native.MODULE_BACKGROUND_GATE_ENABLED), native.ModuleRoster),
+                                      (1, 1), "native module roster/work gate contract unavailable")
+        self._owner = factory(1)
+        bind_native_factory(lambda: ((), self._owner.background), (), "native module work gate contract unavailable")
         self._payloads: dict[int, ModuleHandle] = {}
         self._next_payload = 1
         self._binding_lock = RLock()

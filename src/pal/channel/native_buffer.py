@@ -13,6 +13,7 @@ from pal.channel.delivery_buffer import (
     BufferedChannelDelivery, DeliveryItem, DeliveryKind, FallbackReplyKind, FallbackReplyOutcome,
     ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES,
 )
+from pal.foundation.native_contracts import bind_native_factory
 from pal.channel.lifecycle import EndpointHubInvariantError
 from pal.shared import ChannelStreamUpdateKind
 
@@ -45,6 +46,15 @@ class _Module(Protocol):
     def ChannelDeliveryBuffer(self, version: int, limits: tuple[int, int, bool]) -> _BufferPort: ...
 
 
+BufferFactory = Callable[[int, tuple[int, int, bool]], _BufferPort]
+
+
+def _bind_buffer_factory(module: object) -> BufferFactory:
+    native = cast(_Module, module)
+    return bind_native_factory(lambda: ((), native.ChannelDeliveryBuffer), (),
+                               "native channel delivery buffer owner contract unavailable")
+
+
 def _check(code: int) -> None:
     if code:
         reason = {1: "invalid", 2: "stale", 3: "empty", 4: "overflow", 5: "foreign owner", 6: "busy"}.get(code, "unknown")
@@ -61,8 +71,9 @@ class NativeDeliveryBuffer(Sequence[BufferedChannelDelivery]):
 
     def __init__(self, module: object, *, limits: tuple[int, int] = (
             ENDPOINT_HUB_BUFFER_MAX_ITEMS, ENDPOINT_HUB_BUFFER_MAX_TEXT_BYTES),
-            coalesce: bool = True) -> None:
-        self._owner = cast(_Module, module).ChannelDeliveryBuffer(1, (*limits, coalesce))
+            coalesce: bool = True, _factory: BufferFactory | None = None) -> None:
+        factory = _bind_buffer_factory(module) if _factory is None else _factory
+        self._owner = factory(1, (*limits, coalesce))
         self._coalesce = coalesce
         self._payloads: dict[int, DeliveryItem] = {}
         self._faulted = False
@@ -419,6 +430,5 @@ class NativeFallbackQueue(Sequence[T]):
 
 
 def native_delivery_buffer_factory(module: object) -> Callable[[], NativeDeliveryBuffer]:
-    if not callable(getattr(module, "ChannelDeliveryBuffer", None)):
-        raise RuntimeError("native channel delivery buffer owner contract unavailable")
-    return lambda: NativeDeliveryBuffer(module)
+    factory = _bind_buffer_factory(module)
+    return lambda: NativeDeliveryBuffer(module, _factory=factory)

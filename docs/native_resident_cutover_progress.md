@@ -7518,3 +7518,29 @@ and the new HubDirectory constructor no longer probes its required
 symbol through getattr. No new unreviewed dynamic accesses. The
 whole dynamic-access gate is not yet green and must not be refreshed
 by blanket acceptance. No live activation or remote CI.
+
+### Bind passive native owner contracts once at cold composition
+
+Configuration, identity, checklist, channel buffer/hub/route, module/port
+registries, prompt layout/fragments, memory metadata and candidate normalization,
+and service-log masking now bind statically spelled declarations with explicit
+required ABI versions (where the extension exposes them). Future buffer/checklist
+creation and detached memory metadata candidates retain their original admitted
+constructors. The helper validates declarations without invoking constructors;
+constructor errors propagate with their original cause. Native-profile bootstrap
+composes a passive owner bundle before memory recovery/migration and transfers
+the same owner identities to its consuming facades. This does not yet admit
+all other resident owners before reconciliation or replace the Python bootstrap.
+
+224 focused actual-native and architecture tests passed, plus four new
+cold-contract tests (including real native frozen factories and deliberate
+ABI refusal before memory recovery/migration). The extended actual bootstrap
+identity-transfer regression passed. Contract mypy passed all 120 files;
+strict mypy passed the three selected new/boundary files. The dynamic-access
+inventory drops from 128 to 92 unreviewed occurrences without any new
+occurrence or whitelist refresh; the overall gate remains open.
+
+The source gate still refuses at 20 known old Python construction/call
+sites, and the private standalone binary does not advertise production
+`run`. No native implementation, state machine, deployment, or remote CI
+changed in this stage. Full independent resident release is not certified.

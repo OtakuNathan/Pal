@@ -123,3 +123,13 @@ produces a static refusal rather than a raw message or Python logging's
 unredacted error dump. Explicit portable startup retains the Python rules.
 This is a log protection boundary, not a claim about all diagnostic
 producers or all possible secret formats.
+
+### Passive native ABI binding
+
+Domain facades declare the native constructor and version attributes in
+their own protocols. `bind_native_factory` checks that declaration at cold
+binding and returns the actual constructor; `require_native_version` checks
+an explicitly declared version. Missing or mismatched declarations refuse
+startup, with no alternate implementation chosen. Constructor invocation
+is outside the declaration check so its failures cannot be mislabeled as
+missing ABI. This does not alter runtime business validation.

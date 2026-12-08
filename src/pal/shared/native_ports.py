@@ -6,6 +6,8 @@ from enum import IntEnum
 from threading import RLock
 from typing import Protocol, TypeVar, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.shared.ports import PortContractError, PortKey, PortRegistry, ServiceRef
 
 T = TypeVar("T")
@@ -45,9 +47,9 @@ class NativePortRegistry(PortRegistry):
 
     def __init__(self, module: object, initial: Mapping[str, object] | None = None) -> None:
         native = cast(_Module, module)
-        if getattr(native, "PORT_ROSTER_ENABLED", 0) != 1 or not callable(getattr(native, "PortRoster", None)):
-            raise RuntimeError("native port roster contract unavailable")
-        self._owner = native.PortRoster(1)
+        factory = bind_native_factory(lambda: ((native.PORT_ROSTER_ENABLED,), native.PortRoster),
+                                      (1,), "native port roster contract unavailable")
+        self._owner = factory(1)
         self._payloads: dict[int, object] = {}
         self._contract_payloads: dict[int, PortKey[object]] = {}
         self._references: dict[str, ServiceRef[object]] = {}

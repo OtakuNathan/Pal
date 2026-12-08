@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.memory.proposals import MAX_MEMORY_CANDIDATES
 
 
@@ -43,10 +45,9 @@ def encode_json_value(value: object) -> str:
 class NativeMemoryCandidateNormalizer:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", 0) != 1
-                or not callable(getattr(native, "MemoryCandidateNormalizer", None))):
-            raise RuntimeError("native memory candidate normalizer unavailable")
-        self._owner = native.MemoryCandidateNormalizer(1)
+        factory = bind_native_factory(lambda: ((native.MEMORY_CANDIDATE_NORMALIZER_ENABLED,), native.MemoryCandidateNormalizer),
+                                      (1,), "native memory candidate normalizer unavailable")
+        self._owner = factory(1)
 
     def __call__(self, value: object, *, limit: int | None = MAX_MEMORY_CANDIDATES) -> tuple[list[dict[str, Any]], list[str]]:
         raw = encode_json_value(value)

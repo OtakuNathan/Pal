@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Mapping, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.shared import PromptFragmentProvider
 
 
@@ -83,10 +85,9 @@ class NativePromptFragmentRegistry:
 
     def __init__(self, module: object) -> None:
         native = cast(RegistryModule, module)
-        if (getattr(native, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 0) != 1
-                or not callable(getattr(native, "PromptFragmentRegistry", None))):
-            raise RuntimeError("native prompt fragment registry unavailable")
-        self._owner = native.PromptFragmentRegistry(1)
+        factory = bind_native_factory(lambda: ((native.PROMPT_FRAGMENT_REGISTRY_ENABLED,), native.PromptFragmentRegistry),
+                                      (1,), "native prompt fragment registry unavailable")
+        self._owner = factory(1)
         self._callbacks: dict[str, PromptFragmentProvider] = {}
 
     @staticmethod

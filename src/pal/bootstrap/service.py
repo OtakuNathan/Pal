@@ -138,14 +138,11 @@ def compose_runtime(
     require_completed_migration(registration.runtime.runtime_root)
     from pal.core.native_backend import load_native_extension
     native_module = load_native_extension() if native_core else None
-    native_hub_directory = None
+    passive = None
     if native_module is not None:
-        # Validate the required physical hub ownership contract before
-        # creating the runtime graph or mutating its persistent state.
-        from pal.channel.native_hub import NativeHubDirectory
-        native_hub_directory = NativeHubDirectory(native_module)
-    native_configuration = (NativeRuntimeConfiguration(native_module, str(registration.runtime.runtime_root / "config.toml"))
-                            if native_module is not None else None)
+        from pal.bootstrap.native_passive import NativePassiveOwners
+        passive = NativePassiveOwners.bind(native_module, registration.runtime.runtime_root, registration.runtime.db_path)
+    native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
     from pal.memory.storage import MemoryStorage
@@ -158,10 +155,8 @@ def compose_runtime(
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
     native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
-    from pal.identity.native_service import NativeIdentityService
     identity_service: IdentityServicePort = (
-        NativeIdentityService(native_module, registration.runtime.db_path)
-        if native_module is not None else IdentityService(IdentityRepository())
+        passive.identity if passive is not None else IdentityService(IdentityRepository())
     )
     if native_core:
         logging.getLogger(__name__).info("native resident composition %s", asdict(native_profile))
@@ -219,22 +214,17 @@ def compose_runtime(
     if native_profile.prompt_layout:
         from pal.core.native_prompt_layout import NativePromptLayout
         prompt_layout = NativePromptLayout(native_module)
-    from pal.core.prompt_fragment_registry import NativePromptFragmentRegistry, PromptFragmentRegistry
+    from pal.core.prompt_fragment_registry import PromptFragmentRegistry
     from pal.core.module_registry import ModuleRegistry
-    from pal.core.native_module_roster import NativeModuleRegistry
     from pal.core.module_publication import ModulePublications
-    from pal.core.native_module_publication import NativeModulePublications
     from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
-    from pal.core.native_module_lifecycle import NativeLifecycleDirectory
-    from pal.shared.native_ports import NativePortRegistry
     from pal.shared.ports import PortRegistry
     context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout,
-                          port_registry=NativePortRegistry(native_module) if native_core else PortRegistry(),
-                          module_registry=NativeModuleRegistry(native_module) if native_core else ModuleRegistry(),
-                          module_publications=NativeModulePublications(native_module) if native_core else ModulePublications(),
-                          lifecycle_owner_registry=NativeLifecycleDirectory(native_module) if native_core else ModuleLifecycleOwnerRegistry(),
-                          prompt_fragment_registry=(NativePromptFragmentRegistry(native_module) if native_core
-                                                    else PromptFragmentRegistry()),
+                          port_registry=passive.ports if passive is not None else PortRegistry(),
+                          module_registry=passive.modules if passive is not None else ModuleRegistry(),
+                          module_publications=passive.publications if passive is not None else ModulePublications(),
+                          lifecycle_owner_registry=passive.lifecycles if passive is not None else ModuleLifecycleOwnerRegistry(),
+                          prompt_fragment_registry=passive.prompt_fragments if passive is not None else PromptFragmentRegistry(),
                           native_model_service=native_profile.model_required)
     native_direct_projection = native_profile.direct
     native_projection_requested = native_profile.projection
@@ -252,8 +242,10 @@ def compose_runtime(
         native_module = load_native_extension()
         history_owner_factory = native_history_owner_factory(native_module)
         if native_payload_requested:
-            if native_core and getattr(native_module, "HISTORY_CONVERSATION_STAMPS_ENABLED", 0) != 1:
-                raise RuntimeError("native conversation stamp owner contract unavailable")
+            if native_core:
+                from pal.foundation.native_contracts import require_native_version
+                require_native_version(lambda: native_module.HISTORY_CONVERSATION_STAMPS_ENABLED, 1,
+                                       "native conversation stamp owner contract unavailable")
             from pal.memory.native_turn_storage import native_turn_table_factory
             from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
             turn_table_factory = native_turn_table_factory(native_module)
@@ -267,19 +259,12 @@ def compose_runtime(
             raise RuntimeError("PAL_NATIVE_WS_PILOT requires a WebSocket-enabled native wheel")
     core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
-    hub_buffer_factory = None
-    native_user_route = None
-    if native_core:
-        from pal.channel.native_buffer import native_delivery_buffer_factory
-        from pal.channel.native_user_route import NativeUserRoute
-        hub_buffer_factory = native_delivery_buffer_factory(native_module)
-        native_user_route = NativeUserRoute(native_module, str(registration.runtime.runtime_root))
     channel_runtime = ChannelRuntime(
         user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json",
-        native_hub_directory=native_hub_directory,
-        hub_buffer_factory=hub_buffer_factory,
+        native_hub_directory=passive.hubs if passive is not None else None,
+        hub_buffer_factory=passive.hub_buffer_factory if passive is not None else None,
         native_fallback_module=native_module if native_core else None,
-        native_user_route=native_user_route,
+        native_user_route=passive.user_route if passive is not None else None,
     )
     secrets_path = registration.runtime.runtime_root / "secrets.json"
     secret_store = EncryptedFileSecretStore(secrets_path=str(secrets_path))
@@ -331,10 +316,9 @@ def compose_runtime(
     )
     from pal.memory.service import InMemoryL1Store, InMemoryL2Store
     from pal.memory.turn_ir import L1TurnStore
-    from pal.memory.metadata_state import NativeMemoryMetadataState, PortableMemoryMetadataState
+    from pal.memory.metadata_state import PortableMemoryMetadataState
     from pal.memory.providers import L3PluginRegistry
     from pal.memory.native_providers import NativeL3PluginRegistry
-    from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
     from pal.memory.proposals import normalize_memory_candidates
     from pal.memory.native_review_store import NativeReviewStoreFactory
     from pal.memory.review_store import PortableReviewStore
@@ -343,9 +327,9 @@ def compose_runtime(
     memory_service = MemoryService(
         review_state_policy=NativeReviewStatePolicy(native_module) if native_core else PortableReviewStatePolicy(),
         review_store_factory=NativeReviewStoreFactory(native_module) if native_core else PortableReviewStore,
-        memory_candidate_normalizer=NativeMemoryCandidateNormalizer(native_module) if native_core else normalize_memory_candidates,
+        memory_candidate_normalizer=passive.memory_candidates if passive is not None else normalize_memory_candidates,
         providers=NativeL3PluginRegistry(native_module) if native_core else L3PluginRegistry(),
-        metadata_state=NativeMemoryMetadataState(native_module) if native_core else PortableMemoryMetadataState(),
+        metadata_state=passive.memory_metadata if passive is not None else PortableMemoryMetadataState(),
         l1_store=InMemoryL1Store(L1TurnStore(table_factory=turn_table_factory)),
         l2_store=None if native_core else InMemoryL2Store(),
         review_storage=memory_storage,
@@ -356,9 +340,8 @@ def compose_runtime(
         "memory_service": memory_service,
         "runtime_db_path": registration.runtime.db_path,
     }
-    if native_core:
-        from pal.checklist.native_service import native_checklist_factory
-        plugin_services["checklist_state_factory"] = native_checklist_factory(native_module)
+    if passive is not None:
+        plugin_services["checklist_state_factory"] = passive.checklist_factory
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,

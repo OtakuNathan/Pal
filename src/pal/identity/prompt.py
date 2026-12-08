@@ -15,7 +15,7 @@ class IdentityPromptFragmentProvider(PromptFragmentProvider):
     _native: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._native = bool(getattr(self.service, "native_prompt_supported", False))
+        self._native = self.service.native_prompt_supported
         if self._native:
             self._system_identity_content, _ = self.service.native_prompt_projection("", refresh=True)
             return

@@ -6,6 +6,8 @@ import logging
 from threading import RLock
 from typing import TYPE_CHECKING, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.core.lifecycle_owner import ModuleLifecycleOwner, ModuleLifecycleOwnerResult
 from pal.shared import RuntimeStatus
 
@@ -63,10 +65,9 @@ class NativeLifecycleDirectory:
 
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 0) != 1
-                or not callable(getattr(native, "ModuleLifecycleDirectory", None))):
-            raise RuntimeError("native module lifecycle directory unavailable")
-        self._owner = native.ModuleLifecycleDirectory(1)
+        factory = bind_native_factory(lambda: ((native.MODULE_LIFECYCLE_DIRECTORY_ENABLED,), native.ModuleLifecycleDirectory),
+                                      (1,), "native module lifecycle directory unavailable")
+        self._owner = factory(1)
         self._payloads: dict[int, ModuleLifecycleOwner] = {}
         self._next_token = 1
         self._lock = RLock()

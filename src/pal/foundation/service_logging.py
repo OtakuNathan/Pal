@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.foundation.log_paths import pal_log_path
 
 
@@ -124,10 +126,9 @@ class NativeServiceLogRedactor:
 
     def __init__(self, module: object) -> None:
         native = cast(_ServiceLogModule, module)
-        if (getattr(native, "SERVICE_LOG_REDACTION_ENABLED", 0) != 1
-                or not callable(getattr(native, "redact_service_log", None))):
-            raise RuntimeError("native service log redaction contract unavailable")
-        self._redact = native.redact_service_log
+        factory = bind_native_factory(lambda: ((native.SERVICE_LOG_REDACTION_ENABLED,), native.redact_service_log),
+                                      (1,), "native service log redaction contract unavailable")
+        self._redact = factory
 
     def __call__(self, value: object) -> str:
         try:

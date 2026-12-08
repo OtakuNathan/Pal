@@ -5,6 +5,7 @@ from typing import Any, Callable, Mapping, Protocol, cast
 
 import msgpack
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.checklist.service import ChecklistService, ChecklistSnapshot, CheckOutcome
 
 
@@ -22,15 +23,21 @@ class ChecklistModule(Protocol):
     def ResidentChecklist(self, version: int) -> ChecklistBinding: ...
 
 
+ChecklistFactory = Callable[[int], ChecklistBinding]
+
+
+def _bind_checklist_factory(module: object) -> ChecklistFactory:
+    native = cast(ChecklistModule, module)
+    return bind_native_factory(lambda: ((native.RESIDENT_CHECKLIST_ENABLED,), native.ResidentChecklist),
+                               (1,), "native resident checklist owner unavailable")
+
+
 class NativeChecklistService(ChecklistService):
     """The sole mutable plan lives in the native owner, never in Python."""
 
-    def __init__(self, module: object) -> None:
-        native = cast(ChecklistModule, module)
-        if (getattr(native, "RESIDENT_CHECKLIST_ENABLED", 0) != 1
-                or not callable(getattr(native, "ResidentChecklist", None))):
-            raise RuntimeError("native resident checklist owner unavailable")
-        self._owner = native.ResidentChecklist(1)
+    def __init__(self, module: object, *, _factory: ChecklistFactory | None = None) -> None:
+        factory = _bind_checklist_factory(module) if _factory is None else _factory
+        self._owner = factory(1)
 
     @staticmethod
     def _value(receipt: tuple[int, int, Any], plan: tuple[tuple[str, str], ...] = ()) -> Any:
@@ -101,7 +108,5 @@ class NativeChecklistService(ChecklistService):
 
 def native_checklist_factory(module: object) -> Callable[[], NativeChecklistService]:
     """Select the complete owner at composition, not on individual calls."""
-    if (getattr(module, "RESIDENT_CHECKLIST_ENABLED", 0) != 1
-            or not callable(getattr(module, "ResidentChecklist", None))):
-        raise RuntimeError("native resident checklist owner unavailable")
-    return lambda: NativeChecklistService(module)
+    factory = _bind_checklist_factory(module)
+    return lambda: NativeChecklistService(module, _factory=factory)

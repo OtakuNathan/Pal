@@ -1,7 +1,7 @@
 """Passive memory ledger ownership, independent of any operation dispatch."""
 from __future__ import annotations
 
-from collections.abc import Iterable, ItemsView, Iterator, Mapping, MutableMapping, MutableSet, ValuesView
+from collections.abc import Callable, Iterable, ItemsView, Iterator, Mapping, MutableMapping, MutableSet, ValuesView
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 if TYPE_CHECKING:
     from _typeshed import SupportsKeysAndGetItem
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.contracts import CompactionReceipt, HandoffIds
 from pal.memory.native_checkpoint_metadata import (
     MemoryCheckpointFacts, MetadataCode, MetadataReceipt, NativeMemoryCheckpointMetadata,
@@ -67,6 +68,15 @@ class MetadataOwnerModule(Protocol):
     def MemoryMetadataOwner(self, version: int) -> MetadataOwnerBinding: ...
 
 
+MetadataFactory = Callable[[int], MetadataOwnerBinding]
+
+
+def _bind_metadata_factory(module: object) -> MetadataFactory:
+    native = cast(MetadataOwnerModule, module)
+    return bind_native_factory(lambda: ((native.PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED,), native.MemoryMetadataOwner),
+                               (5,), "native memory metadata owner contract unavailable")
+
+
 class MutationKind(IntEnum):
     EPOCH = 1
     REPLACE_RECEIPTS = 2
@@ -80,13 +90,14 @@ class MutationKind(IntEnum):
 class NativeMemoryMetadataState:
     """The native cell owns the values; all Python reads are detached DTOs."""
 
-    def __init__(self, module: object) -> None:
-        native = cast(MetadataOwnerModule, module)
-        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 5
-                or not callable(getattr(native, "MemoryMetadataOwner", None))):
-            raise RuntimeError("native memory metadata owner contract unavailable")
-        self._module = native
-        self._owner = native.MemoryMetadataOwner(1)
+    def __init__(self, module: object, *, _factory: MetadataFactory | None = None) -> None:
+        self._factory = _bind_metadata_factory(module) if _factory is None else _factory
+        self._owner = self._factory(1)
+
+    def _candidate(self) -> NativeMemoryMetadataState:
+        # The admitted constructor is retained across restore/copy, not
+        # looked up again from a mutable module declaration.
+        return NativeMemoryMetadataState(None, _factory=self._factory)
 
     @staticmethod
     def _check(receipt: MetadataReceipt) -> None:
@@ -131,7 +142,7 @@ class NativeMemoryMetadataState:
         return self.prepare_checkpoint_wire(codec, codec.encode_header(payload))
 
     def prepare_checkpoint_wire(self, codec: NativeMemoryCheckpointMetadata, payload: bytes) -> NativeMemoryMetadataState:
-        candidate = NativeMemoryMetadataState(self._module)
+        candidate = self._candidate()
         command = candidate._owner.restore_retired if codec.retires_legacy_projection else candidate._owner.restore
         codec.check_receipt(command(payload))
         return candidate
@@ -139,12 +150,12 @@ class NativeMemoryMetadataState:
     def prepare_detached_checkpoint(self, codec: NativeMemoryCheckpointMetadata, payload: bytes) -> NativeMemoryMetadataState:
         if not codec.retires_legacy_projection:
             raise ValueError("detached metadata requires retired projection")
-        candidate = NativeMemoryMetadataState(self._module)
+        candidate = self._candidate()
         codec.check_receipt(candidate._owner.restore_detached(payload))
         return candidate
 
     def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:
-        candidate = NativeMemoryMetadataState(self._module)
+        candidate = self._candidate()
         candidate._replace(value)
         return candidate
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.foundation import utc_now
 from pal.identity.contracts import PalPersonaProfile, PalPreferencesProfile
 from pal.identity.native_projection import SnapshotValue, decode_snapshot
@@ -29,9 +31,9 @@ class NativeIdentityService:
 
     def __init__(self, module: object, database: Path) -> None:
         native = cast(IdentityModule, module)
-        if getattr(native, "RESIDENT_IDENTITY_ENABLED", 0) != 1:
-            raise RuntimeError("native resident identity owner unavailable")
-        owner = native.ResidentIdentity(str(database.resolve()))
+        factory = bind_native_factory(lambda: ((native.RESIDENT_IDENTITY_ENABLED,), native.ResidentIdentity),
+                                      (1,), "native resident identity owner unavailable")
+        owner = factory(str(database.resolve()))
         NativeIdentityRepository._unpack(owner.status(), committed=False)
         self._owner: IdentityBinding | None = owner
 

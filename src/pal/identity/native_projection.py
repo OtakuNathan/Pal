@@ -5,6 +5,8 @@ import json
 from enum import IntEnum
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.identity.contracts import PalPersonaProfile, PalPreferencesProfile
 
 PersonaValue = tuple[str, str, str, str | None, str | None, tuple[str, ...]]
@@ -34,9 +36,9 @@ class IdentityModule(Protocol):
 class NativeIdentityProjection:
     def __init__(self, module: object) -> None:
         native = cast(IdentityModule, module)
-        if getattr(native, "IDENTITY_PROJECTION_ENABLED", 0) != 1:
-            raise RuntimeError("native identity projection contract unavailable")
-        self._owner = native.IdentityProjection(1)
+        factory = bind_native_factory(lambda: ((native.IDENTITY_PROJECTION_ENABLED,), native.IdentityProjection),
+                                      (1,), "native identity projection contract unavailable")
+        self._owner = factory(1)
 
     def publish(self, persona: PalPersonaProfile | None, preferences: PalPreferencesProfile | None) -> None:
         # Arbitrary user preference values are not a native schema. Preserve

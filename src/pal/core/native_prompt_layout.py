@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Callable, Protocol, Sequence, cast
 
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.shared.prompting import PromptFragment, PromptIR, PromptIRBlock
 
 FragmentRow = tuple[str, str, str, str, int, int, bool, bool, bool]
@@ -115,13 +116,11 @@ class NativeLayoutModule(Protocol):
 class NativePromptLayout:
     def __init__(self, module: object) -> None:
         binding = cast(NativeLayoutModule, module)
-        if binding.PROMPT_LAYOUT_ENABLED != 1:
-            raise RuntimeError("native prompt layout capability unavailable")
-        if getattr(binding, "PROMPT_TEXT_RENDER_ENABLED", 0) != 2:
-            raise RuntimeError("native prompt text render contract unavailable")
-        if getattr(binding, "PROMPT_SURFACE_ENABLED", 0) != 2:
-            raise RuntimeError("native prompt surface contract unavailable")
-        self._native = binding.PromptLayout(1)
+        require_native_version(lambda: binding.PROMPT_LAYOUT_ENABLED, 1, "native prompt layout capability unavailable")
+        require_native_version(lambda: binding.PROMPT_TEXT_RENDER_ENABLED, 2, "native prompt text render contract unavailable")
+        require_native_version(lambda: binding.PROMPT_SURFACE_ENABLED, 2, "native prompt surface contract unavailable")
+        factory = bind_native_factory(lambda: ((), binding.PromptLayout), (), "native prompt layout capability unavailable")
+        self._native = factory(1)
         self.supports_surface = True
 
     def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]:

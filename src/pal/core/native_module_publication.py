@@ -5,6 +5,8 @@ from enum import IntEnum
 from threading import RLock
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 from pal.core.module_publication import ModulePublicationObserver
 from pal.core.module_registry import ModuleHandle
 
@@ -81,9 +83,9 @@ class NativeModulePublications:
 
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if getattr(native, "MODULE_PUBLICATION_ENABLED", 0) != 1 or not callable(getattr(native, "ModulePublication", None)):
-            raise RuntimeError("native module publication contract unavailable")
-        self._owner = native.ModulePublication(1)
+        factory = bind_native_factory(lambda: ((native.MODULE_PUBLICATION_ENABLED,), native.ModulePublication),
+                                      (1,), "native module publication contract unavailable")
+        self._owner = factory(1)
         self._objects: dict[int, object] = {}
         self._identities: dict[int, int] = {}
         self._next_token = 1
