@@ -104,6 +104,12 @@ def test_roster_bootstrap_composition_and_shutdown(native_module, tmp_path, monk
             replacement = ModuleHandle(first.module_id, first.tier, detachable=True)
             context.register_module(first, publish_control=False)
             assert registry.require(first.module_id) is first
+            lease = first.background_work.acquire()
+            assert lease is not None
+            with pytest.raises(RuntimeError, match="active background work"):
+                context.unregister_module(first)
+            assert first.mounted and registry.require(first.module_id) is first
+            lease.close()
             assert context.unregister_module(first)
             context.register_module(replacement, publish_control=False)
             assert not context.unregister_module(first)
@@ -138,7 +144,7 @@ def test_roster_reconciles_missing_adapter_receipts(native_module):
             return getattr(owner, name)
 
     binding = FailingReceipt()
-    registry = NativeModuleRegistry(SimpleNamespace(MODULE_ROSTER_ENABLED=1, ModuleRoster=lambda version: binding))
+    registry = NativeModuleRegistry(SimpleNamespace(MODULE_ROSTER_ENABLED=1, MODULE_BACKGROUND_GATE_ENABLED=1, ModuleRoster=lambda version: binding))
     handle = ModuleHandle("fixture", "fixture")
     with pytest.raises(RuntimeError, match="claim conversion refused"):
         registry.register(handle)
@@ -149,3 +155,123 @@ def test_roster_reconciles_missing_adapter_receipts(native_module):
     with pytest.raises(RuntimeError, match="release conversion refused"):
         registry.unregister("fixture", expected=handle)
     assert not registry.modules and not registry._payloads
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_native_module_background_work_matches_legacy_gate(native_module, seed):
+    from pal.core.module_background import ModuleBackgroundWork
+
+    rng = random.Random(seed)
+    registry = NativeModuleRegistry(native_module)
+    handle = ModuleHandle("fixture", "fixture")
+    registry.register(handle)
+    native = handle.background_work
+    legacy = ModuleBackgroundWork()
+    leases = []
+    for _ in range(250):
+        operation = rng.randrange(5)
+        if operation == 0:
+            one, two = native.acquire(), legacy.acquire()
+            assert (one is None) == (two is None)
+            if one is not None:
+                leases.append((one, two))
+        elif operation == 1 and leases:
+            one, two = rng.choice(leases)
+            one.close()
+            two.close()
+        elif operation == 2:
+            try:
+                legacy.retire()
+            except RuntimeError as expected:
+                with pytest.raises(RuntimeError) as refused:
+                    native.retire()
+                assert str(refused.value) == str(expected)
+            else:
+                native.retire()
+        elif operation == 3:
+            native.resume()
+            legacy.resume()
+        else:
+            try:
+                legacy.check_idle()
+            except RuntimeError as expected:
+                with pytest.raises(RuntimeError) as refused:
+                    native.check_idle()
+                assert str(refused.value) == str(expected)
+            else:
+                native.check_idle()
+        assert native.retired == legacy.retired
+    for one, two in leases:
+        one.close()
+        two.close()
+    native.check_idle()
+    assert registry.unregister(handle.module_id, expected=handle) is handle
+
+
+def test_native_module_work_prevents_unload_and_stale_reopening(native_module):
+    from pal.core.native_module_roster import NativeModuleBackgroundWork
+
+    registry = NativeModuleRegistry(native_module)
+    old = ModuleHandle("fixture", "fixture")
+    old_candidate = old.background_work
+    registry.register(old)
+    gate = old.background_work
+    assert isinstance(gate, NativeModuleBackgroundWork)
+    assert old_candidate.retired and old_candidate.acquire() is None
+    first = gate.acquire()
+    second = gate.acquire()
+    assert first is not None and second is not None
+    with pytest.raises(RuntimeError, match="active background work"):
+        registry.unregister("fixture", expected=old)
+    with pytest.raises(RuntimeError, match="active background work"):
+        gate.retire()
+    first.close()
+    first.close()
+    with pytest.raises(RuntimeError, match="active background work"):
+        gate.check_idle()
+    second.close()
+    gate.retire()
+    assert gate.acquire() is None
+    gate.resume()
+    assert not gate.retired
+    assert registry.unregister("fixture", expected=old) is old
+    registry.register(old)  # new ticket even when the detached handle is reused
+    new_gate = old.background_work
+    assert new_gate is not gate and not new_gate.retired
+    current = new_gate.acquire()
+    assert current is not None
+    gate.resume()
+    assert gate.retired and gate.acquire() is None
+    first.close()
+    second.close()
+    with pytest.raises(RuntimeError, match="active background work"):
+        new_gate.check_idle()
+    current.close()
+    assert registry.unregister("fixture", expected=old) is old
+
+
+def test_native_work_candidate_and_cross_thread_cleanup(native_module):
+    registry = NativeModuleRegistry(native_module)
+    handle = ModuleHandle("fixture", "fixture")
+    candidate = handle.background_work
+    outstanding = candidate.acquire()
+    assert outstanding is not None
+    with pytest.raises(RuntimeError, match="active background work"):
+        registry.register(handle)
+    assert registry.get("fixture") is None and handle.background_work is candidate
+    assert not candidate.retired
+    outstanding.close()
+    registry.register(handle)
+    another = NativeModuleRegistry(native_module)
+    with pytest.raises(RuntimeError, match="live generation"):
+        another.register(handle)
+    assert another.get("fixture") is None and registry.require("fixture") is handle
+    gate = handle.background_work
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        leases = list(pool.map(lambda _: gate.acquire(), range(20)))
+        assert all(lease is not None for lease in leases)
+        with pytest.raises(RuntimeError, match="active background work"):
+            registry.unregister("fixture", expected=handle)
+        list(pool.map(lambda lease: lease.close(), leases))
+    gate.check_idle()
+    assert registry.unregister("fixture", expected=handle) is handle

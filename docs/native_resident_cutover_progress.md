@@ -5924,3 +5924,36 @@ temporary/legacy contexts, underlying service implementations and
 full resident lifecycle composition remain distinct migration work.
 No changes to external permissions or tool invocation, no release
 or live runtime activation.
+
+### Native generation-owned module work lifetime gate
+
+Registered native ModuleHandle instances no longer retain a Python
+work-token set or gate lock. The native ModuleRoster binds each
+generation's generated Open/Retired gate and active work tokens to
+its exact registration ticket. Acquire/close/retire/resume use typed
+receipts; the roster's own name withdrawal refuses with active work,
+even if its caller omitted the prior retirement check. A stale
+generation cannot acquire/resume work or close a replacement's
+token. Preadmission portable candidates are fenced before adopting
+the facade; active or already-live foreign-owned handle adoption
+refuses and reconciles its exact name claim. A removed handle reused
+as a fresh generation receives a fresh gate. The native gate owns
+lifetime admission only, not the callback contents or scheduling.
+
+Jacquard-generated relation conformance and actual TLC passed two
+positive models and four expected counterexamples (busy retire,
+busy unload, retired acquisition, foreign close). The checked
+exception-disabled standalone roster driver passed CTest and
+Memcheck with zero bytes in use at exit and zero memory errors.
+The rich Portal image passed 1,250 legacy differential gate
+operations, busy unload, double/stale close, candidate adoption
+failure and cross-thread adapter lifetime tests; actual
+Bootstrap's passive module removal refuses with a live lease
+before changing its mounted state. Final focused suite 180 passed,
+including the two ordinary real-local-HTTP dialogue/restore cases.
+Mypy passed for all three changed lifecycle facade sources.
+
+This completes the native registered-generation work-accounting
+boundary, not callback orchestration, other plugin lifecycle
+publication/cleanup or the complete resident composition. External
+authorization, tool behavior, and live runtime remain unchanged.

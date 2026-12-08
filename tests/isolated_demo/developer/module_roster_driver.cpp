@@ -43,4 +43,34 @@ int main() {
   assert(owner.release({"first", replacement.ticket}).payload == 4);
   assert(owner.release({"first", replacement.ticket}).ticket == 0);
   assert(owner.read().rows.empty());
+
+  using W = ModuleWorkAction;
+  auto work = owner.claim({"work", 5});
+  assert(work.code == ModuleCode::ok);
+  auto one = owner.background({work.ticket, W::acquire});
+  auto two = owner.background({work.ticket, W::acquire});
+  assert(one.token && two.token > one.token && two.active == 2 && !two.retired);
+  assert(owner.background({work.ticket, W::retire}).code == ModuleCode::busy);
+  assert(owner.release({"work", work.ticket}).code == ModuleCode::busy);
+  assert(owner.background({work.ticket, W::close, two.token + 1}).active == 2);
+  assert(owner.background({work.ticket, W::close, one.token}).active == 1);
+  assert(owner.background({work.ticket, W::close, one.token}).active == 1);
+  assert(owner.background({work.ticket, W::close, two.token}).active == 0);
+  assert(owner.background({work.ticket, W::retire}).retired);
+  auto refused_acquire = owner.background({work.ticket, W::acquire});
+  assert(refused_acquire.code == ModuleCode::ok && !refused_acquire.token && refused_acquire.retired);
+  assert(!owner.background({work.ticket, W::resume}).retired);
+  assert(owner.release({"work", work.ticket}).code == ModuleCode::ok);
+  auto newer = owner.claim({"work", 6});
+  auto active = owner.background({newer.ticket, W::acquire});
+  assert(active.token > two.token && active.active == 1);
+  assert(owner.background({work.ticket, W::close, active.token}).retired);
+  assert(owner.background({work.ticket, W::resume}).retired);
+  assert(!owner.background({work.ticket, W::acquire}).token);
+  assert(owner.background({newer.ticket, W::inspect}).active == 1);
+  std::thread foreign_work([&] { foreign = owner.background({newer.ticket, W::close, active.token}).code == ModuleCode::foreign_owner; });
+  foreign_work.join();
+  assert(foreign && owner.background({newer.ticket, W::inspect}).active == 1);
+  assert(owner.background({newer.ticket, W::close, active.token}).active == 0);
+  assert(owner.release({"work", newer.ticket}).code == ModuleCode::ok);
 }

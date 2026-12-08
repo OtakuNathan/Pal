@@ -130,6 +130,11 @@ public:
     if(!valid_) return {Code::invalid};
     return access_.write([value = std::move(value)](Value& owner) mutable { return owner.release(std::move(value)); });
   }
+  ::pal::native_v1::kernel::ModuleWorkReceipt background(::pal::native_v1::kernel::ModuleWorkCommand value) {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    return access_.write([value](Value& owner) { return owner.background(value); });
+  }
   Receipt lookup(std::string id) const {
     if(!caller()) return {Code::foreign_owner};
     if(!valid_) return {Code::invalid};
@@ -1489,11 +1494,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_COMMIT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_IO_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_READ_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_TEXT_ENABLED", 1) != 0 ||

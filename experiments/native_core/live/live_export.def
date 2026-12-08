@@ -1074,6 +1074,9 @@ BEGIN_CLASS(pal_live, ModuleRoster)
     BEGIN_MEMBER_CALLABLE_GROUP(release)
         DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleRelease)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(background)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleWorkReceipt, ::pal::native_v1::kernel::ModuleWorkCommand)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(lookup)
         DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
     END_MEMBER_CALLABLE_GROUP

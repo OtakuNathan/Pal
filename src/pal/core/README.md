@@ -279,3 +279,22 @@ separate owners to migrate. The Jacquard relative ownership relation
 matches the independent legacy ownership reducer, and the native
 formal verifier covers duplicate claim, stale withdrawal and ticket
 reuse.
+
+The same native module roster now owns each registered generation's
+background-work admission gate. A work lease carries the exact module
+generation ticket and a native-issued work token. Retirement and name
+withdrawal refuse while any token is live, including direct roster
+withdrawal. Closing a token is idempotent; a removed generation cannot
+resume or acquire work, or close a token from its replacement. The
+registered handle's Python work facade contains only the native ticket,
+not a Python set or lock. Unregistered candidates retain their portable
+gate until adoption; adoption atomically fences that candidate before
+publishing the new native facade and refuses active or foreign-owned
+candidates. A failed adoption reports and restores/retains the exact
+ownership evidence.
+
+The generated ModuleBackgroundPhase relation and bounded lifetime
+model in `experiments/native_core/spec/check_module_background.py`
+check retired admission, busy retirement/withdrawal and stale closes.
+They do not specify what background callbacks do. The existing
+callback behavior and authorization are unchanged.

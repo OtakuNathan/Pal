@@ -1,5 +1,22 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::kernel::ModuleWorkCommand> {
+  using Value = ::pal::native_v1::kernel::ModuleWorkCommand;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         token = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!ticket || !action || !token || *action > 4) return {};
+    return Value{*ticket, static_cast<::pal::native_v1::kernel::ModuleWorkAction>(*action), *token};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::kernel::ModuleWorkReceipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::kernel::ModuleWorkReceipt value) {
+    return history_py_detail::checked(Py_BuildValue("(iKKN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.token),
+                                                    static_cast<unsigned long long>(value.active), PyBool_FromLong(value.retired)));
+  }
+};
+
 template <> struct py_backend::converter<::pal::native_v1::kernel::ModuleClaim> {
   using Value = ::pal::native_v1::kernel::ModuleClaim;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

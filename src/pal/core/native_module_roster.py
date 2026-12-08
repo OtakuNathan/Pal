@@ -1,11 +1,13 @@
 """Module name/order authority lives in the native roster; handles are DTOs."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import IntEnum
 from threading import RLock
 from typing import Protocol, cast
 
 from pal.core.module_registry import ModuleHandle
+from pal.core.module_background import BUSY_MODULE_WORK, ModuleBackgroundWork
 
 
 class ModuleCode(IntEnum):
@@ -14,10 +16,12 @@ class ModuleCode(IntEnum):
     INVALID = 2
     EXHAUSTED = 3
     FOREIGN_OWNER = 4
+    BUSY = 5
 
 
 Receipt = tuple[int, int, int]
 View = tuple[int, tuple[tuple[str, int, int], ...]]
+WorkReceipt = tuple[int, int, int, bool]
 
 
 class _Roster(Protocol):
@@ -25,11 +29,84 @@ class _Roster(Protocol):
     def release(self, value: tuple[str, int]) -> Receipt: ...
     def lookup(self, identity: str) -> Receipt: ...
     def read(self) -> View: ...
+    def background(self, command: tuple[int, int, int]) -> WorkReceipt: ...
 
 
 class _Module(Protocol):
     MODULE_ROSTER_ENABLED: int
+    MODULE_BACKGROUND_GATE_ENABLED: int
     def ModuleRoster(self, version: int) -> _Roster: ...
+
+
+class WorkAction(IntEnum):
+    ACQUIRE = 0
+    CLOSE = 1
+    RETIRE = 2
+    RESUME = 3
+    INSPECT = 4
+
+
+def _check_module_code(code: int) -> None:
+    if code == ModuleCode.BUSY:
+        raise RuntimeError(BUSY_MODULE_WORK)
+    if code != ModuleCode.OK:
+        raise RuntimeError(f"native module roster refused: {ModuleCode(code).name.lower()}")
+
+
+@dataclass(frozen=True)
+class NativeModuleBackgroundLease:
+    owner: NativeModuleBackgroundWork
+    token: int
+
+    def close(self) -> None:
+        self.owner._call(WorkAction.CLOSE, self.token)
+
+
+class NativeModuleBackgroundWork:
+    """Only an exact native generation ticket, never a duplicate lease ledger."""
+
+    def __init__(self, owner: _Roster, ticket: int, module_id: str) -> None:
+        self._owner = owner
+        self._ticket = ticket
+        self._module_id = module_id
+
+    def _bound(self) -> bool:
+        code, ticket, _ = self._owner.lookup(self._module_id)
+        _check_module_code(code)
+        return ticket == self._ticket
+
+    def _call(self, action: WorkAction, token: int = 0) -> WorkReceipt:
+        receipt = self._owner.background((self._ticket, int(action), token))
+        code, issued, active, retired = receipt
+        _check_module_code(code)
+        if (type(issued) is not int or type(active) is not int or type(retired) is not bool
+                or min(issued, active) < 0 or (retired and active)
+                or (action is not WorkAction.ACQUIRE and issued)):
+            raise RuntimeError("invalid native module work receipt")
+        if action is WorkAction.ACQUIRE and ((retired and issued) or (not retired and (not issued or not active))):
+            raise RuntimeError("invalid native module work acquisition receipt")
+        return receipt
+
+    @property
+    def retired(self) -> bool:
+        return self._call(WorkAction.INSPECT)[3]
+
+    def acquire(self) -> NativeModuleBackgroundLease | None:
+        _, token, _, _ = self._call(WorkAction.ACQUIRE)
+        return NativeModuleBackgroundLease(self, token) if token else None
+
+    def check_idle(self) -> None:
+        if self._call(WorkAction.INSPECT)[2]:
+            raise RuntimeError(BUSY_MODULE_WORK)
+
+    def retire(self) -> None:
+        if not self._call(WorkAction.RETIRE)[3]:
+            raise RuntimeError("native module work retirement refused")
+
+    def resume(self) -> None:
+        # A removed exact generation remains retired; no old ticket can
+        # open a replacement's work gate.
+        self._call(WorkAction.RESUME)
 
 
 class NativeModuleRegistry:
@@ -42,17 +119,20 @@ class NativeModuleRegistry:
 
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if getattr(native, "MODULE_ROSTER_ENABLED", 0) != 1 or not callable(getattr(native, "ModuleRoster", None)):
-            raise RuntimeError("native module roster contract unavailable")
+        if (getattr(native, "MODULE_ROSTER_ENABLED", 0) != 1
+                or getattr(native, "MODULE_BACKGROUND_GATE_ENABLED", 0) != 1
+                or not callable(getattr(native, "ModuleRoster", None))):
+            raise RuntimeError("native module roster/work gate contract unavailable")
         self._owner = native.ModuleRoster(1)
+        if not callable(getattr(self._owner, "background", None)):
+            raise RuntimeError("native module work gate contract unavailable")
         self._payloads: dict[int, ModuleHandle] = {}
         self._next_payload = 1
         self._binding_lock = RLock()
 
     @staticmethod
     def _check(code: int) -> None:
-        if code != ModuleCode.OK:
-            raise RuntimeError(f"native module roster refused: {ModuleCode(code).name.lower()}")
+        _check_module_code(code)
 
     def _resolve(self, ticket: int, payload: int) -> ModuleHandle | None:
         if not ticket and not payload:
@@ -94,6 +174,38 @@ class NativeModuleRegistry:
                 self._check(code)
             if ticket <= 0 or retired != payload:
                 raise RuntimeError("invalid native module claim receipt")
+            previous = handle.background_work
+            restore_candidate = False
+            try:
+                if isinstance(previous, NativeModuleBackgroundWork):
+                    if previous._bound():
+                        raise RuntimeError("module handle still belongs to a live generation")
+                    was_retired = False
+                elif isinstance(previous, ModuleBackgroundWork):
+                    was_retired = previous.freeze_for_adoption()
+                    restore_candidate = not was_retired
+                else:
+                    raise RuntimeError("module candidate has an unknown work gate")
+                work = NativeModuleBackgroundWork(self._owner, ticket, handle.module_id)
+                # Explicit candidate retirement survives first adoption.
+                # Removed native generations never transfer their gate.
+                if was_retired:
+                    work.retire()
+                handle.background_work = work
+            except BaseException as primary:
+                if restore_candidate:
+                    try:
+                        previous.resume()
+                    except BaseException as cleanup:
+                        primary.add_note(f"module candidate gate restoration failed: {cleanup}")
+                try:
+                    released = self._owner.release((handle.module_id, ticket))
+                    if released != (ModuleCode.OK, ticket, payload):
+                        raise RuntimeError("native module gate adoption cleanup refused")
+                    self._payloads.pop(payload)
+                except BaseException as cleanup:
+                    primary.add_note(f"native module gate adoption cleanup failed: {cleanup}")
+                raise
 
     def unregister(self, module_id: str, *, expected: ModuleHandle) -> ModuleHandle | None:
         with self._binding_lock:
