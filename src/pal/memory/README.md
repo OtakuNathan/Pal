@@ -287,6 +287,17 @@ while Core supplies generic timers and maintenance admission. Memory backend
 configuration operations are registered by Memory itself through the common RPC
 operation registry.
 
+On Native startup and built-in SQLite L3 attachment, abandoned generation
+fence recovery uses the same admitted C++/Portal operation. It takes the
+existing nonblocking writer lock, revalidates the generation under the
+catalogue write transaction, restores a non-retired generation's guard
+before clearing its marker, and publishes separate guard/catalogue
+commit extents. A lost or rejected clear preserves the marker for
+explicit retry. Missing database files, malformed guards, extra trigger
+effects and a running maintenance owner refuse; no database is created
+by this operation. On legacy startup the independent Python storage
+implementation remains authoritative.
+
 Backend changes use Memory-owned generation migration and catalog CAS, with
 transactional change capture, a final write fence, stable references and deferred
 indexing. Provider identities are qualified by the L3 domain and validated before

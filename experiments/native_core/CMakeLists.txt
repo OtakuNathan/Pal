@@ -1542,6 +1542,13 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_compile_definitions(native_model_settings_store_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_model_settings_store_test COMMAND native_model_settings_store_driver)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            add_executable(native_memory_fence_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_fence_driver.cpp)
+            target_include_directories(native_memory_fence_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+            target_compile_options(native_memory_fence_driver PRIVATE -fno-exceptions)
+            target_link_libraries(native_memory_fence_driver PRIVATE SQLite::SQLite3)
+        endif()
         add_executable(native_model_usage_ledger_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_usage_ledger_driver.cpp)
         target_include_directories(native_model_usage_ledger_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/include)

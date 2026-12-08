@@ -162,7 +162,10 @@ def compose_runtime(
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():
-        memory_storage.recover_abandoned_fence()
+        if passive is not None:
+            passive.memory_fence.recover(registration.runtime.runtime_root)
+        else:
+            memory_storage.recover_abandoned_fence()
     # Reconcile the memory owner before optional plugins can launch workers.
     # In particular, Bunshin must never race the initial generation migration.
     memory_storage.migrate(registration.runtime.db_path)
@@ -333,6 +336,7 @@ def compose_runtime(
     }
     if passive is not None:
         plugin_services["checklist_state_factory"] = passive.checklist_factory
+        plugin_services["memory_fence_recovery"] = passive.memory_fence
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,

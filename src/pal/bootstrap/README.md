@@ -29,7 +29,9 @@ directory and route, registries (including human-control grammar/routes
 and a separate native roster for configuration operations), and passive
 memory state are transferred as the same object identities into their
 consuming facades. The identity SQLite owner is opened only after
-provisioning using its already admitted constructor. Checklist, identity
+provisioning using its already admitted constructor. The admitted native memory fence recovery operation is also transferred
+to the built-in SQLite L3 plugin, so startup and attachment use one
+recovery implementation. Checklist, identity
 and hub buffer factories retain the admitted constructor; native command
 lexing retains its exact admitted methods rather than probing the module
 again on future creation or parsing. This is a passive ABI

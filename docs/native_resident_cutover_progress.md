@@ -7959,3 +7959,42 @@ falls from 31 to 30 unreviewed existing occurrences, zero new ones
 and no whitelist changes. No C++ state machine changed, no deployment
 or remote CI. 20 production source sites and independent full
 resident composition remain open.
+
+### Native abandoned L3 generation-fence recovery
+
+Native Bootstrap and the built-in SQLite L3 attachment now consume one
+admitted native memory fence recovery service. The old Python
+recover_abandoned_fence remains only on its portable/offline caller
+path. The native operation uses the existing generation writer lock,
+nonblocking SQLite admission and a second catalogue observation
+inside BEGIN IMMEDIATE. It refuses a changed selection, missing
+database, malformed guard or unexpected guard/catalogue trigger
+effects. The guard is restored only for non-retired generations;
+marker clearing follows the confirmed guard commit. An unsuccessful
+clear preserves the durable marker and returns separate guard and
+catalogue extents, so an explicit retry is idempotent rather than
+claiming a two-database atomic commit. No underlying memory
+document/vector content is rewritten. The operation is a scoped
+transaction with diagnostic stages, not a new runtime state machine.
+
+The actual loaded Portal extension was rebuilt and its declaration
+is required before provisioning. The built-in plugin's second
+recovery entry consumes the same retained Native service, including
+on attachment after storage initialization. A real native composition
+with an existing fenced generation succeeds while the Python recovery
+method is poisoned. Six independent pinned 27874658 reference
+processes verify normal, retired, already-restored, absent-marker and
+old-guard behavior. Fault tests cover held writer/database locks,
+missing/symlink files, malformed guard/schema, rejected writes and
+unexpected trigger effects, and guard-committed/catalogue-not-applied
+recovery. 135 targeted memory/startup/resource cases passed; the
+final schema-hardened extension passed 84 targeted cases with no
+skip, plus 22 boundary cases and contract/strict mypy. The actual
+-fno-exceptions native fence driver passed seven Memcheck cases
+with zero definite/indirect/possible loss and zero memory errors.
+The existing MemoryBackendSwap and MemorySwapRecovery TLC positives
+and LateWriter negative passed; they are unchanged lifecycle models,
+not a proof of the SQLite transaction's implementation. No new
+dynamic access (30 pre-existing). Native schema/generation migration,
+the 20 production source sites and full independent resident still
+remain. No deployment or remote CI.

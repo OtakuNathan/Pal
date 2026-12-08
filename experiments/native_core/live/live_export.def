@@ -1231,6 +1231,10 @@ BEGIN_CLASS(pal_live, L3Directory)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(recover_memory_fence)
+    DECL_CALLABLE(::pal::native_v1::memory::fence::Receipt, std::string)
+END_CALLABLE_GROUP
+
 BEGIN_CLASS(pal_live, L3CatalogIdentity)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)
