@@ -100,6 +100,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
 
     from pal.bootstrap import compose_runtime
     from pal.bootstrap.native_passive import NativePassiveOwners
+    from pal.bootstrap.native_history import NativeHistoryBindings
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 
@@ -115,6 +116,15 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
         return bundle
 
     monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(capture))
+    histories = []
+    bind_history = NativeHistoryBindings.bind
+
+    def capture_history(module, profile):
+        history = bind_history(module, profile)
+        histories.append(history)
+        return history
+
+    monkeypatch.setattr(NativeHistoryBindings, "bind", staticmethod(capture_history))
 
     async def run():
         wizard = WizardService()
@@ -130,6 +140,14 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert runtime.native_hub_directory is bundle.hubs
             assert runtime.native_user_route is bundle.user_route
             assert handle.memory_service.metadata_state is bundle.memory_metadata
+            assert handle.memory_service.providers is bundle.memory_providers
+            assert handle.memory_service.review_store_factory is bundle.memory_review_store_factory
+            assert handle.memory_service.review_state_policy is bundle.memory_review_policy
+            assert len(histories) == 1
+            history = histories[0]
+            assert handle.memory_service.l1_store.turns is history.turns
+            assert handle.memory_service.history_owner_factory is history.history_owner_factory
+            assert handle.core.context.module_registry.require("memory").runtime_state_port.native_checkpoint_metadata is history.checkpoint_metadata
             assert handle.core.context.port_registry is bundle.ports
             assert handle.core.context.configuration_operations is bundle.configuration_operations
             assert handle.configuration_service.operations is bundle.configuration_operations

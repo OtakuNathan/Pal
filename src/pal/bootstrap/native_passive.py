@@ -24,6 +24,9 @@ from pal.core.prompt_fragment_registry import NativePromptFragmentRegistry
 from pal.identity.native_service import NativeIdentityService
 from pal.memory.metadata_state import NativeMemoryMetadataState
 from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+from pal.memory.native_providers import NativeL3PluginRegistry
+from pal.memory.native_review_store import NativeReviewStoreFactory
+from pal.memory.native_review_state import NativeReviewStatePolicy
 from pal.shared.native_ports import NativePortRegistry
 
 
@@ -42,6 +45,9 @@ class NativePassiveOwners:
     user_route: NativeUserRoute
     memory_metadata: NativeMemoryMetadataState
     memory_candidates: NativeMemoryCandidateNormalizer
+    memory_providers: NativeL3PluginRegistry
+    memory_review_store_factory: NativeReviewStoreFactory
+    memory_review_policy: NativeReviewStatePolicy
     checklist_factory: Callable[[], NativeChecklistService]
 
     @classmethod
@@ -59,10 +65,13 @@ class NativePassiveOwners:
         buffer_factory = native_delivery_buffer_factory(module)
         memory_metadata = NativeMemoryMetadataState(module)
         memory_candidates = NativeMemoryCandidateNormalizer(module)
+        memory_providers = NativeL3PluginRegistry(module)
+        memory_review_store_factory = NativeReviewStoreFactory(module)
+        memory_review_policy = NativeReviewStatePolicy(module)
         checklist_factory = native_checklist_factory(module)
         configuration = NativeRuntimeConfiguration(module, str(root / "config.toml"))
         user_route = NativeUserRoute(module, str(root))
         identity = NativeIdentityService(module, database)
         return cls(configuration, identity, ports, configuration_operations, modules, publications, lifecycles,
                    prompt_fragments, hubs, buffer_factory, user_route, memory_metadata,
-                   memory_candidates, checklist_factory)
+                   memory_candidates, memory_providers, memory_review_store_factory, memory_review_policy, checklist_factory)

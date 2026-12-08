@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.backend_contracts import GenerationBindingPort
 from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
 from pal.memory.repository import L3ProviderSelector
@@ -118,11 +119,10 @@ class NativeL3ProviderSelector(L3ProviderSelector):
 class NativeL3PluginRegistry:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 4
-                or not all(callable(getattr(native, name, None)) for name in ("L3Directory", "L3CatalogIdentity"))):
-            raise RuntimeError("native L3 directory/catalog contract unavailable")
-        self._module = native
-        self._owner = native.L3Directory(2)
+        failure = "native L3 directory/catalog contract unavailable"
+        factory = bind_native_factory(lambda: ((native.L3_DIRECTORY_ENABLED,), native.L3Directory), (4,), failure)
+        self._catalog_factory = bind_native_factory(lambda: ((), native.L3CatalogIdentity), (), failure)
+        self._owner = factory(2)
         self._payloads: dict[int, L3ProviderPort] = {}
         self._next_payload = 1
         self._binding_lock = RLock()
@@ -131,7 +131,7 @@ class NativeL3PluginRegistry:
         return NativeL3ProviderSelector(self._owner, self.require)
 
     def catalog_identity(self) -> NativeL3CatalogIdentity:
-        return NativeL3CatalogIdentity(self._module.L3CatalogIdentity(1))
+        return NativeL3CatalogIdentity(self._catalog_factory(1))
 
     def owns_selector(self, selector: L3ProviderSelector | None) -> bool:
         return isinstance(selector, NativeL3ProviderSelector) and selector._owner is self._owner

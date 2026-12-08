@@ -7613,3 +7613,39 @@ checked with the pinned TLC jar, and all three expected counterexamples
 the stated membership relation, not arbitrary callback semantics. No
 native state-machine changes, live activation or remote CI. Independent
 production Resident and the old Python source gate remain outstanding.
+
+### Admit native History and Memory contracts before recovery/migration
+
+Actual Native-profile composition now binds its cut factory, native L1
+payload factory, the initial L1 store and checkpoint metadata codec before
+MemoryStorage recovery/migration. Default Native startup no longer
+selects a Python L1 when the required cut/payload capability is missing.
+It also refuses missing passive projection, context, archive, compact and
+direct table-reader contracts at cold binding. This checks actual table
+construction, not only advertised flags. Explicit old experimental pilot
+selection remains unchanged. The L3 directory and review-state/store
+factories join the existing passive owner bundle.
+
+Detached/borrowed native table construction retains the previously
+admitted free readers and constructor instead of looking up mutable module
+attributes again; the catalogue identity and review store factories do
+the same. Required checkpoint metadata declarations are explicitly bound.
+No provider operations or tool execution were changed. The actual
+bootstrap identity regression verifies the same L1 store, cut factory,
+checkpoint codec, L3 directory, review policy and review-store factory
+reach their consuming facades.
+
+251 focused native Memory/History/archive/review and private-runtime plus
+architecture tests passed; 24 additional focused history-control and L3
+membership tests passed (13 overlap the first suite). Explicit-pilot
+and claimed-but-missing table method regressions also passed. Eight
+deliberately incompatible ABI declarations refuse before storage recovery
+or migration. The frozen factory test mutates the private module's
+declarations after binding and proves new detached tables and review
+store instances still use their admitted constructors. Contract mypy
+passes 120 files; selected strict mypy passes four files. The unreviewed
+dynamic access inventory drops from 92 to 76 with zero new occurrences,
+without changing the whitelist. No new C++ or state machine was required.
+The existing 20-site source refusal and full independent Native Memory/
+Resident orchestration remain outstanding; no production activation or
+remote CI.

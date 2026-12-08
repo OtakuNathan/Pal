@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from uuid import uuid4
 from typing import TYPE_CHECKING, Iterator, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.review_store import ReviewOperation, ReviewRecord, ReviewTransaction
 
 if TYPE_CHECKING:
@@ -235,15 +236,10 @@ class NativeReviewStore:
 class NativeReviewStoreFactory:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        try:
-            enabled, factory = native.MEMORY_REVIEW_STORE_ENABLED, native.MemoryReviewStore
-        except AttributeError as error:
-            raise RuntimeError("native review storage contract unavailable") from error
-        if enabled != 2 or not callable(factory):
-            raise RuntimeError("native review storage contract unavailable")
-        self._module = native
+        self._factory = bind_native_factory(lambda: ((native.MEMORY_REVIEW_STORE_ENABLED,), native.MemoryReviewStore),
+                                            (2,), "native review storage contract unavailable")
 
     def __call__(self, storage: MemoryStorage | None) -> NativeReviewStore:
         input_value = (b"", True, False) if storage is None else (
             os.fsencode(storage.catalog_path), False, storage.read_only)
-        return NativeReviewStore(self._module.MemoryReviewStore(input_value))
+        return NativeReviewStore(self._factory(input_value))

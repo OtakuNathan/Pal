@@ -586,3 +586,17 @@ retires dead stamp keys with the table publication. The legacy backend
 retains its independent clock/cache implementation for differential
 verification; local timestamps remain owner-only and never influence
 model admission.
+
+### Default Native history admission
+
+Native-profile bootstrap binds the cut factory, payload factory, initial
+L1 store and checkpoint metadata codec before memory storage recovery or
+migration. In the default Native profile, missing cut/payload support or
+required passive history projection/archive/compact contracts is a cold
+startup refusal, not a Python L1 selection. Explicit experimental pilot
+profiles retain their declared selection. Future detached tables keep the
+free readers and constructor identities bound at startup. Review-state,
+review-store and L3 directory/catalog factories are also bound at cold
+composition; the provider's own business callbacks, access policy and
+storage transactions remain unchanged. This is not independent Native
+MemoryService orchestration or production release acceptance.

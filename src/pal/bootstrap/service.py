@@ -145,6 +145,11 @@ def compose_runtime(
     native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
+    native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
+    history_bindings = None
+    if native_module is not None:
+        from pal.bootstrap.native_history import NativeHistoryBindings
+        history_bindings = NativeHistoryBindings.bind(native_module, native_profile)
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():
@@ -154,7 +159,6 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
     identity_service: IdentityServicePort = (
         passive.identity if passive is not None else IdentityService(IdentityRepository())
     )
@@ -233,25 +237,8 @@ def compose_runtime(
     native_model_requested = native_profile.model
     native_http_requested = native_profile.http
     native_ws_requested = native_profile.websocket
-    native_payload_requested = native_profile.history_payload
-    native_history_requested = native_profile.history_cut
-    history_owner_factory = None
-    turn_table_factory = None
-    checkpoint_metadata = None
-    if native_history_requested:
-        from pal.core.native_backend import load_native_extension
-        from pal.memory.history_owner import native_history_owner_factory
-        native_module = load_native_extension()
-        history_owner_factory = native_history_owner_factory(native_module)
-        if native_payload_requested:
-            if native_core:
-                from pal.foundation.native_contracts import require_native_version
-                require_native_version(lambda: native_module.HISTORY_CONVERSATION_STAMPS_ENABLED, 1,
-                                       "native conversation stamp owner contract unavailable")
-            from pal.memory.native_turn_storage import native_turn_table_factory
-            from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
-            turn_table_factory = native_turn_table_factory(native_module)
-            checkpoint_metadata = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=native_core)
+    history_owner_factory = history_bindings.history_owner_factory if history_bindings is not None else None
+    checkpoint_metadata = history_bindings.checkpoint_metadata if history_bindings is not None else None
     if native_http_requested or native_ws_requested:
         from pal.core.native_backend import load_native_features
         features = load_native_features()
@@ -320,19 +307,16 @@ def compose_runtime(
     from pal.memory.turn_ir import L1TurnStore
     from pal.memory.metadata_state import PortableMemoryMetadataState
     from pal.memory.providers import L3PluginRegistry
-    from pal.memory.native_providers import NativeL3PluginRegistry
     from pal.memory.proposals import normalize_memory_candidates
-    from pal.memory.native_review_store import NativeReviewStoreFactory
     from pal.memory.review_store import PortableReviewStore
-    from pal.memory.native_review_state import NativeReviewStatePolicy
     from pal.memory.review_state import PortableReviewStatePolicy
     memory_service = MemoryService(
-        review_state_policy=NativeReviewStatePolicy(native_module) if native_core else PortableReviewStatePolicy(),
-        review_store_factory=NativeReviewStoreFactory(native_module) if native_core else PortableReviewStore,
+        review_state_policy=passive.memory_review_policy if passive is not None else PortableReviewStatePolicy(),
+        review_store_factory=passive.memory_review_store_factory if passive is not None else PortableReviewStore,
         memory_candidate_normalizer=passive.memory_candidates if passive is not None else normalize_memory_candidates,
-        providers=NativeL3PluginRegistry(native_module) if native_core else L3PluginRegistry(),
+        providers=passive.memory_providers if passive is not None else L3PluginRegistry(),
         metadata_state=passive.memory_metadata if passive is not None else PortableMemoryMetadataState(),
-        l1_store=InMemoryL1Store(L1TurnStore(table_factory=turn_table_factory)),
+        l1_store=InMemoryL1Store(history_bindings.turns if history_bindings is not None else L1TurnStore()),
         l2_store=None if native_core else InMemoryL2Store(),
         review_storage=memory_storage,
         history_owner_factory=history_owner_factory,

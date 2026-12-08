@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Iterable, Mapping, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.memory.contracts import CompactionReceipt
 from pal.memory.history_contracts import HistoryCheckpointFacts
 from pal.memory.persistence.contracts import MemoryMetadataRecord, MemoryMetadataWrite, MemoryMetadataInput, NativeMemoryMetadataCapture
@@ -30,6 +31,7 @@ MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[MemoryMetadataReco
 
 
 class MetadataModule(Protocol):
+    PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
     def decode_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
     def decode_retired_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
     def encode_memory_checkpoint_metadata(self, query: object) -> tuple[int, bytes]: ...
@@ -64,16 +66,13 @@ def _retired_entry_facts(value: Any) -> Any:
 
 class NativeMemoryCheckpointMetadata:
     def __init__(self, module: object, *, retire_legacy_projection: bool = False) -> None:
-        symbol = ("decode_retired_memory_checkpoint_metadata" if retire_legacy_projection
-                  else "decode_memory_checkpoint_metadata")
-        if (not callable(getattr(module, symbol, None))
-                or not callable(getattr(module, "encode_memory_checkpoint_metadata", None))
-                or getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 2):
-            raise RuntimeError("native memory checkpoint metadata contract unavailable")
         native = cast(MetadataModule, module)
-        self._decode = (native.decode_retired_memory_checkpoint_metadata if retire_legacy_projection
-                        else native.decode_memory_checkpoint_metadata)
-        self._encode = native.encode_memory_checkpoint_metadata
+        failure = "native memory checkpoint metadata contract unavailable"
+        require_native_version(lambda: native.PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED, 2, failure)
+        self._decode = bind_native_factory(
+            lambda: ((), native.decode_retired_memory_checkpoint_metadata if retire_legacy_projection
+                     else native.decode_memory_checkpoint_metadata), (), failure)
+        self._encode = bind_native_factory(lambda: ((), native.encode_memory_checkpoint_metadata), (), failure)
         self._retires_legacy_projection = retire_legacy_projection
         self._fields = frozenset(("context_epoch", "compaction_receipts", "background_handoff_ids"))
         if retire_legacy_projection:

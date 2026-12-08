@@ -32,3 +32,11 @@ Checklist and hub buffer factories retain the admitted constructor rather
 than probing the module again on future creation. This is a passive ABI
 boundary, not the complete independent resident bootstrap; remaining
 business owner composition is tracked in the cutover plan.
+
+`NativeHistoryBindings` binds the selected cut and payload factories,
+constructs the initial L1 store and validates the checkpoint codec before
+memory storage reconciliation. Default Native composition requires the
+native history cut/payload and declared passive data contracts; only the
+explicit experimental pilot retains its requested portable L1 selection.
+The consuming Memory facade receives the exact admitted store and
+factories, not a second table constructed later.
