@@ -36,6 +36,11 @@ public:
   RuntimeRootLease(RuntimeRootLease&&) noexcept = default;
   RuntimeRootLease& operator=(RuntimeRootLease&&) noexcept = default;
   [[nodiscard]] RuntimeLeaseCleanup close() noexcept { return {package_.close(), root_.close()}; }
+  // A fresh scoped descriptor for cold storage preparation under this
+  // exact root lease; no borrowed fd escapes the lease owner.
+  [[nodiscard]] persistence::Descriptor directory() const noexcept {
+    return persistence::Descriptor(::openat(root_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  }
   // The offline endpoint migration owns this marker under the same package
   // lease. Observe it relative to the held directory, before any database,
   // journal or secret owner opens. Never read, follow, remove or repair it.

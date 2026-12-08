@@ -27,6 +27,12 @@ int add_endpoint(std::string root, std::string declaration);
 }
 #endif
 
+#ifdef PAL_NATIVE_STORAGE_INIT
+namespace pal::native_v1::bootstrap {
+int initialize_storage(std::string root);
+}
+#endif
+
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
@@ -41,6 +47,9 @@ namespace {
 using namespace pal::native_v1::config;
 constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
                          "       pal-native check-checkpoint --runtime-root <directory>\n"
+#ifdef PAL_NATIVE_STORAGE_INIT
+                         "       pal-native init-storage --runtime-root <new-private-directory>\n"
+#endif
 #ifdef PAL_NATIVE_COLD_RESTORE
                          "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
 #endif
@@ -106,6 +115,9 @@ int main(int argc, char** argv) {
   }
   if(argc == 4 && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
     auto command = std::string_view(argv[1]);
+#ifdef PAL_NATIVE_STORAGE_INIT
+    if(command == "init-storage") return pal::native_v1::bootstrap::initialize_storage(argv[3]);
+#endif
     if(command == "check-config") return check_config(argv[3]);
     if(command == "check-checkpoint") return pal::native_v1::bootstrap::check_checkpoint(argv[3]);
   }

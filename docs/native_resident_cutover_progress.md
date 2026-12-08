@@ -7117,3 +7117,44 @@ the full legacy CLI wizard or of the still-pending live catalogue
 mutation/replacement owner. The source gate independently still reports
 20 known old Python construction/call sites, no full production run
 entry. No deployment or remote CI.
+
+### Independent native initialization of a fresh storage root
+
+The actual independent bundle now exposes `init-storage --runtime-root ...`
+for a new private root. Previously even this independent graph depended
+on Python or a fixture to create its SQLite schema. The new cold
+initializer creates the four tables required by the current independent
+human graph (endpoint catalogue, settings, persona and preferences),
+sharing the exact persisted endpoint identity constraint with the native
+inventory reader. The existing Native Identity Owner initializes and
+decodes the default profiles; no duplicate persona or projection policy.
+Optional TOML admission uses the same native configuration owner as
+startup. The empty catalogue is verified before publication; no model,
+credential, plugin, checkpoint or service is configured by initialization.
+
+Preparation takes the actual native/legacy root lease and migration
+fence, checks the root's private ownership and refuses non-pristine
+state, including a previous incomplete attempt or an existing database.
+SQLite schema and default transactions occur in an exclusive private
+staging directory. Only the complete synced mode-0600 file is published
+via a non-replacing hard link and root directory sync. Cleanup is
+scoped to the staged inode created by this attempt; preparation,
+publication, cleanup and lease failure retain their distinct status and
+durable extent. No existing runtime data is modified.
+
+The independent pinned legacy schema checker accepts the actual native
+file; default identity records compare equal to the independent old
+repository (excluding creation timestamps). 61 focused independent
+storage/catalogue regressions passed. An additional controlled file-size
+limit exercises actual SQLite I/O failure and proves no partial public
+database. All 15 new cases on the final rebuilt executable pass
+unsuppressed Memcheck, including I/O failure, concurrent initialization,
+non-pristine root refusal and a fresh root with no Python-created tables:
+native initialization, empty-model startup, native endpoint insertion,
+explicit model selection, local synthetic provider dialogue and
+authenticated checkpoint restart. Nine focused CTests pass. No new
+state machine topology. The bundle links ABI 145 without CPython;
+the source gate remains at 20 known old Python construction/call sites
+and no full production run command. This does not replace the full
+legacy setup, migration, credentials or plugin lifecycle. No live
+activation or remote CI.

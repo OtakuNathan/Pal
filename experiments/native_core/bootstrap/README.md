@@ -1155,6 +1155,46 @@ native data-only declaration, not the full legacy provider-policy checks
 or actual image loadability. The production Python CLI and the complete
 configuration-write/migration owner remain cutover requirements.
 
+### Fresh native storage initialization
+
+For a new private directory containing no runtime state:
+
+```sh
+pal-native init-storage --runtime-root <new-private-directory>
+```
+
+This is a cold schema/defaults preparation step, not the full legacy
+setup wizard. It creates the shared endpoint, runtime-setting, persona
+and preference tables using their existing durable columns and identity
+constraint, then delegates identity defaults to the existing native
+identity owner. It validates the optional existing TOML configuration
+and the completed empty catalogue. No endpoint, credential, model,
+checkpoint, plugin or OS service is provisioned or activated.
+
+The root must be owned by the caller and inaccessible to group/other
+users; it may contain an ordinary explicit `config.toml` and only the
+existing runtime package lease file. The native/legacy root lease and
+endpoint migration fence exclude active hosts. Existing databases,
+checkpoint state, credential files, plugin packages, or interrupted
+initialization staging entries refuse without replacement. The runtime
+lease directory/file may be created, but their inodes are not removed.
+
+A new mode-0600 SQLite file is prepared in an exclusively created
+private staging directory. All schema and identity operations finish
+before publication, and no unsettled SQLite sidecar is allowed. The
+file is synced and published using a same-directory-filesystem
+non-replacing hard link, then the root directory is synced; cleanup
+settlement is reported separately. A failed preparation never publishes
+an empty or partial database. An interrupted attempt can leave
+`.native-storage-initializing`; that entry must be inspected offline
+rather than silently deleted, and a retry refuses it. A post-publication
+failure reports its durable extent rather than assuming absence.
+
+After initialization, the independent bundle supports an unselected
+model state and can use the explicit endpoint-declaration insertion
+operation and manual model selection. Legacy storage migration and
+the rest of the production setup lifecycle remain distinct gates.
+
 ### Explicit offline endpoint declaration insertion
 
 ```sh

@@ -16,6 +16,13 @@ struct PersistedInventory {
 using InventoryOutcome = std::variant<PersistedInventory, InventoryFault>;
 
 namespace inventory_detail {
+inline constexpr std::string_view identity_check =
+    "provider GLOB '[a-z]*' AND provider NOT GLOB '*[^a-z0-9_]*' "
+    "AND instr(provider, char(0)) = 0 "
+    "AND length(model_id) > 0 AND model_id = trim(model_id, char(32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) "
+    "AND model_id NOT GLOB ('*[' || char(1) || '-' || char(31) || char(127) || ']*') "
+    "AND instr(model_id, char(0)) = 0 "
+    "AND endpoint_id = provider || '-' || model_id";
 inline InventoryFault storage(InventoryStage stage, int code) {
   auto status = settings::detail::sqlite_failure(code);
   return {stage, status.code, status.sqlite_code};
@@ -60,14 +67,9 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
   auto ddl = sqlite::column_text(definition.get(), 0);
   // Keep the exact durable schema identity constraint in sync with the
   // legacy migration. This validates the storage schema, not provider policy.
-  constexpr std::string_view identity =
-      "provider GLOB '[a-z]*' AND provider NOT GLOB '*[^a-z0-9_]*' "
-      "AND instr(provider, char(0)) = 0 "
-      "AND length(model_id) > 0 AND model_id = trim(model_id, char(32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) "
-      "AND model_id NOT GLOB ('*[' || char(1) || '-' || char(31) || char(127) || ']*') "
-      "AND instr(model_id, char(0)) = 0 "
-      "AND endpoint_id = provider || '-' || model_id";
-  if(!ddl.valid || !ddl.value || ddl.value->find(identity) == ddl.value->npos || ddl.value->find("gemini_interactions") == ddl.value->npos) return invalid;
+
+  if(!ddl.valid || !ddl.value || ddl.value->find(identity_check) == ddl.value->npos || ddl.value->find("gemini_interactions") == ddl.value->npos)
+    return invalid;
   definition.reset();
 
   raw = nullptr;
