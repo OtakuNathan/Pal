@@ -1,5 +1,6 @@
 #pragma once
 #include "endpoint_inventory.hpp"
+#include "pal_native/cold_endpoint_policy.hpp"
 #include <ctime>
 #include <tuple>
 
@@ -167,10 +168,10 @@ inline settings::Reply insert_row(sqlite3* db, Row const& row, std::string times
 }
 // Cold insertion only. The offline owner holds the runtime lease. Never
 // replace an existing identity, set active, write effort or touch secrets.
-inline InsertOutcome insert_persisted(std::string path, std::string input) {
-  auto row = parse_insert_declaration(std::move(input));
+inline InsertOutcome insert_persisted(std::string path, ColdEndpointAdmission admission) {
+  auto row = std::move(admission).take();
   auto timestamp = insert_detail::timestamp();
-  if(!row || !timestamp || path.empty() || path.find('\0') != path.npos) return InsertFault{InsertStage::input, {settings::Code::invalid}};
+  if(row.endpoint_id.empty() || !timestamp || path.empty() || path.find('\0') != path.npos) return InsertFault{InsertStage::input, {settings::Code::invalid}};
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
   sqlite::Database db(raw);
@@ -186,10 +187,10 @@ inline InsertOutcome insert_persisted(std::string path, std::string input) {
   auto before = read_inventory(raw, true);
   if(auto* error = std::get_if<InventoryFault>(&before)) return fail(InsertStage::catalogue, {error->code, error->sqlite_code});
   auto snapshot = std::get<PersistedInventory>(std::move(before));
-  if(std::ranges::any_of(snapshot.rows, [&](auto const& existing) { return existing.endpoint_id == row->endpoint_id; }))
+  if(std::ranges::any_of(snapshot.rows, [&](auto const& existing) { return existing.endpoint_id == row.endpoint_id; }))
     return fail(InsertStage::exists, {settings::Code::stale});
   auto changes = sqlite3_total_changes(raw);
-  auto status = insert_detail::insert_row(raw, *row, std::move(*timestamp));
+  auto status = insert_detail::insert_row(raw, row, std::move(*timestamp));
   if(!status) return fail(InsertStage::endpoint, std::move(status));
   // Reject trigger/cascade side effects. Exact row readback proves the
   // stored representation, not just that SQLite reported a write.
@@ -197,7 +198,7 @@ inline InsertOutcome insert_persisted(std::string path, std::string input) {
   auto after = read_inventory(raw, true);
   if(auto* error = std::get_if<InventoryFault>(&after)) return fail(InsertStage::verify, {error->code, error->sqlite_code});
   auto observed = std::get<PersistedInventory>(std::move(after));
-  snapshot.rows.push_back(std::move(*row));
+  snapshot.rows.push_back(std::move(row));
   std::ranges::sort(snapshot.rows, [](auto const& left, auto const& right) {
     return std::tie(left.priority, left.endpoint_id) < std::tie(right.priority, right.endpoint_id);
   });

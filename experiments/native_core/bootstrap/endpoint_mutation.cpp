@@ -1,6 +1,11 @@
 #include "runtime_root_lease.hpp"
 #include "../model/endpoint_mutation.hpp"
+#ifdef PAL_NATIVE_DIALOGUE
 #include "../model/endpoint_insert.hpp"
+#include "bundle_deployment.hpp"
+#include "pal_native/cold_endpoint_policy.hpp"
+#include "pal_native/runtime_config.hpp"
+#endif
 #include "../persistence/legacy_display.hpp"
 #include <cstdio>
 #include <filesystem>
@@ -38,6 +43,22 @@ int erase_error(e::EraseFault fault, RuntimeLeaseCleanup cleanup) {
   std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
   return 2;
 }
+#ifdef PAL_NATIVE_DIALOGUE
+int bundle_error(std::string_view stage, BundleFailure fault, RuntimeLeaseCleanup cleanup) {
+  auto report = Json{{"status", "error"},
+                     {"stage", stage},
+                     {"code", static_cast<int>(fault.code)},
+                     {"system", fault.system},
+                     {"image_cleanup", fault.image_cleanup},
+                     {"directory_cleanup", fault.directory_cleanup},
+                     {"extent", static_cast<int>(s::Extent::not_applied)},
+                     {"package_cleanup", cleanup.package},
+                     {"root_cleanup", cleanup.root}}
+                    .dump();
+  std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+  return 2;
+}
+#endif
 }
 int erase_endpoint(std::string root, std::string endpoint) {
   endpoint = text::strip(std::move(endpoint));
@@ -73,6 +94,7 @@ int erase_endpoint(std::string root, std::string endpoint) {
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
+#ifdef PAL_NATIVE_DIALOGUE
 int add_endpoint(std::string root, std::string declaration) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
@@ -102,7 +124,54 @@ int add_endpoint(std::string root, std::string declaration) {
   auto lease = std::get<RuntimeRootLease>(std::move(acquired));
   if(auto marker = lease.endpoint_migration_fence())
     return error("endpoint_migration", static_cast<int>(marker->code), marker->system, s::Extent::not_applied, lease.close());
-  auto outcome = e::insert_persisted(database.string(), std::move(data));
+  auto row = e::parse_insert_declaration(std::move(data));
+  if(!row) return error("input", 1, 0, s::Extent::not_applied, lease.close());
+  config::Owner config_owner((directory / "config.toml").string());
+  auto configuration = config_owner.dialogue();
+  auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
+  if(!cfg) {
+    auto failure = std::get<config::DialogueConfigFailure>(std::move(configuration));
+    auto cleanup = lease.close();
+    auto report = Json{{"status", "error"},
+                       {"stage", "configuration"},
+                       {"code", static_cast<int>(failure.code)},
+                       {"source", static_cast<int>(failure.source)},
+                       {"line", failure.line},
+                       {"column", failure.column},
+                       {"extent", static_cast<int>(s::Extent::not_applied)},
+                       {"package_cleanup", cleanup.package},
+                       {"root_cleanup", cleanup.root}}
+                      .dump();
+    std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+    return 2;
+  }
+  auto bundle = read_native_bundle();
+  if(auto* fault = std::get_if<BundleFailure>(&bundle)) return bundle_error("bundle", std::move(*fault), lease.close());
+  auto deployment = std::get<BundleInventory>(std::move(bundle)).query;
+  deployment.default_recovery_attempts = cfg->recovery_attempts;
+  auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
+  if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate)) {
+    auto cleanup = lease.close();
+    auto report = Json{{"status", "error"},
+                       {"stage", "policy"},
+                       {"policy_code", static_cast<int>(fault->code)},
+                       {"field", static_cast<int>(fault->field)},
+                       {"image_code", static_cast<int>(fault->image.code)},
+                       {"image_system", fault->image.system.value()},
+                       {"registry_close", static_cast<int>(fault->close.status.code)},
+                       {"registry_joined", fault->close.joined},
+                       {"extent", static_cast<int>(s::Extent::not_applied)},
+                       {"package_cleanup", cleanup.package},
+                       {"root_cleanup", cleanup.root}}
+                      .dump();
+    std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+    return 2;
+  }
+  auto observed = read_native_bundle();
+  if(auto* fault = std::get_if<BundleFailure>(&observed)) return bundle_error("bundle_changed", std::move(*fault), lease.close());
+  auto fresh = std::get<BundleInventory>(std::move(observed));
+  if(!same_bundle_images(std::move(deployment), std::move(fresh.query))) return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
+  auto outcome = e::insert_persisted(database.string(), std::get<model::ColdEndpointAdmission>(std::move(candidate)));
   auto cleanup = lease.close();
   if(auto* fault = std::get_if<e::InsertFault>(&outcome)) {
     static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "exists", "endpoint", "verify", "commit"};
@@ -121,10 +190,11 @@ int add_endpoint(std::string root, std::string declaration) {
   auto receipt = std::get<e::InsertReceipt>(std::move(outcome));
   if(!cleanup.ok()) return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
   constexpr std::string_view output = "LLM endpoint declaration inserted. Active selection and stored credentials were unchanged.\n"
-                                      "Model image admission and access are not verified by this operation.\n";
+                                      "Model declaration policy admitted; runtime access and binding are not verified by this operation.\n";
   if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
 
+#endif
 }

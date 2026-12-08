@@ -1463,7 +1463,7 @@ endif()
 # binding consumes the same port as every independent native caller.
 if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
     find_package(SQLite3 3.24 REQUIRED)
-    add_library(pal_native_model_host SHARED model/model_host_port.cpp model/compact_admission.cpp model/request_policy.cpp)
+    add_library(pal_native_model_host SHARED model/model_host_port.cpp model/compact_admission.cpp model/request_policy.cpp model/cold_endpoint_policy.cpp)
     target_include_directories(pal_native_model_host PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/security ${CMAKE_CURRENT_SOURCE_DIR}/control)
     target_link_libraries(pal_native_model_host PUBLIC pal_native_ir PRIVATE pal_native_model_registry pal_native_http SQLite::SQLite3 OpenSSL::Crypto pthread)
     set_target_properties(pal_native_model_host PROPERTIES SOVERSION 145 CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)

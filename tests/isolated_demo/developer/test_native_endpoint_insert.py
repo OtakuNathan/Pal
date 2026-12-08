@@ -12,7 +12,7 @@ import pytest
 
 from tests.isolated_demo.developer.test_native_endpoint_inspect import app, seed, invoke as list_endpoints
 from tests.isolated_demo.developer.test_native_endpoint_mutation import diagnostic, dump_state, setup
-from tests.isolated_demo.developer.test_native_bundle_deployment import provider, _run
+from tests.isolated_demo.developer.test_native_bundle_deployment import provider, relocated_bundle, _run
 from tests.isolated_demo.developer.test_native_dialogue import create_identity_profile
 
 
@@ -30,11 +30,11 @@ def declaration():
     )
 
 
-def invoke(root, *, data=None, path=None):
+def invoke(root, *, data=None, path=None, executable=None):
     if path is None:
         path = root / "declaration.json"
         path.write_text(json.dumps(declaration(), ensure_ascii=False) if data is None else data)
-    command = [str(app()), "llm", "add", "--declaration", str(path), "--runtime-root", str(root)]
+    command = [str(executable or app()), "llm", "add", "--declaration", str(path), "--runtime-root", str(root)]
     if os.environ.get("PAL_NATIVE_ENDPOINT_MUTATION_MEMCHECK") == "1":
         command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
                    "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
@@ -100,7 +100,8 @@ finally:
 
 @pytest.mark.parametrize("case", ["identity", "unknown", "missing", "integer_bool", "wide_int", "missing_image",
                                   "duplicate_key", "nested_duplicate", "wrong_level", "noncanonical_list",
-                                  "wrong_shape", "abort", "rollback", "ignore", "other_write", "rewrite",
+                                  "wrong_shape", "unknown_image", "unknown_strategy", "incompatible_assembly", "unknown_capability",
+                                  "bad_transport", "output_capacity", "effort_vocabulary", "bad_configuration", "abort", "rollback", "ignore", "other_write", "rewrite",
                                   "held_lease", "marker", "symlink", "fifo", "oversized"])
 def test_native_insert_refusal_preserves_existing_configuration(tmp_path, case):
     from pal.packages.process import runtime_lease
@@ -125,6 +126,24 @@ def test_native_insert_refusal_preserves_existing_configuration(tmp_path, case):
         data["input_modalities_blob"] = ["text", "text"]
     elif case == "wrong_shape":
         data["wire_shape"] = "unknown"
+    elif case == "unknown_image":
+        data["capabilities_blob"]["native_model"]["assembly"] = "unregistered_assembly"
+    elif case == "unknown_strategy":
+        data["capabilities_blob"]["native_model"]["common_strategy"] = "unregistered_strategy"
+    elif case == "incompatible_assembly":
+        data["capabilities_blob"]["native_model"]["assembly"] = "deepseek_assembly"
+    elif case == "unknown_capability":
+        data["capabilities_blob"]["sample_unknown_capability"] = True
+    elif case == "bad_transport":
+        data["transport"] = "websocket"
+    elif case == "output_capacity":
+        data["max_output_tokens"] = 999999
+    elif case == "effort_vocabulary":
+        data.update(endpoint_id="openai-gpt-6.2-sol", provider="openai", model_id="gpt-6.2-sol",
+                    wire_shape="openai_response", base_url="https://api.openai.com/v1",
+                    thinking_levels_blob=["off"], default_thinking_level="off")
+    elif case == "bad_configuration":
+        (tmp_path / "config.toml").write_text("[malformed")
     elif case in {"abort", "rollback", "ignore", "other_write", "rewrite"}:
         with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db, db:
             if case in {"abort", "rollback", "ignore"}:
@@ -162,9 +181,13 @@ def test_native_insert_refusal_preserves_existing_configuration(tmp_path, case):
     receipt = diagnostic(result)
     assert receipt["extent"] == 0
     assert receipt["stage"] == {
-        "wrong_shape": "endpoint", "abort": "endpoint", "rollback": "endpoint", "ignore": "endpoint",
+        "wrong_shape": "policy", "unknown_image": "policy", "unknown_strategy": "policy",
+        "incompatible_assembly": "policy", "unknown_capability": "policy", "bad_transport": "policy",
+        "output_capacity": "policy", "effort_vocabulary": "policy", "bad_configuration": "configuration", "abort": "endpoint", "rollback": "endpoint", "ignore": "endpoint",
         "other_write": "verify", "rewrite": "verify", "held_lease": "root_lock", "marker": "endpoint_migration",
     }.get(case, "input")
+    if receipt["stage"] == "policy":
+        assert receipt["registry_joined"] is True and receipt["registry_close"] == 0
     assert dump_state(tmp_path) == before
     assert "private fixture text" not in result.stderr and "SYNTHETIC_NEVER_READ" not in result.stderr
     with runtime_lease(tmp_path):
@@ -192,3 +215,71 @@ def test_insert_then_independent_native_select_generate_and_restore(tmp_path, pr
     assert resumed[0]["restored"] and resumed[0]["checkpoint"] == 1
     assert resumed[1]["text"] == "answer 2" and resumed[1]["checkpoint"] == 2
     assert len(requests) == 2
+
+
+
+@pytest.mark.parametrize("shape,assembly", [
+    ("openai_completion", "default_assembly"),
+    ("openai_response", "default_assembly"),
+    ("anthropic_messages", "default_assembly"),
+    ("gemini_interactions", "gemini_assembly"),
+])
+def test_insert_admits_all_four_actual_shape_descriptors(tmp_path, shape, assembly):
+    setup(tmp_path)
+    candidate = declaration()
+    candidate["wire_shape"] = shape
+    candidate["capabilities_blob"]["native_model"]["assembly"] = assembly
+    result = invoke(tmp_path, data=json.dumps(candidate))
+    assert result.returncode == 0, result.stderr
+    assert row(tmp_path) == candidate
+
+
+@pytest.mark.parametrize("image", ["valid", "missing", "wrong_descriptor"])
+def test_insert_uses_actual_relocated_bundle_images(tmp_path, relocated_bundle, image):
+    executable, image_dir = relocated_bundle
+    root = tmp_path / "runtime"
+    setup(root)
+    before = dump_state(root)
+    shape = next(image_dir.glob("pal_model_openai_completion.*"))
+    if image == "missing":
+        shape.unlink()
+    elif image == "wrong_descriptor":
+        shutil.copyfile(next(image_dir.glob("pal_model_openai_response.*")), shape)
+    result = invoke(root, executable=executable)
+    if image == "valid":
+        assert result.returncode == 0, result.stderr
+        assert row(root) == declaration()
+    else:
+        assert result.returncode == 2 and result.stdout == ""
+        receipt = diagnostic(result)
+        assert receipt["stage"] == ("bundle" if image == "missing" else "policy")
+        assert receipt["extent"] == 0
+        if image == "wrong_descriptor":
+            assert receipt["image_code"] == 3 and receipt["registry_joined"] is True
+        assert dump_state(root) == before
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_insert_subscription_declaration_uses_model_so_without_opening_credentials(tmp_path, valid):
+    setup(tmp_path)
+    original = dump_state(tmp_path)
+    candidate = declaration()
+    candidate.update(endpoint_id="openai-gpt-6.2-sol", provider="openai", model_id="gpt-6.2-sol",
+                     wire_shape="openai_response", base_url="https://api.openai.com/v1",
+                     transport="websocket", auth_kind="oauth", credential_ref="pal.chatgpt:fixture-account",
+                     thinking_levels_blob=["low", "high"], default_thinking_level="low")
+    candidate["capabilities_blob"].update(access_profile="openai_chatgpt")
+    candidate["capabilities_blob"]["native_model"].update(
+        assembly="chatgpt_assembly", features=["subscription_access", "response_continuation"])
+    if not valid:
+        candidate["auth_kind"] = "api_key_ref"
+    response = invoke(tmp_path, data=json.dumps(candidate))
+    if valid:
+        assert response.returncode == 0, response.stderr
+        actual = dump_state(tmp_path)
+        assert any(item[0] == "openai-gpt-6.2-sol" for item in actual[0])
+        assert actual[1:] == original[1:]
+    else:
+        assert response.returncode == 2 and diagnostic(response)["stage"] == "policy"
+        assert dump_state(tmp_path) == original
+    assert "fixture-account" not in response.stdout + response.stderr

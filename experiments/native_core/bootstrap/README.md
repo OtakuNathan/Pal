@@ -1212,19 +1212,37 @@ bounded regular file, without duplicate keys at any depth.
 
 This is the native persisted catalogue's **insert-only** cold operation,
 not the legacy flag-based setup wizard or an endpoint replacement
-operation. It requires the established schema, exact runtime lease and
-absence of a pending endpoint migration. It validates the existing
-catalogue and new declaration within the native storage contract,
-inserts one record and checks the full catalogue readback and absence
-of SQLite write side effects before commit. Duplicate endpoint identity
-is refused, even for identical input. Active selection, effort settings
-and credential material remain unchanged. The receipt certifies the
-durable insertion, not actual model-image admission, credentials,
-provider reachability or permission to modify an existing endpoint.
-The Model Host still owns those policy checks on startup/refresh. Use
-the existing explicit human selection flow after the candidate is
-admitted. Legacy wizard defaults, credential provisioning, replacement
-guards, and live configuration mutation remain separate cutover work.
+operation. It requires the full actual model bundle, established schema,
+exact runtime lease and absence of a pending endpoint migration.
+
+Before opening a write transaction, the native configuration owner
+admits the ordinary dialogue configuration, observes the executable's
+trusted image roster, and passes the exact parsed candidate to the
+Model Host's offline declaration compiler. This is the same policy
+compiler, descriptor validator and shape/strategy identity validation
+as runtime startup. It does not mount a service, configure a credential
+owner or make a provider request. The offline inspector returns a
+move-only admission value for persistence; the raw row parser cannot
+authorize insertion. Unknown logical names, incompatible model policy,
+unsupported capabilities, effort vocabulary and output capacity refuse
+before a database mutation. The surrounding command re-observes the
+trusted images before accepting the value. The image roster remains
+trusted deployment configuration, not a sandbox for untrusted SOs.
+
+Within SQLite the existing catalogue is validated, one row is
+inserted, and the full catalogue readback and absence of write side
+effects are checked before commit. Duplicate endpoint identity is
+refused, even for identical input. Active selection, effort settings
+and credential material remain unchanged. The receipt certifies
+descriptor admission for this candidate and durable insertion, not
+mounted service admission, credentials, provider reachability or
+permission to modify an existing endpoint. Full catalogue publication,
+actual access and binding are still checked at startup/refresh. Use the
+existing explicit human selection flow after the candidate is admitted.
+Legacy wizard defaults, custom explicit-deployment insertion, credential
+provisioning, replacement guards and live configuration mutation remain
+separate cutover work.
+
 
 ### Explicit offline endpoint removal
 

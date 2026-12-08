@@ -525,3 +525,20 @@ Opaque proposal 由 shape 生成独立的 typed `ir::Usage`，原始 usage JSON
 候选并不等于 provider 没有完成该请求。账本失败后的旧 status 不再恢复为
 看似完整的累计值。需要同时重建 Host 和 shape/assembly/strategy images，
 IR SONAME 32 不变。旧 ABI 不能混用。
+
+### Native 冷配置新增的策略验证（Model Host SONAME 145）
+
+`pal-native llm add --declaration ...` 不能只验证 SQLite 字段后写入
+未知策略。完整 bundle 的冷配置入口调用 Model Host 的
+`inspect_cold_endpoint`，使用 startup 相同的
+`compile_endpoint_policies`、真实 SO 描述符以及 shape/common-strategy
+ABI/identity 检查。model-specific 规则仍在 assembly SO；不在 Bootstrap
+增加按 provider/model 分发的白名单。
+
+通过后返回 move-only `ColdEndpointAdmission`，持久化入口必须消费该
+类型，而非任意已 parse 的 Row。冷配置没有 credential owner，不挂载
+endpoint、不授权 provider request；实际模型 access 与全 catalogue
+绑定仍归启动/刷新事务。该检查只发生在明确配置新增，不在 generation
+preflight 增加重复的历史/metadata 准入。部署 image 仍由可信 bundle
+提供，不能由持久化声明指定文件路径。新增符号是 additive API，
+已有 Model Host port 及 image ABI 未改变。

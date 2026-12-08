@@ -7158,3 +7158,44 @@ the source gate remains at 20 known old Python construction/call sites
 and no full production run command. This does not replace the full
 legacy setup, migration, credentials or plugin lifecycle. No live
 activation or remote CI.
+
+### Admit new endpoint configuration through the real model-image policy
+
+This strengthens the prior insert-only cold catalogue owner: a parsed
+Row cannot itself authorize a write. The actual Model Host exports an
+offline candidate operation using the same policy compiler, descriptor
+validation and registry shape/strategy identity checks as startup.
+The admitted value is move-only and required by the SQLite insertion
+operation. It is not a mount, generation pin, access selection or
+provider submission permit. No credentials are resolved; optional paid
+access policy terms remain distinct from runtime binding.
+
+The native CLI requires the full actual bundle, reads the same admitted
+dialogue TOML values, observes the trusted executable-relative image
+roster, performs candidate policy admission, and observes the roster
+again before the transaction. Refusal retains safe policy, image,
+registry join and lease failure evidence; no unverified candidate is
+persisted. No new per-request admission or provider-name strategy
+dispatch in bootstrap, no compatibility fallback. Custom explicit
+deployment insertion, live catalogue mutation, replacement guards and
+full host binding remain separate work. The additive inspection symbol
+does not alter existing model host port or image ABI.
+
+65 focused independent policy, insertion, fresh storage and bundle
+regressions passed, with two additional subscription declaration cases
+passing. The final rebuilt independent executable passes all 40
+focused insertion cases under unsuppressed Memcheck, including actual
+four-shape descriptor admission, incompatible effort/assembly/access
+policy, unknown capability, excessive capacity, unknown image,
+installation/relocation, missing or wrong-identity actual SO, rollback,
+and local synthetic provider dialogue/restart. Actual subscription
+configuration is examined without credentials or a provider request.
+The rich extension and model host were rebuilt; its initial policy
+test refused stale shape ABI artifacts as expected. Rebuilding the
+complete matching shape/assembly/strategy set and driver resolved the
+artifact mismatch; all three focused rich policy/declaration tests
+passed. Nine focused independent CTests passed. The new compiler
+translation unit uses the actual exception-disabled, Lease-checked
+model build flags. No new lifecycle topology, no activation/remote CI.
+The production source gate still identifies the same 20 old
+construction/call sites and no complete production run entry.
