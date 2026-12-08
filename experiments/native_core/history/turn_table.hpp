@@ -3200,7 +3200,32 @@ private:
   }
 
 public:
-  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const& observed) {
+  // One exact whole active record may remain outside the frozen L.
+  // It must be the sole right tail, with no unpublished assistant draft.
+  // This is a value guard; the caller still owns its logical turn.
+  [[nodiscard]] TableOutcome validate_active_tail(TurnKey target) const {
+    auto key = lookup(target.id);
+    if(!key.outcome) return key.outcome;
+    auto active = is_active(target.id);
+    if(!active.outcome) return active.outcome;
+    auto draft = open_round(target.id);
+    if(!draft.outcome) return draft.outcome;
+    if(!target.token || key.token.value != target.token || !active.seen || draft.token.value)
+      return {TableCode::stale, "compact active tail changed or has an open round"};
+    return {};
+  }
+  [[nodiscard]] TableOutcome validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active = {}) const {
+    if(!stamp.whole || stamp.intra) return {TableCode::invalid, "compact requires nonempty closed left"};
+    auto extent = restored_cut_extent({stamp.whole}, false);
+    auto closed = promotable({0, 0}, false);
+    if(!extent.outcome) return extent.outcome;
+    if(!closed.outcome) return closed.outcome;
+    if(stamp.whole > extent.total || closed.position.intra) return {TableCode::stale, "compact cut changed"};
+    if(!active) return closed.position.whole == extent.total ? TableOutcome{} : TableOutcome{TableCode::stale, "compact requires idle closed history"};
+    if(stamp.whole != closed.position.whole || extent.total - stamp.whole != 1) return {TableCode::stale, "compact requires exactly one active right record"};
+    return validate_active_tail(std::move(*active));
+  }
+  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const& observed, std::optional<TurnKey> active = {}) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign archive membership owner"}};
     if(!observed.table || observed.table != table_id_) return {{TableCode::stale, "foreign archive checkpoint table"}};
     auto keys = index();
@@ -3208,7 +3233,12 @@ public:
     if(keys.keys != observed.keys) return {{TableCode::stale, "archive membership differs from checkpoint"}};
     auto closed = promotable({0, 0}, false);
     if(!closed.outcome) return {closed.outcome};
-    if(closed.position.whole != keys.keys.size() || closed.position.intra) return {{TableCode::unsupported, "archive membership requires closed records"}};
+    if(active) {
+      if(closed.position.intra || keys.keys.empty() || closed.position.whole != keys.keys.size() - 1 || keys.keys.back() != *active)
+        return {{TableCode::stale, "archive membership active tail differs from checkpoint"}};
+      if(auto valid = validate_active_tail(std::move(*active)); !valid) return {valid};
+    } else if(closed.position.whole != keys.keys.size() || closed.position.intra)
+      return {{TableCode::unsupported, "archive membership requires closed records"}};
     auto projected = collect_archive_membership();
     if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
     auto value = std::get<ArchiveMembershipProjection>(std::move(projected));

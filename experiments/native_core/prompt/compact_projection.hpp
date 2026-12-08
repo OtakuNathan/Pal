@@ -16,25 +16,22 @@ struct CompactProjection {
   history::FrozenCompactInput source;
   history::CompactSuccessorPin successor;
   std::optional<history::FixedPreambleCommit> next_preamble{};
+  std::optional<history::TurnKey> active_tail{};
 };
 using CompactProjectionResult = std::variant<CompactProjection, history::TableOutcome, EpochFailure>;
 [[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut,
                                                                         std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false,
-                                                                        std::optional<std::vector<EpochContribution>> next_authors = {}) {
+                                                                        std::optional<std::vector<EpochContribution>> next_authors = {},
+                                                                        std::optional<history::TurnKey> active_tail = {}) {
   namespace h = history;
   auto current = cut.read();
   if(current.status != h::Status::ok || !current.stamp)
     return EpochFailure{EpochCode::cut, {}, current.status == h::Status::ok ? h::Status::invalid : current.status};
   auto stamp = std::move(*current.stamp);
-  // This resident composition accepts only closed whole-record L. Active
-  // rounds and arbitrary partial cuts require the enclosing turn owner.
-  if(!stamp.whole || stamp.intra) return h::TableOutcome{h::TableCode::invalid, "compact requires nonempty closed left"};
-  auto extent = table.restored_cut_extent({stamp.whole}, false);
-  auto closed = table.promotable({0, 0}, false);
-  if(!extent.outcome) return extent.outcome;
-  if(!closed.outcome) return closed.outcome;
-  if(stamp.whole > extent.total || closed.position.whole != extent.total || closed.position.intra)
-    return h::TableOutcome{h::TableCode::stale, "compact projection requires idle closed history"};
+  // Only the explicit enclosing active-turn owner can supply an exact
+  // right token; ordinary idle control keeps the closed-history guard.
+  if(handoff && active_tail) return h::TableOutcome{h::TableCode::invalid, "handoff requires idle history"};
+  if(auto valid = table.validate_owned_compact_boundary(stamp, active_tail); !valid) return valid;
   auto observed = observe_epoch(table, cut);
   if(auto* failure = std::get_if<EpochFailure>(&observed)) return *failure;
   auto epoch = std::get<EpochObservation>(std::move(observed));
@@ -64,7 +61,8 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto successor =
       h::project_owned_compact_successor(table, captured.pin, next_preamble ? next_preamble->messages : std::move(preamble), model::replay::window_schema);
   if(!successor.outcome) return successor.outcome;
-  return CompactProjection{std::move(stamp), std::move(epoch), std::move(captured.pin), std::move(source), std::move(successor.pin), std::move(next_preamble)};
+  return CompactProjection{std::move(stamp),         std::move(epoch),         std::move(captured.pin), std::move(source),
+                           std::move(successor.pin), std::move(next_preamble), std::move(active_tail)};
 }
 [[nodiscard]] inline std::optional<history::TableOutcome> validate_compact_source(history::TurnTable const& table, history::CutAuthority const& cut,
                                                                                   CompactProjection const& projection) {
@@ -74,6 +72,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto observed = observe_epoch(table, cut);
   auto* epoch = std::get_if<EpochObservation>(&observed);
   if(!epoch || !epoch->same(projection.epoch)) return history::TableOutcome{history::TableCode::stale, "compact epoch changed"};
+  if(auto valid = table.validate_owned_compact_boundary(projection.stamp, projection.active_tail); !valid) return valid;
   auto frozen = table.validate_owned_compact_span(projection.source_pin, projection.stamp);
   if(!frozen.outcome) return frozen.outcome;
   if(!frozen.seen) return history::TableOutcome{history::TableCode::stale, "compact frozen source changed"};

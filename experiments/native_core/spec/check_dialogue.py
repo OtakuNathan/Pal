@@ -22,6 +22,7 @@ def main() -> int:
     parser.add_argument("--local-text-only", action="store_true", help="Check only the local Resident channel relation and receipt guards")
     parser.add_argument("--resident-control-only", action="store_true", help="Check only the common human model-control transaction and guards")
     parser.add_argument("--cold-roster-only", action="store_true", help="Check only the explicit cold passive roster introduction guards")
+    parser.add_argument("--active-tail-only", action="store_true", help="Check the active-tail compact token and archive debt guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -45,6 +46,26 @@ def main() -> int:
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
+
+    def check_active_tail(work):
+        model = SPEC / "ActiveTailCompactSafety.tla"
+        check(model, "active_tail_compact")
+        for name, before, after, invariant in (
+            ("active_tail_stale_stage", r"/\ captured#0 /\ captured=right", r"/\ captured#0", "StagedExact"),
+            ("active_tail_stale_install", r"/\ captured=staged /\ staged=right", r"/\ captured=staged", "ExactInstall"),
+            ("active_tail_retired_right", "right'=right\n", "right'=0\n", "RightRetained"),
+            ("active_tail_early_reconcile", r"/\ installed /\ durable /\ ~reconciled", r"/\ installed /\ ~reconciled", "ReconciledDurable"),
+            ("active_tail_early_advance", r"/\ installed /\ reconciled /\ ~advanced", r"/\ installed /\ ~advanced", "AdvanceAfterReconcile"),
+        ):
+            source = model.read_text()
+            assert source.count(before) == 1, name
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / model.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
 
     def check_cold_roster(work):
         roster = SPEC / "ColdRosterIntroductionSafety.tla"
@@ -248,6 +269,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
+        if args.active_tail_only:
+            check_active_tail(work)
+            return 0
         if args.cold_roster_only:
             check_cold_roster(work)
             return 0
@@ -671,6 +695,7 @@ def main() -> int:
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [ingress_phase, outbox_phase], invariant)
         check_cold_roster(work)
+        check_active_tail(work)
         check_local_text(work)
         check_resident_control(work)
         human_phase = SPEC / "HumanSessionPhase.tla"

@@ -746,3 +746,82 @@ def test_common_bundle_checklist_prompt_matches_independent_legacy(tmp_path, pro
             assert "completed private note" not in json.dumps(body)
         assert not native_body.get("tools")
         assert "checklist_active" not in json.dumps(native_body)
+
+
+def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_path, provider):
+    import asyncio
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+
+    build = _build()
+    executable = build / "pal-native"
+    driver = build / "native_memory_checkpoint_driver"
+    assert driver.is_file()
+    url, seen = provider
+    root = tmp_path / "r"
+    _seed(root, url)
+    subprocess.run([str(driver), "--seed-active-tail-compact", str(root)], check=True, timeout=15)
+    before = open_resident_journal(root, read_only=True).read()
+    assert before["sequence"] == 2
+    memory = before["modules"]["memory"]["payload"]
+    assert [row["turn_id"] for row in memory["l1_turns"]] == ["compact-summary", "right"]
+    assert memory["l1_turns"][-1]["state"] == "active"
+    outbox = root / "data/core/history-outbox"
+    assert list(outbox.glob("*.json"))
+    assert not seen
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["restored"] and ready["checkpoint"] == 3, ready
+            assert not seen and not list(outbox.glob("*.json"))
+            repaired = open_resident_journal(root, read_only=True).read()
+            assert repaired["sequence"] == 3
+            rows = repaired["modules"]["memory"]["payload"]["l1_turns"]
+            assert [row["turn_id"] for row in rows] == ["compact-summary", "right"] and rows[-1]["state"] == "interrupted"
+            # The archived L has no active right input. Its outbox is
+            # reconciled only after the real interrupted-record repair.
+            archive = [json.loads(line) for file in (root / "data/conversation-history").glob("*.jsonl")
+                       for line in file.read_text().splitlines()]
+            messages = [row for row in archive if row["type"] == "message"]
+            assert {row["message_id"] for row in messages} == {"left-user", "left-assistant"} and len(messages) == 2
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"active-compact-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                frames = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in frames)
+                return frames
+            frames = await send("question after active compact recovery")
+            assert frames[-1]["type"] == "llm_done" and "answer 1" in json.dumps(frames)
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run())
+    assert len(seen) == 1
+    wire = json.dumps(seen[0])
+    assert "private retained active question" in wire and "private retained extra" in wire
+    assert "private left question" not in wire and "new fixed prompt" in wire and "old fixed prompt" not in wire
+    final = open_resident_journal(root, read_only=True).read()
+    assert final["sequence"] == 6 and final["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 1

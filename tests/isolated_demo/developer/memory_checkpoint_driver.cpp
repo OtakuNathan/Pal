@@ -1,4 +1,5 @@
 #include "memory_checkpoint.hpp"
+#include "../../../experiments/native_core/prompt/compact_projection.hpp"
 #include "../../../experiments/native_core/checklist/owner.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
@@ -516,7 +517,213 @@ void reset_checkpoint() {
   std::filesystem::remove_all(directory, error);
   check(!error);
 }
+void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
+  namespace archive = p::archive_outbox;
+  namespace pr = pal::native_v1::prompt;
+  std::error_code error;
+  auto directory = private_seed_root ? *private_seed_root : (std::filesystem::temp_directory_path(error) / "pal-native-active-compact-XXXXXX").string();
+  check(!error && (private_seed_root ? std::filesystem::is_directory(directory, error) : ::mkdtemp(directory.data()) != nullptr));
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::MemoryCheckpoint writer(directory, std::move(*key.key), descriptors());
+    check(restore(writer).code == b::ColdRestoreCode::absent);
+    e::OwnerCell<b::ColdMemory> memory(fresh());
+    auto authors = [](std::string text) {
+      return std::vector<pr::EpochContribution>{
+          {{"identity", "system", "", "", 10, 0, true, false, false}, {"fixture.identity", "", false, false}, std::move(text), {}}};
+    };
+    auto projection = memory.write([&](b::ColdMemory& state) {
+      auto opening = state.records->prepare_opening(
+          "left", {"{}", h::IngressText{"left-user", "private left question", "{}", "user_request"}, "2026-12-07T00:00:00+00:00", std::string{}}, false);
+      check(opening.outcome && opening.changed && state.records->publish(opening.ticket));
+      auto initial = std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+      auto prepared = std::get<pr::EpochPrepared>(
+          pr::prepare_epoch(*state.records, *state.cut, {initial, "left", "private-continuity", opening.token, authors("old fixed prompt")}, false));
+      check(prepared.mutation.changed && state.records->publish(prepared.mutation.ticket));
+      ir::Response response;
+      response.message = {ir::Role::assistant, {ir::Text{"private left answer"}}, "left-assistant"};
+      response.finish_reason = ir::Finish::stop;
+      auto ref = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(response)));
+      check(bool(state.records->stream_response("left", std::move(ref), false, "2026-12-07T00:00:01+00:00").outcome));
+      auto terminal = state.records->prepare_record_action("left", h::CloseAction{h::CloseKind::settle}, false);
+      check(terminal.outcome && terminal.changed && state.records->publish(terminal.ticket));
+      auto current = state.cut->read();
+      check(current.status == h::Status::ok && current.stamp);
+      auto stamp = *current.stamp;
+      stamp.cut_id = "left-cut";
+      stamp.whole = 1;
+      stamp.revision = 1;
+      auto promoted = state.cut->prepare(h::Change::promote, *current.stamp, stamp);
+      check(promoted.status == h::Status::ok && state.cut->publish(promoted.ticket).status == h::Status::ok);
+      auto right_opening = state.records->prepare_opening(
+          "right", {"{}", h::IngressText{"right-user", "private retained active question", "{}", "user_request"}, "2026-12-07T00:00:02+00:00", std::string{}},
+          false);
+      check(right_opening.outcome && right_opening.changed && state.records->publish(right_opening.ticket));
+      check(std::holds_alternative<h::TableOutcome>(pr::capture_compact_projection(*state.records, *state.cut)));
+      return std::get<pr::CompactProjection>(
+          pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), h::TurnKey{"right", right_opening.token.value}));
+    });
+    auto contains_id = [](auto const& ids, std::string id) { return std::ranges::find(ids, id) != ids.end(); };
+    check(contains_id(projection.source.ids, "left-user") && !contains_id(projection.source.ids, "right-user"));
+    check(projection.successor.value && contains_id(projection.successor.value->ids, "right-user") &&
+          !contains_id(projection.successor.value->ids, "left-user"));
+    auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin, projection.active_tail};
+    check(save(writer, memory).reply.sequence == 1);
+    auto run = std::string("private-active-compact");
+    auto timestamp = std::string("2026-12-07T00:00:10+00:00");
+    auto document = std::string(
+        R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private history summarized."},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})");
+    auto candidate = std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
+    memory.write([&](b::ColdMemory& state) {
+      check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+      check(state.cut->ready_run(run, candidate) == h::Status::ok);
+      return true;
+    });
+    auto stage = [&](b::MemoryArchiveSource value) {
+      return memory.read(
+          [&](b::ColdMemory const& state) { return writer.begin_compact_archive(state, std::move(value), run, candidate, "UTC", projection.next_preamble); });
+    };
+    auto install = [&](b::MemoryArchiveSource value) {
+      return memory.write(
+          [&](b::ColdMemory& state) { return writer.begin_install_compact_text(state, std::move(value), run, candidate, document, timestamp); });
+    };
+    auto idle = source;
+    idle.active_tail.reset();
+    check(stage(idle).code == Code::history);
+    auto foreign = source;
+    foreign.active_tail->id = "left";
+    check(stage(foreign).code == Code::history);
+    foreign = source;
+    ++foreign.active_tail->token;
+    check(stage(foreign).code == Code::history);
+    auto offered = stage(source);
+    wait_ready(offered);
+    auto staged = writer.take_compact_archive(offered.ticket);
+    check(staged.ready && staged.transport.ok() && staged.staged && staged.staged->active_tail == source.active_tail);
+    // A genuine owner mutation after archive staging invalidates the
+    // exact active token. No L retirement or durable publication occurs.
+    auto next = memory.write([&](b::ColdMemory& state) {
+      h::InterjectionAppend request{{h::InterjectionMember{h::IngressText{"right-extra", "private retained extra", "{}", "user_interjection"}, "extra"}},
+                                    false,
+                                    "2026-12-07T00:00:03+00:00",
+                                    "right"};
+      auto added = state.records->prepare_interjection("right", std::move(request), false);
+      check(added.outcome && added.changed && state.records->publish(added.ticket));
+      return h::TurnKey{"right", added.token.value};
+    });
+    auto stale = install(source);
+    check(!stale.installed && !stale.history_published && stale.admission.code == Code::history && writer.view().sequence == 1);
+    auto recaptured = memory.read([&](b::ColdMemory const& state) {
+      auto invalid = pr::validate_compact_source(*state.records, *state.cut, projection);
+      check(invalid && invalid->code == h::TableCode::stale);
+      return std::get<pr::CompactProjection>(pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), next));
+    });
+    check(recaptured.successor.value && contains_id(recaptured.successor.value->ids, "right-user") &&
+          !contains_id(recaptured.successor.value->ids, "left-user"));
+    projection = std::move(recaptured);
+    source = {projection.stamp, projection.source_pin, projection.active_tail};
+    check(install(source).admission.code == Code::archive); // cannot borrow prior stage
+    auto right_before = memory.read([&](b::ColdMemory const& state) { return state.records->read("right", {next.token}).payload; });
+    check(!right_before.empty());
+    offered = stage(source);
+    wait_ready(offered);
+    staged = writer.take_compact_archive(offered.ticket);
+    check(staged.ready && staged.transport.ok() && staged.staged && staged.staged->active_tail == source.active_tail);
+    auto installed = install(source);
+    check(installed.installed && installed.history_published && installed.admission.code == Code::ok && installed.cut && installed.cut->whole == 1);
+    check(installed.retired == std::vector<std::string>{"left"});
+    check(memory.read([&](b::ColdMemory const& state) {
+      return state.records->lookup("right").token.value == next.token && state.records->read("right", {next.token}).payload == right_before &&
+             state.records->is_active("right").seen;
+    }));
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); }).code == Code::busy);
+    wait_ready(installed.admission);
+    auto durable = writer.take_save(installed.admission.ticket);
+    check(durable.ready && durable.transport.ok() && durable.reply.failure.ok() && durable.reply.sequence == 2);
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); }).code == Code::archive);
+    if(private_seed_root) {
+      // Test-only recovery seed: the authenticated active-tail compact
+      // checkpoint exists, but the actual archive effect has not run.
+      check(!archive::inventory(directory).names.empty());
+      check(writer.close().ok());
+      return;
+    }
+    auto calendar = std::filesystem::path(directory) / "data/conversation-history";
+    auto backup = calendar.parent_path() / "private-calendar-backup";
+    bool existed = std::filesystem::exists(calendar, error);
+    check(!error);
+    if(existed) {
+      std::filesystem::rename(calendar, backup, error);
+      check(!error);
+    }
+    {
+      std::ofstream obstruction(calendar);
+      obstruction << "private fixture obstruction";
+      check(bool(obstruction));
+    }
+    auto reconcile = memory.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+    wait_ready(reconcile);
+    auto refused = writer.take_archive_reconcile(reconcile.ticket);
+    check(refused.ready && refused.transport.ok() && refused.checkpoint.ok() && refused.archive && refused.archive->stage != archive::ReconcileStage::complete);
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); }).code == Code::archive);
+    std::filesystem::remove(calendar, error);
+    check(!error);
+    if(existed) {
+      std::filesystem::rename(backup, calendar, error);
+      check(!error);
+    }
+    reconcile = memory.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+    wait_ready(reconcile);
+    auto reconciled = writer.take_archive_reconcile(reconcile.ticket);
+    check(reconciled.ready && reconciled.transport.ok() && reconciled.checkpoint.ok() && reconciled.archive &&
+          reconciled.archive->stage == archive::ReconcileStage::complete && reconciled.archive->receipt.code == archive::Code::ok);
+    memory.read([&](b::ColdMemory const& state) {
+      auto now = std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+      check(!now.cold() && now.epoch != projection.epoch.epoch);
+      auto preamble = state.records->preamble_batch(now.epoch, now.preamble);
+      check(preamble.outcome && preamble.messages && preamble.messages->size() == 1);
+      auto text = std::get<ir::Text>(preamble.messages->front().parts.front()).text;
+      check(text.find("new fixed prompt") != text.npos && text.find("old fixed prompt") == text.npos);
+      return true;
+    });
+    auto repeated = save(writer, memory);
+    check(repeated.transport.ok() && repeated.reply.failure.ok() && !repeated.reply.changed && repeated.reply.sequence == 2);
+    check(writer.close().ok());
+  }
+  auto restored = b::read_cold_restore(directory, descriptors());
+  check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 2 && restored.memory);
+  auto keys = restored.memory->records->index().keys;
+  check(keys.size() == 2 && keys.front().id == "compact-summary" && keys.back().id == "right" && restored.memory->records->is_active("right").seen);
+  auto payload = restored.memory->records->read("right", {keys.back().token}).payload;
+  check(payload.find("private retained active question") != payload.npos && payload.find("private retained extra") != payload.npos);
+  std::set<std::string> archived;
+  auto calendar = std::filesystem::path(directory) / "data/conversation-history";
+  for(auto const& entry : std::filesystem::directory_iterator(calendar)) {
+    if(entry.path().extension() != ".jsonl") continue;
+    std::ifstream stream(entry.path());
+    std::string line;
+    while(std::getline(stream, line)) {
+      auto parsed = ir::parse_json(line);
+      auto* value = std::get_if<ir::Json>(&parsed);
+      check(value && value->is_object());
+      if((*value)["type"] == "message") archived.insert((*value)["message_id"].get<std::string>());
+    }
+  }
+  check(archived == std::set<std::string>{"left-user", "left-assistant"});
+  check(p::archive_outbox::inventory(directory).names.empty());
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
 int main(int argc, char** argv) {
+  if(argc == 3 && std::string_view(argv[1]) == "--seed-active-tail-compact") {
+    active_tail_compact(std::string(argv[2]));
+    return 0;
+  }
+  if(argc == 2 && std::string_view(argv[1]) == "--active-tail-compact") {
+    active_tail_compact();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--reset-stale") {
     reset_stale_checkpoint();
     return 0;

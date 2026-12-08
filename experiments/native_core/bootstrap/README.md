@@ -1906,3 +1906,29 @@ Argument syntax/defaults are shared with the portable CLI; no Python
 domain owner is imported before the handoff. A selected executable
 failure is reported rather than retried through another implementation.
 The rest of the command graph has not been admitted by this handoff.
+
+### Whole-L compact with an exact active right tail
+
+The native Prompt/History/Memory compact transaction can now take the
+explicit active turn owner's `TurnKey` in addition to the frozen L
+proof. The admitted extent is nonempty whole-record L followed by
+exactly one active R with no open round; idle control and model handoff
+still require their existing closed-history boundaries. Capture,
+archive staging and installation validate the same right token.
+A changed R requires a new successor capture and a new exact staging
+receipt even if L and the candidate body did not change. There is no
+new result or artifact access authority.
+
+The existing native compact replacement retains the exact right record,
+including its token, revision and message bytes. The new summary and
+optional fixed preamble publish through the existing cut transaction.
+An active-tail installation must join its actual durable checkpoint
+and archive reconciliation before another checkpoint can advance.
+The Memory owner keeps the exact sequence/cut/right archive debt on
+failure; the existing outbox reconciles only the archived L. If the
+process exits after the durable compact but before reconciliation,
+normal authenticated active-record repair closes the preserved R as
+interrupted and joins its checkpoint before archive recovery. The
+current independent dialogue control remains idle-only; this is the
+Memory/History prerequisite for the enclosing automatic Compact turn
+effect, not yet its invocation policy or active-turn lifecycle.

@@ -1013,8 +1013,8 @@ class DialogueOwner::Impl {
       return finish_compact(false, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
     if(!available_ticket()) return finish_compact(true, fault(DialogueCode::exhausted));
     auto receipt = memory_->read([&](ColdMemory const& state) {
-      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
-                                             current.input.timezone, std::move(current.source.next_preamble));
+      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+                                             std::move(identity), current.input.timezone, std::move(current.source.next_preamble));
     });
     auto operation = storage_operation<E::ArchiveCompact>(DialogueOperation::compact_archive, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
@@ -1030,12 +1030,14 @@ class DialogueOwner::Impl {
     if(auto* failed = std::get_if<DialogueFault>(&modules)) return finish_compact(false, std::move(*failed));
     auto install = memory_->write([&](ColdMemory& state) -> MemoryCompactInstall {
       if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate))
-        return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin}, current.input.run, text->value.identity,
-                                                    std::move(text->document), current.input.timestamp, std::get<PassiveContributions>(std::move(modules)));
+        return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+                                                    text->value.identity, std::move(text->document), current.input.timestamp,
+                                                    std::get<PassiveContributions>(std::move(modules)));
       if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) {
         auto identity = opaque->identity;
-        return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
-                                                      std::move(*opaque), current.input.timestamp, std::get<PassiveContributions>(std::move(modules)));
+        return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+                                                      std::move(identity), std::move(*opaque), current.input.timestamp,
+                                                      std::get<PassiveContributions>(std::move(modules)));
       }
       return {{MemoryCheckpointCode::unavailable}};
     });

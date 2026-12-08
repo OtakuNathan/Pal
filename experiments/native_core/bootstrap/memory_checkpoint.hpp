@@ -65,12 +65,14 @@ struct MemoryResetJoin {
 struct MemoryArchiveSource {
   history::OwnerStamp stamp;
   history::FrozenSpanPin pin;
+  std::optional<history::TurnKey> active_tail{};
 };
 struct MemoryArchiveStaged {
   std::uint64_t table, checkpoint_sequence;
   history::OwnerStamp cut;
   std::string run, candidate, source_stamp, header;
   std::optional<history::FixedPreambleCommit> next_preamble{};
+  std::optional<history::TurnKey> active_tail{};
 };
 struct MemoryArchiveJoin {
   persistence::Failure transport{};
@@ -120,6 +122,14 @@ class MemoryCheckpoint final {
   // A successful reset head may have unresolved calendar publication.
   // Keep the exact durable sequence fenced until its archive join succeeds.
   std::optional<std::uint64_t> reset_archive_debt_;
+  // A durable compact of L while R is active must reconcile its exact
+  // preserved right token before a new checkpoint can advance the graph.
+  struct ActiveCompactDebt {
+    std::uint64_t sequence;
+    history::OwnerStamp cut;
+    history::TurnKey right;
+  };
+  std::optional<ActiveCompactDebt> active_compact_debt_;
   enum class Operation { read, save, archive_stage, archive_reconcile, reset };
   struct Pending {
     Operation operation;

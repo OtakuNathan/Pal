@@ -44,6 +44,7 @@ void MemoryCheckpoint::invalidate() noexcept {
   durable_cut_.reset();
   restored_archive_cursor_.reset();
   reset_archive_debt_.reset();
+  active_compact_debt_.reset();
 }
 MemoryCheckpointAdmission MemoryCheckpoint::status() const noexcept {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};
@@ -109,7 +110,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::save_admission() const noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
-  if(reset_archive_debt_) return {MemoryCheckpointCode::archive};
+  if(reset_archive_debt_ || active_compact_debt_) return {MemoryCheckpointCode::archive};
   if(!sequence_) return {MemoryCheckpointCode::unobserved};
   if(*sequence_ == std::numeric_limits<std::uint64_t>::max()) return {MemoryCheckpointCode::overflow};
   return admitted;
@@ -367,7 +368,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
-  if(reset_archive_debt_) return {MemoryCheckpointCode::archive};
+  if(reset_archive_debt_ || active_compact_debt_) return {MemoryCheckpointCode::archive};
   if(!sequence_ || !*sequence_ || !bound_table_) return {MemoryCheckpointCode::unobserved};
   if(!memory.records || !memory.cut || !memory.metadata) return {MemoryCheckpointCode::unavailable};
   auto table = memory.records->identity();
@@ -380,6 +381,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   if(selected.status != Status::ok || !selected.run || candidate.empty() || selected.run->candidate_id != candidate || selected.run->phase != RunPhase::ready)
     return {MemoryCheckpointCode::cut, {}, {}, selected.status == Status::ok ? Status::candidate_conflict : selected.status};
   if(*facts.stamp != source.stamp || !source.stamp.whole || source.stamp.intra) return {MemoryCheckpointCode::cut, {}, {}, Status::stale};
+  if(auto valid = memory.records->validate_owned_compact_boundary(source.stamp, source.active_tail); !valid) return {MemoryCheckpointCode::history, {}, valid};
   auto frozen = memory.records->validate_owned_compact_span(source.pin, source.stamp);
   if(!frozen.outcome) return {MemoryCheckpointCode::history, {}, frozen.outcome};
   if(!frozen.seen) return {MemoryCheckpointCode::history, {}, {TableCode::stale, "compact archive source changed"}};
@@ -401,7 +403,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
                            receipt.ticket.value,
                            {},
                            MemoryArchiveStaged{table.table, *sequence_, source.stamp, std::move(run), std::move(candidate), source.pin.stamp,
-                                               std::move(prepared.header), std::move(next_preamble)}});
+                                               std::move(prepared.header), std::move(next_preamble), std::move(source.active_tail)}});
   admitted.ticket = receipt.ticket.value;
   admitted.fd = lane_->archive_wake_fd();
   return admitted;
@@ -437,13 +439,14 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
   if(pending_) return {{MemoryCheckpointCode::busy}};
+  if(reset_archive_debt_ || active_compact_debt_) return {{MemoryCheckpointCode::archive}};
   if(!sequence_ || !*sequence_ || !bound_table_) return {{MemoryCheckpointCode::unobserved}};
   if(!memory.records || !memory.cut || !memory.metadata) return {{MemoryCheckpointCode::unavailable}};
   auto table = memory.records->identity();
   if(!table.outcome) return {{MemoryCheckpointCode::history, {}, table.outcome}};
   if(table.table != bound_table_ || !source.pin.value || source.pin.value->table != table.table) return {{MemoryCheckpointCode::graph_mismatch}};
   if(!staged_ || staged_->table != table.table || staged_->checkpoint_sequence != *sequence_ || staged_->cut != source.stamp || staged_->run != run ||
-     staged_->candidate != candidate || staged_->source_stamp != source.pin.stamp)
+     staged_->candidate != candidate || staged_->source_stamp != source.pin.stamp || staged_->active_tail != source.active_tail)
     return {{MemoryCheckpointCode::archive}};
   // The enclosing graph must supply its complete snapshot before any
   // table/cut publication. Known malformed passive module objects are
@@ -461,12 +464,8 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   auto span = memory.records->validate_owned_compact_span(source.pin, source.stamp);
   if(!span.outcome) return {{MemoryCheckpointCode::history, {}, span.outcome}};
   if(!span.seen) return {{MemoryCheckpointCode::history, {}, {TableCode::stale, "compact install source changed"}}};
-  auto extent = memory.records->restored_cut_extent({source.stamp.whole}, false);
-  auto closed = memory.records->promotable({0, 0}, false);
-  if(!extent.outcome) return {{MemoryCheckpointCode::history, {}, extent.outcome}};
-  if(!closed.outcome) return {{MemoryCheckpointCode::history, {}, closed.outcome}};
-  if(closed.position.whole != extent.total || closed.position.intra)
-    return {{MemoryCheckpointCode::history, {}, {TableCode::stale, "compact install requires idle closed history"}}};
+  if(auto valid = memory.records->validate_owned_compact_boundary(source.stamp, source.active_tail); !valid)
+    return {{MemoryCheckpointCode::history, {}, valid}};
   // The Memory-only owner has no result/artifact protection authority.
   // Refuse references before retiring any source record.
   auto snapshots = memory.records->initial_snapshot_references();
@@ -572,7 +571,17 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   staged_.reset();
   result.cut = std::move(next);
   result.retired = std::move(prepared.retired);
+  if(source.active_tail) {
+    auto retained = memory.records->validate_owned_compact_boundary(*result.cut, source.active_tail);
+    if(!retained) {
+      result.admission = {MemoryCheckpointCode::history, {}, retained};
+      invalidate();
+      return result;
+    }
+  }
+  auto expected_sequence = *sequence_ + 1;
   result.admission = begin_save_prepared(memory, "resident_checkpoint", std::get<PreparedModules>(std::move(modules)), false);
+  if(source.active_tail) active_compact_debt_.emplace(ActiveCompactDebt{expected_sequence, *result.cut, std::move(*source.active_tail)});
   return result;
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& memory) noexcept {
@@ -591,7 +600,13 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& 
   // coverage. Normal startup reconciliation uses a closed restored graph.
   if(cut.abandoned) return {MemoryCheckpointCode::cut, {}, {}, Status::busy};
   auto const& observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
-  auto membership = memory.records->archive_membership(observed);
+  std::optional<TurnKey> active;
+  if(active_compact_debt_) {
+    if(*sequence_ != active_compact_debt_->sequence || *durable_cut_ != active_compact_debt_->cut) return {MemoryCheckpointCode::archive};
+    active = active_compact_debt_->right;
+    if(auto valid = memory.records->validate_owned_compact_boundary(*durable_cut_, active); !valid) return {MemoryCheckpointCode::history, {}, valid};
+  }
+  auto membership = memory.records->archive_membership(observed, std::move(active));
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
   archive_outbox::Checkpoint checkpoint{durable_cut_->incarnation, {}, std::move(membership.compact_ids)};
   checkpoint.live.reserve(membership.live.size());
@@ -614,8 +629,10 @@ MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_
   // A stale/authentication/uncertain head cannot authorize another archive
   // effect or journal save without a new authenticated observation.
   if(!value.transport.ok() || (!receipt->checkpoint.ok() && receipt->checkpoint.code != Code::busy)) invalidate();
-  else if(reset_archive_debt_ && sequence_ == reset_archive_debt_ && receipt->checkpoint.ok() && receipt->archive && reset_archive_complete(*receipt->archive))
-    reset_archive_debt_.reset();
+  else if(receipt->checkpoint.ok() && receipt->archive && reset_archive_complete(*receipt->archive)) {
+    if(reset_archive_debt_ && sequence_ == reset_archive_debt_) reset_archive_debt_.reset();
+    if(active_compact_debt_ && sequence_ == active_compact_debt_->sequence) active_compact_debt_.reset();
+  }
   return {value.transport, true, receipt->checkpoint, std::move(receipt->archive)};
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {

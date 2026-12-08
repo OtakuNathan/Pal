@@ -9787,3 +9787,53 @@ start/restart under Valgrind (two native processes) reported zero
 definite/indirect/possible losses, zero access errors and only standard
 descriptors. The full production extension/Execution/Bunshin graph
 remains unadmitted; no live configuration or production activation.
+
+### Native whole-L compact transaction preserves an exact active R
+
+The actual Memory checkpoint and Prompt/History owners previously
+required idle closed history for compact projection and installation,
+even though the native TurnTable replacement already supported retaining
+the right suffix. Added an explicit typed active `TurnKey` admission:
+nonempty closed whole L, exactly one active right record and no open
+round. Idle control/handoff retain their existing boundaries. The
+projection validates the captured right token as well as the old
+immutable L/cut proof; staging and install bind the same exact tail.
+An actual interjection changes that token, so the old staged receipt
+cannot install or be reused against the recaptured successor. The
+unchanged L can be staged again with the new exact R evidence.
+
+The actual native archive/storage transaction retains R byte-for-byte
+with the same token. It publishes a new summary and fixed preamble via
+the existing generated cut publication. The durable head joins before
+reconciliation; the Memory owner fences subsequent writes with the exact
+sequence/cut/right debt until the existing archive receipt succeeds.
+A real obstructed archive directory leaves this debt outstanding, and
+retry after restoring only the private fixture directory joins it.
+The calendar contains exactly the two closed L messages, not active R.
+No result/artifact reference authority is added; existing guards remain.
+
+The new standalone driver exercises actual frozen prompt/source and
+successor projections, changed R, stale stage/install, real mmap/encrypted
+checkpoint, archive failure and retry, and authenticated cold restore.
+A second fixture leaves a durable compact with a still-active R and
+unjoined outbox. Actual default common Resident startup recovers it:
+restores the authenticated predecessor, persists interrupted R and the
+new module roster, reconciles L once, then admits a new human turn.
+The real provider request uses the installed new preamble and retained
+right input, not the old compacted left or preamble. The active record
+is never replayed as a new provider submission.
+
+Direct exception-disabled Lease-checked Release build passed; five
+Memory checkpoint CTests, 16 existing actual ordinary dialogue compact/
+reset/handoff cases, and the new common recovery case passed. Valgrind
+on the standalone active-tail transaction and actual common recovery
+reported zero definite/indirect/possible losses, zero access errors and
+only standard descriptors at exit (1,056 and 3,523 reachable dependency/
+cache bytes respectively). Actual TLC passed the new active-tail
+guard companion and five expected mutants, and the existing generated
+DialoguePhase relation and DialogueCompactSafety model passed. No
+new generated lifecycle topology was introduced; the enclosing active
+turn must still hold its logical suspension boundary during the physical
+storage joins. The automatic preflight Compact effect is still to be
+wired into the common TurnProgram, and the full production graph is
+not admitted. No activation, remote CI or push.
