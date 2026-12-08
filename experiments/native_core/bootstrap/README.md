@@ -1076,3 +1076,30 @@ epoch. Actual local RPC and provider-wire tests verify the runtime
 guards and original CLI behavior separately. Other configuration
 operations, complete plugin composition and production entrypoint
 remain cutover requirements.
+
+### Read-only persisted model inventory
+
+The full independent build implements the cold administration command
+
+```sh
+pal-native llm list --runtime-root <directory> [--all] [--json]
+```
+
+It opens the existing database with SQLite read-only access and takes a
+single snapshot of the current endpoint schema, all persisted native
+declarations and the active setting. The endpoint row decoder and settings
+read operation are the same implementations used by the native Model
+owner, not an ORM or separate database schema. The existing migration
+marker is observed before and after the snapshot; no migration is
+attempted and no exclusive runtime lock is created.
+
+The output preserves the legacy command's public table and JSON field
+contract, including disabled filtering, stable order, an absent or
+disabled active identity and opaque catalogue JSON with wide integers.
+Auth references and credentials are never projected. Missing/migrating
+schemas, invalid native declarations and database read failures refuse
+without emitting a partial inventory. Unlike the legacy initializer,
+the inspector does not create missing schema. It validates the existing
+native data-only declaration, not the full legacy provider-policy checks
+or actual image loadability. The production Python CLI and the complete
+configuration-write/migration owner remain cutover requirements.

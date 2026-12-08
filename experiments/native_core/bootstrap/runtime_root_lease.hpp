@@ -1,5 +1,6 @@
 #pragma once
 #include "../persistence/io.hpp"
+#include "endpoint_migration_fence.hpp"
 
 namespace pal::native_v1::bootstrap {
 enum class RuntimeLeaseCode { root_open, native_busy, package_directory, lock_open, lock_type, legacy_busy, io, replaced };
@@ -11,11 +12,6 @@ struct RuntimeLeaseFailure {
   RuntimeLeaseCode code;
   int system = 0, directory_cleanup = 0;
   RuntimeLeaseCleanup cleanup{};
-};
-enum class EndpointMigrationFenceCode { pending, inspection_failed };
-struct EndpointMigrationFenceFailure {
-  EndpointMigrationFenceCode code;
-  int system = 0;
 };
 // The root-directory lease excludes older independent Native hosts. The
 // package file lease is the exact inode used by the portable host, config
@@ -44,12 +40,7 @@ public:
   // journal or secret owner opens. Never read, follow, remove or repair it.
   [[nodiscard]] std::optional<EndpointMigrationFenceFailure> endpoint_migration_fence() const noexcept {
     if(!root_.valid() || !package_.valid()) return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed, EBADF};
-    struct stat info{};
-    int code;
-    do { code = ::fstatat(root_.get(), "endpoint-id-migration.json", &info, AT_SYMLINK_NOFOLLOW); } while(code && errno == EINTR);
-    if(!code) return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::pending};
-    if(errno == ENOENT) return {};
-    return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed, errno};
+    return inspect_endpoint_migration_marker(root_.get());
   }
   [[nodiscard]] static std::variant<RuntimeRootLease, RuntimeLeaseFailure> acquire(std::string root_path) {
     persistence::Descriptor root, packages, file;

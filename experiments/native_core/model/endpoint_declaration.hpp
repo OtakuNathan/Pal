@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/endpoint_declaration_values.hpp"
 #include "pal_native/json_tokens.hpp"
+#include "pal_native/json_values.hpp"
 #include "pal_native/request_policy_values.hpp"
 #include "pal_native/text_trim.hpp"
 #include <algorithm>

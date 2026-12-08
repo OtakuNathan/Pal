@@ -32,26 +32,35 @@ inline constexpr char upsert_sql[] = "INSERT INTO pal_runtime_settings(setting_k
                                      "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at";
 }
 
+inline Reply read_persisted_key(sqlite3* database, std::string key) {
+  if(!database) return {Code::unavailable};
+  sqlite3_stmt* raw = nullptr;
+  auto code = sqlite3_prepare_v2(database, detail::select_sql, -1, &raw, nullptr);
+  detail::Statement statement(raw);
+  if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(database));
+  if((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK) return detail::sqlite_failure(code);
+  code = sqlite3_step(statement.get());
+  if(code == SQLITE_DONE) return {};
+  if(code != SQLITE_ROW) return detail::sqlite_failure(sqlite3_extended_errcode(database));
+  if(sqlite3_column_type(statement.get(), 0) != SQLITE_TEXT) return {Code::invalid};
+  auto* text = sqlite3_column_text(statement.get(), 0);
+  if(!text) return detail::sqlite_failure(sqlite3_extended_errcode(database));
+  auto count = sqlite3_column_bytes(statement.get(), 0);
+  return {Code::ok, 0, 0, Extent::not_applied, std::string(reinterpret_cast<char const*>(text), static_cast<std::size_t>(count))};
+}
+
+[[nodiscard]] inline Reply read_persisted(sqlite3* database, Read value) {
+  auto key = detail::setting_key(std::move(value.key));
+  if(!key) return {Code::invalid};
+  return read_persisted_key(database, std::move(*key));
+}
+
 class Store {
   // Single model FF owner lane. SQLite handles are not shared with the
   // Python provisioning connection or another owner thread.
   detail::Database database_;
   endpoints::RevisionCatalog catalog_revisions_;
-  Reply read_key(std::string key) {
-    sqlite3_stmt* raw = nullptr;
-    auto code = sqlite3_prepare_v2(database_.get(), detail::select_sql, -1, &raw, nullptr);
-    detail::Statement statement(raw);
-    if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-    if((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK) return detail::sqlite_failure(code);
-    code = sqlite3_step(statement.get());
-    if(code == SQLITE_DONE) return {};
-    if(code != SQLITE_ROW) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-    if(sqlite3_column_type(statement.get(), 0) != SQLITE_TEXT) return {Code::invalid};
-    auto* text = sqlite3_column_text(statement.get(), 0);
-    if(!text) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-    auto count = sqlite3_column_bytes(statement.get(), 0);
-    return {Code::ok, 0, 0, Extent::not_applied, std::string(reinterpret_cast<char const*>(text), static_cast<std::size_t>(count))};
-  }
+  Reply read_key(std::string key) { return read_persisted_key(database_.get(), std::move(key)); }
   Reply write_key(std::string key, std::string value, std::string stamp) {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(database_.get(), detail::upsert_sql, -1, &raw, nullptr);

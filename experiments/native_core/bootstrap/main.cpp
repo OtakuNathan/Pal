@@ -16,6 +16,12 @@ int inspect_identity(std::string root, bool json);
 }
 #endif
 
+#ifdef PAL_NATIVE_ENDPOINT_INSPECT
+namespace pal::native_v1::bootstrap {
+int inspect_endpoints(std::string root, bool all, bool json);
+}
+#endif
+
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::string deployment, bool socket);
@@ -39,6 +45,9 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                          "       pal-native identity show --runtime-root <directory> [--json]\n"
+#endif
+#ifdef PAL_NATIVE_ENDPOINT_INSPECT
+                         "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
 #endif
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
@@ -106,6 +115,20 @@ int main(int argc, char** argv) {
   if((argc == 5 || (argc == 6 && std::string_view(argv[5]) == "--json")) && std::string_view(argv[1]) == "identity" && std::string_view(argv[2]) == "show" &&
      std::string_view(argv[3]) == "--runtime-root" && argv[4][0])
     return pal::native_v1::bootstrap::inspect_identity(argv[4], argc == 6);
+#endif
+#ifdef PAL_NATIVE_ENDPOINT_INSPECT
+  if(argc >= 3 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "list") {
+    std::string root;
+    bool all = false, json = false, valid = true;
+    for(int i = 3; i < argc && valid; ++i) {
+      auto flag = std::string_view(argv[i]);
+      if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+      else if(flag == "--all" && !all) all = true;
+      else if(flag == "--json" && !json) json = true;
+      else valid = false;
+    }
+    if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_endpoints(std::move(root), all, json);
+  }
 #endif
   std::fputs(usage, stderr);
   return 2;

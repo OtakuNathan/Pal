@@ -6733,3 +6733,43 @@ zero memory errors, three standard descriptors and 200 still-reachable
 Lease registry bytes). Actual generated review relation/TLC rerun
 passed two positive models and seven expected counterexamples.
 No live activation or remote CI.
+
+### Independent persisted endpoint inventory and settings read
+
+The actual exception-disabled standalone executable exposes a native
+`llm list` command with explicit runtime root, disabled filtering and
+JSON/table presentation. The native cold inventory opens SQLite
+read-only, validates required endpoint schema fields (from the existing
+row .def), legacy identity constraint and complete unique provider/model
+index, and reads all persisted native declarations plus the active
+setting in one read transaction. The runtime settings Store and this
+inspector share the exact same settings read helper. The actual
+startup marker fence is also shared; the inspector checks it before
+and after the snapshot without claiming the runtime's exclusive lease.
+No model images, credentials or provider requests are opened.
+
+The public projection keeps the established CLI fields, ordering and
+Unicode table alignment. The existing lossless canonical encoder
+preserves opaque discovery values including arbitrary-width integers.
+Missing or malformed data and pending migration refuse with typed
+diagnostic evidence and no partial output or DB mutation. Valid
+configured inputs match the pinned independent legacy CLI (parsed JSON
+and byte-exact text output). Invalid persisted schema/index, invalid
+disabled declaration and pending marker also refuse on both paths.
+The new cold inspector intentionally does not initialize missing
+tables, and it applies the native data-only declaration contract,
+not every legacy provider-policy validation or image admission. These
+differences and remaining production CLI/configuration ownership are
+explicit; this does not assert complete phase 2 or 4 parity.
+
+Actual independent focused regression: 28 passed, including 12 inventory
+tests and existing identity/migration/ordinary human model-refresh
+fixtures. All 12 inventory tests passed under Memcheck. Nine native
+bootstrap/restore/settings/control/identity CTests passed; the actual
+exception-disabled settings driver under Memcheck freed all heap
+blocks, with zero access errors and three standard descriptors.
+The rebuilt independent executable has no CPython link. The original
+source cutover gate continues to refuse: 20 known Python construction
+or call sites remain, and the actual help now additionally advertises
+llm (not production run). No new state topology, live activation or
+remote CI.
