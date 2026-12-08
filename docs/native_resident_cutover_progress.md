@@ -5460,3 +5460,41 @@ not full completion. The current production bootstrap still constructs
 `NativeRoundEffects` in `src/pal/core/native_host.py`, and keeps
 `NativeRouteAdmission` in its mixed LLM path. No production code,
 runtime configuration, credentials, or installed process changed.
+
+### Four shape images through actual native human streaming and recovery
+
+Added a private actual-native TTY acceptance fixture for all four
+shape images, not just the completion path. Each independently
+mounted endpoint has a persisted streaming capability and the
+same existing pure-text protocol fixture used by the lower
+Model service tests. A synthetic local HTTP server withholds
+the rest of the response until the TTY receives the first actual
+preview. Subsequent legal liveness/progress frames cover SSE
+comments, Responses keepalive, Anthropic ping and Gemini status
+updates; they never become assistant text. Multiple text blocks
+and Unicode suffixes must reconstruct the exact canonical reply.
+
+For each shape, the second stream fails after previewing a real
+assistant delta. The native terminal must report submitted extent,
+failure and durable interrupted/failed record, not successful
+completion. The third request verifies that the committed first
+answer is replayed and the failed preview is absent. The process
+then closes and reopens the authenticated checkpoint; the fourth
+request must retain the committed history and reach sequence 4.
+Exactly four provider submissions per shape are made, with no
+automatic resend, tool surface or tool invocation.
+
+Actual exception-disabled checked-Lease Host ABI 142, IR 32:
+four new resident integration cases passed; 401 pinned SDK,
+independent wire and actual-image corpus cases passed, and all
+five native Shape CTests passed. The final four resident cases
+also passed under Valgrind across eight actual Native process
+lifecycles with zero definite, indirect or possible loss and zero
+memory errors (2,676 bytes still reachable in each process). The
+actual model-registry/shape/stream generated-relation checker also
+passed 84 safe TLC models and 261 expected mutant counterexamples
+(including Responses item, Anthropic block and Gemini step safety).
+No business code or state topology was changed.
+This verifies the previously missing all-shape streaming
+presentation/recovery boundary, not a complete production
+plugin/Channel graph or live-provider acceptance.

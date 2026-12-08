@@ -326,6 +326,21 @@ ctest --test-dir build/native-shapes -L native-shape --output-on-failure
 
 预期七个 CTest（native_shape_validation、四个形状 actual image、SDK/独立 corpus、actual image stream corpus；未指定 pytest 时两个 corpus 不注册）。实际 image corpus 将已固定的离线 SSE 记录通过动态加载的生产 SO 和内存 transport、真实 stream receipt/close 契约与 source-level decoder 对拍，不访问网络或执行工具。修改 Responses 也需要对另三个 shape 做独立 regressions，因为 scanner/IR/shared helpers 可影响所有实现。
 
+独立 Shape 通过之后，还需要验证真实 Native Resident 的普通人工呈现链路：
+
+```sh
+PAL_NATIVE_MODEL_BUILD=<实际-resident-build-dir> \
+  python -m pytest -q tests/isolated_demo/developer/test_native_dialogue_shape_stream.py
+```
+
+该夹具用四个真实 SO、已持久化的 streaming capability、真实 loopback HTTP/SSE、
+FF receipt、Native History/Memory 和本地 Unix TTY，测试逐段预览直到 provider
+终局、合法 liveness/progress frame 不污染语义正文、坏流后的 typed failure、
+下一轮 replay 和实际进程重启。第二轮坏流已发送的预览不能变成历史中的 assistant
+正文，最终 checkpoint 必须经实际只读认证。可设置 `PAL_NATIVE_DIALOGUE_MEMCHECK=1`
+执行同一生命周期的 Valgrind 验证。没有实际候选 build 的 skip 不计入验收。
+这是普通会话路径的独立证据，不替代完整工具、插件和生产 Channel graph 的验收。
+
 ### Full resident / Release
 
 按当前 `dependencies/README.md` 选用精确 pin 配置完整 native build，在 Release 与 `PAL_NATIVE_LEASE_CHECKING=ON` 两个目录分别构建。不要混用两个 profile 的 .so，或者在 build 尚未完成时对旧 Python extension 启动新 ABI 的测试。

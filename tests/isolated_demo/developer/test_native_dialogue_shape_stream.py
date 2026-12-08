@@ -1,0 +1,230 @@
+"""Four actual native shape images through the ordinary human TTY boundary.
+
+Private loopback provider, synthetic key, ordinary text only. No model
+tool use, live endpoints, Python business runtime or installed Pal process.
+"""
+from __future__ import annotations
+
+import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import threading
+
+import pytest
+
+from pal.channel.endpoints.socket_protocol import read_socket_message
+from pal.tty.session import SocketSession
+from tests.isolated_demo.developer.test_native_item_model_service import events
+from tests.isolated_demo.developer.test_native_model_service import stream_frames
+
+
+ROUTES = {
+    "openai_completion": "/v1/chat/completions",
+    "openai_response": "/v1/responses",
+    "anthropic_messages": "/v1/messages",
+    "gemini_interactions": "/v1/interactions",
+}
+
+
+def stream(shape: str, number: int) -> tuple[bytes, bytes]:
+    """Reuse the existing pure-text lower-layer stream fixtures."""
+    if shape in ("openai_completion", "anthropic_messages"):
+        anthropic = shape == "anthropic_messages"
+        frames = stream_frames(anthropic)
+        split = 3 if anthropic else 2
+    else:
+        gemini = shape == "gemini_interactions"
+        frames = [f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode()
+                  for frame in events(gemini)]
+        split = 3 if gemini else 4
+    # Unique provider generation/item identities and answer content for
+    # each admitted turn. The malformed turn's preview must not become
+    # a committed assistant message on the next request.
+    identities = ("streamed", "generation", "item-a", "item-b")
+    def numbered(frame: bytes) -> bytes:
+        for identity in identities:
+            frame = frame.replace(json.dumps(identity).encode(),
+                                  json.dumps(f"{identity}-{number}").encode())
+        return frame.replace(b"native ", f"answer-{number} ".encode()).replace(
+            "继续".encode(), f"继续-{number}".encode())
+    frames = [numbered(frame) for frame in frames]
+    heartbeat = b": fixture transport heartbeat\n\n"
+    if shape == "openai_response":
+        heartbeat += b'data: {"type":"keepalive","sequence_number":3}\n\n'
+    elif shape == "anthropic_messages":
+        heartbeat += b'event: ping\ndata: {"type":"ping"}\n\n'
+    elif shape == "gemini_interactions":
+        heartbeat += f'data: {json.dumps({"event_type":"interaction.status_update", "interaction_id":f"generation-{number}", "status":"in_progress"})}\n\n'.encode()
+    remainder = b"data: not valid json\n\n" if number == 2 else b"".join(frames[split:])
+    return b"".join(frames[:split]), heartbeat + remainder
+
+
+def prepare(root: Path, shape: str, url: str, build: Path) -> Path:
+    root.chmod(0o700)
+    with sqlite3.connect(root / "pal.sqlite3") as db:
+        db.executescript("""
+            CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);
+            INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','fixture-offline','initial');
+            INSERT INTO pal_runtime_settings VALUES('think_level:fixture-offline','off','initial');
+            CREATE TABLE llm_endpoints(
+                endpoint_id TEXT PRIMARY KEY,provider TEXT,model_id TEXT,display_name TEXT,wire_shape TEXT,transport TEXT,
+                base_url TEXT,auth_kind TEXT,credential_ref TEXT,context_window INTEGER,max_output_tokens INTEGER,
+                thinking_levels_blob TEXT,default_thinking_level TEXT,supports_tools INTEGER,supports_streaming INTEGER,
+                supports_vision INTEGER,input_modalities_blob TEXT,output_modalities_blob TEXT,priority INTEGER,enabled INTEGER,
+                capabilities_blob TEXT,notes TEXT);
+        """)
+        capability = {"prompt_cache": {"enabled": False}}
+        if shape == "gemini_interactions":
+            capability["continuation_mode"] = "full"
+        db.execute("INSERT INTO llm_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("fixture-offline", "fixture", "offline", None, shape, "http", url,
+                    "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 65536, 128, '["off","low","high"]',
+                    "off", 0, 1, 0, '["text"]', '["text"]', 0, 1, json.dumps(capability), None))
+    def artifact(name):
+        path = build / f"pal_model_{name}.so"
+        assert path.is_file(), path
+        return {"identity": name, "path": str(path), "revision": "shape-stream-fixture"}
+    manifest = root / "deployment.json"
+    manifest.write_text(json.dumps({
+        "schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
+        "shapes": [artifact(shape)], "assemblies": [artifact("default_assembly")],
+        "strategies": [artifact("common_strategies")],
+        "selections": [{"endpoint": "fixture-offline", "assembly": "default_assembly",
+                        "strategy": "common_strategies", "ca": "", "direct": True}],
+    }))
+    (root / "config.toml").write_text(
+        "[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=128\n"
+        "[llm]\nrequest_timeout_seconds=20\n")
+    return manifest
+
+
+@pytest.mark.parametrize("shape", ROUTES)
+def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build:
+        pytest.skip("native model build not supplied")
+    build = Path(build).resolve()
+    cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(build / "pal-native")))
+    assert cli.is_file()
+    seen = []
+    sent = [threading.Event() for _ in range(4)]
+    release = [threading.Event() for _ in range(4)]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            number = len(seen)
+            assert number <= 4
+            assert self.path == ROUTES[shape]
+            assert body["model"] == "offline" and body.get("stream")
+            assert not body.get("tools")
+            assert f"question-{number}" in json.dumps(body, ensure_ascii=False)
+            prefix, remainder = stream(shape, number)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Content-Length", str(len(prefix) + len(remainder)))
+            self.end_headers()
+            self.wfile.write(prefix)
+            self.wfile.flush()
+            sent[number - 1].set()
+            assert release[number - 1].wait(25), "native TTY did not receive the actual preview"
+            self.wfile.write(remainder)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        manifest = prepare(tmp_path, shape, f"http://127.0.0.1:{server.server_port}/v1", build)
+        home = tmp_path / "home"
+        home.mkdir()
+        env = {"PATH": os.environ["PATH"], "HOME": str(home),
+               "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python",
+               "PAL_SYNTHETIC_HOST_KEY": "private-shape-fixture", "LANG": "C.UTF-8"}
+        command = [str(cli), "dialogue-socket", "--runtime-root", str(tmp_path),
+                   "--deployment", str(manifest)]
+        memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
+        if memcheck:
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--show-leak-kinds=all", "--errors-for-leak-kinds=definite,indirect,possible", *command]
+
+        async def run(numbers, restored):
+            proc = await asyncio.create_subprocess_exec(
+                *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+            errors = asyncio.create_task(proc.stderr.read())
+            session = None
+            try:
+                ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                assert ready["event"] == "ready" and ready["restored"] == restored, ready
+                if restored:
+                    assert ready["checkpoint"] == 3
+                reader, writer = await asyncio.open_unix_connection(tmp_path / "pal.sock")
+                ids = count()
+                session = SocketSession(reader, writer, read_socket_message, lambda: f"fixture-{next(ids)}")
+                for number in numbers:
+                    request = await session.send(f"question-{number}")
+                    iterator = session.stream_response(request)
+                    preview = await asyncio.wait_for(iterator.__anext__(), 30)
+                    assert preview == {"type": "text_delta", "request_id": request,
+                                       "text": f"answer-{number} "}, preview
+                    assert sent[number - 1].is_set() and not release[number - 1].is_set()
+                    release[number - 1].set()
+                    async def collect():
+                        return [frame async for frame in iterator]
+                    tail = await asyncio.wait_for(collect(), 30)
+                    assert all(frame["request_id"] == request for frame in tail)
+                    if number == 2:
+                        assert tail[-1]["type"] == "error", tail
+                        fault = json.loads(tail[-1]["error_text"])[0]
+                        assert fault["event"] == "turn_failed" and fault["extent"] == 2
+                        assert fault["checkpoint"] == 2 and fault["failure"]
+                        assert not any(frame["type"] == "llm_done" for frame in tail)
+                    else:
+                        assert tail[-1] == {"type": "llm_done", "request_id": request, "finish_reason": "stop"}
+                        assert "".join(frame.get("text", "") for frame in [preview, *tail]
+                                       if frame["type"] == "text_delta") == f"answer-{number} 继续-{number}"
+                request = await session.send("/quit")
+                async def terminal():
+                    return [frame async for frame in session.stream_response(request)]
+                assert (await asyncio.wait_for(terminal(), 30))[-1]["type"] == "done"
+                assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                assert await asyncio.wait_for(proc.wait(), 30) == 0
+            finally:
+                # Release held local provider fragments even on an assertion
+                # failure, and terminate only this private fixture process.
+                if session is not None:
+                    await session.aclose()
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                if memcheck or proc.returncode != 0:
+                    print((await errors).decode(errors="replace"))
+                else:
+                    await errors
+
+        asyncio.run(run((1, 2, 3), False))
+        asyncio.run(run((4,), True))
+        assert len(seen) == 4
+        # Committed prior text survives and remains replayable across restart.
+        # The failed partial preview is never made into assistant history.
+        for current in seen[2:]:
+            wire = json.dumps(current, ensure_ascii=False)
+            assert "answer-1 " in wire and "answer-2 " not in wire, wire
+        assert "answer-3 " in json.dumps(seen[3], ensure_ascii=False)
+        checkpoint = subprocess.check_output([str(cli), "check-checkpoint", "--runtime-root", str(tmp_path)],
+                                             text=True, env=env)
+        assert checkpoint == "checkpoint: authenticated\nsequence: 4\n"
+    finally:
+        for event in release:
+            event.set()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
