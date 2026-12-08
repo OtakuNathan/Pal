@@ -123,6 +123,9 @@ struct DialogueCloseReady {
   ir::ResponseRef accepted;
   // A round point is distinct from eventual closed-record persistence.
   std::optional<DialoguePersistencePoint> round_point{};
+  std::optional<DialogueFault> failure{}, cleanup{};
+  model::Extent extent = model::Extent::not_submitted;
+  bool cancelled = false;
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -154,6 +157,7 @@ struct DialogueTurn {
   bool transient = false;
   // Actual assistant RAM publication, independently of closure/save.
   bool history_accepted = false;
+  bool history_opened = false;
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -262,6 +266,7 @@ struct DialogueClarification {
 struct DialogueClarified {
   bool changed;
 };
+enum class DialogueCloseIntent { completed, interrupted, aborted };
 struct DialogueClose {
   bool closed = false;
   std::optional<DialogueFault> failure;
@@ -294,7 +299,7 @@ public:
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
-  [[nodiscard]] DialogueStep close_turn(DialogueTicket);
+  [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();

@@ -1679,3 +1679,38 @@ An unsuccessful or uncertain save faults startup without retry. A known
 stale, not-applied save leaves the newer head untouched. Reopening an
 already recovered record does not create
 another repair checkpoint. No restored in-flight request is submitted.
+
+### Common Resident ordinary text effects
+
+`DialogueTextEffects` is an actual `EffectPort` for the common native
+`Resident` TurnProgram. A composition transfers its already restored,
+configured DialogueOwner and local text sink on the Resident FF/libuv
+owner loop. The port consumes separate exact domain opening,
+preparation, draft, acceptance, round-point and close receipts. It
+does not run the whole dialogue inside Open or Generate. Journal and
+model readiness are watched on that same loop; no Python effect
+callback, nested turn loop, or blocking turn wait is needed.
+The port keeps one active common lease, one monotonic effect identity,
+one admitted operation and its actual domain credit. The common
+TurnProgram and the generated DialoguePhase remain the only lifecycle
+authorities; the adapter holds their immutable receipt values.
+
+Reply consumes the actual pinned response after the round point and
+hands only an owning text value to the local sink on the original
+opening binding. The sink's outbox acceptance is independent of
+durable checkpoint and physical transmission. Known refusal does not
+revoke accepted History. Provider failure kind, submission extent,
+HTTP status and storage facts are detached diagnostic values; DSO-owned
+response and diagnostic frame pins cannot escape to the channel. Close receives the common program's explicit exit
+intent and returns the separately observed memory and persistence
+outcomes. Non-text effects are refused, not routed through a
+compatibility path. An unsuccessful observation is never converted
+into a successful completion or a retry.
+
+The private direct Resident fixture composes the real model, History,
+Prompt and FF journal owners with a local bounded-lifetime test
+outbox. It verifies disk contents even before the local reply
+admission. This does not yet make the existing independent human
+socket/host use the common port, and is not admission of production
+`run`. The actual channel composition, remaining domain surfaces and
+complete production cutover gates remain open.

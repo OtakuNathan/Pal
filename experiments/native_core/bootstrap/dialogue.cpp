@@ -450,7 +450,7 @@ class DialogueOwner::Impl {
     }
     DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
     turn.completion = ticket;
-    return DialogueCloseReady{ticket, turn.accepted};
+    return DialogueCloseReady{ticket, turn.accepted, {}, turn.report.failure, turn.report.cleanup, turn.report.extent, turn.report.cancelled};
   }
   DialogueStep accept_ready(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -486,14 +486,17 @@ class DialogueOwner::Impl {
     turn.report.history_accepted = true;
     return request_close<E::AcceptDraft>();
   }
-  DialogueStep settle_ready(DialogueTicket ticket) {
+  DialogueStep settle_ready(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact_completion(ticket, S::ClosingRecord) && !exact_completion(ticket, S::RoundSettled)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
     turn.completion.reset();
+    if(intent == DialogueCloseIntent::interrupted) turn.report.cancelled = true;
     auto closure = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
       auto& table = *state.records;
-      auto kind = turn.accepted ? h::CloseKind::settle : turn.report.cancelled || turn.stop ? h::CloseKind::interrupt : h::CloseKind::abort;
+      auto kind = turn.report.cancelled || turn.stop                        ? h::CloseKind::interrupt
+                  : turn.accepted && intent != DialogueCloseIntent::aborted ? h::CloseKind::settle
+                                                                            : h::CloseKind::abort;
       h::CloseAction action{kind};
       if(kind != h::CloseKind::settle) action.reason = kind == h::CloseKind::interrupt ? "explicit turn interruption" : "native dialogue failure";
       auto prepared = table.prepare_record_action(turn.input.turn, std::move(action), false);
@@ -1185,7 +1188,8 @@ class DialogueOwner::Impl {
     if(pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
     DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
     turn_->completion = ticket;
-    return DialogueCloseReady{ticket, turn_->accepted, std::move(point)};
+    return DialogueCloseReady{
+        ticket, turn_->accepted, std::move(point), turn_->report.failure, turn_->report.cleanup, turn_->report.extent, turn_->report.cancelled};
   }
   DialogueStep round_saved(MemorySaveJoin value) { return round_point<E::RoundSaveJoined>(persistence_point(std::move(value))); }
   DialogueStep saved(MemorySaveJoin value) {
@@ -1499,6 +1503,7 @@ public:
     });
     if(!opening.outcome) return fail_before_stream(history_fault(opening.outcome));
     turn.record = true;
+    turn.report.history_opened = true;
     turn.active = opening.token;
     if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
     if(auto error = passive_modules_->record_user(turn.input.turn)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*error)));
@@ -1569,7 +1574,7 @@ public:
     }
     return std::get<DialogueWait>(std::move(operation));
   }
-  DialogueStep close_turn(DialogueTicket ticket) { return settle_ready(ticket); }
+  DialogueStep close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return settle_ready(ticket, intent); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled))
@@ -2090,7 +2095,7 @@ DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->pre
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
 DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
 DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }
-DialogueStep DialogueOwner::close_turn(DialogueTicket ticket) { return impl_->close_turn(ticket); }
+DialogueStep DialogueOwner::close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return impl_->close_turn(ticket, intent); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
 bool DialogueOwner::side_waiting(DialogueTicket ticket, int fd) const noexcept { return impl_->side_waiting(ticket, fd); }

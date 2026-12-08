@@ -8924,3 +8924,51 @@ process leak assertions. Full affected generated relation and TLC:
 reconciliation without recovery save and premature Ready.
 The direct common Resident TurnProgram and actual Reply/CloseTurn
 adapter remain outstanding; no deployment, push or remote CI.
+
+### Drive actual ordinary text domain effects through common Resident
+
+Added the real native `DialogueTextEffects` EffectPort, owned and
+attached on the existing Resident FF/libuv owner loop with a transferred
+already-restored DialogueOwner. The ordinary common TurnProgram now
+actually drives Open (authenticated admission point), Preflight,
+Generate (physical joined draft), Accept, SealRound (authenticated
+round point), Reply (local sink acceptance), and CloseTurn (independent
+memory/point receipt). Each outer ticket is monotonic and lease-bound;
+the native domain tickets remain one-use. No whole-dialogue effect,
+Python bridge, or alternative reducer is invoked. Model/journal FDs
+are watched on the same resident loop without nested turn waiting.
+The CloseTurn intent is applied to the actual History operation,
+including interrupt after already accepted content. Unsupported
+non-text operations do not acquire another route.
+
+The direct private common Resident fixture uses real model requests
+and real encrypted journal points, with an owner-local test outbox.
+It proves the durable active answer before Reply, then the separate
+closure point, actual opening binding, one known local refusal with
+accepted History retained, a physical 429 with submitted extent, a
+successful successor, and a pre-opening refusal with not-applied
+extent. Five common turn leases produce four requests, three outbox
+offers/two accepted replies and eleven durable sequence increments.
+The provider request after the failure retains prior accepted text.
+The first Memcheck exposed a real DSO-lifetime error from retaining
+provider diagnostic frame ownership across model shutdown. The final
+channel contract transfers detached text and concrete diagnostic
+values (including model kind/submission/HTTP and storage facts), not
+model-owned response/diagnostic-frame pins. Residual domain pins are
+released on their owner before shutdown. The final unsuppressed
+five-turn Memcheck has zero definite, indirect or possible loss and
+zero errors (656 still-reachable dependency bytes).
+
+Actual rebuilt exception-disabled adapter: 10 targeted dialogue
+tests plus five CTests (including native Resident, local hub and
+recovery) passed. Full affected dialogue relation/TLC: 30 safe models
+and 101 expected mutant counterexamples, including the new composed
+generated TurnProgram/Dialogue relation with wrong ticket, early
+Reply and early Release mutations. Independent TurnProgram checks:
+7 safe models and 18 expected mutant counterexamples.
+Source audit still explicitly refuses the cutover (18 legacy
+construction/effect sites, six remaining acceptance gates).
+The actual existing private human socket and host still need to use
+this common effect port rather than their independent dialogue driver;
+the full business graph and release gates remain open. No deployment,
+push or remote CI.

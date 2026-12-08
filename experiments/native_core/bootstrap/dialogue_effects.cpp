@@ -1,0 +1,458 @@
+#include "dialogue_effects.hpp"
+#include <algorithm>
+#include <array>
+#include <new>
+#include <thread>
+#include <uv.h>
+
+namespace pal::native_v1::bootstrap {
+namespace {
+bool same(Lease const& a, Lease const& b) noexcept { return a.turn_id == b.turn_id && a.kind == b.kind && a.generation == b.generation; }
+bool same(Ticket const& a, Ticket const& b) noexcept { return same(a.owner, b.owner) && a.sequence == b.sequence; }
+Extent extent(model::Extent value) noexcept {
+  switch(value) {
+  case model::Extent::not_submitted:
+    return Extent::not_applied;
+  case model::Extent::submitted:
+    return Extent::applied;
+  case model::Extent::unknown:
+    return Extent::uncertain;
+  }
+  return Extent::uncertain;
+}
+Fault failure(DialogueFault const& value, Extent effect) {
+  auto kind = FaultKind::unavailable;
+  switch(value.code) {
+  case DialogueCode::invalid:
+  case DialogueCode::history:
+  case DialogueCode::prompt:
+    kind = FaultKind::schema;
+    break;
+  case DialogueCode::stale:
+    kind = FaultKind::stale;
+    break;
+  case DialogueCode::model:
+  case DialogueCode::storage:
+    kind = FaultKind::transport;
+    break;
+  case DialogueCode::unsupported_response:
+  case DialogueCode::reference_owner:
+    kind = FaultKind::unsupported;
+    break;
+  default:
+    break;
+  }
+  auto diagnostic = "native dialogue failure " + std::to_string(static_cast<int>(value.code));
+  if(auto* model = std::get_if<model::Failure>(&value.evidence); model && !model->diagnostic.empty()) diagnostic = model->diagnostic;
+  return {kind, effect, std::move(diagnostic)};
+}
+DialogueTextDiagnostic diagnostic(DialogueFault const& value) {
+  auto mapped = failure(value, Extent::uncertain);
+  DialogueTextDiagnostic detached{value.code, mapped.kind, std::move(mapped.diagnostic)};
+  if(auto* model = std::get_if<model::Failure>(&value.evidence)) {
+    detached.model_kind = model->kind;
+    detached.submission = model->extent;
+    detached.http_status = model->http_status;
+  }
+  if(auto* storage = std::get_if<persistence::Failure>(&value.evidence)) detached.storage = *storage;
+  if(auto* checkpoint = std::get_if<MemoryCheckpointAdmission>(&value.evidence)) {
+    detached.checkpoint = checkpoint->code;
+    detached.storage = checkpoint->storage;
+    detached.history = checkpoint->history.code;
+    detached.cut = checkpoint->cut;
+  }
+  if(auto* history = std::get_if<history::TableOutcome>(&value.evidence)) detached.history = history->code;
+  return detached;
+}
+DialogueCloseIntent intent(ExitKind kind) noexcept {
+  if(kind == ExitKind::completed) return DialogueCloseIntent::completed;
+  if(kind == ExitKind::interrupted) return DialogueCloseIntent::interrupted;
+  return DialogueCloseIntent::aborted;
+}
+std::optional<AcceptedText> answer(ir::ResponseRef value) {
+  if(!value) return {};
+  std::size_t count = 0;
+  for(auto const& part : value->message.parts)
+    if(auto* text = std::get_if<ir::Text>(&part)) {
+      if(text->text.size() > std::numeric_limits<std::size_t>::max() - count) return {};
+      count += text->text.size();
+    }
+  return AcceptedText{std::move(value), count};
+}
+}
+class DialogueTextEffects::Impl {
+  struct NoRecord {};
+  using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueTurn>;
+  struct Active {
+    Lease lease;
+    std::string binding, message;
+    Boundary boundary;
+    std::optional<TextRef> text;
+  };
+  struct Watch {
+    uv_poll_t handle{};
+    Impl* owner;
+    int fd;
+  };
+  uv_loop_t* loop_ = nullptr;
+  std::thread::id owner_thread_;
+  std::unique_ptr<DialogueOwner> owner_;
+  std::unique_ptr<DialogueTextSink> sink_;
+  std::optional<DialogueTextRecipe> recipe_;
+  std::optional<Active> active_;
+  std::optional<Effect> pending_;
+  std::optional<DialogueWait> waiting_;
+  std::array<std::unique_ptr<Watch>, 8> watches_;
+  std::uint64_t last_sequence_ = 0;
+  bool poisoned_ = false;
+
+  bool on_owner() const noexcept { return owner_ && owner_thread_ == std::this_thread::get_id(); }
+  template <class Op> void complete(Terminal<Op> value) {
+    auto request = std::get<Request<Op>>(std::move(*pending_));
+    pending_.reset();
+    request.finish(std::move(value));
+  }
+  void diagnose(DialogueFault const& value) { sink_->diagnose(diagnostic(value)); }
+  Point point(DialoguePersistencePoint value) {
+    if(auto* fault = std::get_if<DialogueFault>(&value)) {
+      diagnose(std::move(*fault));
+      return {Persistence::degraded};
+    }
+    return {Persistence::saved};
+  }
+  void fault_pending(Fault value) {
+    if(!pending_) return;
+    auto request = std::move(*pending_);
+    pending_.reset();
+    std::visit(
+        [&](auto call) {
+          using Op = std::decay_t<decltype(call.input)>;
+          if constexpr(std::is_same_v<Op, CloseTurn>) {
+            call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, CloseDiagnostic{value.kind, value.diagnostic}});
+          } else call.finish(std::move(value));
+        },
+        std::move(request));
+  }
+  void io_fault(int status) {
+    poisoned_ = true;
+    fault_pending({FaultKind::transport, Extent::uncertain, "native dialogue receipt watch: " + std::to_string(status)});
+  }
+  void watch(DialogueWait wait) {
+    waiting_ = std::move(wait);
+    auto fd = waiting_->fd;
+    auto existing = std::find_if(watches_.begin(), watches_.end(), [fd](auto const& item) { return item && item->fd == fd; });
+    if(existing == watches_.end()) {
+      existing = std::find_if(watches_.begin(), watches_.end(), [](auto const& item) { return !item; });
+      if(existing == watches_.end()) return io_fault(UV_ENOSPC);
+      auto slot = std::unique_ptr<Watch>(new(std::nothrow) Watch);
+      if(!slot) return io_fault(UV_ENOMEM);
+      slot->owner = this;
+      slot->fd = fd;
+      int status = uv_poll_init(loop_, &slot->handle, fd);
+      if(status) return io_fault(status);
+      slot->handle.data = slot.get();
+      *existing = std::move(slot);
+    }
+    auto status = uv_poll_start(&(*existing)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+      auto& self = *static_cast<Watch*>(handle->data)->owner;
+      if(auto stopped = uv_poll_stop(handle); stopped) return self.io_fault(stopped);
+      if(status) return self.io_fault(status);
+      if(!self.waiting_) return self.io_fault(UV_EINVAL);
+      auto ticket = self.waiting_->ticket;
+      self.waiting_.reset();
+      self.consume(self.owner_->advance(ticket));
+    });
+    if(status) io_fault(status);
+  }
+  void save_boundary(DialogueStep step) {
+    if(auto* opened = std::get_if<DialogueOpened>(&step)) active_->boundary = std::move(*opened);
+    else if(auto* prepared = std::get_if<DialoguePrepared>(&step)) active_->boundary = std::move(*prepared);
+    else if(auto* draft = std::get_if<DialogueDraft>(&step)) active_->boundary = std::move(*draft);
+    else if(auto* closing = std::get_if<DialogueCloseReady>(&step)) active_->boundary = std::move(*closing);
+    else if(auto* terminal = std::get_if<DialogueTurn>(&step)) active_->boundary = std::move(*terminal);
+  }
+  Fault stopped_or_failed(DialogueStep step, Extent effect) {
+    if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
+      if(closing->cancelled) return {FaultKind::cancelled, effect, "interrupted at native boundary"};
+      if(closing->failure) {
+        auto value = failure(*closing->failure, effect);
+        diagnose(*closing->failure);
+        return value;
+      }
+      if(closing->cleanup) {
+        auto value = failure(*closing->cleanup, effect);
+        diagnose(*closing->cleanup);
+        return value;
+      }
+    }
+    if(auto* terminal = std::get_if<DialogueTurn>(&step)) {
+      if(terminal->cancelled) return {FaultKind::cancelled, effect, "interrupted at native boundary"};
+      if(terminal->failure) {
+        auto value = failure(*terminal->failure, effect);
+        diagnose(*terminal->failure);
+        return value;
+      }
+      if(terminal->cleanup) {
+        auto value = failure(*terminal->cleanup, effect);
+        diagnose(*terminal->cleanup);
+        return value;
+      }
+    }
+    if(auto* error = std::get_if<DialogueFault>(&step)) {
+      auto value = failure(*error, effect);
+      diagnose(std::move(*error));
+      return value;
+    }
+    return {FaultKind::unavailable, Extent::uncertain, "unexpected native dialogue receipt"};
+  }
+  template <class Op> void fail_step(DialogueStep step, Extent effect) {
+    auto error = stopped_or_failed(step, effect);
+    save_boundary(std::move(step));
+    complete<Op>(std::move(error));
+  }
+  void closed(DialogueTurn value) {
+    auto memory = value.memory_closed || !value.history_opened ? decltype(CloseReceipt::memory){MemoryClosed{}}
+                                                               : decltype(CloseReceipt::memory){CloseUnconfirmed{"native history closure not confirmed"}};
+    auto persisted = value.checkpoint      ? ClosePoint::saved
+                     : value.persistence   ? ClosePoint::degraded
+                     : value.memory_closed ? ClosePoint::unconfirmed
+                                           : ClosePoint::not_attempted;
+    std::optional<CloseDiagnostic> diagnostic;
+    if(value.cleanup || value.persistence) {
+      auto error = value.cleanup ? *value.cleanup : *value.persistence;
+      auto mapped = failure(error, Extent::uncertain);
+      diagnostic.emplace(CloseDiagnostic{mapped.kind, mapped.diagnostic});
+      diagnose(std::move(error));
+    }
+    if(value.memory_closed || !value.history_opened) active_.reset();
+    complete<CloseTurn>({std::move(memory), persisted, std::move(diagnostic)});
+  }
+  void continue_close() {
+    if(!active_) return fault_pending({FaultKind::stale, Extent::uncertain, "no matching native turn"});
+    if(std::holds_alternative<NoRecord>(active_->boundary)) {
+      active_.reset();
+      return complete<CloseTurn>({MemoryClosed{}, ClosePoint::not_attempted, {}});
+    }
+    auto kind = intent(std::get<Request<CloseTurn>>(*pending_).input.kind);
+    if(auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary)) return consume(owner_->close_turn(closing->ticket, kind));
+    if(auto* terminal = std::get_if<DialogueTurn>(&active_->boundary)) return closed(std::move(*terminal));
+    if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) {
+      auto ticket = opened->ticket;
+      if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
+      return consume(owner_->preflight(ticket));
+    }
+    if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) {
+      auto ticket = prepared->ticket;
+      if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
+      return consume(owner_->submit(ticket)); // stopped before any provider submission
+    }
+    if(auto* draft = std::get_if<DialogueDraft>(&active_->boundary)) {
+      auto ticket = draft->ticket;
+      if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
+      return consume(owner_->accept(ticket)); // stopped before history publication
+    }
+    return fault_pending({FaultKind::closure_pending, Extent::uncertain, "missing native record boundary"});
+  }
+  void consume(DialogueStep step) {
+    if(auto* wait = std::get_if<DialogueWait>(&step)) return watch(std::move(*wait));
+    if(!pending_) return io_fault(UV_EINVAL);
+    if(std::holds_alternative<Request<Open>>(*pending_)) {
+      if(auto* opened = std::get_if<DialogueOpened>(&step)) {
+        if(!opened->point) {
+          auto ticket = opened->ticket;
+          active_->boundary = *opened;
+          return consume(owner_->checkpoint_opening(ticket));
+        }
+        auto result = point(std::move(*opened->point));
+        active_->boundary = std::move(*opened);
+        return complete<Open>(result);
+      }
+      if(std::holds_alternative<DialogueFault>(step)) {
+        bool published = std::holds_alternative<DialogueOpened>(active_->boundary);
+        bool unknown = std::get<DialogueFault>(step).code == DialogueCode::invariant;
+        if(!published && !unknown) active_->boundary = NoRecord{};
+        auto error = stopped_or_failed(std::move(step), published ? Extent::applied : unknown ? Extent::uncertain : Extent::not_applied);
+        return complete<Open>(std::move(error));
+      }
+      auto applied =
+          std::holds_alternative<DialogueCloseReady>(step) || (std::holds_alternative<DialogueTurn>(step) && std::get<DialogueTurn>(step).history_opened);
+      return fail_step<Open>(std::move(step), applied ? Extent::applied : Extent::not_applied);
+    }
+    if(std::holds_alternative<Request<Preflight>>(*pending_)) {
+      if(auto* prepared = std::get_if<DialoguePrepared>(&step)) {
+        active_->boundary = *prepared;
+        return complete<Preflight>(Preflight::Result{Prepared{}});
+      }
+      return fail_step<Preflight>(std::move(step), Extent::not_applied);
+    }
+    if(std::holds_alternative<Request<Generate>>(*pending_)) {
+      if(auto* draft = std::get_if<DialogueDraft>(&step)) {
+        active_->boundary = *draft;
+        return complete<Generate>(Generate::Result{DraftRef{draft->ticket.sequence}});
+      }
+      auto observed = std::holds_alternative<DialogueCloseReady>(step) ? extent(std::get<DialogueCloseReady>(step).extent)
+                      : std::holds_alternative<DialogueTurn>(step)     ? extent(std::get<DialogueTurn>(step).extent)
+                                                                       : Extent::uncertain;
+      return fail_step<Generate>(std::move(step), observed);
+    }
+    if(std::holds_alternative<Request<Accept>>(*pending_)) {
+      if(auto* accepted = std::get_if<DialogueCloseReady>(&step); accepted && accepted->accepted) {
+        auto text = answer(accepted->accepted);
+        if(!text) return fail_step<Accept>(std::move(step), Extent::applied);
+        TextRef reference{accepted->ticket.sequence, std::move(*text)};
+        active_->text = reference;
+        active_->boundary = std::move(*accepted);
+        return complete<Accept>(Accept::Result{Answer{std::move(reference)}});
+      }
+      return fail_step<Accept>(std::move(step), Extent::not_applied);
+    }
+    if(std::holds_alternative<Request<SealRound>>(*pending_)) {
+      if(auto* sealed = std::get_if<DialogueCloseReady>(&step); sealed && sealed->round_point) {
+        auto result = point(*sealed->round_point);
+        active_->boundary = std::move(*sealed);
+        return complete<SealRound>(result);
+      }
+      return fail_step<SealRound>(std::move(step), Extent::uncertain);
+    }
+    if(std::holds_alternative<Request<CloseTurn>>(*pending_)) {
+      if(auto* terminal = std::get_if<DialogueTurn>(&step)) return closed(std::move(*terminal));
+      if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
+        active_->boundary = std::move(*closing);
+        return continue_close();
+      }
+      return fault_pending(stopped_or_failed(std::move(step), Extent::uncertain));
+    }
+    fault_pending({FaultKind::unsupported, Extent::not_applied, "not a native human text effect"});
+  }
+  void begin(Request<Open> const& request) {
+    auto user = request.input.opening;
+    auto lease = request.ticket.owner;
+    active_.emplace(Active{lease, user.binding, user.message_id, NoRecord{}});
+    auto now = dialogue_timestamp();
+    auto epoch = owner_->epoch();
+    if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || !request.input.opening.text || request.input.opening.body ||
+       request.input.opening.binding.empty() || request.ticket.owner.kind != TurnKind::chat || lease.turn_id != user.message_id) {
+      if(auto* error = std::get_if<DialogueFault>(&epoch)) diagnose(*error);
+      return complete<Open>(Fault{FaultKind::schema, Extent::not_applied, "invalid native human opening"});
+    }
+    auto observed = std::get<prompt::EpochObservation>(std::move(epoch));
+    auto policy = recipe_->policy;
+    policy.timestamp = *now;
+    auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
+    active_->boundary = std::monostate{};
+    auto turn = lease.turn_id;
+    auto response = turn + "-assistant";
+    consume(owner_->begin({std::move(turn), std::move(user.message_id), std::move(*user.text), std::move(*now), std::move(response), "resident-human-text",
+                           std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), recipe_->surface,
+                           recipe_->limits, recipe_->timeout_ms, recipe_->stream}));
+  }
+
+public:
+  bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe, std::unique_ptr<DialogueTextSink> sink) noexcept {
+    if(owner_ || !owner || !sink || recipe.surface.policy.tool_choice != "none" || !recipe.surface.suffix.empty() ||
+       !std::holds_alternative<prompt::EpochObservation>(owner->epoch()))
+      return false;
+    owner_thread_ = std::this_thread::get_id();
+    poisoned_ = false;
+    last_sequence_ = 0;
+    loop_ = &loop;
+    owner_ = std::move(owner);
+    sink_ = std::move(sink);
+    recipe_ = std::move(recipe);
+    return true;
+  }
+  Enqueue submit(Effect effect) noexcept {
+    if(!on_owner()) return Enqueue::closed;
+    if(pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
+    auto ticket = std::visit([](auto const& request) { return request.ticket; }, effect);
+    if(!ticket.sequence || !ticket.owner.generation || ticket.sequence <= last_sequence_) return Enqueue::duplicate;
+    if(active_ && !same(active_->lease, ticket.owner)) return Enqueue::invalid;
+    if(!active_ && !std::holds_alternative<Request<Open>>(effect)) return Enqueue::invalid;
+    last_sequence_ = ticket.sequence;
+    pending_ = std::move(effect);
+    if(poisoned_) {
+      fault_pending({FaultKind::unavailable, Extent::uncertain, "native dialogue owner faulted"});
+      return Enqueue::queued;
+    }
+    if(auto* open = std::get_if<Request<Open>>(&*pending_)) {
+      if(active_) fault_pending({FaultKind::stale, Extent::not_applied, "existing native record"});
+      else begin(*open);
+    } else if(std::holds_alternative<Request<CloseTurn>>(*pending_)) continue_close();
+    else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
+    else if(auto* preflight = std::get_if<Request<Preflight>>(&*pending_)) {
+      auto* opened = std::get_if<DialogueOpened>(&active_->boundary);
+      if(opened && preflight->input.mode == RoundMode::ordinary) consume(owner_->preflight(opened->ticket));
+      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening"});
+    } else if(auto* generate = std::get_if<Request<Generate>>(&*pending_)) {
+      auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary);
+      if(prepared && generate->input.mode == RoundMode::ordinary) consume(owner_->submit(prepared->ticket));
+      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native preparation"});
+    } else if(auto* accept = std::get_if<Request<Accept>>(&*pending_)) {
+      auto* draft = std::get_if<DialogueDraft>(&active_->boundary);
+      if(draft && accept->input.mode == RoundMode::ordinary && accept->input.draft.value == draft->ticket.sequence) consume(owner_->accept(draft->ticket));
+      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native draft"});
+    } else if(auto* seal = std::get_if<Request<SealRound>>(&*pending_)) {
+      auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
+      if(closing && closing->accepted && !closing->round_point && std::holds_alternative<AnswerRound>(seal->input.round))
+        consume(owner_->seal_round(closing->ticket));
+      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact accepted native round"});
+    } else if(auto* reply = std::get_if<Request<Reply>>(&*pending_)) {
+      auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
+      auto& text = reply->input.text;
+      if(!closing || !closing->round_point || !active_->text || text.value != active_->text->value || text.source.response != active_->text->source.response ||
+         text.source.bytes != active_->text->source.bytes)
+        fault_pending({FaultKind::stale, Extent::not_applied, "no exact sealed native answer"});
+      else {
+        auto accepted = std::move(*active_->text);
+        active_->text.reset();
+        std::string body;
+        body.reserve(accepted.source.bytes);
+        for(auto const& part : accepted.source.response->message.parts)
+          if(auto* text = std::get_if<ir::Text>(&part)) body += text->text;
+        if(body.size() != accepted.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native accepted text extent changed"});
+        else complete<Reply>(sink_->enqueue({active_->binding, active_->message, std::move(body)}));
+      }
+    } else fault_pending({FaultKind::unsupported, Extent::not_applied, "human text owner does not accept this effect"});
+    return Enqueue::queued;
+  }
+  void cancel_generation(Ticket const& ticket) noexcept {
+    if(!on_owner() || !pending_ || !waiting_) return;
+    auto* work = std::get_if<Request<Generate>>(&*pending_);
+    if(work && same(work->ticket, ticket))
+      if(auto error = owner_->stop(waiting_->ticket)) diagnose(std::move(*error));
+  }
+  DialogueClose detach() noexcept {
+    if(!on_owner()) return {false, DialogueFault{DialogueCode::wrong_owner}};
+    // No watched operation can be silently discarded during a normal stop.
+    int watch_failure = 0;
+    for(auto& watch : watches_) {
+      if(!watch) continue;
+      if(auto code = uv_poll_stop(&watch->handle); code) watch_failure = code;
+      auto* detached = watch.release();
+      uv_close(reinterpret_cast<uv_handle_t*>(&detached->handle), [](uv_handle_t* handle) { delete static_cast<Watch*>(handle->data); });
+    }
+    // If a physical watch failed, the explicit close remains unconfirmed.
+    // Destroy the domain on its owning thread: lane destructors join actual
+    // admitted work, but this does not invent a logical closure or replay it.
+    active_.reset();
+    waiting_.reset();
+    pending_.reset();
+    auto receipt = owner_->close();
+    if(watch_failure && receipt.closed) receipt = {false, DialogueFault{DialogueCode::invariant}};
+    if(receipt.failure) diagnose(*receipt.failure);
+    owner_.reset();
+    sink_.reset();
+    recipe_.reset();
+    return receipt;
+  }
+};
+DialogueTextEffects::DialogueTextEffects() : impl_(std::make_unique<Impl>()) {}
+DialogueTextEffects::~DialogueTextEffects() = default;
+bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe,
+                                 std::unique_ptr<DialogueTextSink> sink) noexcept {
+  return impl_->attach(loop, std::move(owner), std::move(recipe), std::move(sink));
+}
+DialogueClose DialogueTextEffects::detach() noexcept { return impl_->detach(); }
+Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }
+void DialogueTextEffects::cancel_generation(Ticket const& ticket) noexcept { impl_->cancel_generation(ticket); }
+}

@@ -1,0 +1,56 @@
+#pragma once
+#include "dialogue.hpp"
+#include "pal_native/resident.hpp"
+
+namespace pal::native_v1::bootstrap {
+// Ordinary human text is the only input surface of this adapter. Its
+// recipe is a value from the already initialized native model/prompt owner.
+struct DialogueTextRecipe {
+  model::HostGenerationPolicyQuery policy;
+  model::budget::Surface surface;
+  model::budget::Limits limits;
+  std::vector<prompt::EpochContribution> cold, warm;
+  std::uint32_t timeout_ms = 30000;
+  bool stream = false;
+};
+struct DialogueTextDelivery {
+  std::string binding, message, text;
+};
+// The channel can retain this diagnostic beyond model SO retirement. No
+// provider response, diagnostic-frame pin or DSO-owned allocation crosses.
+struct DialogueTextDiagnostic {
+  DialogueCode domain;
+  FaultKind kind;
+  std::string diagnostic;
+  std::optional<model::FailureKind> model_kind;
+  std::optional<model::Extent> submission;
+  std::optional<unsigned> http_status;
+  std::optional<persistence::Failure> storage;
+  std::optional<MemoryCheckpointCode> checkpoint;
+  std::optional<history::TableCode> history;
+  std::optional<history::Status> cut;
+};
+// Local acceptance is a separate owner effect, not proof of transmission.
+class DialogueTextSink {
+public:
+  virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
+  virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
+  virtual ~DialogueTextSink() = default;
+};
+// The common Resident drives each effect on its actual FF/libuv owner.
+// An already restored/configured owner is transferred on that same loop.
+// No Python effect bridge, second reducer, implicit tool route or fallback.
+class DialogueTextEffects final : public EffectPort {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+
+public:
+  DialogueTextEffects();
+  ~DialogueTextEffects();
+  DialogueTextEffects(DialogueTextEffects const&) = delete;
+  [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
+  [[nodiscard]] DialogueClose detach() noexcept;
+  Enqueue submit(Effect) noexcept override;
+  void cancel_generation(Ticket const&) noexcept override;
+};
+}

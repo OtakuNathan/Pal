@@ -1,4 +1,7 @@
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
+#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
+#endif
 #include "../../../experiments/native_core/checklist/owner.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_host.hpp"
@@ -1555,6 +1558,13 @@ void passive_execution_clock() {
   check(original[1].payload.bytes == captured[1].payload.bytes);
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--resident-effects-enabled") {
+#ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
+    return 0;
+#else
+    return 77;
+#endif
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--passive-execution-clock") {
     passive_execution_clock();
     return 0;
@@ -1726,6 +1736,136 @@ int main(int argc, char** argv) {
     check(!ec);
     return 0;
   }
+#ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
+  if(mode == "resident-effects") {
+    namespace n = pal::native_v1;
+    struct Trace final : n::Observer {
+      std::atomic<unsigned> releases{0};
+      std::vector<std::pair<std::string, n::TraceOp>> submitted;
+      unsigned accepted = 0, rejected = 0, failed = 0;
+      std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>> faults;
+      void observe(n::Trace const& value) noexcept override {
+        std::visit(
+            [&](auto const& event) {
+              using Event = std::decay_t<decltype(event)>;
+              if constexpr(Event::mark == n::Mark::effect_submitted) submitted.emplace_back(event.subject.ticket.owner.turn_id, event.subject.op);
+              else if constexpr(Event::mark == n::Mark::local_reply_accepted) ++accepted;
+              else if constexpr(Event::mark == n::Mark::effect_completed) {
+                if(auto* failed = std::get_if<n::FailureCode>(&event.status)) {
+                  ++this->failed;
+                  faults.emplace_back(event.subject.ticket.owner.turn_id, event.subject.op, failed->kind, failed->extent);
+                }
+              } else if constexpr(Event::mark == n::Mark::failure) {
+                if(event.status.kind == n::FaultKind::outbox_rejected) ++rejected;
+                else ++failed;
+              } else if constexpr(Event::mark == n::Mark::released) releases.fetch_add(1, std::memory_order_release);
+            },
+            value.observation);
+      }
+    } trace;
+    b::DialogueTextEffects effects;
+    struct Results {
+      std::vector<b::DialogueTextDelivery> outbox;
+      std::vector<b::DialogueTextDiagnostic> diagnostics;
+      std::vector<std::uint64_t> round_sequences;
+      unsigned offers = 0;
+    } results;
+    struct Sink final : b::DialogueTextSink {
+      Results& results;
+      std::string root;
+      Sink(Results& value, std::string directory) : results(value), root(std::move(directory)) {}
+      n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
+        auto observed = b::read_cold_restore(root, descriptors());
+        check(observed.code == b::ColdRestoreCode::prepared && observed.memory && observed.memory->records->is_active(delivery.message).seen);
+        auto messages =
+            take<h::MessageSeries>(observed.memory->records->read_messages(delivery.message, observed.memory->records->lookup(delivery.message).token));
+        check(messages && !messages->empty() && messages->back().role == ir::Role::assistant);
+        // Channel ownership ends at detached text. The durable
+        // History retains the full native provider replay independently.
+        std::string durable_text;
+        for(auto const& part : messages->back().parts)
+          if(auto* text = std::get_if<ir::Text>(&part)) durable_text += text->text;
+        check(durable_text == delivery.text && messages->back().replay && messages->back().replay->shape.value == "openai_completion" &&
+              messages->back().replay->endpoint_id == "endpoint");
+        results.round_sequences.push_back(observed.sequence);
+        ++results.offers;
+        if(delivery.binding == "rejected-binding") return n::DeliveryRejected{"private outbox refusal"};
+        auto id = "private-local-" + delivery.message;
+        results.outbox.push_back(std::move(delivery));
+        return n::OutboxAccepted{std::move(id)};
+      }
+      void diagnose(b::DialogueTextDiagnostic value) noexcept override { results.diagnostics.push_back(std::move(value)); }
+    };
+    struct Service final : n::LoopService {
+      b::DialogueTextEffects& port;
+      Results& results;
+      std::string root;
+      m::MountInput mount;
+      b::DialogueClose closure;
+      Service(b::DialogueTextEffects& effect, Results& output, std::string directory, m::MountInput provider)
+          : port(effect), results(output), root(std::move(directory)), mount(std::move(provider)) {}
+      bool attach(uv_loop_s& loop) noexcept override {
+        auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
+        check(key.failure.ok() && key.key);
+        auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
+        auto step = owner->start();
+        while(auto* wait = std::get_if<b::DialogueWait>(&step)) {
+          check(wait_identity_fixture(wait->fd) == 0);
+          step = owner->advance(wait->ticket);
+        }
+        check(take<b::DialogueStarted>(std::move(step)).sequence == 0);
+        auto generation = configure(*owner, std::move(mount));
+        auto sample = input(*owner, generation, "fixture", "unused", false);
+        auto cold = sample.contributions;
+        auto warm = sample.contributions;
+        for(auto& contribution : warm) contribution.text.reset();
+        return port.attach(loop, std::move(owner),
+                           {std::move(sample.policy), std::move(sample.surface), sample.limits, std::move(cold), std::move(warm), sample.timeout_ms, false},
+                           std::make_unique<Sink>(results, root));
+      }
+      void shutdown() noexcept override { closure = port.detach(); }
+    } service(effects, results, directory, mount(argv[1], argv[2]));
+    auto created = n::Resident::create({8, 16, 2}, effects, trace, nullptr, &service);
+    auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));
+    const std::array<std::string, 5> messages{"first", "second", "third", "fourth", "invalid"};
+    for(std::size_t i = 0; i < messages.size(); ++i) {
+      check(resident->post(n::UserInput{messages[i], "private " + messages[i] + " question",
+                                        i == 4   ? ""
+                                        : i == 1 ? "rejected-binding"
+                                                 : "bound-" + messages[i]}) == n::Enqueue::queued);
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while(trace.releases.load(std::memory_order_acquire) < i + 1 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      check(trace.releases.load(std::memory_order_acquire) == i + 1);
+    }
+    auto drain = resident->stop_and_join();
+    check(drain.clean && service.closure.closed);
+    check(results.offers == 3 && results.outbox.size() == 2 && results.round_sequences == std::vector<std::uint64_t>{2, 5, 10});
+    check(results.outbox[0].binding == "bound-first" && results.outbox[1].binding == "bound-fourth" && trace.accepted == 2 && trace.rejected == 1 &&
+          trace.failed == 2 && !results.diagnostics.empty());
+    check(results.diagnostics.front().model_kind && results.diagnostics.front().submission == m::Extent::submitted &&
+          results.diagnostics.front().http_status == 429);
+    check(trace.faults == std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>>{
+                              {"third", n::TraceOp::generate, n::FaultKind::transport, n::Extent::applied},
+                              {"invalid", n::TraceOp::open, n::FaultKind::schema, n::Extent::not_applied}});
+    for(auto const& message : messages) {
+      std::vector<n::TraceOp> sequence;
+      for(auto const& [turn, operation] : trace.submitted)
+        if(turn == message) sequence.push_back(operation);
+      using O = n::TraceOp;
+      if(message == "invalid") check(sequence == std::vector<O>{O::open, O::close_turn});
+      else if(message == "third") check(sequence == std::vector<O>{O::open, O::preflight, O::generate, O::close_turn});
+      else check(sequence == std::vector<O>{O::open, O::preflight, O::generate, O::accept, O::seal_round, O::reply, O::close_turn});
+    }
+    auto durable = b::read_cold_restore(directory, descriptors());
+    check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == 11 && durable.memory && durable.memory->records->index().keys.size() == 4);
+    for(auto const& message : messages) check(!durable.memory->records->is_active(message).seen);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
+#endif
   if(mode == "restore-conflict") {
     auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(created.failure.ok() && created.key);

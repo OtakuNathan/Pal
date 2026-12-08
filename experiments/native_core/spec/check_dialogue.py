@@ -52,6 +52,26 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(phase, "phase")
         check(safety, "safety", True)
+        effect_binding = SPEC / "DialogueEffectBindingSafety.tla"
+        program_phase = SPEC / "TurnProgramPhase.tla"
+        check(effect_binding, "effect_binding", [phase, program_phase])
+        for name, before, after, invariant in (
+            ("effect_binding_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket",
+             r"/\ claimed'=ticket", "ExactJoin"),
+            ("effect_binding_reply_before_round", r'domain="RoundSettled" /\ roundSeen /\ ' + "pe'=\"ReplyReady\"",
+             "pe'=\"ReplyReady\"", "ReplyPhaseSealed"),
+            ("effect_binding_release_before_close", r'/\ (closed \/ (~opened /\ domain="Ready"))',
+             r"/\ TRUE", "ReleaseAfterClose"),
+        ):
+            source = effect_binding.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / effect_binding.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, [phase, program_phase], invariant)
         side_phase = SPEC / "SideQuestionPhase.tla"
         side_emitter = work / "side-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

@@ -43,7 +43,7 @@ def assert_native_control_panel(panel):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     side_interrupt = mode == "cli-socket-side-interrupt"
     if side_interrupt:
@@ -57,6 +57,11 @@ def test_native_dialogue_owner(mode, tmp_path):
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
+    if mode == "resident-effects":
+        capability = subprocess.run([str(driver), "--resident-effects-enabled"], capture_output=True, timeout=10)
+        if capability.returncode == 77:
+            pytest.skip("common Resident owner disabled in this build")
+        assert capability.returncode == 0, capability.stderr
     seen = []
     bindings = []
     authorizations = []
@@ -151,7 +156,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 }), 4: "private third answer"}[number]
             stream = mode == "stream" or (mode in ("cli-socket", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config") and body.get("stream"))
             preview_split = 0
-            if (mode == "failures" and number == 1) or (mode == "cli" and number == 3):
+            if (mode == "failures" and number == 1) or (mode in ("cli", "resident-effects") and number == 3):
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
             elif mode == "failures" and number == 2:
@@ -1567,6 +1572,15 @@ def test_native_dialogue_owner(mode, tmp_path):
             assert seen[0][0] == "/v1/chat/completions" and seen[0][1]["model"] == "offline-b"
             assert not seen[0][1].get("tools") and "first question" in json.dumps(seen[0][1])
             assert seen[0][1]["reasoning_effort"] == "low"
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(result.stderr)
+            return
+        if mode == "resident-effects":
+            assert len(seen) == 4
+            wire = json.dumps(seen[-1][1])
+            assert all(f"private {name} question" in wire for name in ("first", "second", "third", "fourth"))
+            assert "private first answer" in wire and "private second answer" in wire
+            assert all(not body.get("tools") for _, body in seen)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return
