@@ -5447,7 +5447,7 @@ for order in legacy-first native-first; do
   PAL_NATIVE_DIALOGUE_BENCHMARK_ORDER="$order" \
   PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT="$b/ordinary-benchmark-final-$order.json" \
   .venv-native/bin/python -m pytest -q -s \
-    tests/isolated_demo/developer/test_native_dialogue_legacy_oracle.py -k benchmark
+    tests/isolated_demo/developer/test_native_dialogue_legacy_oracle.py -k 'benchmark and not benchmark-common-bundle'
 done
 ```
 
@@ -9609,3 +9609,64 @@ relations are unchanged.
 The default clock is passive accounting, not the full Execution owner:
 reference-bearing snapshots and file grants remain unadmitted. No new
 operation authority, production activation or remote push was performed.
+
+### Default common Resident ordinary-dialogue performance
+
+Reused the independently pinned legacy oracle (without removing its
+full prompt or tool schema) and measured the current actual default
+common Resident at `a0d67f43`. No deployment override, no Python
+interpretation in the native process, no real provider access. Each
+order-reversed trial sends the same 104 ordinary human questions over
+real Unix sockets to each runtime, with a local synthetic HTTP/1.1
+text response. Exact human semantic transcript and terminal text
+match for all 104 exchanges. The common native entry authenticates
+312 checkpoint publications (opening, round, close), and its
+Memory v6, Checklist v1 and Execution v2 payload contains exactly
+104 passive semantic input advances with no result references.
+The legacy checkpoint has its actual l1_saved receipt. Both native
+listener closures join. This is a larger actual composition than
+the previous independent dialogue benchmark.
+
+| Trial / implementation | p50 ms | p95 ms | p99 ms | Warm median RSS MiB | Warm median PSS MiB | Peak VmHWM MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy first / Python | 220.310 | 401.698 | 423.455 | 213.71 | 191.33 | 219.03 |
+| Legacy first / Common native | 2.063 | 4.433 | 4.956 | 30.04 | 18.84 | 32.71 |
+| Native first / Python | 217.916 | 405.771 | 424.557 | 213.75 | 191.31 | 219.35 |
+| Native first / Common native | 2.351 | 5.020 | 5.580 | 30.10 | 18.87 | 32.77 |
+
+Warm p50 is about 93–107x lower and RSS about 86% lower in this
+ordinary text fixture. As before, the two prompt surfaces are not
+identical (legacy request sizes 60,622 to 75,660 bytes; native
+1,686 to 16,724 bytes). Different durability schedules, unmounted
+plugin contributors, tool graphs, and resident-only process memory
+scope preclude a whole-production speedup claim. There is no model
+compute in this measurement. No performance tuning was done.
+
+Reproduction using the actual direct Release/Lease-checked/no-exception
+build and the pinned independent checkout:
+
+```sh
+b="$PWD/build/native-resident-cutover-direct"
+export PYTHONPATH="$PWD/src:$PWD"
+export PAL_NATIVE_MODEL_BUILD="$b"
+export PAL_NATIVE_DIALOGUE_CLI="$b/pal-native"
+export PAL_NATIVE_CATALOGUE_LEGACY_ROOT="$PWD/build/native-cutover-legacy-27874658"
+export PAL_NATIVE_DIALOGUE_BENCHMARK=1
+for order in legacy-first native-first; do
+  PAL_NATIVE_DIALOGUE_BENCHMARK_ORDER="$order" \
+  PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT="$b/common-bundle-dialogue-$order.json" \
+  .venv-native/bin/python -m pytest -q -s \
+    tests/isolated_demo/developer/test_native_dialogue_legacy_oracle.py -k benchmark-common-bundle
+done
+```
+
+Both trials passed (30.37 s and 30.38 s). Reports retain individual
+measurements, exact artifact digests, build settings and actual
+entry/roster evidence. Re-ran the production source admission audit:
+18 old Python construction/effect sites remain, and no public
+production `run` is admitted. These ordinary-dialogue measurements
+are one piece of the original acceptance gate, not release certification.
+The exact native executable SHA-256 for both runs is
+`ef47a63072e8c69edff0a1246fe7356375db5023408c822d8bd36ad7b06ea471`.
+Both authenticated legacy migration fixtures also passed after sharing
+the private endpoint declaration helper (2 passed, 19.12 s).

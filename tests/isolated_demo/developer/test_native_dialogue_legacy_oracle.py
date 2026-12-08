@@ -27,9 +27,11 @@ CONTROL_ORACLES = ("effort", "model", "handoff", "responses", "anthropic", "gemi
     *(pytest.param(control, False, id=control) for control in (*CONTROL_ORACLES, "migration")),
     *(pytest.param(control, True, id=f"{control}-common") for control in CONTROL_ORACLES),
     pytest.param("migration", True, id="migration-common-bundle"),
-    pytest.param("benchmark", False, id="benchmark", marks=pytest.mark.skipif(
-        os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
-        reason="explicit Linux ordinary-dialogue performance run")),
+    *(pytest.param("benchmark", common, id="benchmark-common-bundle" if common else "benchmark",
+                   marks=pytest.mark.skipif(
+                       os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
+                       reason="explicit Linux ordinary-dialogue performance run"))
+      for common in (False, True)),
 ])
 def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
     legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
@@ -222,6 +224,19 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                            for endpoint in endpoints],
         }))
 
+        def declare_builtin_fixture_endpoints():
+            # Synthetic legacy fixture endpoints predate native image declarations.
+            # Declare their current binding in the private catalogue, not in history.
+            declaration = {"assembly": "default_assembly", "common_strategy": "common_strategies",
+                           "replay_contract": "fixture:legacy-import", "options": {}}
+            with sqlite3.connect(new_root / "pal.sqlite3") as connection:
+                for endpoint, raw in connection.execute("SELECT endpoint_id,capabilities_blob FROM llm_endpoints").fetchall():
+                    capabilities = json.loads(raw or "{}")
+                    capabilities["native_model"] = declaration
+                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                                       (json.dumps(capabilities), endpoint))
+            manifest.unlink()
+
         if benchmark:
             import asyncio
             from itertools import count
@@ -232,8 +247,18 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
             new_root.chmod(0o700)
             native_env = {**env, "PAL_HOME": str(new_root),
                           "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python"}
-            native_command = [str(cli), "dialogue-socket", "--runtime-root", str(new_root),
-                              "--deployment", str(manifest)]
+            native_command = [str(cli), "dialogue-resident-socket" if common else "dialogue-socket",
+                              "--runtime-root", str(new_root)]
+            if common:
+                # Remove only the local fixture's disabled stub endpoint; it
+                # has no native HTTP binding. Use the real installed roster.
+                result = subprocess.run([str(cli), "llm", "delete", "stub-stub-model",
+                                         "--runtime-root", str(new_root)], text=True,
+                                        capture_output=True, timeout=30, env=native_env)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                declare_builtin_fixture_endpoints()
+            else:
+                native_command.extend(["--deployment", str(manifest)])
 
             async def native_measure():
                 proc = await asyncio.create_subprocess_exec(
@@ -245,6 +270,8 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                 try:
                     ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                     assert ready["event"] == "ready" and not ready["restored"], ready
+                    if common:
+                        assert ready["common_resident"] and ready["checkpoint"] == 0, ready
                     reader, writer = await asyncio.open_unix_connection(new_root / "pal.sock")
                     numbers = count()
                     session = SocketSession(reader, writer, read_socket_message, lambda: str(next(numbers)))
@@ -265,7 +292,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                     request = await session.send("/quit")
                     frames = await asyncio.wait_for(collect(), 20)
                     assert frames[-1]["type"] == "done"
-                    assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                    closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                    assert closed["event"] == "closed"
+                    if common:
+                        assert closed["configuration_closed"], closed
                     assert await asyncio.wait_for(proc.wait(), 30) == 0, (await errors).decode()
                     return {"ready": ready_memory, "turns": samples, "libpython_loaded": False}
                 finally:
@@ -304,7 +334,17 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                 wire_sizes[name] = list(request_sizes)
             checkpoint = subprocess.check_output([str(cli), "check-checkpoint", "--runtime-root", str(new_root)],
                                                  text=True, env=native_env)
-            assert checkpoint == f"checkpoint: authenticated\nsequence: {len(answers)}\n", checkpoint
+            expected_sequence = len(answers) * (3 if common else 1)
+            assert checkpoint == f"checkpoint: authenticated\nsequence: {expected_sequence}\n", checkpoint
+            if common:
+                from pal.memory.persistence.journal import open_resident_journal
+                snapshot = open_resident_journal(new_root, read_only=True).read()
+                assert snapshot["sequence"] == expected_sequence
+                assert {name: module["schema_version"] for name, module in snapshot["modules"].items()} == {
+                    "memory": "6", "checklist": "1", "execution": "2"}
+                execution = snapshot["modules"]["execution"]["payload"]
+                assert execution["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == len(answers)
+                assert execution["result_snapshots"]["refs"] == []
             # Exact human semantic parity, not equality of the unrelated
             # full legacy tool/identity prompt and the ordinary native prompt.
             for i, (old_body, new_body) in enumerate(zip(wires["legacy"], wires["native"], strict=True)):
@@ -340,7 +380,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                     build_profile[key] = line.split("=", 1)[1]
             cpu = next(line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                        if line.startswith("model name"))
-            report = {"legacy_revision": revision,
+            report = {"native_entry": native_command[1],
+                      "native_manifest": "installed-default" if common else "explicit-fixture",
+                      "native_checkpoint_sequence": expected_sequence,
+                      "legacy_revision": revision,
                       "native_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                       "native_executable_sha256": digest(cli),
                       "native_model_host_sha256": digest(build / "libpal_native_model_host.so"),
@@ -353,7 +396,8 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                       "turn_count": len(answers), "warmup_turns": 4,
                       "measurements": measurements, "request_body_bytes": wire_sizes,
                       "summary": {name: stats(name, data) for name, data in measurements.items()}}
-            path = Path(os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT", str(build / "ordinary-dialogue-benchmark.json")))
+            default_report = "common-bundle-dialogue-benchmark.json" if common else "ordinary-dialogue-benchmark.json"
+            path = Path(os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT", str(build / default_report)))
             path.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(report["summary"], indent=2))
             return
@@ -484,18 +528,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
             diagnostic("llm", "delete", "stub-stub-model", "--runtime-root", str(new_root))
             assert durable() == before
             if common:
-                # This synthetic legacy endpoint fixture predates native
-                # assembly declarations. Supply its explicit current
-                # endpoint binding without editing the imported checkpoint.
-                declaration = {"assembly": "default_assembly", "common_strategy": "common_strategies",
-                               "replay_contract": "fixture:legacy-import", "options": {}}
-                with sqlite3.connect(new_root / "pal.sqlite3") as connection:
-                    for endpoint, raw in connection.execute("SELECT endpoint_id,capabilities_blob FROM llm_endpoints").fetchall():
-                        capabilities = json.loads(raw or "{}")
-                        capabilities["native_model"] = declaration
-                        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
-                                           (json.dumps(capabilities), endpoint))
-                manifest.unlink()
+                declare_builtin_fixture_endpoints()
                 assert durable() == before
 
             async def resume_common(word):
