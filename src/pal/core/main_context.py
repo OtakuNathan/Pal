@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, TypeVar, overload
 from pal.core.event_handler_registry import EventHandlerRegistry
 from pal.core.event_source_registry import EventSourceRegistry
 from pal.core.control_action_registry import ControlActionHandlerRegistry
-from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
+from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry, ModuleLifecycleOwnerRegistryPort
 from pal.core.module_registry import ModuleHandle, ModuleRegistry, ModuleRegistryPort
 from pal.core.module_publication import ModulePublications, ModulePublicationsPort
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry, PromptFragmentRegistryPort
@@ -35,7 +35,7 @@ class MainContext:
     control_action_registry: ControlActionHandlerRegistry = field(init=False)
     prompt_fragment_registry: PromptFragmentRegistryPort = field(default_factory=PromptFragmentRegistry)
     prompt_layout: PromptLayoutPort | None = None
-    lifecycle_owner_registry: ModuleLifecycleOwnerRegistry = field(default_factory=ModuleLifecycleOwnerRegistry)
+    lifecycle_owner_registry: ModuleLifecycleOwnerRegistryPort = field(default_factory=ModuleLifecycleOwnerRegistry)
     turn_event_bus: TurnEventBus = field(default_factory=TurnEventBus)
     introspection_registry: dict[str, IntrospectionPort] = field(default_factory=dict)
     port_registry: PortRegistry = field(default_factory=PortRegistry)

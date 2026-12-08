@@ -14,6 +14,7 @@
 #include "../kernel/module_roster.hpp"
 #include "../kernel/port_roster.hpp"
 #include "../kernel/module_publication.hpp"
+#include "../kernel/module_lifecycle.hpp"
 #include "pending_control_binding.hpp"
 #include "owner_event_refs_binding.hpp"
 #include "model_selection_commit_binding.hpp"
@@ -229,6 +230,66 @@ public:
   View read() const {
     if(!caller()) return {Code::foreign_owner};
     if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([](Value const& owner) { return owner.read(); });
+  }
+};
+class ModuleLifecycleDirectory {
+  using Value = ::pal::native_v1::kernel::lifecycle::SerializedDirectory;
+  using Code = ::pal::native_v1::kernel::lifecycle::Code;
+  using Route = ::pal::native_v1::kernel::lifecycle::Route;
+  using Call = ::pal::native_v1::kernel::lifecycle::Call;
+  using View = ::pal::native_v1::kernel::lifecycle::View;
+  const std::int64_t interpreter_ = PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  const bool valid_;
+  Value value_;
+  lease::access::exclusive_access<Value, lease::access::shared> access_;
+  bool caller() const noexcept {
+#ifdef Py_GIL_DISABLED
+    return false;
+#else
+    return PyGILState_Check() && PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get())) == interpreter_;
+#endif
+  }
+  Code admission() const noexcept { return !caller() ? Code::foreign_owner : !valid_ ? Code::invalid : Code::ok; }
+
+public:
+  explicit ModuleLifecycleDirectory(unsigned version) : valid_(version == 1), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
+  unsigned register_owner(::pal::native_v1::kernel::lifecycle::OwnerBinding value) {
+    auto code = admission();
+    if(code == Code::ok) code = access_.write([value = std::move(value)](Value& owner) mutable { return owner.register_owner(std::move(value)); });
+    return static_cast<unsigned>(code);
+  }
+  unsigned bind(::pal::native_v1::kernel::lifecycle::ModuleBinding value) {
+    auto code = admission();
+    if(code == Code::ok) code = access_.write([value = std::move(value)](Value& owner) mutable { return owner.bind(std::move(value)); });
+    return static_cast<unsigned>(code);
+  }
+  Route resolve(std::string name) const {
+    if(auto code = admission(); code != Code::ok) return {code};
+    auto access = access_.borrow_ro();
+    return access.read([name = std::move(name)](Value const& owner) { return owner.resolve(name); });
+  }
+  Route begin(::pal::native_v1::kernel::lifecycle::Request value) {
+    if(auto code = admission(); code != Code::ok) return {code};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.begin(std::move(value)); });
+  }
+  Call select(::pal::native_v1::kernel::lifecycle::Resolution value) {
+    if(auto code = admission(); code != Code::ok) return {code};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.select(std::move(value)); });
+  }
+  unsigned settle(::pal::native_v1::kernel::lifecycle::Receipt value) {
+    auto code = admission();
+    if(code == Code::ok) code = access_.write([value = std::move(value)](Value& owner) mutable { return owner.settle(std::move(value)); });
+    return static_cast<unsigned>(code);
+  }
+  unsigned abandon(::pal::native_v1::kernel::lifecycle::Ticket value) {
+    auto code = admission();
+    if(code == Code::ok) code = access_.write([value](Value& owner) { return owner.abandon(value); });
+    return static_cast<unsigned>(code);
+  }
+  View read() const {
+    if(auto code = admission(); code != Code::ok) return {code};
     auto access = access_.borrow_ro();
     return access.read([](Value const& owner) { return owner.read(); });
   }
@@ -685,6 +746,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "module_roster_converters.hpp"
 #include "port_roster_converters.hpp"
 #include "module_publication_converters.hpp"
+#include "module_lifecycle_converters.hpp"
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
 #include "checklist_converters.hpp"
@@ -1247,6 +1309,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ModuleRoster::register_all(*state->context, module);
     portal::exports::PortRoster::register_all(*state->context, module);
     portal::exports::ModulePublication::register_all(*state->context, module);
+    portal::exports::ModuleLifecycleDirectory::register_all(*state->context, module);
     portal::exports::IdentityProjection::register_all(*state->context, module);
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
@@ -1535,6 +1598,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||

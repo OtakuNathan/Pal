@@ -5999,3 +5999,45 @@ the full production run entry. The native publication owner is a
 real retired Python authority within mixed composition, not
 completion of PluginHost, Turn Owner or the entire release goal.
 No live activation or remote CI.
+
+### Native administrative lifecycle directory and settlement
+
+Root native Bootstrap selects NativeLifecycleDirectory, and actual
+NativeCoreHost requires that directory instead of constructing the
+legacy ModuleLifecycle owner. The C++ directory owns ordered owner
+bindings and module mappings, snapshots the exact explicit/fallback
+route, validates the ordered membership-receipt prefix, and owns
+the selected ticket and detached-module status ledger. It validates
+the original/normalized module identity against the native Unicode
+strip contract. Only the exact selected owner and successful
+administrative status can change detached membership. Python invokes
+the existing administrative callbacks, retaining their opaque binding
+tokens while the native operation is live. No adapter lock is held
+across callbacks; replacement of a registration cannot change an
+in-flight owner's receipt authority. Reentrant same-module requests
+refuse busy. Callback/receipt failures are explicit and not replayed.
+Capability mounting and actual plugin implementation remain their
+existing contracts; no tool invocation or external permission changes.
+
+The original-plan source audit now reports 20 known old construction/
+call sites (previously 21); the ModuleLifecycle construction is
+actually removed from NativeCoreHost, without altering the audit.
+The independent executable and overall full-resident release gate
+remain incomplete.
+
+Final checked-Lease Portal build and independent exception-disabled
+driver built. Actual TLC relation conformance and bounded model:
+two positive cases and four expected counterexamples (wrong owner
+selection, stale ticket, foreign receipt, failed-status mutation).
+The native CTest passed, Memcheck zero bytes in use at exit and zero
+memory errors. Five seeded independent legacy comparisons exercised
+1,000 directory/maintenance operations, including absent bound owners
+and refused membership. Additional tests cover callback-time
+registration replacement without a held adapter lock, same-module
+busy refusal, Unicode identity normalization, foreign/missing
+receipts, and actual root native administrative detach/reattach of
+a passive registered module. The final focused suite 217 passed,
+including the actual native resident host fixtures, source-audit
+tests and both local HTTP dialogue/restore cases. Focused mypy
+passed for the three lifecycle facade/contract sources. No live
+activation or remote CI.

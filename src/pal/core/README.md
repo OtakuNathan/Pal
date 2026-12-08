@@ -325,3 +325,27 @@ compensation relations and their bounded safety models are verified
 by `experiments/native_core/spec/check_module_publication.py`.
 Neither the observer business operations nor external authorization
 are changed.
+
+### Native administrative module lifecycle
+
+The root native composition binds `NativeLifecycleDirectory`;
+`NativeCoreHost` requires it and no longer constructs the legacy
+ModuleLifecycle business owner. Native owns ordered lifecycle-owner
+bindings, explicit module-to-owner mappings, exact operation
+selection, and the detached-module status ledger. It validates the
+normalized module identity, ordered membership result prefix, and
+the exact selected owner/ticket before accepting a settlement.
+Only successful existing detach/reattach receipts update the ledger.
+
+The Python extension boundary retains the original administrative
+callback objects and executes their declared methods. An active
+operation pins its exact owner snapshot even if another registration
+replaces it during a callback; no adapter lock is held across that
+callback. Same-module reentrant requests explicitly refuse busy;
+independent mutations remain available. Failed, stale and foreign
+receipts do not report detached state changes. A callback or
+conversion exception remains visible rather than being retried
+automatically. The generated relation and bounded model are
+verified by `experiments/native_core/spec/check_module_lifecycle.py`.
+Capability mounting, underlying plugin implementation and
+authorization remain their existing contracts.

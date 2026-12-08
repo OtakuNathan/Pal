@@ -218,12 +218,15 @@ def compose_runtime(
     from pal.core.native_module_roster import NativeModuleRegistry
     from pal.core.module_publication import ModulePublications
     from pal.core.native_module_publication import NativeModulePublications
+    from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
+    from pal.core.native_module_lifecycle import NativeLifecycleDirectory
     from pal.shared.native_ports import NativePortRegistry
     from pal.shared.ports import PortRegistry
     context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout,
                           port_registry=NativePortRegistry(native_module) if native_core else PortRegistry(),
                           module_registry=NativeModuleRegistry(native_module) if native_core else ModuleRegistry(),
                           module_publications=NativeModulePublications(native_module) if native_core else ModulePublications(),
+                          lifecycle_owner_registry=NativeLifecycleDirectory(native_module) if native_core else ModuleLifecycleOwnerRegistry(),
                           prompt_fragment_registry=(NativePromptFragmentRegistry(native_module) if native_core
                                                     else PromptFragmentRegistry()),
                           native_model_service=native_profile.model_required)

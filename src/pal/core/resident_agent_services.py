@@ -22,7 +22,7 @@ from pal.shared.tool_protocol import ToolDefinitionIR
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
-    from pal.core.module_lifecycle import ModuleLifecycle
+    from pal.core.module_lifecycle import ModuleLifecyclePort
     from pal.core.prompt_compiler import PromptCompiler
     from pal.core.runtime_config import RuntimeConfig
     from pal.core.tool_surface import ToolSurface
@@ -39,7 +39,7 @@ class ResidentAgentServices:
     context: MainContext
     config: RuntimeConfig
     state: _AgentBusinessState
-    module_lifecycle: ModuleLifecycle
+    module_lifecycle: ModuleLifecyclePort
     prompt_compiler: PromptCompiler
     tool_surface: ToolSurface
     failure_recovery: ServiceRef[FailureRecoveryPort]

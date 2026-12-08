@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+from typing import Protocol
+
 from pal.shared import RuntimeStatus
+
+
+class ModuleLifecyclePort(Protocol):
+    def publish_module_capabilities(self, module_id: str) -> list[str]: ...
+    def withdraw_module_capabilities(self, module_id: str) -> list[str]: ...
+    def detach_module(self, module_id: str) -> str: ...
+    def reattach_module(self, module_id: str) -> str: ...
 
 
 class ModuleLifecycle:

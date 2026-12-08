@@ -37,6 +37,9 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
         evidence_dir=str(tmp_path/'evidence'),capacity=8,resume=False)),Gates())
     owner=session.ports._round_host()
     context=owner.context
+    from pal.core.native_module_lifecycle import NativeLifecycleDirectory
+    assert not context.lifecycle_owner_registry.owners
+    context.lifecycle_owner_registry = NativeLifecycleDirectory(native_module)
     channel=session.ports.outbox
     context.port_registry['channel:channel']=channel
     context.port_registry['agent_io:output']=channel
@@ -181,7 +184,8 @@ def test_native_host_startup_retains_due_callbacks_until_service_activation(nati
     from pal.core.runtime_config import RuntimeConfig
     from tests.core_factory import build_context
     async def run():
-        context=build_context(); core=NativeCoreHost(context,RuntimeConfig.defaults())
+        from pal.core.native_module_lifecycle import NativeLifecycleDirectory
+        context=build_context(lifecycle_owner_registry=NativeLifecycleDirectory(native_module)); core=NativeCoreHost(context,RuntimeConfig.defaults())
         context.port_registry.register(CORE_CONTROL,core.control_runtime)
         fired=asyncio.Event()
         async def callback(): fired.set()

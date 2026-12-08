@@ -23,7 +23,7 @@ from pal.core.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox
 from pal.core.main_context import MainContext
 from pal.core.memory_maintenance import SLEEP_REPLY
-from pal.core.module_lifecycle import ModuleLifecycle
+from pal.core.native_module_lifecycle import NativeLifecycleDirectory, NativeModuleLifecycle
 from pal.core.module_registry import ModuleHandle
 from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeResidentBridge
@@ -58,12 +58,15 @@ T = TypeVar("T")
 @dataclass
 class NativeCoreState:
     """Owner-local business state, not a mirror of the resident scheduler."""
+    lifecycle_directory: NativeLifecycleDirectory = field(repr=False)
     resident_execution_lifetime_id: str = "pal:resident"
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
     mode: str = "default"
     prompt_log_enabled: bool = False
     compaction_user_turn_count: int = 0
-    detached_modules: set[str] = field(default_factory=set)
+    @property
+    def detached_modules(self) -> tuple[str, ...]:
+        return self.lifecycle_directory.detached_modules()
 
 
 @dataclass
@@ -90,9 +93,12 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
                  queued_users: int = 64, queued_events: int = 128) -> None:
         self.context = context
         self.config = config
-        self.state = NativeCoreState()
+        directory = context.lifecycle_owner_registry
+        if not isinstance(directory, NativeLifecycleDirectory):
+            raise RuntimeError("native resident requires a native module lifecycle directory")
+        self.state = NativeCoreState(directory)
         self.tool_surface = ToolSurface(context)
-        self.module_lifecycle = ModuleLifecycle(context, self.state)
+        self.module_lifecycle = NativeModuleLifecycle(context, directory)
         self.failure_recovery = context.port_registry.observe(FAILURE_RECOVERY)
         native_module = load_native_extension()
         self.agent_turn_runtime = AgentTurnRuntime.build(

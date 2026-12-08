@@ -1117,6 +1117,34 @@ BEGIN_CLASS(pal_live, ModulePublication)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, ModuleLifecycleDirectory)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(register_owner)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::OwnerBinding)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(bind)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::ModuleBinding)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Route, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Route, ::pal::native_v1::kernel::lifecycle::Request)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Call, ::pal::native_v1::kernel::lifecycle::Resolution)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abandon)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::View)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, PromptFragmentRegistry)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(insert)
