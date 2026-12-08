@@ -95,7 +95,7 @@ std::optional<std::string> identifier() {
   return result;
 }
 
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt };
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
   auto step = joiner.finish(owner, owner.control(std::move(input)));
@@ -105,6 +105,12 @@ HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, Dialo
   return {};
 }
 }
+bool human_interrupt_candidate(std::string text) {
+  if(!control::slash_candidate(text, false)) return false;
+  auto command = control::lex_command(std::move(text));
+  return command.name == "interrupt" && command.arguments.empty();
+}
+
 class HumanDialogueSession::Impl {
   struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
     struct Rules {
@@ -343,7 +349,8 @@ public:
                                      {K::command, "compact", static_cast<std::uint64_t>(Command::compact)},
                                      {K::command, "think", static_cast<std::uint64_t>(Command::think)},
                                      {K::command, "model", static_cast<std::uint64_t>(Command::model)},
-                                     {K::command, "reset", static_cast<std::uint64_t>(Command::reset)}}});
+                                     {K::command, "reset", static_cast<std::uint64_t>(Command::reset)},
+                                     {K::command, "interrupt", static_cast<std::uint64_t>(Command::interrupt)}}});
     if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
     mount_ = mounted.mount;
     generation_ = generation;
@@ -402,6 +409,9 @@ private:
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
       confirmation_.reset();
       switch(kind) {
+      case Command::interrupt:
+        if(args.empty()) return HumanInterruptIdle{};
+        break;
       case Command::quit:
         if(args.empty()) return HumanQuit{};
         break;

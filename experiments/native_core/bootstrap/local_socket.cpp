@@ -250,6 +250,7 @@ struct Peer {
   DialogueIngress ingress;
   SocketReplyOutbox outbox;
   bool retire_after_output = false;
+  std::optional<Parsed> deferred;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
   [[nodiscard]] bool close() noexcept {
     bool ok = outbox.close();
@@ -291,6 +292,8 @@ class LocalHumanSocket::Impl {
   std::uint64_t scope_ = 0, request_ = 0;
   std::optional<HumanReplyRoute> outstanding_;
   std::string external_id_;
+  std::optional<HumanReplyRoute> interrupt_route_;
+  std::string interrupt_id_;
   template <E event> void move() noexcept {
     if(!phase_.dispatch<event>()) std::terminate();
   }
@@ -432,10 +435,62 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
+  std::optional<LocalSocketMessage> take_interrupt() {
+    if(!outstanding_ || interrupt_route_) return {};
+    accept_ready();
+    if(phase_.state() == S::Failed) return {};
+    for(std::size_t i = 0; i < max_peers; ++i) {
+      auto index = (cursor_ + i) % max_peers;
+      auto& peer = peers_[index];
+      // The active reply's scope owns its only output wave. Do not
+      // overlap it with a second request on that same connection.
+      if(!peer || peer->scope == outstanding_->scope || !peer->outbox.available() || peer->deferred) continue;
+      for(unsigned budget = 0; budget < 16; ++budget) {
+        auto frame = peer->ingress.take_frame();
+        if(std::holds_alternative<InputPending>(frame)) break;
+        if(auto* end = std::get_if<InputEnd>(&frame)) {
+          if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
+          retire(index);
+          break;
+        }
+        auto parsed = parse_frame(std::get<std::string>(std::move(frame)));
+        if(std::holds_alternative<SessionReady>(parsed)) continue;
+        auto* request = std::get_if<Request>(&parsed);
+        if(!request || !human_interrupt_candidate(request->text)) {
+          // At most one decoded head per peer; a normal request cannot
+          // be overtaken by a later interrupt on the same connection.
+          peer->deferred.emplace(std::move(parsed));
+          break;
+        }
+        if(++request_ == 0) {
+          fail();
+          return {};
+        }
+        HumanReplyRoute route{peer->scope, request_};
+        interrupt_route_ = route;
+        interrupt_id_ = request->id;
+        return LocalSocketMessage{{route, std::move(request->text)}, std::move(request->id)};
+      }
+    }
+    return {};
+  }
+  LocalDeliveryAdmission deliver_interrupt(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+    if(!interrupt_route_ || route != *interrupt_route_ || id != interrupt_id_) return {LocalDeliveryCode::wrong_route, route};
+    interrupt_route_.reset();
+    interrupt_id_.clear();
+    for(std::size_t index = 0; index < max_peers; ++index) {
+      auto& peer = peers_[index];
+      if(!peer || peer->scope != route.scope) continue;
+      auto admitted = enqueue(*peer, route, std::move(id), std::move(frames));
+      if(!admitted.accepted()) retire(index);
+      return admitted;
+    }
+    return {LocalDeliveryCode::wrong_route, route};
+  }
   LocalSocketInput take() {
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
-    if(outstanding_) return LocalSocketError::listener_failed;
+    if(outstanding_ || interrupt_route_) return LocalSocketError::listener_failed;
     accept_ready();
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
     bool again = false;
@@ -445,15 +500,19 @@ public:
       if(!peer || !peer->outbox.available()) continue;
       // Bound administrative frames per peer per scan.
       for(unsigned budget = 0; budget < 16; ++budget) {
-        auto frame = peer->ingress.take_frame();
-        if(std::holds_alternative<InputPending>(frame)) break;
-        if(auto* end = std::get_if<InputEnd>(&frame)) {
-          if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
-          retire(index);
-          break;
+        std::optional<Parsed> next = std::exchange(peer->deferred, {});
+        if(!next) {
+          auto frame = peer->ingress.take_frame();
+          if(std::holds_alternative<InputPending>(frame)) break;
+          if(auto* end = std::get_if<InputEnd>(&frame)) {
+            if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
+            retire(index);
+            break;
+          }
+          if(budget == 15) again = true;
+          next.emplace(parse_frame(std::get<std::string>(std::move(frame))));
         }
-        if(budget == 15) again = true;
-        auto parsed = parse_frame(std::get<std::string>(std::move(frame)));
+        auto parsed = std::move(*next);
         if(std::holds_alternative<SessionReady>(parsed)) continue;
         if(std::holds_alternative<Malformed>(parsed)) {
           std::fputs("native socket malformed request\n", stderr);
@@ -542,6 +601,10 @@ LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Imp
 LocalHumanSocket::~LocalHumanSocket() = default;
 bool LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
 LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
+std::optional<LocalSocketMessage> LocalHumanSocket::take_interrupt() { return impl_->take_interrupt(); }
+LocalDeliveryAdmission LocalHumanSocket::deliver_interrupt(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+  return impl_->deliver_interrupt(route, std::move(id), std::move(frames));
+}
 LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, std::string text) { return impl_->present_delta(route, std::move(text)); }
 LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
   return impl_->deliver(route, std::move(id), std::move(frames));

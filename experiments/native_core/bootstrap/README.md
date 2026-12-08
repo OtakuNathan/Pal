@@ -851,6 +851,38 @@ physical progress and exact receipt conservation; text-prefix equality
 and actual wire delivery remain runtime obligations.
 
 
+### Ordinary human boundary interruption
+
+The private local TTY accepts `/interrupt` from a separate authorized
+connection while an ordinary generation owns a receipt ticket. A bounded
+adapter-side scan classifies only a human FIFO head with the existing
+Native command lexer. An ordinary head is retained as a detached value;
+later requests on that connection cannot overtake it. The current turn's
+reply scope and the control request's scope/ID are separate. The control
+path calls the existing owner-affine `DialogueOwner::stop` with the exact
+outstanding prepare/open/observe/join ticket. Receipt watches now only
+report readiness and physically join; advancing the owner and handling
+the stop occur outside libuv callbacks. Accepting the request is not
+completion of the model operation. The owner stops at its existing safe
+boundary, joins the actual model stream, records interrupted closure and
+commits the checkpoint. No new previews after acceptance; the original
+request receives a truthful cancelled terminal after settlement. A clean,
+durably recorded interruption uses the legacy TTY `llm_error(interrupted)`
+and `llm_done(interrupted)` frames; a model, cleanup or persistence failure
+retains its failure evidence instead. There is no resend or automatic
+subsequent generation.
+
+An idle `/interrupt` reports that no active turn exists. A peer already
+owning the active reply is serialized through its one outbox, and its
+queued commands stay ordered. Compact/control/checkpoint operations
+are not cancelled by this narrow ordinary-turn admission. SIGTERM/SIGINT
+retain their existing drain-and-close behavior. This is not generalized
+asynchronous plugin control. The bounded LocalHumanSocketSafety model
+now checks independent interrupt admission, exact stop target and no
+overlapping peer output; FIFO and actual model settlement are tested
+through the production-shaped private local adapter.
+
+
 ### Native human catalogue refresh
 
 The actual owning HumanDialogueHost retains a typed model deployment

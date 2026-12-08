@@ -5344,3 +5344,41 @@ counterexamples, including retired/foreign preview routing, duplicate
 terminal sealing and rewound write cursor. This is scoped presentation for
 the independent human host, not full production Channel Hub, plugin graph
 or release acceptance. No live provider use or runtime activation.
+
+### Native ordinary-human round-boundary interruption
+
+The private local human graph now accepts `/interrupt` while an
+ordinary turn waits on its exact native Model receipt ticket. A distinct
+authorized peer owns the control reply; the active peer's exclusive
+outbox and existing reply route remain unchanged. One decoded FIFO
+head per other eligible peer can be retained, without overtaking
+ordinary input. The existing Native command lexer recognizes the
+manual interrupt; idle handling uses the built-in control registry.
+No model response can enter this entrypoint.
+
+Libuv receipt callbacks now report readiness and join the watch only;
+the owner consumes the exact receipt and the manual stop request on
+the resident lane outside callbacks. A successful stop admission
+is not a completed turn. The existing DialogueOwner safe boundary
+settles the actual stream and durable interrupted History closure.
+A clean interrupted terminal uses the legacy socket abort frames
+(`llm_error` and `llm_done`, reason `interrupted`); actual model/cleanup/
+persistence failures retain their failure evidence. No preview suffix,
+success reply or automatic resubmission is fabricated.
+
+The actual three-peer TTY fixture holds the synthetic provider open
+after a real preview, admits the control before releasing the
+provider terminal, checks FIFO against a queued control, exact
+interruption frames, absence of the discarded suffix from the next
+request, and successful continued dialogue. Final checked-Lease,
+exception-disabled build and dialogue/endpoint/declaration regressions:
+39/39. The final interruption socket process under Memcheck reports
+zero definite, indirect or possible losses and zero memory errors
+(2,548 bytes still reachable). All five socket fixtures passed a
+Memcheck run before the terminal presentation parity adjustment;
+the modified interruption fixture was rerun on the final artifact.
+Integrated generated relation checks and TLC: 23 safe models,
+74 expected mutants, including exact interrupt target and independent
+scope. Same-connection input remains serialized, and no Compact or
+generic plugin cancellation is added. No production activation or
+claim of complete Turn/Channel/Control migration.

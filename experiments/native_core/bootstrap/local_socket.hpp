@@ -38,6 +38,10 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] bool start(std::string root);
   [[nodiscard]] LocalSocketInput take();
+  // A separate private human peer can request interruption of the one
+  // active ordinary turn. Other FIFO input remains deferred.
+  [[nodiscard]] std::optional<LocalSocketMessage> take_interrupt();
+  [[nodiscard]] LocalDeliveryAdmission deliver_interrupt(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   // Admission transfers one bounded batch into the exact peer outbox.
   // Physical send/completion is independent; no provider operation retries.
   // A preview is optional local presentation, not terminal admission.

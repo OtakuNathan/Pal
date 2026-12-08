@@ -134,12 +134,34 @@ class Consumer final : public DialogueJoiner {
     else preview_paused_ = true;
   }
   struct Waiter {
-    DialogueOwner* owner;
-    DialogueTicket ticket;
-    std::optional<DialogueStep> result;
     int status = 0;
     bool closed = false;
   };
+  void service_interrupt(DialogueOwner& owner, DialogueTicket ticket) {
+    if(stopping_ || !socket_ || !presentation_route_) return;
+    switch(ticket.operation) {
+    case DialogueOperation::prepare:
+    case DialogueOperation::open:
+    case DialogueOperation::observe:
+    case DialogueOperation::join:
+      break;
+    default:
+      return;
+    }
+    if(auto request = socket_->take_interrupt()) {
+      auto stopped = owner.stop(ticket);
+      std::vector<Json> frames;
+      if(stopped) {
+        frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(stopped).dump()}});
+      } else {
+        frames.push_back({{"type", "text_delta"}, {"text", "Interrupt requested for the current turn."}});
+        frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+      }
+      auto admission = socket_->deliver_interrupt(request->envelope.route, std::move(request->request_id), std::move(frames));
+      presentation_ok_ = delivery_diagnostic(std::move(admission)) && presentation_ok_;
+      if(!stopped) preview_paused_ = true;
+    }
+  }
   static void receipt_closed(uv_handle_t* handle) noexcept { static_cast<Waiter*>(handle->data)->closed = true; }
 
 public:
@@ -266,18 +288,13 @@ public:
       if(wait->fd < 0) return {};
       if(wait->delta) preview(std::move(wait->delta->text));
       uv_poll_t watch{};
-      Waiter pending{&owner, wait->ticket, {}};
+      Waiter pending{};
       if(uv_poll_init(&loop_, &watch, wait->fd)) return {};
       watch.data = &pending;
       auto code = uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
         auto* pending = static_cast<Waiter*>(handle->data);
-        pending->status = status;
-        if(!status) {
-          auto result = pending->owner->advance(pending->ticket);
-          if(auto* more = std::get_if<DialogueWait>(&result); more && more->ticket == pending->ticket) return;
-          pending->result.emplace(std::move(result));
-        }
-        uv_poll_stop(handle);
+        auto stopped = uv_poll_stop(handle);
+        pending->status = status ? status : stopped;
         uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
       });
       if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), receipt_closed);
@@ -289,24 +306,30 @@ public:
           std::terminate();
         }
         collect_socket_receipts();
+        if(!code && !pending.status) service_interrupt(owner, wait->ticket);
       }
-      if(code || pending.status || !pending.result) return {};
-      step = std::move(*pending.result);
+      if(code || pending.status) return {};
+      step = owner.advance(wait->ticket);
     }
     return step;
   }
 };
-enum class DisplayKind { reply, control, reset_offer, model_advice, failure };
+enum class DisplayKind { reply, control, reset_offer, model_advice, interrupted, failure };
 struct DisplayEvent {
   DisplayKind kind;
   Json body;
 };
 using EventSink = std::function<bool(DisplayKind, Json)>;
 bool turn_result(EventSink const& output, DialogueTurn value) {
+  if(value.cancelled && !value.failure && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint &&
+     (value.joined || value.extent == m::Extent::not_submitted))
+    return output(DisplayKind::interrupted,
+                  {{"event", "turn_interrupted"}, {"extent", static_cast<int>(value.extent)}, {"checkpoint", value.checkpoint->sequence}});
   if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
      !value.checkpoint || !value.response || value.extent != m::Extent::submitted) {
     auto reported = output(DisplayKind::failure, {{"event", "turn_failed"},
                                                   {"extent", static_cast<int>(value.extent)},
+                                                  {"cancelled", value.cancelled},
                                                   {"failure", fault_json(value.failure)},
                                                   {"cleanup", fault_json(value.cleanup)},
                                                   {"persistence", fault_json(value.persistence)},
@@ -489,6 +512,8 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         using T = decltype(item);
         if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
         else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
+        else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
+          return rendered(output(DisplayKind::control, {{"event", "interrupt_idle"}, {"message", "No active turn to interrupt."}}));
         else if constexpr(std::is_same_v<T, HumanRefused>) {
           return rendered(render_control_fault(output, item.evidence) &&
                           output(DisplayKind::failure, {{"event", "refused"}, {"reason", refusal_name(item.reason)}}));
@@ -580,7 +605,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
 // the same for stdin and local TTY; the socket protocol sees no owner metadata.
 std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
   std::vector<Json> frames;
-  bool failed = result == DisplayResult::failed, generated = false;
+  bool failed = result == DisplayResult::failed, generated = false, interrupted = false;
   Json diagnostics = Json::array();
   for(auto& item : events) {
     auto& event = item.body;
@@ -602,6 +627,12 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
       auto text = event.dump();
       if(event.value("confirmable", false) || event.value("compact_confirmable", false)) text += "\nConfirm with /confirm.";
       frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+    } else if(kind == DisplayKind::interrupted) {
+      // The historical TTY protocol ends a clean interruption with
+      // llm_error + llm_done(interrupted), never with a successful stop.
+      interrupted = true;
+      prefix.clear();
+      frames.push_back({{"type", "llm_error"}, {"error_text", "interrupted"}});
     } else if(kind == DisplayKind::failure) {
       failed = true;
       diagnostics.push_back(std::move(event));
@@ -616,7 +647,7 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
   if(failed)
     frames.push_back(
         {{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostics.empty() ? "Native human request failed." : diagnostics.dump()}});
-  else frames.push_back({{"type", generated ? "llm_done" : "done"}, {"finish_reason", "stop"}});
+  else frames.push_back({{"type", generated || interrupted ? "llm_done" : "done"}, {"finish_reason", interrupted ? "interrupted" : "stop"}});
   return frames;
 }
 int startup_error(HumanStartupFailure failure) {

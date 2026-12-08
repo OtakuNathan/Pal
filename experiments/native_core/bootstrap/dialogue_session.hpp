@@ -11,6 +11,9 @@ struct HumanLine {
 };
 struct HumanEmpty {};
 struct HumanQuit {};
+struct HumanInterruptIdle {};
+// Only a normalized, trusted human input may enter this control path.
+[[nodiscard]] bool human_interrupt_candidate(std::string text);
 enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice };
 enum class HumanError {
   not_ready,
@@ -71,7 +74,7 @@ public:
   [[nodiscard]] virtual HumanRefreshSourceRead read() = 0;
 };
 using HumanReply =
-    std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
+    std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
                  model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport,
                  DialogueTurn, HumanResetOffered, HumanResetRefused, DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
 

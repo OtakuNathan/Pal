@@ -290,13 +290,17 @@ def main() -> int:
         for name, before, after, invariant in (
             ("socket_wrong_delivery", "delivered'=r", "delivered'=NoRoute", "ExactDelivery"),
             ("socket_reused_scope", "peers'=peers \\cup {scope'}", "peers'=peers \\cup {1}", "ScopeNeverReused"),
-            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ preview=NoRoute /\ outbox={} /\ Next",
-             r"/\ pending=NoRoute /\ preview=NoRoute /\ outbox={} /\ Next", "ClosedPhysically"),
-            ("socket_overlapping_peer", r"/\ ~HasBatch(p)" + "\n      " + r"/\ request'=request+1",
-             r"/\ request'=request+1", "NoOverlappingPeerOutput"),
+            ("socket_unjoined_close", r"/\ ~listener /\ peers={} /\ pending=NoRoute /\ preview=NoRoute /\ interrupt=NoRoute /\ outbox={} /\ Next",
+             r"/\ pending=NoRoute /\ preview=NoRoute /\ interrupt=NoRoute /\ outbox={} /\ Next", "ClosedPhysically"),
+            ("socket_overlapping_peer", r"/\ \E p \in peers:" + "\n      " + r"/\ ~HasBatch(p)" + "\n      " + r"/\ request'=request+1",
+             r"/\ \E p \in peers:" + "\n      " + r"/\ request'=request+1", "NoOverlappingPeerOutput"),
             ("socket_retired_preview_retarget", "Enqueue ==" + "\n  " + r"/\ pending#NoRoute /\ pending.scope \in peers",
              "Enqueue ==" + "\n  " + r"/\ pending#NoRoute", "PinnedRoute"),
             ("socket_foreign_preview", "preview'=pending", "preview'=[scope |-> 0, request |-> pending.request]", "PreviewBound"),
+            ("socket_interrupt_own_scope", r"/\ p#pending.scope /\ ~HasBatch(p)", r"/\ ~HasBatch(p)", "InterruptBound"),
+            ("socket_interrupt_wrong_target", "InterruptAck ==" + "\n  " + r"/\ interrupt#NoRoute" + "\n  " + r"/\ stopTarget' \in {stopTarget,pending}",
+             "InterruptAck ==" + "\n  " + r"/\ interrupt#NoRoute" + "\n  " + r"/\ stopTarget'=interrupt", "StopPinned"),
+
         ):
             assert source.count(before) == 1
             mutant = work / name
