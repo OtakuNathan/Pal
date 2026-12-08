@@ -879,8 +879,10 @@ Model Host shared libraries and the nine production shape/assembly/
 strategy images in `lib/pal-native`. No fixture images or CPython
 extension are installed. The executable resolves those libraries
 relative to its own location; module libraries use their existing
-relative dependency paths. The same generated CMake roster supplies
-the installed-image registry in manifest-free dialogue mode; explicit
+relative dependency paths. The rich `pal-native` target itself also
+depends on that complete image roster; a direct build cannot omit a
+declared assembly. The same generated CMake roster supplies the installed
+image registry in manifest-free dialogue mode; explicit
 deployment manifests remain supported for custom image paths. The
 installer does not select endpoint policy, modify runtime data, or
 provision credentials. System dependencies (libuv, OpenSSL, SQLite,
@@ -890,7 +892,13 @@ relocatable native artifact, not a self-contained cross-platform SDK.
 The CTest `native_bootstrap_bundle_test` stages this component under a
 private build directory, renames it, then checks the relocated entry,
 exact image inventory and read-only configuration inspection with
-loader/Python path overrides removed. Ordinary CLI fixtures can also
+loader/Python path overrides removed, and checks the common socket entry
+only when its Resident owner is compiled. The installed common-loop
+fixture starts both real local listeners without a deployment manifest,
+exercises live identity/control queries, held image revision refusal,
+ordinary and transient generation, endpoint refresh, model/effort
+selection, checkpoint and restart. No Python interpreter or plugin
+execution surface is mounted. Ordinary CLI fixtures can also
 test an installed image set via `PAL_NATIVE_MODEL_BUILD=<prefix>/lib/pal-native`
 and `PAL_NATIVE_DIALOGUE_CLI=<prefix>/bin/pal-native`. The native ordinary
 dialogue bundle does not replace the production `pal run` command.

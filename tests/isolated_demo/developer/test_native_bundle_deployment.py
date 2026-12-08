@@ -36,16 +36,16 @@ def _environment() -> dict:
     return env
 
 
-def _command(executable, root, *extra):
-    args = [str(executable), "dialogue", "--runtime-root", str(root), *extra]
+def _command(executable, root, *extra, entry="dialogue"):
+    args = [str(executable), entry, "--runtime-root", str(root), *extra]
     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
         args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
                 "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
     return args
 
 
-def _run(executable, root, text="", expected=0, extra=()):
-    result = subprocess.run(_command(executable, root, *extra), input=text, capture_output=True,
+def _run(executable, root, text="", expected=0, extra=(), entry="dialogue"):
+    result = subprocess.run(_command(executable, root, *extra, entry=entry), input=text, capture_output=True,
                             text=True, env=_environment(), timeout=60)
     assert result.returncode == expected, (result.stdout, result.stderr)
     return [json.loads(line) for line in result.stdout.splitlines()]
@@ -159,8 +159,9 @@ def test_bundle_deployment_refuses_unknown_persisted_logical_image(tmp_path, pro
     assert result[-1]["refused"] == "fixture-offline" and not seen
 
 
+@pytest.mark.parametrize("entry", ["dialogue", "dialogue-resident-socket"])
 @pytest.mark.parametrize("missing", ["absent", "symlink", "fifo"])
-def test_bundle_deployment_requires_complete_regular_inventory(tmp_path, provider, relocated_bundle, missing):
+def test_bundle_deployment_requires_complete_regular_inventory(tmp_path, provider, relocated_bundle, missing, entry):
     executable, images = relocated_bundle
     url, seen = provider
     root = tmp_path / "runtime"
@@ -173,10 +174,13 @@ def test_bundle_deployment_requires_complete_regular_inventory(tmp_path, provide
         image.symlink_to(backup)
     elif missing == "fifo":
         os.mkfifo(image, 0o600)
-    result = _run(executable, root, expected=1)
-    assert result[-1]["stage"] == "deployment" and result[-1]["image"] == "gemini_assembly"
-    assert result[-1]["bundle_code"] in {4, 5}
-    assert result[-1]["image_cleanup"] == result[-1]["directory_cleanup"] == 0
+    result = _run(executable, root, expected=1, entry=entry)
+    error = result[0]
+    assert error["stage"] == "deployment" and error["image"] == "gemini_assembly"
+    assert error["bundle_code"] in {4, 5}
+    assert error["image_cleanup"] == error["directory_cleanup"] == 0
+    assert not any(row.get("event") == "ready" for row in result)
+    assert not (root / "pal.sock").exists() and not (root / "data/control/config.sock").exists()
     assert db.read_bytes() == fingerprint and not seen
     assert not (root / "data/core/resident_state.v2.head").exists()
     assert backup.is_file()
@@ -313,3 +317,151 @@ def test_bundle_deployment_local_socket_needs_no_manifest(tmp_path, provider):
         if process.poll() is None:
             process.kill()
             process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provider, request, installed):
+    """Exercise the actual common-loop graph from its executable-relative inventory."""
+    import asyncio
+    from itertools import count
+
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.control.configuration import configuration_endpoint
+    from pal.foundation.sidecar import SidecarRpcClient
+    from pal.tty.session import SocketSession
+
+    if installed:
+        executable, images = request.getfixturevalue("relocated_bundle")
+    else:
+        images = _build()
+        executable = images / "pal-native"
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    command = _command(executable, root, entry="dialogue-resident-socket")
+    memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
+    expected_checkpoint = 0
+
+    async def run(restored):
+        nonlocal expected_checkpoint
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(process.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"] and ready["restored"] == restored, ready
+            assert ready["checkpoint"] == expected_checkpoint
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"bundle-{next(ids)}")
+            endpoint = configuration_endpoint(root)
+            config = SidecarRpcClient(endpoint, request_timeout_seconds=10, unix_only=True)
+            assert endpoint.socket_path.stat().st_mode & 0o777 == 0o600
+
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                replies = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in replies)
+                assert sum(frame["type"] in ("done", "error", "llm_done") for frame in replies) == 1
+                return replies
+
+            async def answer(line, *, transient=False):
+                nonlocal expected_checkpoint
+                reply = await send(line)
+                assert reply[-1]["type"] == "llm_done" and reply[-1]["finish_reason"] == "stop", reply
+                assert "".join(frame.get("text", "") for frame in reply if frame["type"] == "text_delta") == f"answer {len(seen)}"
+                if not transient:
+                    expected_checkpoint += 3
+                maps = Path(f"/proc/{process.pid}/maps")
+                if maps.is_file():
+                    loaded = maps.read_text()
+                    assert "libpython" not in loaded
+                    assert str(images / "pal_model_openai_completion.so") in loaded
+                    assert str(images / "libpal_native_model_host.so") in loaded
+                    assert str(images / "libpal_native_ir.so") in loaded
+
+            async def control(line):
+                reply = await send(line)
+                assert reply[-1]["type"] == "done", reply
+                return json.loads(reply[0]["text"].splitlines()[0])
+
+            identity = await config.request("identity.inspect", {})
+            assert identity["state"]["persona"]["display_name"] == "Original Pal"
+            registry = await config.request("control.inspect", {})
+            assert registry["state"]["command_count"] == 11 and registry["state"]["alias_count"] == 2
+            # Native CLI follows the exact live runtime lease to the relocated
+            # configuration listener instead of reading the database fallback.
+            cli = await asyncio.create_subprocess_exec(str(executable), "identity", "show", "--runtime-root",
+                str(root), "--json", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+            out, err = await asyncio.wait_for(cli.communicate(), 30)
+            assert cli.returncode == 0 and json.loads(out) == identity, (out, err)
+            assert not (root / "deployment.json").exists()
+
+            if not restored:
+                await answer("first installed question")
+                if installed:
+                    # Only modify a private installed image, never the actual
+                    # development artifact or user's runtime. Existing loaded
+                    # generation must stay usable, with no silent refresh.
+                    image = next(images.glob("pal_model_gemini_assembly.*"))
+                    backup = image.with_name("original-private-image")
+                    image.rename(backup)
+                    try:
+                        shutil.copyfile(backup, image)
+                        with image.open("ab") as changed:
+                            changed.write(b"private bundle revision fixture")
+                        refused = await send("/model refresh")
+                        assert refused[-1]["type"] == "error"
+                        fault = json.loads(refused[-1]["error_text"])[0]
+                        assert fault["event"] == "model_refresh_refused" and fault["source_code"] == 2
+                        await answer("generation after refused bundle refresh")
+                    finally:
+                        image.unlink(missing_ok=True)
+                        backup.rename(image)
+            else:
+                # Discover the new persisted endpoint only through a real
+                # catalogue refresh of the unchanged built-in image set.
+                with sqlite3.connect(db) as connection:
+                    _insert_endpoint(connection, url, "mirror")
+                refreshed = await control("/model refresh")
+                assert refreshed["event"] == "model_refreshed" and refreshed["generation"] == 2 and refreshed["ready"]
+                advice = await control("/model mirror-offline low")
+                assert advice["event"] == "advice" and advice["confirmable"]
+                selected = await control("/confirm")
+                assert selected["endpoint"] == "mirror-offline" and selected["effort"] == "low"
+                think = await control("/think high")
+                assert think["level"] == "high"
+                await answer("second installed question")
+                await answer("/btw transient installed question", transient=True)
+                await answer("third installed question")
+            final = await send("/quit")
+            assert final[-1]["type"] == "done"
+            closed = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+            assert closed["event"] == "closed" and closed["configuration_closed"], closed
+            assert closed["outbox_accepted"] == closed["delivered"] and not closed["delivery_failed"]
+            assert closed["configuration_accepted"] == closed["configuration_delivered"] and not closed["configuration_failed"]
+            assert await asyncio.wait_for(process.wait(), 30) == 0
+            assert not (root / "pal.sock").exists() and not endpoint.socket_path.exists()
+        finally:
+            if session is not None:
+                await session.aclose()
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            stderr = await errors
+            if memcheck or process.returncode:
+                print(stderr.decode(errors="replace"))
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+    assert len(seen) == (5 if installed else 4) and all(not body.get("tools") for body in seen)
+    wires = [json.dumps(body, ensure_ascii=False) for body in seen]
+    assert all("Original Pal" in wire and wire.count(REPOSITORY_WORK_GUIDANCE) == 1 for wire in wires)
+    assert "first installed question" in wires[-1] and "second installed question" in wires[-1]
+    assert "transient installed question" not in wires[-1]
+    assert seen[-1]["reasoning_effort"] == "high"
+    assert subprocess.check_output([str(executable), "check-checkpoint", "--runtime-root", str(root)],
+        text=True, env=_environment()) == f"checkpoint: authenticated\nsequence: {expected_checkpoint}\n"

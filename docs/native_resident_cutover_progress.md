@@ -9545,3 +9545,40 @@ build and ordinary dialogue results close this independent graph's
 validation gap; they do not certify the full production composition,
 Bunshin, plugin execution, or release acceptance. No production start,
 deployment, remote CI or push.
+
+### Real relocatable common Resident bundle
+
+The rich executable target now depends on the exact nine-image roster
+already shared by CMake's built-in image registry and NativeBootstrap
+install component. A direct `pal-native` build no longer produces an
+incomplete no-manifest bundle (the earlier actual direct-refresh run
+exposed a missing DeepSeek assembly). The explicit
+`pal-native-bundle` target and component layout remain unchanged.
+Ninja's actual target relation contains all nine model images.
+The relocated-component CTest now checks the common socket entry
+against its compiled Resident capability.
+
+Added common-loop end-to-end acceptance both in the direct build and
+after a genuine private component installation and relocation, with no
+deployment manifest, no loader overrides and intentionally invalid
+Python paths. The actual native CLI reads live Identity through the
+common configuration socket; ordinary generation restores on restart,
+a changed private image explicitly refuses refresh and keeps the
+admitted generation, a new persisted endpoint refreshes through the
+unchanged bundle inventory, and model/effort selection, transient
+side question, subsequent ordinary replay and encrypted checkpoint
+all work. Linux live maps confirm the relocated shape, model host
+and IR paths and no libpython. Both listener outboxes and closures
+join before exit. Absent/symlink/FIFO images are refused by both
+independent and common entry before startup or provider submission;
+the original private data and unexpected paths are preserved.
+
+On the direct exception-disabled Lease-checked Release build:
+15 bundle pytest and one relocated-component CTest passed without
+skips. The actual relocated common start/restart Memcheck fixture
+ran two native processes: zero definite, indirect or possible losses,
+zero access errors, and only the three standard file descriptors
+open at exit (2,760 dependency bytes reachable each).
+No production runtime, Python wheel installation, plugin invocation
+or public `run` activation was performed; the complete production
+graph remains unadmitted.

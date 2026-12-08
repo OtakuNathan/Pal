@@ -1763,9 +1763,16 @@ if(TARGET pal-native)
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
     endif()
     set(PAL_NATIVE_BUNDLE_DIALOGUE OFF)
+    set(PAL_NATIVE_BUNDLE_COMMON OFF)
     if(TARGET pal_native_human_session)
         set(PAL_NATIVE_BUNDLE_DIALOGUE ON)
-        add_dependencies(pal-native-bundle ${PAL_NATIVE_BUNDLE_IMAGES})
+        if(TARGET pal_native_resident_owner)
+            set(PAL_NATIVE_BUNDLE_COMMON ON)
+        endif()
+        # The rich executable advertises no-manifest startup, so its
+        # build target must carry the entire same authoritative image
+        # roster used by the embedded registry and component install.
+        add_dependencies(pal-native ${PAL_NATIVE_BUNDLE_IMAGES})
         install(TARGETS pal_native_model_host ${PAL_NATIVE_BUNDLE_IMAGES}
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
     endif()
@@ -1773,6 +1780,7 @@ if(TARGET pal-native)
         add_test(NAME native_bootstrap_bundle_test
             COMMAND "${CMAKE_COMMAND}" "-DPAL_BINARY_DIR=${CMAKE_BINARY_DIR}"
                 "-DPAL_CONFIG=$<CONFIG>" "-DPAL_DIALOGUE=${PAL_NATIVE_BUNDLE_DIALOGUE}"
+                "-DPAL_COMMON_RESIDENT=${PAL_NATIVE_BUNDLE_COMMON}"
                 "-DPAL_MODULE_SUFFIX=${CMAKE_SHARED_MODULE_SUFFIX}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/check_bundle_test.cmake")
     endif()
