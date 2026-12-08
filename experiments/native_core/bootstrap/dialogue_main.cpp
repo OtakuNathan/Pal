@@ -2,6 +2,7 @@
 #include "dialogue_ingress.hpp"
 #include "dialogue_host.hpp"
 #include "local_socket.hpp"
+#include "../identity/snapshot_json.hpp"
 #include <functional>
 #include <csignal>
 #include <cstdio>
@@ -154,11 +155,56 @@ Json status_json(DialogueStatus value) {
 }
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
+Json identity_response(identity::ServiceReply value) {
+  auto failure = [](identity::StorageReply status) {
+    return Json{{"type", "response"},
+                {"ok", false},
+                {"error",
+                 {{"kind", "sidecar"},
+                  {"message", "Native identity configuration refused"},
+                  {"details",
+                   {{"storage_code", static_cast<int>(status.code)},
+                    {"sqlite_code", status.sqlite_code},
+                    {"cleanup_code", status.cleanup_code},
+                    {"extent", static_cast<int>(status.extent)}}}}}};
+  };
+  if(!value.storage) return failure(std::move(value.storage));
+  auto representation_failure = [] {
+    // The projection may already have been refreshed. Do not label loss
+    // of an unrepresentable response as a failed or rolled-back refresh.
+    return Json{{"type", "response"},
+                {"ok", false},
+                {"error",
+                 {{"kind", "sidecar"},
+                  {"message", "Native identity projection is available but its response cannot be represented"},
+                  {"details", {{"projection_available", true}, {"prompt_activation", "next_committed_compact_epoch"}}}}}};
+  };
+  auto snapshot = identity::snapshot_json(std::move(value.snapshot));
+  if(!snapshot) return representation_failure();
+  auto parsed = ir::parse_json(*snapshot);
+  auto* state = std::get_if<Json>(&parsed);
+  // The existing MessagePack RPC cannot represent arbitrary JSON integers
+  // beyond its int64/uint64 domain. Refuse rather than lose precision.
+  if(!state || !state->is_object()) return representation_failure();
+  return {{"type", "response"},
+          {"ok", true},
+          {"result",
+           {{"status", "ok"},
+            {"activation", "live"},
+            {"refresh_scope", "resident_projection"},
+            {"startup_pinned_fields", Json::array()},
+            {"compact_pinned_fields", {"display_name", "core_policy", "language", "tone", "vibe", "preferences"}},
+            {"prompt_activation", "next_committed_compact_epoch"},
+            {"state", std::move(*state)}}}};
+}
+enum class SocketStartCode { ok, human_socket, configuration_socket, signals };
 class Consumer final : public DialogueJoiner {
   uv_loop_t loop_{};
   bool ready_ = uv_loop_init(&loop_) == 0;
   std::optional<DialogueIngress> ingress_;
   std::unique_ptr<LocalHumanSocket> socket_;
+  std::unique_ptr<LocalIdentitySocket> configuration_;
+  bool configuration_ok_ = true;
   struct StopWatch {
     uv_signal_t handle{};
     bool initialized = false, joined = false;
@@ -172,6 +218,32 @@ class Consumer final : public DialogueJoiner {
   void collect_socket_receipts() {
     if(!socket_) return;
     while(auto receipt = socket_->take_delivery()) presentation_ok_ = delivery_diagnostic(std::move(*receipt)) && presentation_ok_;
+  }
+  bool service_identity(IdentityControlPort& owner) {
+    if(!configuration_ || stopping_ || !configuration_ok_) return false;
+    // Bounded work per owner-loop service opportunity. The separate
+    // listener has no path into model, History or human command dispatch.
+    for(unsigned i = 0; i < 8; ++i) {
+      auto input = configuration_->take();
+      if(auto* request = std::get_if<LocalIdentityMessage>(&input)) {
+        auto response = identity_response(owner.configuration(request->query));
+        auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));
+        configuration_ok_ = delivery_diagnostic(std::move(receipt)) && configuration_ok_;
+      } else if(auto* received = std::get_if<LocalDeliveryReceipt>(&input)) {
+        configuration_ok_ = delivery_diagnostic(std::move(*received)) && configuration_ok_;
+      } else if(auto* admission = std::get_if<LocalDeliveryAdmission>(&input)) {
+        configuration_ok_ = delivery_diagnostic(std::move(*admission)) && configuration_ok_;
+      } else {
+        auto code = std::get<LocalSocketError>(input);
+        if(code == LocalSocketError::pending) return configuration_->ready();
+        if(code == LocalSocketError::listener_failed || code == LocalSocketError::stopped) {
+          configuration_ok_ = false;
+          stopping_ = true;
+          return false;
+        }
+      }
+    }
+    return true;
   }
   void preview(std::string text) {
     if(!socket_ || !presentation_route_ || preview_paused_ || text.empty()) return;
@@ -238,9 +310,13 @@ public:
     return ingress_->start(STDIN_FILENO);
   }
   bool close_input() noexcept {
-    bool ok = true;
+    bool ok = configuration_ok_;
+    if(configuration_) {
+      ok = configuration_->close() && ok;
+      configuration_.reset();
+    }
     if(socket_) {
-      ok = socket_->close();
+      ok = socket_->close() && ok;
       socket_.reset();
     }
     if(ingress_) {
@@ -261,28 +337,34 @@ public:
     }
     return ok;
   }
-  bool start_socket(std::string root) {
-    if(!ready_ || ingress_ || socket_) return false;
+  SocketStartCode start_socket(std::string root) {
+    if(!ready_ || ingress_ || socket_) return SocketStartCode::human_socket;
     socket_ = std::make_unique<LocalHumanSocket>(&loop_);
-    if(!socket_->start(std::move(root))) return false;
+    if(!socket_->start(root)) return SocketStartCode::human_socket;
+    configuration_ = std::make_unique<LocalIdentitySocket>(&loop_);
+    if(!configuration_->start(std::move(root))) return SocketStartCode::configuration_socket;
     constexpr std::array<int, 2> kinds{SIGINT, SIGTERM};
     for(std::size_t i = 0; i < signals_.size(); ++i) {
       auto& signal = signals_[i];
-      if(uv_signal_init(&loop_, &signal.handle)) return false;
+      if(uv_signal_init(&loop_, &signal.handle)) return SocketStartCode::signals;
       signal.initialized = true;
       signal.handle.data = this;
-      if(uv_signal_start(&signal.handle, [](uv_signal_t* h, int) { static_cast<Consumer*>(h->data)->stopping_ = true; }, kinds[i])) return false;
+      if(uv_signal_start(&signal.handle, [](uv_signal_t* h, int) { static_cast<Consumer*>(h->data)->stopping_ = true; }, kinds[i]))
+        return SocketStartCode::signals;
     }
-    return true;
+    return SocketStartCode::ok;
   }
-  LocalSocketInput next_socket() {
+  LocalSocketInput next_socket(IdentityControlPort& owner) {
     if(!socket_) return LocalSocketError::listener_failed;
     for(;;) {
+      if(stopping_) return configuration_ok_ ? LocalSocketError::stopped : LocalSocketError::listener_failed;
+      auto more_configuration = service_identity(owner);
+      if(!configuration_ok_) return LocalSocketError::listener_failed;
       if(stopping_) return LocalSocketError::stopped;
       auto next = socket_->take();
       auto* status = std::get_if<LocalSocketError>(&next);
       if(!status || *status == LocalSocketError::listener_failed) return next;
-      if(*status == LocalSocketError::again) {
+      if(*status == LocalSocketError::again || more_configuration || socket_->ready() || (configuration_ && configuration_->ready())) {
         // Buffered administrative frames must not starve physical
         // outbox or stop callbacks while the adapter has more work.
         uv_run(&loop_, UV_RUN_NOWAIT);
@@ -317,16 +399,19 @@ public:
   }
   bool drain_socket() {
     if(!socket_) return true;
-    bool ok = true;
-    // No more business admission. The existing bounded output timers
-    // guarantee physical completion/refusal before the loop is destroyed.
-    for(;;) {
+    bool ok = configuration_ok_;
+    auto collect = [&] {
       while(auto receipt = socket_->take_delivery()) ok = delivery_diagnostic(std::move(*receipt)) && ok;
-      if(!socket_->output_pending()) return ok;
-      if(!uv_run(&loop_, UV_RUN_ONCE) && socket_->output_pending()) {
-        auto receipt = socket_->take_delivery();
-        if(!receipt) return false;
-        ok = delivery_diagnostic(std::move(*receipt)) && ok;
+      if(configuration_)
+        while(auto receipt = configuration_->take_delivery()) ok = delivery_diagnostic(std::move(*receipt)) && ok;
+    };
+    auto pending = [&] { return socket_->output_pending() || (configuration_ && configuration_->output_pending()); };
+    for(;;) {
+      collect();
+      if(!pending()) return ok;
+      if(!uv_run(&loop_, UV_RUN_ONCE)) {
+        collect();
+        if(pending()) return false;
       }
     }
   }
@@ -341,7 +426,11 @@ public:
       }
     }
   }
-  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
+  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override { return join(owner, std::move(step), {}); }
+  std::optional<DialogueStep> finish_with_identity(DialogueOwner& owner, DialogueStep step, IdentityControlPort& identity) override {
+    return join(owner, std::move(step), std::ref(identity));
+  }
+  std::optional<DialogueStep> join(DialogueOwner& owner, DialogueStep step, std::optional<std::reference_wrapper<IdentityControlPort>> identity) {
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->fd < 0) return {};
@@ -360,7 +449,11 @@ public:
       // Other owner-local handles can remain active, including ingress.
       // Join only this receipt's physical watch, never wait for loop idle.
       while(!pending.closed) {
-        if(!uv_run(&loop_, UV_RUN_ONCE) && !pending.closed) {
+        auto more_configuration = identity && service_identity(identity->get());
+        // Closing a configuration peer can physically join the model
+        // watch during that scoped service call. Do not wait a second time.
+        if(pending.closed) break;
+        if(!uv_run(&loop_, more_configuration ? UV_RUN_NOWAIT : UV_RUN_ONCE) && !pending.closed) {
           std::fputs("native dialogue receipt watch not joined\n", stderr);
           std::terminate();
         }
@@ -769,7 +862,18 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
   if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure));
   auto ready = std::get<HumanHostReady>(std::move(startup));
   auto session = [&]() -> int {
-    if(socket && !consumer.start_socket(std::move(root))) return error("socket");
+    if(socket) {
+      switch(consumer.start_socket(std::move(root))) {
+      case SocketStartCode::ok:
+        break;
+      case SocketStartCode::human_socket:
+        return error("socket");
+      case SocketStartCode::configuration_socket:
+        return error("configuration_socket");
+      case SocketStartCode::signals:
+        return error("socket_signals");
+      }
+    }
     if(!emit({{"event", "ready"},
               {"restored", ready.restored.restored},
               {"checkpoint", ready.restored.sequence},
@@ -778,7 +882,7 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
       return 1;
     if(socket) {
       for(;;) {
-        auto input = consumer.next_socket();
+        auto input = consumer.next_socket(*ready.host);
         if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&input)) {
           if(!delivery_diagnostic(std::move(*receipt))) return 1;
           continue;

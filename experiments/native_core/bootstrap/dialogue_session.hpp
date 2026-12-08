@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
+#include "../identity/service.hpp"
 
 namespace pal::native_v1::bootstrap {
 // The trusted human ingress adapter supplies this value. No model output,
@@ -94,10 +95,23 @@ struct HumanSessionOptions {
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape
 // into the input buffer or be retained by a dialogue controller.
+// The only configuration operations in this independent composition.
+// Their result is detached from the frozen History epoch.
+enum class IdentityQuery { inspect, refresh };
+class IdentityControlPort {
+public:
+  virtual ~IdentityControlPort() = default;
+  [[nodiscard]] virtual identity::ServiceReply configuration(IdentityQuery) = 0;
+};
 class DialogueJoiner {
 public:
   virtual ~DialogueJoiner() = default;
   [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner&, DialogueStep) = 0;
+  // Both borrows remain on the owner thread for this synchronous receipt
+  // join. No adapter may retain them, including in its uv callbacks.
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_with_identity(DialogueOwner& owner, DialogueStep step, IdentityControlPort&) {
+    return finish(owner, std::move(step));
+  }
 };
 class HumanDialogueSession final {
   class Impl;
@@ -113,6 +127,7 @@ public:
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] bool close();
+  [[nodiscard]] identity::ServiceReply configuration(IdentityQuery);
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

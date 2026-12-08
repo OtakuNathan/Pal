@@ -6434,3 +6434,64 @@ three standard descriptors open at exit. No state relation changed;
 no remote CI or live activation. This repairs a real independent
 bootstrap cutover boundary, but does not turn the private human host
 into the full production Native Resident or complete the overall plan.
+
+### Independent native identity configuration through the existing CLI
+
+The standalone socket host now owns the existing
+data/control/config.sock endpoint, confined to the private user-owned
+runtime root. It admits only identity.inspect and identity.refresh,
+both with empty arguments. The original pinned legacy CLI identifies
+the live owner using the existing runtime lease and consumes the same
+length-framed MessagePack response contract. Human TTY and configuration
+listeners have separate typed decoders and correlation spaces; their
+byte transport, physical peer joins, outbox and Jacquard ingress
+relations are reused. No generic configuration callback, tool route,
+network listener or fallback was added. Existing unexpected socket
+files are preserved and reported with the corresponding startup stage.
+
+The actual native IdentitySource services both operations on the same
+owner thread, including during the synchronous model receipt join, with
+the join borrow scoped to that call. Inspect returns the current
+projection; Refresh performs a coherent read-only repository read and
+publishes only the projection. A busy operator transaction now refuses
+immediately instead of sleeping five seconds on this loop. The existing
+SQLite read is still local synchronous I/O; this is not a claim that
+all identity storage is on an asynchronous FF lane. Captured Compact
+successors and committed frozen History remain independent. The
+offline lossless profile JSON writer is shared, and an unrepresentable
+live MessagePack value reports that its native projection is available
+rather than rounding or claiming rollback.
+
+The first Memcheck run exposed a real dual-listener liveness defect:
+physical peer-close joins can consume readiness on another listener
+before the enclosing loop sleeps again. Added non-consuming frame,
+listener and receipt readiness observations, and an exact joined-watch
+check before the next loop run. No business state topology changed.
+Repeated fresh peer requests, concurrent local human/configuration
+queries, and queries overlapping the held model terminal exercise
+these guards. Both listeners and their accepted outputs are joined
+before the existing runtime leases are released.
+
+The independent test now uses the exact pinned legacy identity CLI
+for both live show and refresh, including refresh during a held local
+provider stream. It verifies that the first two generation requests
+retain Original Pal, the committed Compact successor uses Updated Pal,
+wrong-protocol frames and unknown methods cannot become turns, invalid
+and contended refreshes preserve the prior projection, and wider
+opaque integers are never rounded. Native offline identity inspection
+continues to be lossless and source-labelled. The final focused suite
+passed 17 tests, including identity profile, real local socket,
+shutdown/refusal and independent legacy inspection. Two identity
+repository/projection CTests passed, as did the six bootstrap/dialogue
+recovery/bundle CTests earlier in this slice. Final real socket
+Memcheck run passed both cases with zero definite/indirect/possible
+losses and zero memory-access errors (reachable linked-library state
+reported). The full focused check_dialogue.py relation/TLC run passed
+24 positive models and 79 expected counterexamples, including the new
+IdentityConfigurationSafety and five mutants. The legacy formal
+inventory check passed. No remote CI or live activation.
+
+This is the actual independent host's first existing configuration
+CLI operation family, not a Python-only accelerated slice. The other
+configuration operations, complete plugin graph, native run entry and
+remaining Python ownership gates are still open.

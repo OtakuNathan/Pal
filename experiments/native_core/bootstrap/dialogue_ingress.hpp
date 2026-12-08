@@ -199,6 +199,18 @@ public:
     }
     return result;
   }
+  // Owner-side readiness observation. A physical close of another
+  // peer can run libuv and populate this buffer between listener scans.
+  // Do not block on the loop after a complete frame/terminal is buffered.
+  [[nodiscard]] bool frame_ready() const noexcept {
+    if(format_ != InputFormat::frames || phase_.state() == S::Fresh || phase_.state() == S::Closing || phase_.state() == S::Closed ||
+       phase_.state() == S::Failed || phase_.state() == S::Ended)
+      return true;
+    if(available() < 4) return false;
+    std::size_t length = 0;
+    for(std::size_t i = 0; i < 4; ++i) length = (length << 8) | static_cast<unsigned char>(bytes_[consumed_ + i]);
+    return !length || length > frame_limit || available() >= length + 4;
+  }
   [[nodiscard]] InputLine take_frame() {
     if(format_ != InputFormat::frames || phase_.state() == S::Fresh || phase_.state() == S::Closing || phase_.state() == S::Closed ||
        phase_.state() == S::Failed)

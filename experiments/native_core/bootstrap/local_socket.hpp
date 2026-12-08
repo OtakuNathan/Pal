@@ -32,9 +32,9 @@ struct LocalDeliveryReceipt {
   std::size_t preview_bytes{};
 };
 using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
+class LocalFramedSocket;
 class LocalHumanSocket final {
-  class Impl;
-  std::unique_ptr<Impl> impl_;
+  std::unique_ptr<LocalFramedSocket> impl_;
 
 public:
   explicit LocalHumanSocket(uv_loop_t*);
@@ -42,6 +42,7 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] bool start(std::string root);
   [[nodiscard]] LocalSocketInput take();
+  [[nodiscard]] bool ready() const noexcept;
   // Only the two explicitly admitted human controls may use the
   // separate peer reply route. Ordinary FIFO input remains deferred.
   [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed);
@@ -52,6 +53,29 @@ public:
   // A preview is optional local presentation, not terminal admission.
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
+  [[nodiscard]] bool output_pending() const noexcept;
+  [[nodiscard]] bool close() noexcept;
+};
+// The separate local configuration protocol has no human-message or
+// arbitrary method route. It reuses only the framed socket machinery.
+struct LocalIdentityMessage {
+  HumanReplyRoute route;
+  std::string request_id;
+  IdentityQuery query;
+};
+using LocalIdentityInput = std::variant<LocalIdentityMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
+class LocalIdentitySocket final {
+  std::unique_ptr<LocalFramedSocket> impl_;
+
+public:
+  explicit LocalIdentitySocket(uv_loop_t*);
+  ~LocalIdentitySocket();
+  LocalIdentitySocket(LocalIdentitySocket const&) = delete;
+  [[nodiscard]] bool start(std::string root);
+  [[nodiscard]] LocalIdentityInput take();
+  [[nodiscard]] bool ready() const noexcept;
+  [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, ir::Json response);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;
   [[nodiscard]] bool close() noexcept;

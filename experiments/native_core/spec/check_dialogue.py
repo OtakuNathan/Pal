@@ -371,6 +371,27 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, human_phase, invariant)
+        identity = SPEC / "IdentityConfigurationSafety.tla"
+        check(identity, "identity_configuration", human_phase)
+        source = identity.read_text()
+        for name, before, after, invariant in (
+            ("identity_untrusted_refresh", r'/\ source="configuration" /\ valid', r'/\ valid', "OnlyTrustedPublication"),
+            ("identity_invalid_projection", r'/\ source="configuration" /\ valid', r'/\ source="configuration"', "ValidPublication"),
+            ("identity_refresh_epoch", r'/\ UNCHANGED <<state,event,persisted,valid,epoch,committed,candidate,captured,reply,observed>>',
+             r"/\ epoch'=persisted /\ UNCHANGED <<state,event,persisted,valid,committed,candidate,captured,reply,observed>>", "EpochCommitted"),
+            ("identity_refresh_candidate", r'/\ UNCHANGED <<state,event,persisted,valid,epoch,committed,candidate,captured,reply,observed>>',
+             r"/\ candidate'=persisted /\ UNCHANGED <<state,event,persisted,valid,epoch,committed,captured,reply,observed>>", "CandidatePinned"),
+            ("identity_inspect_persisted", r"/\ reply'=projection /\ observed'=projection",
+             r"/\ reply'=persisted /\ observed'=projection", "InspectExact"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / identity.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, human_phase, invariant)
     return 0
 
 

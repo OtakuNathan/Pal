@@ -28,13 +28,14 @@ bool configure_socket(int fd) noexcept {
 // MessagePack/length framing is owned by this adapter, not the
 // dialogue owner. The terminal batch is bounded before admission.
 using WireBatch = std::vector<std::uint8_t>;
-std::variant<WireBatch, LocalDeliveryCode> encode_batch(std::string request_id, std::vector<Json> frames) {
+enum class SocketProfile { human, identity };
+std::variant<WireBatch, LocalDeliveryCode> encode_batch(SocketProfile profile, std::string request_id, std::vector<Json> frames) {
   constexpr std::size_t limit = max_wire + 64 * 1024;
   WireBatch wire;
   if(frames.empty()) return LocalDeliveryCode::invalid_frame;
   for(auto& frame : frames) {
     if(!frame.is_object()) return LocalDeliveryCode::invalid_frame;
-    frame["request_id"] = request_id;
+    frame[profile == SocketProfile::human ? "request_id" : "id"] = request_id;
     auto packed = Json::to_msgpack(frame);
     auto count = packed.size();
     if(!count || count > max_wire || wire.size() > limit - (count + 4)) return LocalDeliveryCode::frame_limit;
@@ -189,6 +190,7 @@ public:
     pump();
     return {LocalDeliveryCode::ok, route, size};
   }
+  bool receipt_ready() const noexcept { return receipt_.has_value(); }
   std::optional<LocalDeliveryReceipt> take() {
     if(!receipt_) return {};
     auto receipt = std::move(*receipt_);
@@ -215,13 +217,18 @@ public:
 struct Request {
   std::string id, text;
 };
+struct IdentityRequest {
+  std::string id;
+  IdentityQuery query;
+};
 struct SessionReady {};
 struct Refusal {
   std::string id;
+  std::string message{};
 };
 struct Malformed {};
-using Parsed = std::variant<Request, SessionReady, Refusal, Malformed>;
-Parsed parse_frame(std::string bytes) {
+using Parsed = std::variant<Request, IdentityRequest, SessionReady, Refusal, Malformed>;
+Parsed parse_human_frame(std::string bytes) {
   auto value = persistence::decode_value(persistence::Bytes(bytes.begin(), bytes.end()));
   if(!value.failure.ok() || !value.value.is_object()) return Malformed{};
   auto& object = value.value;
@@ -245,6 +252,24 @@ Parsed parse_frame(std::string bytes) {
   line = line.substr(start, size);
   return Request{std::move(request), std::move(line)};
 }
+Parsed parse_identity_frame(std::string bytes) {
+  auto value = persistence::decode_value(persistence::Bytes(bytes.begin(), bytes.end()));
+  if(!value.failure.ok() || !value.value.is_object()) return Malformed{};
+  auto& object = value.value;
+  auto id = object.find("id");
+  if(id == object.end() || !id->is_string()) return Malformed{};
+  auto request = id->get<std::string>();
+  if(request.empty() || request.size() > 256 || request.find('\0') != request.npos) return Malformed{};
+  auto type = object.find("type"), method = object.find("method"), params = object.find("params");
+  if(object.size() != 4 || type == object.end() || *type != "request" || method == object.end() || !method->is_string() || params == object.end() ||
+     !params->is_object())
+    return Refusal{std::move(request), "Invalid configuration request"};
+  auto name = method->get<std::string>();
+  if(name != "identity.inspect" && name != "identity.refresh") return Refusal{std::move(request), "Unknown configuration operation"};
+  if(!params->empty()) return Refusal{std::move(request), name == "identity.inspect" ? "inspect takes no arguments" : "refresh takes no arguments"};
+  return IdentityRequest{std::move(request), name == "identity.inspect" ? IdentityQuery::inspect : IdentityQuery::refresh};
+}
+using SocketInput = std::variant<LocalSocketMessage, LocalIdentityMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 struct Peer {
   int fd;
   std::uint64_t scope;
@@ -267,7 +292,7 @@ struct Peer {
   }
 };
 }
-class LocalHumanSocket::Impl {
+class LocalFramedSocket {
   // Listener readiness is the same Fresh/Reading/Paused/Failed/Closing/
   // Closed topology as local ingress; pause after notification and when
   // all slots occupied. Physical poll state is not a second authority.
@@ -282,6 +307,7 @@ class LocalHumanSocket::Impl {
   using E = Phase::Event;
   Phase phase_;
   uv_loop_t* loop_;
+  const SocketProfile profile_;
   int fd_ = -1;
   uv_poll_t poll_{};
   bool initialized_ = false, joined_ = false;
@@ -304,7 +330,7 @@ class LocalHumanSocket::Impl {
   }
   void arm() noexcept {
     if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* h, int status, int) {
-         auto* self = static_cast<Impl*>(h->data);
+         auto* self = static_cast<LocalFramedSocket*>(h->data);
          if(status < 0) {
            self->fail();
            return;
@@ -348,6 +374,7 @@ class LocalHumanSocket::Impl {
       slot = std::move(peer);
     }
   }
+  Parsed parse(std::string bytes) { return profile_ == SocketProfile::human ? parse_human_frame(std::move(bytes)) : parse_identity_frame(std::move(bytes)); }
   void retire(std::size_t index) noexcept {
     if(peers_[index] && !peers_[index]->close()) {
       cleanup_ok_ = false;
@@ -357,8 +384,8 @@ class LocalHumanSocket::Impl {
   }
 
 public:
-  explicit Impl(uv_loop_t* loop) : loop_(loop) {}
-  ~Impl() {
+  explicit LocalFramedSocket(uv_loop_t* loop, SocketProfile profile) : loop_(loop), profile_(profile) {}
+  ~LocalFramedSocket() {
     if(!close()) std::fputs("native local socket cleanup failed\n", stderr);
   }
   bool start(std::string root) {
@@ -372,7 +399,24 @@ public:
       fail();
       return false;
     }
-    path_ = root + "/pal.sock";
+    if(profile_ == SocketProfile::identity) {
+      persistence::Descriptor base(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+      if(!base.valid()) {
+        fail();
+        return false;
+      }
+      auto data = persistence::open_child(base.get(), "data", true);
+      if(!data.failure.ok() || !data.value.valid()) {
+        fail();
+        return false;
+      }
+      auto control = persistence::open_child(data.value.get(), "control", true);
+      if(!control.failure.ok() || !control.value.valid()) {
+        fail();
+        return false;
+      }
+      path_ = root + "/data/control/config.sock";
+    } else path_ = root + "/pal.sock";
     sockaddr_un addr{};
     if(path_.size() >= sizeof(addr.sun_path)) {
       fail();
@@ -415,7 +459,7 @@ public:
     return std::ranges::any_of(peers_, [](auto const& peer) { return peer && peer->outbox.pending(); });
   }
   LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames) {
-    auto packed = encode_batch(std::move(id), std::move(frames));
+    auto packed = encode_batch(profile_, std::move(id), std::move(frames));
     if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
     auto bytes = std::get<WireBatch>(std::move(packed));
     if(peer.outbox.available()) return peer.outbox.begin(route, std::move(bytes));
@@ -428,7 +472,7 @@ public:
     for(auto& peer : peers_) {
       if(!peer || peer->scope != route.scope) continue;
       if(!peer->outbox.available()) return {LocalDeliveryCode::busy, route, 0, kind};
-      auto packed = encode_batch(external_id_, {{{"type", "text_delta"}, {"text", std::move(text)}}});
+      auto packed = encode_batch(profile_, external_id_, {{{"type", "text_delta"}, {"text", std::move(text)}}});
       if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route, 0, kind};
       auto bytes = std::get<WireBatch>(std::move(packed));
       if(bytes.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
@@ -454,7 +498,7 @@ public:
           retire(index);
           break;
         }
-        auto parsed = parse_frame(std::get<std::string>(std::move(frame)));
+        auto parsed = parse(std::get<std::string>(std::move(frame)));
         if(std::holds_alternative<SessionReady>(parsed)) continue;
         auto* request = std::get_if<Request>(&parsed);
         auto command = request ? human_immediate_candidate(request->text) : std::nullopt;
@@ -487,7 +531,7 @@ public:
       if(peer->deferred && std::holds_alternative<Malformed>(*peer->deferred)) continue;
       if(peer->deferred && ordinary(*peer->deferred)) ++result;
       for(auto& bytes : peer->ingress.buffered_frames()) {
-        auto parsed = parse_frame(std::move(bytes));
+        auto parsed = parse_human_frame(std::move(bytes));
         if(std::holds_alternative<Malformed>(parsed)) break;
         if(ordinary(parsed)) ++result;
       }
@@ -507,7 +551,14 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route};
   }
-  LocalSocketInput take() {
+  bool ready() const noexcept {
+    if(phase_.state() != S::Reading && phase_.state() != S::Paused) return true;
+    if(phase_.state() == S::Paused && std::ranges::any_of(peers_, [](auto const& peer) { return !peer; })) return true;
+    return std::ranges::any_of(peers_, [](auto const& peer) {
+      return peer && (peer->outbox.receipt_ready() || (peer->outbox.available() && (peer->deferred || peer->ingress.frame_ready())));
+    });
+  }
+  SocketInput take() {
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
     if(outstanding_ || immediate_route_) return LocalSocketError::listener_failed;
@@ -530,7 +581,7 @@ public:
             break;
           }
           if(budget == 15) again = true;
-          next.emplace(parse_frame(std::get<std::string>(std::move(frame))));
+          next.emplace(parse(std::get<std::string>(std::move(frame))));
         }
         auto parsed = std::move(*next);
         if(std::holds_alternative<SessionReady>(parsed)) continue;
@@ -545,13 +596,27 @@ public:
             return LocalSocketError::listener_failed;
           }
           HumanReplyRoute route{peer->scope, request_};
-          auto admitted = enqueue(*peer, route, std::move(refused->id),
-                                  {{{"type", "error"}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}}});
+          std::vector<Json> frames;
+          if(profile_ == SocketProfile::identity)
+            frames.push_back({{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(refused->message)}}}});
+          else frames.push_back({{"type", "error"}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}});
+          auto admitted = enqueue(*peer, route, std::move(refused->id), std::move(frames));
           if(!admitted.accepted()) {
             retire(index);
             return admitted;
           }
           break;
+        }
+        if(auto* identity = std::get_if<IdentityRequest>(&parsed)) {
+          if(++request_ == 0) {
+            fail();
+            return LocalSocketError::listener_failed;
+          }
+          HumanReplyRoute route{peer->scope, request_};
+          outstanding_ = route;
+          external_id_ = identity->id;
+          cursor_ = (index + 1) % max_peers;
+          return LocalIdentityMessage{route, std::move(identity->id), identity->query};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {
@@ -570,7 +635,7 @@ public:
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
     if(phase_.state() == S::Paused && std::ranges::any_of(peers_, [](auto const& peer) { return !peer; })) again = true;
-    return again ? LocalSocketError::again : LocalSocketError::pending;
+    return again || ready() ? LocalSocketError::again : LocalSocketError::pending;
   }
   LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
     if(!outstanding_ || route != *outstanding_ || id != external_id_) return {LocalDeliveryCode::wrong_route, route};
@@ -595,7 +660,7 @@ public:
     move<E::Close>();
     if(initialized_) {
       if(uv_poll_stop(&poll_)) cleanup_ok_ = false;
-      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) { static_cast<Impl*>(handle->data)->joined_ = true; });
+      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) { static_cast<LocalFramedSocket*>(handle->data)->joined_ = true; });
       while(!joined_)
         if(!uv_run(loop_, UV_RUN_ONCE) && !joined_) std::terminate();
     }
@@ -617,10 +682,18 @@ public:
     return ok;
   }
 };
-LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Impl>(loop)) {}
+LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::human)) {}
 LocalHumanSocket::~LocalHumanSocket() = default;
 bool LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
-LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
+bool LocalHumanSocket::ready() const noexcept { return impl_->ready(); }
+LocalSocketInput LocalHumanSocket::take() {
+  return std::visit(
+      [](auto value) -> LocalSocketInput {
+        if constexpr(std::is_same_v<decltype(value), LocalIdentityMessage>) return LocalSocketError::listener_failed;
+        else return value;
+      },
+      impl_->take());
+}
 std::size_t LocalHumanSocket::buffered_messages() const { return impl_->buffered_messages(); }
 std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed) { return impl_->take_immediate(interrupt_allowed); }
 LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
@@ -633,4 +706,22 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
 bool LocalHumanSocket::output_pending() const noexcept { return impl_->output_pending(); }
 bool LocalHumanSocket::close() noexcept { return impl_->close(); }
+LocalIdentitySocket::LocalIdentitySocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::identity)) {}
+LocalIdentitySocket::~LocalIdentitySocket() = default;
+bool LocalIdentitySocket::start(std::string root) { return impl_->start(std::move(root)); }
+bool LocalIdentitySocket::ready() const noexcept { return impl_->ready(); }
+LocalIdentityInput LocalIdentitySocket::take() {
+  return std::visit(
+      [](auto value) -> LocalIdentityInput {
+        if constexpr(std::is_same_v<decltype(value), LocalSocketMessage>) return LocalSocketError::listener_failed;
+        else return value;
+      },
+      impl_->take());
+}
+LocalDeliveryAdmission LocalIdentitySocket::deliver(HumanReplyRoute route, std::string id, ir::Json response) {
+  return impl_->deliver(route, std::move(id), {std::move(response)});
+}
+std::optional<LocalDeliveryReceipt> LocalIdentitySocket::take_delivery() { return impl_->take_delivery(); }
+bool LocalIdentitySocket::output_pending() const noexcept { return impl_->output_pending(); }
+bool LocalIdentitySocket::close() noexcept { return impl_->close(); }
 }

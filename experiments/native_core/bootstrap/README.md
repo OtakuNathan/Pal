@@ -1003,3 +1003,53 @@ unchanged. Both the private stdin and local socket presentation paths consume
 the typed receipt. Displaying the catalogue does not submit a model request,
 change selection or add a message to History. Production plugin command
 catalogue composition remains a separate integration requirement.
+
+### Existing local identity configuration protocol
+
+The independent `dialogue-socket` host now publishes the existing
+`data/control/config.sock` protocol inside the private owner-only
+runtime directory. The retained `pal identity show/refresh` CLI
+selects this endpoint through the shared runtime lease. Only the two
+exact, argument-free identity methods are admitted. They use the same
+MessagePack length framing, physical peer/outbox join and generated
+ingress/outbox phase relations as the local TTY adapter, but a distinct
+listener, parser, typed request and reply correlation field. A
+configuration frame cannot become a human turn; no arbitrary method
+routing, tool callback or TCP fallback is installed. An unexpected
+existing socket path is refused and preserved.
+
+The request is delivered on the owner thread to the same persisted
+IdentitySource used by the dialogue and Compact paths. Inspect reads
+its current projection; explicit Refresh publishes a new projection
+from the coherent read-only repository. A contended database read
+refuses with SQLite busy evidence rather than blocking on the previous
+five-second busy timeout. The existing local SQLite read itself is
+synchronous; asynchronous storage-lane migration remains separate.
+Both commands can be serviced during the exact synchronous model
+receipt join without changing the active turn or captured Compact
+candidate. Only an actual committed prompt epoch selects the new
+identity text. The fixture-only explicit-system deployment has no
+persisted identity owner and reports the operation unavailable.
+
+Inspect and refresh share the lossless profile JSON projection with
+offline identity inspection. Where a valid opaque JSON value exceeds
+the MessagePack integer domain, the live response reports that its
+projection is available but the response is unrepresentable; no numeric
+rounding or claim of database rollback occurs. Offline JSON inspection
+continues to preserve those values exactly.
+
+When two local listeners share one libuv loop, retiring a peer can
+physically deliver another peer's readiness or join the exact model
+watch. Owner-side ready observations recheck both listeners before
+sleeping and recheck the joined watch before running the loop again.
+The existing ingress/outbox topology remains generated; no transport
+callback invokes a business owner. Shutdown joins both listeners and
+their accepted outputs before releasing the runtime lease.
+
+The bounded IdentityConfigurationSafety model reuses HumanSessionPhase;
+it checks trusted refresh publication, refusal of invalid projection,
+exact observation and preservation of the committed/captured prompt
+epoch. Actual local RPC and provider-wire tests verify the runtime
+guards and original CLI behavior separately. Other configuration
+operations, complete plugin composition and production entrypoint
+remain cutover requirements.

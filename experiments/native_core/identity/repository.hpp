@@ -138,7 +138,9 @@ public:
         sqlite3_open_v2(path.c_str(), &raw, (access == Access::read_only ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX, nullptr);
     sqlite::Database candidate(raw);
     if(code != SQLITE_OK) return storage_detail::failure(code);
-    if((code = sqlite3_busy_timeout(candidate.get(), 5000)) != SQLITE_OK) return storage_detail::failure(code);
+    // The independent read-only resident runs on its owning loop.
+    // A contended operator edit must report busy rather than sleep there.
+    if((code = sqlite3_busy_timeout(candidate.get(), access == Access::read_only ? 0 : 5000)) != SQLITE_OK) return storage_detail::failure(code);
     std::array statements{storage_detail::select_persona, storage_detail::select_preferences, storage_detail::upsert_persona,
                           storage_detail::upsert_preferences};
     auto count = access == Access::read_only ? 2u : statements.size();

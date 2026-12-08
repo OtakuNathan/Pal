@@ -191,6 +191,10 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope i
   return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope})};
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
+identity::ServiceReply HumanDialogueHost::configuration(IdentityQuery query) {
+  if(!impl_->on_owner() || !impl_->human || !impl_->owner) return {{identity::StorageCode::unavailable}};
+  return impl_->human->configuration(query);
+}
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner, bool stream) {
   using Stage = HumanStartupStage;
