@@ -4,6 +4,7 @@
 #include "local_socket.hpp"
 #include "../identity/snapshot_json.hpp"
 #include <functional>
+#include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <unistd.h>
@@ -213,6 +214,41 @@ Json configuration_response(ConfigurationReply reply) {
             {"ok", false},
             {"error", {{"kind", "sidecar"}, {"message", "Native identity lane receipt failed"}, {"details", std::move(details)}}}};
   }
+  if(auto* cache = std::get_if<m::cache_configuration::Receipt>(&reply)) {
+    auto failure = [&](std::string_view message) -> Json {
+      return {{"type", "response"},
+              {"ok", false},
+              {"error",
+               {{"kind", "sidecar"},
+                {"message", message},
+                {"details",
+                 {{"storage_code", static_cast<int>(cache->storage.code)},
+                  {"sqlite_code", cache->storage.sqlite_code},
+                  {"cleanup_code", cache->storage.cleanup_code},
+                  {"extent", static_cast<int>(cache->storage.extent)}}}}}};
+    };
+    if(!cache->storage || !cache->current) return failure("Native cache configuration refused");
+    auto view = std::move(*cache->current);
+    auto number = [](std::string text) -> std::optional<std::uint64_t> {
+      std::uint64_t result{};
+      auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
+      if(parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
+      return result;
+    };
+    auto lead = number(std::move(view.lead_seconds)), minimum = number(std::move(view.min_prefix_tokens));
+    if(!lead || !minimum) return failure("Cache configuration values exceed local presentation range");
+    return {{"type", "response"},
+            {"ok", true},
+            {"result",
+             {{"status", "ok"},
+              {"activation", "on_start"},
+              {"state",
+               {{"mode", view.mode == m::cache_configuration::Mode::keep_alive ? "keep-alive" : "reminder"},
+                {"enabled", view.enabled},
+                {"lead_seconds", *lead},
+                {"min_prefix_tokens", *minimum}}},
+              {"timer_owner", "not_mounted"}}}};
+  }
   if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
     if(status->code != execution::GateCode::ok)
       return {{"type", "response"},
@@ -273,7 +309,8 @@ class Consumer final : public DialogueJoiner {
     for(unsigned i = 0; i < 8; ++i) {
       auto input = configuration_->take();
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
-        auto response = configuration_response(owner.configuration(request->query, *this));
+        auto response =
+            configuration_response(request->cache ? owner.cache_configuration(std::move(*request->cache), *this) : owner.configuration(request->query, *this));
         auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));
         configuration_ok_ = delivery_diagnostic(std::move(receipt)) && configuration_ok_;
       } else if(auto* received = std::get_if<LocalDeliveryReceipt>(&input)) {

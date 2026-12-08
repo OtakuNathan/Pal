@@ -1419,6 +1419,12 @@ public:
   DialogueStep control(DialogueControlInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    if(auto* cache = std::get_if<m::cache_configuration::Command>(&input)) {
+      if(!settings_bound_) return fault(DialogueCode::settings_unobserved);
+      auto operation = model_operation<E::Control>(DialogueOperation::control, m::ModelControlInput(std::move(*cache)));
+      if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
+      return std::get<DialogueWait>(std::move(operation));
+    }
     reset_offer_.reset();
     if(auto* confirm = std::get_if<DialogueConfirmSelection>(&input); confirm && advice_ && advice_->ticket == confirm->advice && advice_->handoff)
       return confirm_handoff(std::move(*confirm));

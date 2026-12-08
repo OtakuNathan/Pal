@@ -222,6 +222,20 @@ ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, Id
   return impl_->human->configuration(query, joiner);
 }
 
+ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration::Patch patch, DialogueJoiner& joiner) {
+  if(!impl_->on_owner() || !impl_->human || !impl_->owner) return ConfigurationUnavailable{};
+  auto now = patch.empty() ? std::optional<std::string>("") : dialogue_timestamp();
+  if(!now) return ConfigurationUnavailable{};
+  auto admission = impl_->owner->control(m::cache_configuration::Command{std::move(patch), std::move(*now)});
+  if(auto* fault = std::get_if<DialogueFault>(&admission))
+    return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
+  auto step = joiner.finish(*impl_->owner, std::move(admission));
+  if(step)
+    if(auto* result = std::get_if<DialogueControlReceipt>(&*step))
+      if(auto* value = std::get_if<m::cache_configuration::Receipt>(&result->value)) return std::move(*value);
+  return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, m::settings::Extent::unknown}};
+}
+
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);

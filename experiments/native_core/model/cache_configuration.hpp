@@ -1,5 +1,5 @@
 #pragma once
-#include "cache_configuration_values.hpp"
+#include "pal_native/cache_configuration_values.hpp"
 #include "pal_native/text_trim.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include "compact_unicode_decimal.hpp"

@@ -504,20 +504,20 @@ def test_native_dialogue_owner(mode, tmp_path):
                             config_path = configuration_endpoint(tmp_path).socket_path
                             assert config_path.stat().st_mode & 0o777 == 0o600
                             config = SidecarRpcClient(configuration_endpoint(tmp_path), request_timeout_seconds=10, unix_only=True)
-                            async def legacy_command(operation, group="identity"):
+                            async def legacy_command(operation, group="identity", *, extra=()):
                                 # Actual existing CLI, preferably the fixed independent legacy tree.
                                 legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
                                 cli_env = dict(os.environ)
                                 if legacy:
                                     cli_env["PYTHONPATH"] = str(Path(legacy) / "src")
                                 child = await asyncio.create_subprocess_exec(
-                                    sys.executable, "-m", "pal.main", group, operation, "--runtime-root", str(tmp_path), "--json",
+                                    sys.executable, "-m", "pal.main", group, operation, *extra, "--runtime-root", str(tmp_path), "--json",
                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=cli_env)
                                 out, err = await asyncio.wait_for(child.communicate(), 15)
                                 assert child.returncode == 0, (out, err)
                                 return json.loads(out)
-                            async def native_command(operation, group="identity", *, expect=0):
-                                command = [str(Path(root) / "pal-native"), group, operation, "--runtime-root",
+                            async def native_command(operation, group="identity", *, expect=0, extra=()):
+                                command = [str(Path(root) / "pal-native"), group, operation, *extra, "--runtime-root",
                                            str(tmp_path), "--json", "--timeout-seconds", "10"]
                                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                                     command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
@@ -540,6 +540,45 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 "commands": expected_commands, "source": "resident_control_registry"}}
                             with pytest.raises(SidecarRpcError, match="inspect takes no arguments"):
                                 await config.request("control.inspect", {"name": "model"})
+                            cache = await config.request("cache_reminder.inspect", {})
+                            assert cache == {"status": "ok", "activation": "on_start", "timer_owner": "not_mounted",
+                                             "state": {"mode": "reminder", "enabled": True, "lead_seconds": 300,
+                                                       "min_prefix_tokens": 32768}}
+                            assert await native_command("cache-reminder", "core", extra=("show",)) == cache
+                            assert await legacy_command("cache-reminder", "core", extra=("show",)) == cache
+                            with pytest.raises(SidecarRpcError, match="Invalid cache configuration field"):
+                                await config.request("cache_reminder.configure", {"other": "no"})
+                            with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as invalid:
+                                await config.request("cache_reminder.configure", {"enabled": False, "lead_seconds": 29})
+                            assert invalid.value.payload["details"]["extent"] == 0
+                            assert await config.request("cache_reminder.inspect", {}) == cache
+                            cache = await native_command("cache-reminder", "core",
+                                extra=("configure", "--no-enabled", "--lead-seconds", "45"))
+                            assert cache["state"]["enabled"] is False and cache["state"]["lead_seconds"] == 45
+                            assert await legacy_command("cache-reminder", "core", extra=("show",)) == cache
+                            wide_patch = await native_command("cache-reminder", "core", expect=2,
+                                extra=("configure", "--min-prefix-tokens", str(2**140)))
+                            assert wide_patch["outcome"] == "not_submitted" and wide_patch["stage"] == "cache_presentation_range"
+                            assert await config.request("cache_reminder.inspect", {}) == cache
+                            with sqlite3.connect(db) as connection:
+                                connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                                    ("cache_warm_deadline_min_prefix_tokens", str(2**140), "fixture"))
+                            with pytest.raises(SidecarRpcError, match="exceed local presentation range") as wide_cache:
+                                await config.request("cache_reminder.inspect", {})
+                            assert wide_cache.value.payload["details"]["extent"] == 0
+                            with sqlite3.connect(db) as connection:
+                                assert connection.execute(
+                                    "SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_min_prefix_tokens'").fetchone() == (str(2**140),)
+                                connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_min_prefix_tokens'")
+                            assert await config.request("cache_reminder.inspect", {}) == cache
+                            # A detached settings observation must not retire
+                            # the already-admitted human selection permit.
+                            advice = await send(first, "/model fixture-offline off")
+                            assert "/confirm" in advice[0]["text"]
+                            assert await config.request("cache_reminder.inspect", {}) == cache
+                            selected = await send(first, "/confirm")
+                            assert json.loads(selected[0]["text"])["endpoint"] == "fixture-offline"
+                            assert not seen
                             # Closing one peer can deliver data for the other
                             # listener inside libuv. Exercise repeated fresh
                             # peers and mixed concurrent human/config requests.
@@ -580,6 +619,13 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert await config.request("identity.inspect", {}) == before
                             assert await config.request("control.inspect", {}) == control_state
                             assert await native_command("show") == before
+                            with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as busy_cache:
+                                await config.request("cache_reminder.configure", {"enabled": True})
+                            assert busy_cache.value.payload["details"]["storage_code"] == 5
+                            assert busy_cache.value.payload["details"]["extent"] == 0
+                            with sqlite3.connect(db) as connection:
+                                assert connection.execute(
+                                    "SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_enabled'").fetchone() == ("false",)
                             refreshed = await native_command("refresh")
                             assert await legacy_command("refresh") == refreshed
                             assert refreshed["state"]["persona"]["display_name"] == "Updated Pal"

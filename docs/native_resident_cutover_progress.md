@@ -7885,3 +7885,48 @@ fixture; this does not prove whole Python-process leak freedom.
 No deployment or remote CI. The independent resident's configuration
 listener/timer integration, 20 production Python source sites and
 the full cutover remain open.
+
+### Independent resident cache configuration on its actual Model FF lane
+
+Host ABI 148 adds the fixed cache configuration command/receipt to the
+public ModelControlInput/Result and host port. Both the Python Portal
+adapter and independent resident now submit that operation to the actual
+Model owner; policy compilation, SQLite snapshot and projection run on
+that lane. The independent host uses the existing asynchronous Dialogue
+Control phase, not a synchronous storage wait on the libuv loop.
+The detached configuration operation preserves pending human switch
+advice and does not create a model submission.
+
+The bounded, owner-only configuration socket accepts the two legacy
+cache-reminder method names and only the declared patch fields. Native
+CLI uses the offline root/package lease if available; an occupied lease
+selects the existing authenticated local socket client and never
+falls back to storage after a failed request. Legacy CLI reaches the
+same independent owner. While a human generation/control ticket is
+running, the scoped listener returns typed busy/not-applied without
+reentering that ticket. Independent timer ownership is not yet mounted:
+the receipt explicitly reports on_start and timer_owner=not_mounted
+instead of claiming live timer behavior. Existing Python plugin timer
+behavior is unchanged. Local MessagePack's bounded numeric domain
+rejects unrepresentable values; offline arbitrary-width settings
+remain lossless, and a failed presentation preserves storage extent.
+
+Rebuilt the actual exception-disabled standalone and ModelHost DSO and
+the real Python Portal extension; ldd confirms both resolve ABI 148
+from their private build. 41 focused offline, live configuration,
+model refresh/switch and unselected-resident cases passed. The live
+fixture exercises typed reject/patch/read, two CLI clients, unchanged
+model advice through a settings observation, and busy refusal during
+a held stream. An additional wide-value refusal regression passed.
+57 Native settings/startup tests passed against the rebased Portal
+extension, including the independent portable oracle. The rebuilt
+C++ dialogue driver passed four focused cases after correcting its
+pre-existing stale command/alias count from 6f4cd329 and exercising
+the typed owner and wrong-thread refusal. Thirteen cases rerun under
+Memcheck passed, including the actual local socket dialogue; 18 printed
+process reports had zero definite/indirect/possible loss and zero errors.
+The unchanged generated dialogue conformance harness passed 29 actual
+TLC models and 92 expected mutant counterexamples. No new lifecycle
+state machine. 20 old production source sites, independent timer
+composition and full production run remain open. No live deployment or
+remote CI.

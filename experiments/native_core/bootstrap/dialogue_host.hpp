@@ -81,5 +81,6 @@ public:
   [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
+  [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;
 };
 }

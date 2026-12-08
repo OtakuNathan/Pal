@@ -13,6 +13,7 @@
 #include "pal_native/request_policy_values.hpp"
 #include "pal_native/switch_advice.hpp"
 #include "pal_native/model_settings_values.hpp"
+#include "pal_native/cache_configuration_values.hpp"
 #include "pal_native/endpoint_catalog_values.hpp"
 #include "pal_native/endpoint_declaration_values.hpp"
 #include "pal_native/model_usage_values.hpp"
@@ -1151,12 +1152,12 @@ struct AsyncAccept {
 };
 // Explicit human control operations share the existing model-lane owners.
 // No arbitrary repository write or model-generated control invocation.
-using ModelControlInput =
-    std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead, HostCatalogueEffortCommit,
-                 HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery, HostCatalogueRefreshQuery>;
+using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
+                                       HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit,
+                                       HostCatalogueRouteQuery, HostCatalogueRefreshQuery, cache_configuration::Command>;
 using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
-                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt>;
+                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, cache_configuration::Receipt>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
                                      BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,

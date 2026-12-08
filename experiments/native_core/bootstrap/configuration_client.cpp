@@ -1,6 +1,8 @@
 #include "configuration_client.hpp"
 #include "identity_inspect.hpp"
 #include "runtime_root_lease.hpp"
+#include "../model/cache_configuration.hpp"
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -132,8 +134,8 @@ Read read_exact(int fd, std::size_t size, Clock::time_point deadline) {
 }
 // This one-shot external CLI never submits a second request or falls back
 // to a database after attempting a resident request. The request method is
-// a closed enum and the parameters are always empty.
-Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms) {
+// a closed enum; cache parameters are built only from a typed patch.
+Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms, Json params = Json::object()) {
   auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
   Descriptor base(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid() || !owned_directory(base.get(), 0077)) return Failure{"private_root", EACCES};
@@ -167,7 +169,7 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
   if(!same_peer(fd.get()) || !socket_identity(control.value.get(), &after) || before.st_dev != after.st_dev || before.st_ino != after.st_ino)
     return finish(Failure{"peer_identity", EACCES});
   auto id = "pal-native-config-" + std::to_string(::getpid());
-  auto encoded = persistence::encode_value(Json{{"type", "request"}, {"id", id}, {"method", configuration_method(query)}, {"params", Json::object()}});
+  auto encoded = persistence::encode_value(Json{{"type", "request"}, {"id", id}, {"method", configuration_method(query)}, {"params", std::move(params)}});
   if(!encoded.failure.ok() || encoded.value.empty() || encoded.value.size() > max_frame) return finish(Failure{"request_encoding", EINVAL});
   auto size = encoded.value.size();
   Bytes wire;
@@ -197,6 +199,19 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
     if(message == payload->end() || !message->is_string()) return finish(Failure{"reply_payload", EINVAL, Extent::unknown});
   }
   return finish(Response{std::move(object)});
+}
+int render_exchange(Reply result, bool json) {
+  if(auto* failure = std::get_if<Failure>(&result)) return error(std::move(*failure), json);
+  auto response = std::get<Response>(std::move(result));
+  bool ok = response.body.at("ok") == true;
+  if(response.cleanup)
+    return error(
+        Json{
+            {"status", "error"}, {"error", "Configuration socket release failed"}, {"cleanup", response.cleanup}, {"owner_response", std::move(response.body)}},
+        json);
+  if(ok) return emit(response.body.at("result").dump(2), stdout, 0);
+  auto owner_error = std::move(response.body.at("error"));
+  return error(Json{{"status", "error"}, {"error", owner_error.at("message")}, {"owner_error", std::move(owner_error)}}, json);
 }
 }
 int configuration_cli(std::string root, ConfigurationQuery query, bool json, std::uint32_t timeout_ms) {
@@ -239,17 +254,26 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
                       {"root_cleanup", fault.cleanup.root},
                       {"outcome", "not_submitted"}},
                  json);
-  auto result = exchange(directory.string(), query, timeout_ms);
-  if(auto* failure = std::get_if<Failure>(&result)) return error(std::move(*failure), json);
-  auto response = std::get<Response>(std::move(result));
-  bool ok = response.body.at("ok") == true;
-  if(response.cleanup)
-    return error(
-        Json{
-            {"status", "error"}, {"error", "Configuration socket release failed"}, {"cleanup", response.cleanup}, {"owner_response", std::move(response.body)}},
-        json);
-  if(ok) return emit(response.body.at("result").dump(2), stdout, 0);
-  auto owner_error = std::move(response.body.at("error"));
-  return error(Json{{"status", "error"}, {"error", owner_error.at("message")}, {"owner_error", std::move(owner_error)}}, json);
+  return render_exchange(exchange(directory.string(), query, timeout_ms), json);
+}
+int configuration_cache_live(std::string root, model::cache_configuration::Patch patch, bool json, std::uint32_t timeout_ms) {
+  namespace c = model::cache_configuration;
+  auto query = patch.empty() ? ConfigurationQuery::cache_inspect : ConfigurationQuery::cache_configure;
+  Json params = Json::object();
+  if(patch.mode) params["mode"] = *patch.mode == c::Mode::keep_alive ? "keep-alive" : "reminder";
+  if(patch.enabled) params["enabled"] = *patch.enabled;
+  auto append = [&](std::optional<std::string> value, char const* key) {
+    if(!value) return true;
+    auto digits = c::decimal(std::move(*value));
+    if(!digits) return false;
+    std::uint64_t result{};
+    auto parsed = std::from_chars(digits->data(), digits->data() + digits->size(), result);
+    if(parsed.ec != std::errc{} || parsed.ptr != digits->data() + digits->size()) return false;
+    params[key] = result;
+    return true;
+  };
+  if(!append(std::move(patch.lead_seconds), "lead_seconds") || !append(std::move(patch.min_prefix_tokens), "min_prefix_tokens"))
+    return error(Failure{"cache_presentation_range", EINVAL}, json);
+  return render_exchange(exchange(std::move(root), query, timeout_ms, std::move(params)), json);
 }
 }

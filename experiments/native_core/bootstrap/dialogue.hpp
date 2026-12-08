@@ -143,9 +143,10 @@ struct DialogueConfirmSelection {
 struct DialogueCatalogueRefreshRequest {
   model::HostPersistedCatalogueQuery candidate;
 };
-using DialogueControlInput = std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery,
-                                          model::HostCatalogueRouteQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
-                                          DialogueSwitchRequest, DialogueConfirmSelection, DialogueCatalogueRefreshRequest>;
+using DialogueControlInput =
+    std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery, model::HostCatalogueRouteQuery,
+                 model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection,
+                 DialogueCatalogueRefreshRequest, model::cache_configuration::Command>;
 struct DialogueControlReceipt {
   DialogueTicket ticket;
   model::ModelControlResult value;

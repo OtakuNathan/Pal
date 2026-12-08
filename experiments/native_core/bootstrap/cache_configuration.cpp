@@ -1,6 +1,9 @@
 #include "../model/cache_configuration.hpp"
 #include "../model/settings_store.hpp"
 #include "runtime_root_lease.hpp"
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+#include "configuration_client.hpp"
+#endif
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -37,9 +40,9 @@ std::string timestamp() {
   return buffer;
 }
 }
-int configure_cache_reminder(std::string root, c::Patch patch, bool json) {
+int configure_cache_reminder(std::string root, c::Patch patch, bool json, std::uint32_t timeout_ms) {
   auto writing = !patch.empty();
-  auto request = c::command(std::move(patch), writing ? timestamp() : std::string{});
+  auto request = c::command(patch, writing ? timestamp() : std::string{});
   if(!request) return failure("input", {s::Code::invalid}, json);
   std::error_code ec;
   auto directory = std::filesystem::canonical(std::move(root), ec);
@@ -48,6 +51,11 @@ int configure_cache_reminder(std::string root, c::Patch patch, bool json) {
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired)) {
     auto busy = fault->code == RuntimeLeaseCode::native_busy || fault->code == RuntimeLeaseCode::legacy_busy;
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+    if(busy && fault->cleanup.ok() && !fault->directory_cleanup) return configuration_cache_live(directory.string(), std::move(patch), json, timeout_ms);
+#else
+    (void)timeout_ms;
+#endif
     return emit(Json{{"status", "error"},
                      {"stage", "offline_lease"},
                      {"storage_code", static_cast<int>(busy ? s::Code::busy : s::Code::unavailable)},

@@ -93,7 +93,11 @@ def test_refusal_does_not_change_settings(tmp_path, case, stage):
             result = _run(tmp_path, "configure", *flags, code=2)
     else:
         result = _run(tmp_path, "configure", *flags, code=2)
-    assert result["stage"] == stage and result["extent"] == 0
+    if case.endswith("_lock"):
+        assert result["stage"] in {"offline_lease", "private_root", "configuration_directory", "configuration_socket", "connect"}
+        assert result.get("outcome") == "not_submitted" or result.get("extent") == 0
+    else:
+        assert result["stage"] == stage and result["extent"] == 0
     assert db.read_bytes() == before
 
 

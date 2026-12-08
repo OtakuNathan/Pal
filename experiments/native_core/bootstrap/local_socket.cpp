@@ -220,6 +220,7 @@ struct Request {
 struct ConfigurationRequest {
   std::string id;
   ConfigurationQuery query;
+  std::optional<model::cache_configuration::Patch> cache;
 };
 struct SessionReady {};
 struct Refusal {
@@ -266,9 +267,28 @@ Parsed parse_configuration_frame(std::string bytes) {
     return Refusal{std::move(request), "Invalid configuration request"};
   auto query = configuration_query(method->get_ref<std::string const&>());
   if(!query) return Refusal{std::move(request), "Unknown configuration operation"};
+  if(*query == ConfigurationQuery::cache_inspect || *query == ConfigurationQuery::cache_configure) {
+    namespace c = model::cache_configuration;
+    c::Patch patch;
+    if(*query == ConfigurationQuery::cache_inspect && !params->empty()) return Refusal{std::move(request), "inspect takes no arguments"};
+    if(*query == ConfigurationQuery::cache_configure) {
+      for(auto item = params->begin(); item != params->end(); ++item) {
+        if(item.key() == "mode" && item->is_string()) {
+          if(*item == "reminder") patch.mode = c::Mode::reminder;
+          else if(*item == "keep-alive") patch.mode = c::Mode::keep_alive;
+          else return Refusal{std::move(request), "Invalid cache policy"};
+        } else if(item.key() == "enabled" && item->is_boolean()) patch.enabled = item->get<bool>();
+        else if((item.key() == "lead_seconds" || item.key() == "min_prefix_tokens") && item->is_number_integer())
+          (item.key() == "lead_seconds" ? patch.lead_seconds : patch.min_prefix_tokens) = item->dump();
+        else return Refusal{std::move(request), "Invalid cache configuration field"};
+      }
+      if(patch.empty()) return Refusal{std::move(request), "configure requires at least one setting"};
+    }
+    return ConfigurationRequest{std::move(request), *query, std::move(patch)};
+  }
   if(!params->empty())
     return Refusal{std::move(request), *query == ConfigurationQuery::identity_refresh ? "refresh takes no arguments" : "inspect takes no arguments"};
-  return ConfigurationRequest{std::move(request), *query};
+  return ConfigurationRequest{std::move(request), *query, {}};
 }
 using SocketInput = std::variant<LocalSocketMessage, LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 struct Peer {
@@ -649,7 +669,7 @@ public:
           outstanding_ = route;
           external_id_ = configuration->id;
           cursor_ = (index + 1) % max_peers;
-          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query};
+          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query, std::move(configuration->cache)};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {

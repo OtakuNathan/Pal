@@ -498,8 +498,16 @@ public:
       return identity_->configuration(true, joiner);
     case ConfigurationQuery::control_inspect:
       return routes_.status();
+    case ConfigurationQuery::cache_inspect:
+    case ConfigurationQuery::cache_configure:
+      return ConfigurationUnavailable{};
     }
     return ConfigurationUnavailable{};
+  }
+  ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner&) override {
+    // The session's scoped join only services configuration while a human
+    // operation is in flight. Never reenter the dialogue/control ticket.
+    return m::cache_configuration::Receipt{{on_owner() && phase_.state() == S::Consuming ? m::settings::Code::busy : m::settings::Code::unavailable}};
   }
   HumanReply run_text(DialogueOwner& owner, DialogueJoiner& joiner, std::string text, std::string now, bool transient) {
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});

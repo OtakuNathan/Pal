@@ -34,9 +34,9 @@ int add_endpoint(std::string root, std::string declaration);
 #endif
 
 #ifdef PAL_NATIVE_CACHE_CONFIGURATION
-#include "../model/cache_configuration_values.hpp"
+#include "pal_native/cache_configuration_values.hpp"
 namespace pal::native_v1::bootstrap {
-int configure_cache_reminder(std::string root, model::cache_configuration::Patch patch, bool json);
+int configure_cache_reminder(std::string root, model::cache_configuration::Patch patch, bool json, std::uint32_t timeout_ms);
 }
 #endif
 
@@ -68,8 +68,8 @@ constexpr char usage[] =
     "Usage: pal-native check-config --runtime-root <directory>\n"
     "       pal-native check-checkpoint --runtime-root <directory>\n"
 #ifdef PAL_NATIVE_CACHE_CONFIGURATION
-    "       pal-native core cache-reminder show --runtime-root <offline-directory> [--json]\n"
-    "       pal-native core cache-reminder configure --runtime-root <offline-directory> [--mode reminder|keep-alive] [--enabled|--no-enabled] [--lead-seconds <integer>] [--min-prefix-tokens <integer>] [--json]\n"
+    "       pal-native core cache-reminder show --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native core cache-reminder configure --runtime-root <directory> [--mode reminder|keep-alive] [--enabled|--no-enabled] [--lead-seconds <integer>] [--min-prefix-tokens <integer>] [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_MEMORY_INSPECT
     "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
@@ -206,11 +206,24 @@ int main(int argc, char** argv) {
       c::Patch patch;
       std::string root;
       bool valid = true, json = false, writing = operation == "configure";
+      bool timeout_set = false;
+      std::uint32_t timeout_ms = 30000;
       for(int i = 4; i < argc && valid; ++i) {
         auto flag = std::string_view(argv[i]);
         if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
         else if(flag == "--json" && !json) json = true;
-        else if(writing && flag == "--mode" && !patch.mode && i + 1 < argc) {
+        else if(flag == "--timeout-seconds" && !timeout_set && i + 1 < argc) {
+          auto* raw = argv[++i];
+          char* end = nullptr;
+          errno = 0;
+          double seconds = std::strtod(raw, &end);
+          if(errno || end == raw || *end || !std::isfinite(seconds) || seconds <= 0 || seconds > std::numeric_limits<std::uint32_t>::max() / 1000.0)
+            valid = false;
+          else {
+            timeout_ms = static_cast<std::uint32_t>(std::ceil(seconds * 1000));
+            timeout_set = true;
+          }
+        } else if(writing && flag == "--mode" && !patch.mode && i + 1 < argc) {
           auto value = std::string_view(argv[++i]);
           if(value == "reminder") patch.mode = c::Mode::reminder;
           else if(value == "keep-alive") patch.mode = c::Mode::keep_alive;
@@ -221,7 +234,7 @@ int main(int argc, char** argv) {
         else valid = false;
       }
       if(valid && !root.empty() && writing == !patch.empty())
-        return pal::native_v1::bootstrap::configure_cache_reminder(std::move(root), std::move(patch), json);
+        return pal::native_v1::bootstrap::configure_cache_reminder(std::move(root), std::move(patch), json, timeout_ms);
     }
   }
 #endif

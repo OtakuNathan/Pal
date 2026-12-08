@@ -78,6 +78,7 @@ PAL_HOST_CALL(typed_binding_policy, HostTypedBindingPolicyReply, HostBindingPoli
 
 PAL_HOST_CALL(apply_settings, settings::Reply, settings::Command)
 PAL_HOST_CALL(snapshot_settings, settings::SnapshotReceipt, settings::SnapshotCommand)
+PAL_HOST_CALL(cache_configuration, ::pal::native_v1::model::cache_configuration::Receipt, ::pal::native_v1::model::cache_configuration::Command)
 PAL_HOST_CALL(resolve_configured_effort, settings::EffortResolution, settings::EffortQuery)
 PAL_HOST_CALL(resolve_configured_effort_batch, settings::EffortBatchResolution, settings::EffortBatchQuery)
 PAL_HOST_CALL(selection_settings, settings::SelectionReceipt, settings::SelectionCommand)

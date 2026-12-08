@@ -1436,10 +1436,9 @@ wire numeric domain. The integer parser matches the pinned Unicode 15.1
 and default 4300-digit Python oracle limits. Explicit invalid patches,
 failed SQLite transactions, incomplete migrations and occupied runtime
 leases refuse. Neither provider nor model image is opened. Output matches
-the legacy offline state and on_start activation contract. A running
-resident's timer and live cache policy publication are not implemented
-by this offline command; an occupied lease is not a reason to perform
-a competing database write.
+the legacy offline state and on_start activation contract. A busy runtime lease selects the closed local configuration socket
+rather than allowing a competing database write. A failed socket
+request never falls back to persisted storage.
 
 The same C++ policy is also used by the loaded native ModelHost Portal
 `cache_configuration` operation. That adapter submits the fixed
@@ -1447,5 +1446,16 @@ SnapshotCommand through the existing Model FF lane and projects the
 receipt without Python field-level decisions. Required default Native
 startup now admits the cache configuration declaration and actual
 method; the detached offline tool and current attached reminder plugin
-use the same policy. The independent resident's own live timer/control
-composition is still a separate obligation.
+use the same policy. Host ABI 148 admits the same typed cache configuration command in
+the asynchronous ModelControlInput/Result variant. The independent
+resident local configuration socket and both CLI clients use this
+command through the existing Dialogue Control receipt. The fixed
+cache patch never enters a model/tool invocation. The independent
+host explicitly refuses during a human exchange instead of reentering
+a pending Dialogue ticket. It reports `activation: on_start` and
+`timer_owner: not_mounted`, because the independent timer owner is
+not yet integrated; the settings write itself is durable and
+immediately observable. Arbitrary-width values remain supported
+offline; local MsgPack presentation has the existing bounded integer
+domain and refuses unrepresentable values, preserving commit extent.
+The actual independent reminder timer remains a separate obligation.

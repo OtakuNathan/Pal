@@ -100,7 +100,8 @@ struct HumanSessionOptions {
 // Closed set of human configuration operations in this composition.
 // Each command reaches its owning domain, not a model or tool route.
 struct ConfigurationUnavailable {};
-using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus>;
+using ConfigurationReply =
+    std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus, model::cache_configuration::Receipt>;
 class IdentityReceiptJoiner {
 public:
   virtual ~IdentityReceiptJoiner() = default;
@@ -108,10 +109,12 @@ public:
   // retain owner state. Zero means readable, otherwise a typed OS/uv error.
   [[nodiscard]] virtual int wait_identity(int fd) = 0;
 };
+class DialogueJoiner;
 class ConfigurationPort {
 public:
   virtual ~ConfigurationPort() = default;
   [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) = 0;
+  [[nodiscard]] virtual ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) { return ConfigurationUnavailable{}; }
 };
 // A scoped ordinary-text join may open a detached side request without
 // entering the normal human command dispatcher recursively. The recipe

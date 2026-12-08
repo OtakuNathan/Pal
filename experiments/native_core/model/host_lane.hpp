@@ -1,6 +1,7 @@
 #pragma once
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
+#include "cache_configuration.hpp"
 #include "selection_service.hpp"
 #include "endpoint_configuration_service.hpp"
 #include "endpoint_declaration.hpp"
@@ -1067,6 +1068,12 @@ public:
   }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   settings::SnapshotReceipt snapshot_settings(settings::SnapshotCommand value) noexcept { return settings_.snapshot(std::move(value)); }
+  cache_configuration::Receipt configure_cache(cache_configuration::Command value) noexcept {
+    auto writing = !value.patch.empty();
+    auto request = cache_configuration::command(std::move(value.patch), std::move(value.timestamp));
+    if(!request) return {{settings::Code::invalid}};
+    return cache_configuration::complete(settings_.snapshot(std::move(*request)), writing);
+  }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(pending_catalog_) return {};
@@ -3858,6 +3865,8 @@ private:
           else if constexpr(std::is_same_v<Input, HostCatalogueRouteQuery>) done(ModelControlResult(state.read_catalogue_binding(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortRead>) done(ModelControlResult(state.read_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortCommit>) done(ModelControlResult(state.write_catalogue_effort(std::move(value))));
+          else if constexpr(std::is_same_v<Input, ::pal::native_v1::model::cache_configuration::Command>)
+            done(ModelControlResult(state.configure_cache(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueSwitchQuery>)
             assess_catalogue_switch_on_lane(
                 state, std::move(value), [done = std::move(done)](HostCatalogueSwitchReceipt result) mutable { done(ModelControlResult(std::move(result))); });
@@ -4286,6 +4295,11 @@ public:
   settings::Reply apply_settings(settings::Command value) noexcept {
     return wait<settings::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.apply_settings(std::move(value))); },
                                  {settings::Code::unavailable}, {settings::Code::busy});
+  }
+  ::pal::native_v1::model::cache_configuration::Receipt cache_configuration(::pal::native_v1::model::cache_configuration::Command value) noexcept {
+    using Receipt = ::pal::native_v1::model::cache_configuration::Receipt;
+    return wait<Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.configure_cache(std::move(value))); },
+                         Receipt{{settings::Code::unavailable}}, Receipt{{settings::Code::busy}});
   }
   settings::SnapshotReceipt snapshot_settings(settings::SnapshotCommand value) noexcept {
     return wait<settings::SnapshotReceipt>(

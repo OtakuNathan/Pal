@@ -1392,12 +1392,17 @@ void composed_human_host(std::string root, std::string manifest) {
   auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
   auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner));
-  check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && !status.alias_count &&
-        status.commands == std::vector<std::string>({"btw", "compact", "confirm", "control", "interrupt", "model", "quit", "reset", "status", "think"}));
+  check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && status.alias_count == 2 &&
+        status.commands == std::vector<std::string>(
+                               {"btw", "compact", "confirm", "control", "interrupt", "model", "quit", "refresh_llm_endpoint", "reset", "status", "think"}));
+  auto cache = take<m::cache_configuration::Receipt>(first.host->cache_configuration({}, joiner));
+  check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied && cache.current && cache.current->enabled &&
+        cache.current->lead_seconds == "300");
   auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed && locked.cleanup.dialogue.closed);
   std::thread foreign([&] {
     check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner)));
+    check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->cache_configuration({}, joiner)));
     auto rejected = first.host->close();
     check(!rejected.controls_closed && !rejected.dialogue.closed && rejected.dialogue.failure &&
           rejected.dialogue.failure->code == b::DialogueCode::wrong_owner);

@@ -1,7 +1,6 @@
 #pragma once
 #include "pal_native/model_host_port.hpp"
 #include "../model/compact_replay.hpp"
-#include "../model/cache_configuration.hpp"
 #include "../model/compact_admission.hpp"
 #include "../model/request_policy.hpp"
 #include "../model/retry_policy.hpp"
@@ -261,13 +260,8 @@ public:
     return lane_->snapshot_settings(std::move(value));
   }
   auto cache_configuration(::pal::native_v1::model::cache_configuration::Command value) noexcept {
-    namespace c = ::pal::native_v1::model::cache_configuration;
-    namespace s = ::pal::native_v1::model::settings;
     Unlock unlock;
-    auto writing = !value.patch.empty();
-    auto request = c::command(std::move(value.patch), std::move(value.timestamp));
-    if(!request) return c::Receipt{{s::Code::invalid}, {}, {}};
-    return c::complete(lane_->snapshot_settings(std::move(*request)), writing);
+    return lane_->cache_configuration(std::move(value));
   }
   auto typed_binding_policy(::pal::native_v1::model::HostBindingPolicyQuery value) noexcept {
     Unlock unlock;

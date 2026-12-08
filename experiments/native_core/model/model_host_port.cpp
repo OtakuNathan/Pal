@@ -28,7 +28,8 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
   else if constexpr(std::is_same_v<T, settings::Reply>) return {settings::Code::unavailable};
   else if constexpr(std::is_same_v<T, settings::EffortResolution> || std::is_same_v<T, settings::EffortBatchResolution> ||
-                    std::is_same_v<T, settings::SelectionReceipt> || std::is_same_v<T, settings::SnapshotReceipt>)
+                    std::is_same_v<T, settings::SelectionReceipt> || std::is_same_v<T, settings::SnapshotReceipt> ||
+                    std::is_same_v<T, cache_configuration::Receipt>)
     return {{settings::Code::unavailable}};
   else if constexpr(std::is_same_v<T, GenerationCallReceipt>) return {GenerationCallCode::closed};
   else if constexpr(std::is_same_v<T, HostCatalogReceipt> || std::is_same_v<T, HostCatalogReplayReceipt> || std::is_same_v<T, HostGenerationPolicyReceipt> ||

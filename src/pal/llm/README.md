@@ -26,15 +26,18 @@ Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
 The internal `LLM_SETTINGS` port includes ordered coherent snapshots and
-atomic fixed-key patches. Model-host ABI 147
-(`MODEL_SETTINGS_SNAPSHOT_ENABLED=1`) owns both the transaction and its
+atomic fixed-key patches. Model-host ABI 147 introduced the snapshot
+contract (`MODEL_SETTINGS_SNAPSHOT_ENABLED=1`); ABI 148 also owns the
+closed cache configuration command. The settings owner owns both the transaction and its
 actual before/after observations on the existing native FF storage lane.
 An unsuccessful write or readback returns a typed storage/cleanup extent,
 never fabricated values from the proposed patch. Native composition
 requires the contract at startup and explicitly refuses an independent
 snapshot nested inside a staged compatibility transaction. The portable
-repository implements the same value contract. Plugin-specific key names
-and value interpretation remain with their owning modules.
+repository implements the same value contract. The shared native cache
+configuration operation owns its four fixed keys, validation and
+before/after projection; other plugin-private key interpretation remains
+with the corresponding domain owners.
 
 The independent human side-question path uses the distinct
 `GenerationPurpose::side_question` (Host ABI 147 / image ABI 95).
