@@ -422,13 +422,17 @@ private:
       switch(kind) {
       case Command::control:
         if(args.empty()) {
+          auto snapshot = routes_.command_catalogue();
+          if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size()) return HumanFailed{HumanError::not_ready};
           HumanCommandCatalog catalog;
-          catalog.commands.reserve(human_commands.size());
-          for(auto declaration : human_commands) {
-            auto route = routes_.resolve({control::RouteKind::command, std::string(declaration.name)});
-            if(route.code != execution::GateCode::ok || route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command))
+          catalog.commands.reserve(snapshot.rows.size());
+          for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {
+            auto& route = snapshot.rows[i];
+            auto declaration = human_commands[i];
+            if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name ||
+               !route.aliases.empty())
               return HumanFailed{HumanError::not_ready};
-            catalog.commands.push_back({std::string(declaration.name), std::string(declaration.usage), std::string(declaration.description)});
+            catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
           }
           return catalog;
         }

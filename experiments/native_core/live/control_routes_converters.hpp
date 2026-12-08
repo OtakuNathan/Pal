@@ -69,4 +69,19 @@ template <> struct py_backend::converter<::pal::native_v1::control::RoutePin> {
         Py_BuildValue("(iKK)", static_cast<int>(value.code), static_cast<unsigned long long>(value.mount), static_cast<unsigned long long>(value.slot)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::control::CommandCatalogue> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::control::CommandCatalogue value) {
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.rows.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.rows.size(); ++i) {
+      auto& row = value.rows[i];
+      py_backend::object_ref aliases(history_py_detail::checked(PyTuple_New(row.aliases.size())), py_backend::ref_policy::owned);
+      for(std::size_t a = 0; a < row.aliases.size(); ++a)
+        PyTuple_SET_ITEM(aliases.get(), a, history_py_detail::checked(converter<std::string>::to(ctx, std::move(row.aliases[a]))));
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(Py_BuildValue("(NNKK)", converter<std::string>::to(ctx, std::move(row.name)), aliases.release(),
+                                                                static_cast<unsigned long long>(row.mount), static_cast<unsigned long long>(row.slot))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.generation), rows.release()));
+  }
+};
 }

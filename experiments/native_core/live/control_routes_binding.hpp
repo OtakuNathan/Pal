@@ -22,5 +22,8 @@ public:
     return registry_.resolve(std::move(value));
   }
   bool matches(::pal::native_v1::control::ExactRoute value) const { return valid_ && registry_.matches(std::move(value)); }
+  ::pal::native_v1::control::CommandCatalogue command_catalogue() const {
+    return valid_ ? registry_.command_catalogue() : ::pal::native_v1::control::CommandCatalogue{};
+  }
 };
 }

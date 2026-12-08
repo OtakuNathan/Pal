@@ -75,6 +75,16 @@ menus; `panel_button=True` also adds a control-panel button. Catalog changes wak
 Core and are coalesced. Core delivers catalog updates without a model call;
 providers render that catalog instead of maintaining independent command lists.
 
+With Native Control Routes selected, a detached command-catalogue receipt
+comes from the C++ registry's committed mount generation, in declaration
+order. It groups the first command key for each slot and its aliases; the
+facade attaches the original immutable presentation spec using exactly that
+mount/slot. A stale revision or a mismatched payload is refused, never
+advertised from the facade's cached callbacks. Interaction/action entries
+are not command-catalogue rows. The same read-only contract serves the
+independent native human command panel; it does not admit or invoke a
+command, and model requests do not consume this catalogue.
+
 The runtime snapshot includes prompt-log policy for module startup. Background
 work uses `delivery_binding_for_turn()` and `start_background_turn(owner=..., kind=...)`;
 Core owns admission and all turn initialization/teardown, while the module owns

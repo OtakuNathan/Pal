@@ -40,6 +40,18 @@ struct ExactRoute {
   RouteQuery route;
   std::uint64_t mount, slot;
 };
+// Detached display-only view. Within one mount, the first command key
+// declared for a slot is canonical and its subsequent keys are aliases.
+struct CommandRoute {
+  std::string name;
+  std::vector<std::string> aliases;
+  std::uint64_t mount, slot;
+};
+struct CommandCatalogue {
+  execution::GateCode code = execution::GateCode::invalid;
+  std::uint64_t generation = 0;
+  std::vector<CommandRoute> rows;
+};
 
 class RouteRegistry final {
   using Code = execution::GateCode;
@@ -133,6 +145,26 @@ public:
   [[nodiscard]] bool matches(ExactRoute exact) const {
     auto pin = resolve(std::move(exact.route));
     return pin.code == Code::ok && pin.mount == exact.mount && pin.slot == exact.slot;
+  }
+
+  [[nodiscard]] CommandCatalogue command_catalogue() const {
+    auto generation = authority_.snapshot().generation;
+    CommandCatalogue snapshot{Code::ok, generation, {}};
+    for(auto const& [mount, mounted] : mounted_) {
+      if(auto code = authority_.admit({mount}); code != Code::ok) return {code, generation, {}};
+      std::map<std::uint64_t, std::size_t> commands;
+      for(auto const& key : mounted.keys) {
+        if(key.first != RouteKind::command) continue;
+        auto found = routes_.find(key);
+        if(found == routes_.end() || found->second.code != Code::ok || found->second.mount != mount || !found->second.slot)
+          return {Code::invalid, generation, {}};
+        auto slot = found->second.slot;
+        auto [it, inserted] = commands.try_emplace(slot, snapshot.rows.size());
+        if(inserted) snapshot.rows.push_back({key.second, {}, mount, slot});
+        else snapshot.rows[it->second].aliases.push_back(key.second);
+      }
+    }
+    return snapshot;
   }
 };
 }

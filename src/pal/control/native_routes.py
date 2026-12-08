@@ -24,6 +24,7 @@ class _RoutesPort(Protocol):
     def withdraw(self, mount: int) -> tuple[int, int, int]: ...
     def resolve(self, query: tuple[int, str]) -> tuple[int, int, int]: ...
     def matches(self, exact: tuple[int, str, int, int]) -> bool: ...
+    def command_catalogue(self) -> tuple[int, int, tuple[tuple[str, tuple[str, ...], int, int], ...]]: ...
 
 
 class _ModulePort(Protocol):
@@ -47,6 +48,8 @@ class NativeControlRoutes:
         if port.CONTROL_ROUTES_ENABLED != 1:
             raise RuntimeError("native human-control routes unavailable")
         self._owner = port.HumanControlRoutes(1)
+        if not callable(getattr(self._owner, "command_catalogue", None)):
+            raise RuntimeError("native human-control command catalogue unavailable")
         self._payloads: dict[int, tuple[tuple[ControlRouteKind, object], ...]] = {}
         self.generation = 0
         self.catalog_changed: Callable[[], None] | None = None
@@ -56,9 +59,22 @@ class NativeControlRoutes:
             self.catalog_changed()
 
     def commands(self) -> tuple[ControlCommandSpec, ...]:
-        # Cold read-only metadata projection. The route table itself is native.
-        return tuple(cast(ControlCommandSpec, value) for rows in self._payloads.values()
-                     for kind, value in rows if kind is ControlRouteKind.COMMAND)
+        # The native committed catalogue is the only membership/order authority.
+        # The facade attaches the original plugin-owned presentation values.
+        code, revision, rows = self._owner.command_catalogue()
+        if code != 0 or revision != self.generation:
+            raise RuntimeError(f"native control catalogue unavailable (code={code}, revision={revision})")
+        result: list[ControlCommandSpec] = []
+        for name, aliases, mount, slot in rows:
+            payloads = self._payloads.get(mount)
+            if payloads is None or not 1 <= slot <= len(payloads):
+                raise RuntimeError("native control catalogue has no exact callback payload")
+            kind, payload = payloads[slot - 1]
+            if (kind is not ControlRouteKind.COMMAND or not isinstance(payload, ControlCommandSpec)
+                    or payload.name != name or payload.aliases != aliases):
+                raise RuntimeError("native control catalogue declaration mismatch")
+            result.append(payload)
+        return tuple(result)
 
     def install(self, owner: str, commands: tuple[ControlCommandSpec, ...],
                 interactions: tuple[ControlInteractionSpec, ...],
