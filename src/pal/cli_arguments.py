@@ -1,0 +1,52 @@
+"""Argument-only contracts for the native and portable human configuration CLIs."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from pal.cli_paths import default_runtime_root, RUNTIME_ROOT_HELP
+
+
+def positive_timeout(value: str) -> float:
+    parsed = float(value)
+    if not 0 < parsed < float("inf"):
+        raise argparse.ArgumentTypeError("timeout must be positive and finite")
+    return parsed
+
+
+def add_config_options(parser: argparse.ArgumentParser, *, online: bool = False) -> None:
+    parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+    parser.add_argument("--json", action="store_true", help="Emit a machine-readable result")
+    if online:
+        parser.add_argument("--timeout-seconds", type=positive_timeout, default=30.0)
+
+
+# Closed inventory of public human CLI routes with actual native owners.
+# This is argument presentation, not a second domain dispatch table.
+NATIVE_CONFIGURATION_ROUTES = {
+    ("identity", "show"): True,
+    ("identity", "refresh"): True,
+    ("control", "status"): True,
+    ("memory", "inspect"): True,
+    ("memory", "providers"): True,
+    ("memory", "embedding", "plan"): False,
+    ("memory", "embedding", "status"): False,
+    ("core", "cache-reminder", "show"): True,
+    ("core", "cache-reminder", "configure"): True,
+    ("llm", "list"): False,
+}
+
+
+def configure_native_configuration_arguments(parser: argparse.ArgumentParser, route: tuple[str, ...]) -> None:
+    add_config_options(parser, online=NATIVE_CONFIGURATION_ROUTES[route])
+    if route == ("memory", "inspect"):
+        parser.add_argument("name", nargs="?")
+    elif route == ("memory", "embedding", "plan"):
+        parser.add_argument("--patch-file", type=Path, required=True)
+    elif route == ("core", "cache-reminder", "configure"):
+        parser.add_argument("--mode", choices=("reminder", "keep-alive"))
+        parser.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=None)
+        parser.add_argument("--lead-seconds", type=int)
+        parser.add_argument("--min-prefix-tokens", type=int)
+    elif route == ("llm", "list"):
+        parser.add_argument("--all", action="store_true", help="Include disabled endpoints")

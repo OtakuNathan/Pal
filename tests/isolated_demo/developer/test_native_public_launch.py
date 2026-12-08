@@ -53,26 +53,12 @@ raise SystemExit(main())
     assert not result.stdout and not list(root.iterdir())
 
 
-def test_public_embedding_inspection_handoff_without_python_owner(tmp_path):
-    import json
-    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
-    if not build or not (Path(build) / "pal-native").is_file():
-        pytest.skip("private standalone native bundle not built")
+def public_configuration(binary, *argv):
     source = Path(__file__).resolve().parents[3] / "src"
-    prefix = tmp_path / "installed"
-    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
-                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
-                               capture_output=True, text=True, timeout=30)
-    assert installed.returncode == 0, (installed.stdout, installed.stderr)
-    root = tmp_path / "runtime"
-    root.mkdir(mode=0o700)
-    (root / "pal.sqlite3").touch()
-    patch = tmp_path / "patch.json"
-    patch.write_text('{"model_name":"fixture"}')
     check = """
 import sys
 from pathlib import Path
-source, binary, root, patch, action = sys.argv[1:]
+source, binary, *argv = sys.argv[1:]
 sys.path.insert(0, source)
 from pal.main import main
 from pal import native_launch
@@ -80,29 +66,94 @@ native_launch.sysconfig.get_path = lambda name: str(Path(binary).parent) if name
 actual = native_launch.os.execv
 def replace(path, argv):
     assert set(k for k in sys.modules if k.startswith("pal.")) == {
-        "pal.main", "pal.native_launch", "pal.cli_paths",
+        "pal.main", "pal.native_launch", "pal.cli_paths", "pal.cli_arguments",
     }, sorted(k for k in sys.modules if k.startswith("pal."))
     assert "_pal_native_resident" not in sys.modules
     actual(path, argv)
 native_launch.os.execv = replace
-sys.argv = ["pal", "memory", "embedding", action, "--runtime-root", root, "--json"]
-if action == "plan":
-    sys.argv += ["--patch-file", patch]
+sys.argv = ["pal", *argv]
 raise SystemExit(main())
 """
     env = dict(os.environ)
     for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
         env.pop(key, None)
-    for action in ("plan", "status"):
-        result = subprocess.run([sys.executable, "-I", "-c", check, str(source),
-                                 str(prefix / "bin/pal-native"), str(root), str(patch), action],
-                                env=env, capture_output=True, text=True, timeout=15)
-        assert result.returncode == 0, (result.stdout, result.stderr)
-        result = json.loads(result.stdout)
-        assert result["status"] == "ok"
-        if action == "plan":
-            assert result["state"]["target_identity"]["model_name"] == "fixture"
-            assert result["state"]["reembedding_required"]
-        else:
-            assert result["state"] == {}
-    assert not (root / "memory").exists() and not (root / "config.toml").exists()
+    return subprocess.run([sys.executable, "-I", "-c", check, str(source), str(binary), *map(str, argv)],
+                          env=env, capture_output=True, text=True, timeout=15)
+
+
+def test_public_configuration_handoff_without_python_owner(tmp_path):
+    import json
+    from tests.isolated_demo.developer.test_native_endpoint_inspect import seed as seed_endpoints
+    from tests.isolated_demo.developer.test_native_identity_inspect import _create, _seed
+    from tests.isolated_demo.developer.test_native_l3_inventory import seed as seed_memory
+
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (Path(build) / "pal-native").is_file():
+        pytest.skip("private standalone native bundle not built")
+    prefix = tmp_path / "installed"
+    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
+                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
+                               capture_output=True, text=True, timeout=30)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    binary = prefix / "bin/pal-native"
+    root = tmp_path / "runtime"
+    root.mkdir(mode=0o700)
+    seed_endpoints(root)
+    _create(root / "pal.sqlite3")
+    _seed(root / "pal.sqlite3")
+    seed_memory(root)
+    patch = tmp_path / "patch.json"
+    patch.write_text('{"model_name":"fixture"}')
+    before = (root / "pal.sqlite3").read_bytes()
+
+    routes = [
+        ("identity", "show", "--timeout-seconds=2"),
+        ("identity", "refresh"),
+        ("control", "status"),
+        ("memory", "providers"),
+        ("memory", "inspect", "sqlite_vec_l3"),
+        ("memory", "embedding", "plan", f"--patch-file={patch}"),
+        ("memory", "embedding", "status"),
+        ("core", "cache-reminder", "show"),
+        ("llm", "list", "--all"),
+    ]
+    for route in routes:
+        args = (*route, "--runtime-root", str(root), "--json")
+        direct_args = [str(binary), *args]
+        # Native parser itself uses separate option values; the public
+        # argument adapter accepts the established argparse spellings.
+        direct_args = [part for value in direct_args for part in (
+            value.split("=", 1) if value.startswith("--") and "=" in value else [value])]
+        direct = subprocess.run(direct_args, capture_output=True, text=True, timeout=15)
+        actual = public_configuration(binary, *args)
+        expected_code = 2 if route in {("identity", "refresh"), ("control", "status")} else 0
+        assert actual.returncode == direct.returncode == expected_code, (route, actual, direct)
+        assert json.loads(actual.stdout) == json.loads(direct.stdout), route
+        assert (root / "pal.sqlite3").read_bytes() == before
+
+    # An explicit empty patch is a typed refusal, never a read success.
+    result = public_configuration(binary, "core", "cache-reminder", "configure", "--runtime-root", root, "--json")
+    assert result.returncode == 2 and json.loads(result.stdout)["stage"] == "input", result
+    assert (root / "pal.sqlite3").read_bytes() == before
+
+    # Explicit human settings patch uses the same native owner and
+    # only the accepted settings change, never a Python implementation.
+    result = public_configuration(binary, "core", "cache-reminder", "configure", "--runtime-root", str(root),
+                                  "--json", "--mode=keep-alive", "--no-enabled", "--lead-seconds=+٠_٤٥")
+    assert result.returncode == 0, result
+    assert json.loads(result.stdout)["state"]["lead_seconds"] == 45
+    state = public_configuration(binary, "core", "cache-reminder", "show", "--runtime-root", root, "--json")
+    assert json.loads(state.stdout)["state"] == json.loads(result.stdout)["state"]
+    assert not (root / "config.toml").exists() and not (root / "memory/embedding-migration.json").exists()
+
+
+def test_public_configuration_selected_missing_executable_does_not_fall_back(tmp_path):
+    import json
+    binary = tmp_path / "pal-native"
+    binary.symlink_to(tmp_path / "absent")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "pal.sqlite3").touch()
+    result = public_configuration(binary, "memory", "embedding", "status", "--runtime-root", root, "--json")
+    assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied", result
+    assert not (root / "packages").exists() and not (root / "memory").exists()

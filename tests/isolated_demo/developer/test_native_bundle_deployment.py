@@ -432,6 +432,12 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
                 str(root), "--json", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
             out, err = await asyncio.wait_for(cli.communicate(), 30)
             assert cli.returncode == 0 and json.loads(out) == identity, (out, err)
+            if installed:
+                from tests.isolated_demo.developer.test_native_public_launch import public_configuration
+                for route, expected in [(("identity", "show"), identity), (("control", "status"), registry)]:
+                    public = await asyncio.to_thread(public_configuration, executable, *route,
+                                                     "--runtime-root", root, "--json")
+                    assert public.returncode == 0 and json.loads(public.stdout) == expected, public
             assert not (root / "deployment.json").exists()
 
             if not restored:

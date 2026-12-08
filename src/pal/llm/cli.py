@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 from pal.cli_paths import default_runtime_root, RUNTIME_ROOT_HELP, RUNTIME_ROOT_HINT
+from pal.cli_arguments import configure_native_configuration_arguments
 from typing import Any, Iterator
 
 from pal.foundation import PalV2Database
@@ -86,9 +87,7 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="llm_command", required=True)
 
     list_parser = commands.add_parser("list", help="List configured LLM endpoints")
-    _add_runtime_root(list_parser)
-    list_parser.add_argument("--all", action="store_true", help="Include disabled endpoints")
-    list_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    configure_native_configuration_arguments(list_parser, ("llm", "list"))
 
     add_parser = commands.add_parser("add", help="Add an LLM endpoint")
     _add_runtime_root(add_parser)

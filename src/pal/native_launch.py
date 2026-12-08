@@ -36,19 +36,48 @@ def launch(executable: Path, root: Path) -> int:
     raise AssertionError("execv returned without an error")
 
 
-def launch_embedding_inspection(executable: Path, root: Path, operation: str,
-                                patch: Path | None, json_output: bool) -> int:
-    """Cold human configuration command; Native owns admission and projection."""
-    argv = [str(executable), "memory", "embedding", operation, "--runtime-root", str(root)]
-    if patch is not None:
-        argv += ["--patch-file", str(patch)]
-    if json_output:
-        argv.append("--json")
+def launch_configuration(argv: list[str]) -> int | None:
+    """Replace the process for an admitted installed configuration route.
+
+    An absent standalone artifact retains the portable CLI. A selected
+    native executable's failure never retries through a Python owner.
+    """
+    import argparse
+    from pal.cli_arguments import NATIVE_CONFIGURATION_ROUTES, configure_native_configuration_arguments
+
+    route = next((key for key in NATIVE_CONFIGURATION_ROUTES if tuple(argv[:len(key)]) == key), None)
+    if route is None:
+        return None
+    executable = installed_executable()
+    if not os.path.lexists(executable):
+        return None
+    parser = argparse.ArgumentParser(prog="pal " + " ".join(route))
+    configure_native_configuration_arguments(parser, route)
+    args = parser.parse_args(argv[len(route):])
+    root = args.runtime_root.expanduser().resolve()
+    command = [str(executable), *route, "--runtime-root", str(root)]
+    if args.json:
+        command.append("--json")
+    if hasattr(args, "timeout_seconds"):
+        command.extend(["--timeout-seconds", str(args.timeout_seconds)])
+    if getattr(args, "name", None) is not None:
+        command.append(args.name)
+    if getattr(args, "patch_file", None) is not None:
+        command.extend(["--patch-file", str(args.patch_file)])
+    if getattr(args, "all", False):
+        command.append("--all")
+    if route == ("core", "cache-reminder", "configure"):
+        for name in ("mode", "lead_seconds", "min_prefix_tokens"):
+            value = getattr(args, name)
+            if value is not None:
+                command.extend(["--" + name.replace("_", "-"), str(value)])
+        if args.enabled is not None:
+            command.append("--enabled" if args.enabled else "--no-enabled")
     try:
-        os.execv(executable, argv)
+        os.execv(executable, command)
     except OSError:
         message = "Pal native configuration executable is unavailable"
-        if json_output:
+        if args.json:
             import json
             print(json.dumps({"status": "error", "error": message, "outcome": "not_applied"}))
         else:

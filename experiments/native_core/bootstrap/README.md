@@ -1897,3 +1897,12 @@ The installed Python CLI hands these two human commands to the native
 executable before loading Python memory business owners, and reports
 launch failure without retrying through legacy. Migration execution and
 resume are not implemented by these read-only commands.
+
+The public `pal` CLI in an installation containing `pal-native`
+uses the native entry for the implemented human configuration command
+set (identity show/refresh, control status, memory providers/inspect and
+embedding plan/status, core cache-reminder show/configure, llm list).
+Argument syntax/defaults are shared with the portable CLI; no Python
+domain owner is imported before the handoff. A selected executable
+failure is reported rather than retried through another implementation.
+The rest of the command graph has not been admitted by this handoff.

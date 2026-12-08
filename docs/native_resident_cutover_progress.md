@@ -9708,3 +9708,41 @@ This closes the two advisory offline configuration operations, not
 embedding execution/resume, installed L3 plugin lifecycle, tool dispatch,
 the Bunshin runtime or the full production Native graph. No online
 requests, live configuration changes, remote push or production activation.
+
+### One public CLI boundary for implemented Native configuration owners
+
+All ten already-implemented native human configuration routes now use
+the installed executable through the public `pal` CLI: identity
+show/refresh, control status, memory providers/inspect, embedding
+plan/status, cache-reminder show/configure and llm list. The CLI adapter
+only normalizes documented argument syntax and runtime-root defaults,
+then replaces the process. It imports no resident, Python business
+owner, or transitional extension. Argument declarations are shared by
+the native adapter and the existing portable parsers. Presence of the
+standalone artifact selects the installed composition before the
+operation; failure of the selected executable is not a reason to retry
+with the portable implementation. This is cold CLI admission, not a
+resident per-message language router.
+
+Real privately installed component tests exercise all ten routes with
+the actual executable. They compare direct native outcomes, verify the
+exact import set before exec, preserve the database for observations
+and check a real cache patch. A selected dangling executable is refused
+without a fallback or runtime storage access. The actual relocated
+common Resident start/restart test now consumes Identity and Control
+through this same public CLI during a live host lease, not just from
+the direct diagnostic command. The existing offline lease and fixed
+configuration port remain unchanged. Memory inspection now emits one
+machine-readable typed error when requested, with no partial state.
+An explicit empty cache configure is refused as an input error rather
+than becoming a show operation. No new state machine or provider
+access.
+
+Validation: 109 native configuration/endpoint/identity/L3/public launch
+cases, two common Resident direct/relocated cases, 44 portable
+configuration/LLM/boundary cases, two focused Memory CLI cases. The final
+empty-patch correction was rebuilt and retested against the public
+launch and native cache tests. Unimplemented configuration commands
+remain outside this admitted native entry inventory. In particular,
+the whole production Resident, full extension lifecycle, and Bunshin
+composition are not yet certified. No activation, remote CI or push.

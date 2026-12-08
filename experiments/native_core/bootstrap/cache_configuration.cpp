@@ -40,8 +40,9 @@ std::string timestamp() {
   return buffer;
 }
 }
-int configure_cache_reminder(std::string root, c::Patch patch, bool json, std::uint32_t timeout_ms) {
-  auto writing = !patch.empty();
+int configure_cache_reminder(std::string root, c::Patch patch, bool writing, bool json, std::uint32_t timeout_ms) {
+  // Distinguish an empty configure request from an intentional show.
+  if(writing == patch.empty()) return failure("input", {s::Code::invalid}, json);
   auto request = c::command(patch, writing ? timestamp() : std::string{});
   if(!request) return failure("input", {s::Code::invalid}, json);
   std::error_code ec;

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 
+from pal.cli_arguments import configure_native_configuration_arguments
 from pal.cli_config import add_config_options, configuration_target, emit_error, emit_result, require_runtime, request_owner
 from pal.control.configuration import configuration_endpoint
 from pal.foundation.sidecar import SidecarRpcClient
@@ -12,13 +13,13 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="memory_command", required=True)
     providers = commands.add_parser("providers", help="List resident memory providers")
     inspect = commands.add_parser("inspect", help="Inspect a provider or the active provider")
-    inspect.add_argument("name", nargs="?")
+    configure_native_configuration_arguments(providers, ("memory", "providers"))
+    configure_native_configuration_arguments(inspect, ("memory", "inspect"))
     refresh = commands.add_parser("refresh-indexes", help="Refresh a bounded batch of pending embeddings")
     refresh.add_argument("name", nargs="?")
     refresh.add_argument("--limit", type=int, default=32)
     refresh.add_argument("--retry-failed", action="store_true")
-    for command in (providers, inspect, refresh):
-        add_config_options(command, online=True)
+    add_config_options(refresh, online=True)
     for name in ("attach", "detach", "swap"):
         command = commands.add_parser(name)
         command.add_argument("name")
@@ -32,11 +33,13 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
     from pathlib import Path
     for name in ("plan", "migrate", "resume", "status"):
         command = operations.add_parser(name)
-        if name in {"plan", "migrate"}:
-            command.add_argument("--patch-file", type=Path, required=True)
-        if name in {"migrate", "resume"}:
+        if name in {"plan", "status"}:
+            configure_native_configuration_arguments(command, ("memory", "embedding", name))
+        else:
+            if name == "migrate":
+                command.add_argument("--patch-file", type=Path, required=True)
             command.add_argument("--batch-size", type=int, default=32)
-        add_config_options(command)
+            add_config_options(command)
 
 
 def _offline_storage(root, *, read_only=False):

@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 
-from pal.cli_config import add_config_options, configuration_target, emit_error, emit_result, open_config_database, require_runtime, request_owner
+from pal.cli_arguments import configure_native_configuration_arguments
+from pal.cli_config import configuration_target, emit_error, emit_result, open_config_database, require_runtime, request_owner
 from pal.control.configuration import configuration_endpoint
 from pal.cache_reminder.settings import configure_cache_reminder_settings, read_cache_reminder_settings
 from pal.cache_reminder.settings import CacheReminderPatch
@@ -15,14 +16,8 @@ from pal.llm.repository import RuntimeSettingRepository
 def configure_core_parser(parser: argparse.ArgumentParser) -> None:
     groups = parser.add_subparsers(dest="core_group", required=True)
     commands = groups.add_parser("cache-reminder").add_subparsers(dest="core_command", required=True)
-    show = commands.add_parser("show")
-    configure = commands.add_parser("configure")
-    configure.add_argument("--mode", choices=("reminder", "keep-alive"))
-    configure.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=None)
-    configure.add_argument("--lead-seconds", type=int)
-    configure.add_argument("--min-prefix-tokens", type=int)
-    for command in (show, configure):
-        add_config_options(command, online=True)
+    for name in ("show", "configure"):
+        configure_native_configuration_arguments(commands.add_parser(name), ("core", "cache-reminder", name))
 
 
 async def run_core_cli_async(args: argparse.Namespace) -> int:

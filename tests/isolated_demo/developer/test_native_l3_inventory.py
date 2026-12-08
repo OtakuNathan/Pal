@@ -377,3 +377,12 @@ def test_native_embedding_refuses_unadmitted_input_without_mutating(tmp_path, ki
     result = embedding_command(tmp_path, action, *extra)
     assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied"
     assert preserved.read_bytes() == before
+
+
+def test_native_memory_inspection_json_refusal_has_no_partial_state(tmp_path):
+    (tmp_path / "pal.sqlite3").touch()
+    result = invoke(tmp_path, "--json")
+    assert result.returncode == 2
+    error = json.loads(result.stdout)
+    assert error["status"] == "error" and error["stage"] == "catalogue"
+    assert "state" not in error

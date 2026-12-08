@@ -14,7 +14,7 @@ namespace pal::native_v1::bootstrap {
 namespace {
 namespace l3 = memory::l3_inventory;
 using Json = ir::Json;
-int failure(std::string_view stage, int code = 0, int system = 0, int sqlite = 0, RuntimeLeaseCleanup lease = {}, int cleanup = 0) {
+int failure(bool json, std::string_view stage, int code = 0, int system = 0, int sqlite = 0, RuntimeLeaseCleanup lease = {}, int cleanup = 0) {
   auto report = Json{{"status", "error"},
                      {"stage", stage},
                      {"code", code},
@@ -24,7 +24,8 @@ int failure(std::string_view stage, int code = 0, int system = 0, int sqlite = 0
                      {"package_cleanup", lease.package},
                      {"root_cleanup", lease.root}}
                     .dump();
-  std::fprintf(stderr, "pal-native memory: %s\n", report.c_str());
+  if(json) std::fprintf(stdout, "%s\n", report.c_str());
+  else std::fprintf(stderr, "pal-native memory: %s\n", report.c_str());
   return 2;
 }
 
@@ -32,8 +33,8 @@ int failure(std::string_view stage, int code = 0, int system = 0, int sqlite = 0
 int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;
   auto directory = std::filesystem::canonical(std::move(root), ec);
-  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return failure("root", 0, ec.value());
-  if(!std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return failure("database", 0, ec.value());
+  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return failure(json, "root", 0, ec.value());
+  if(!std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return failure(json, "database", 0, ec.value());
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired)) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
@@ -44,21 +45,21 @@ int inspect_memory(std::string root, std::optional<std::string> provider, bool p
     (void)json;
     (void)timeout_ms;
 #endif
-    return failure("root_lock", static_cast<int>(fault->code), fault->system, 0, fault->cleanup, fault->directory_cleanup);
+    return failure(json, "root_lock", static_cast<int>(fault->code), fault->system, 0, fault->cleanup, fault->directory_cleanup);
   }
   auto lease = std::get<RuntimeRootLease>(std::move(acquired));
-  if(provider && *provider != "sqlite_vec_l3") return failure("provider", 0, 0, 0, lease.close());
+  if(provider && *provider != "sqlite_vec_l3") return failure(json, "provider", 0, 0, 0, lease.close());
   config::Owner configuration((directory / "config.toml").string());
   auto config = configuration.read();
   if(config.code != config::LoadCode::loaded && config.code != config::LoadCode::missing)
-    return failure("configuration", static_cast<int>(config.code), 0, 0, lease.close());
+    return failure(json, "configuration", static_cast<int>(config.code), 0, 0, lease.close());
   auto outcome = l3::inspect(directory.string(), lease.directory(), std::move(config.value));
   auto cleanup = lease.close();
   if(auto* fault = std::get_if<l3::Fault>(&outcome)) {
     constexpr std::string_view stages[] = {"catalogue", "binding", "generation", "readers", "inventory", "migration", "identity", "close"};
-    return failure(stages[static_cast<unsigned>(fault->stage)], 0, fault->system, fault->sqlite, cleanup, fault->cleanup);
+    return failure(json, stages[static_cast<unsigned>(fault->stage)], 0, fault->system, fault->sqlite, cleanup, fault->cleanup);
   }
-  if(!cleanup.ok()) return failure("lease_close", 0, 0, 0, cleanup);
+  if(!cleanup.ok()) return failure(json, "lease_close", 0, 0, 0, cleanup);
   auto value = std::get<l3::Snapshot>(std::move(outcome));
   auto state = Json{{"provider_id", "sqlite_vec_l3"},
                     {"mounted", false},
@@ -78,7 +79,7 @@ int inspect_memory(std::string root, std::optional<std::string> provider, bool p
     if(c == '\n') output += "  ";
   }
   output += "\n}\n";
-  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return failure("output", 0, errno);
+  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return failure(json, "output", 0, errno);
   return 0;
 }
 int inspect_embedding_migration(std::string root, std::optional<std::string> patch, bool json) {

@@ -36,7 +36,7 @@ int add_endpoint(std::string root, std::string declaration);
 #ifdef PAL_NATIVE_CACHE_CONFIGURATION
 #include "pal_native/cache_configuration_values.hpp"
 namespace pal::native_v1::bootstrap {
-int configure_cache_reminder(std::string root, model::cache_configuration::Patch patch, bool json, std::uint32_t timeout_ms);
+int configure_cache_reminder(std::string root, model::cache_configuration::Patch patch, bool writing, bool json, std::uint32_t timeout_ms);
 }
 #endif
 
@@ -257,8 +257,7 @@ int main(int argc, char** argv) {
         else if(writing && flag == "--min-prefix-tokens" && !patch.min_prefix_tokens && i + 1 < argc) patch.min_prefix_tokens = argv[++i];
         else valid = false;
       }
-      if(valid && !root.empty() && writing == !patch.empty())
-        return pal::native_v1::bootstrap::configure_cache_reminder(std::move(root), std::move(patch), json, timeout_ms);
+      if(valid && !root.empty()) return pal::native_v1::bootstrap::configure_cache_reminder(std::move(root), std::move(patch), writing, json, timeout_ms);
     }
   }
 #endif
