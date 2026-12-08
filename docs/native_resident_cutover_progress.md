@@ -9266,3 +9266,54 @@ zero definite, indirect or possible loss and zero errors;
 Remaining common-loop work: catalogue refresh, side question, stream
 preview and configuration socket; broader production composition
 gates remain open. No deployment or push.
+
+### Native catalogue refresh and terminal publication fence
+
+The retained startup source is an immutable read-only interface.
+A reserved human refresh operation lends its cross-thread read Lease
+to a constexpr FF awaitable on libuv's existing worker pool, not a
+new resident thread or a blocking common-loop file read. Physical
+after-work joins retire the Lease before the next continuation.
+Only the real Model owner consumes a valid inventory candidate,
+including its exact model settings guard, SO catalogue admission,
+transport retirement and generation publication.
+
+The controller updates its generation only from the actual joined
+catalogue receipt. The ordinary recipe and separate effect-generation
+fence then bind the actual selection or its authenticated absence.
+A ready refusal preserves the known old generation; lost readiness
+drops the recipe and preserves an explicit recovery obligation.
+Detached channel frames now publish their single terminal only
+after the owner applies the final recipe/generation result; an
+invariant failure replaces the terminal with an error and retains
+earlier failure evidence. No stale generation can masquerade as a
+successful refresh.
+
+The generated HumanResidentControlPhase now includes RefreshSource
+and RefreshCommit. HumanResidentRefreshSafety checks physical read
+Lease join, valid admitted candidate, immutable generation on ready
+refusal, exact idle generation/recipe, unavailable selection and
+terminal success after binding. Full affected generated relation
+conformance and focused TLC: five safe models, twenty expected
+mutant counterexamples.
+
+The real common socket fixture adds a previously missing shape and
+assembly SO to the trusted manifest and new persisted endpoint,
+refuses the initial missing image without losing the old catalogue,
+then actually publishes generation 2. Active removal, replay
+incompatibility, changed composition and a FIFO source are refused.
+Compatible ordinary generation continues with unchanged frozen
+history, model and think changes apply, and a further refresh
+publishes generation 3. An external settings conflict loses readiness
+without publishing a new generation, refuses further ordinary
+generation and reports an explicit semantic shutdown failure.
+The unselected socket fixture also refreshes while no model is
+selected, then confirms the actual initial selection on the new
+generation. Fourteen focused regressions passed; two actual
+process Memchecks report zero definite, indirect or possible loss
+and zero errors, 2,548/2,676 reachable dependency bytes.
+
+Remaining common-loop work includes full status/control presentation,
+side question, stream preview and configuration socket. Production
+composition and full acceptance gates remain open. No deployment
+or remote CI/push.

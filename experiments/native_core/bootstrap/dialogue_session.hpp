@@ -90,15 +90,8 @@ struct HumanAdvice {
   DialogueControlReceipt receipt;
   bool direct, compact;
 };
-enum class HumanRefreshSourceError { unavailable, invalid_deployment, changed_composition };
 struct HumanRefreshSourceRefused {
   HumanRefreshSourceError reason;
-};
-using HumanRefreshSourceRead = std::variant<model::HostEndpointPolicyQuery, HumanRefreshSourceError>;
-class HumanModelRefreshSource {
-public:
-  virtual ~HumanModelRefreshSource() = default;
-  [[nodiscard]] virtual HumanRefreshSourceRead read() = 0;
 };
 using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanCommandCatalog, DialogueStatus, HumanRefused, HumanFailed, HumanCompactRefused,
                                 HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
@@ -142,13 +135,18 @@ struct HumanResetCompletion {
 struct HumanResetCleanup {
   HumanReply reply;
 };
+struct HumanRefreshReadCompletion {};
+struct HumanRefreshCommitCompletion {};
 struct HumanRecipeRebind {
   HumanReply outcome;
   std::optional<std::string> expected_endpoint;
   bool allow_absent = false;
+  bool require_absent = false;
+  std::optional<std::uint64_t> catalogue_generation;
 };
 using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanProfileRead, HumanSwitchConfirm,
-                                               HumanCompactCompletion, HumanResetOfferCompletion, HumanResetCompletion, HumanResetCleanup, HumanRecipeRebind>;
+                                               HumanCompactCompletion, HumanResetOfferCompletion, HumanResetCompletion, HumanResetCleanup,
+                                               HumanRefreshReadCompletion, HumanRefreshCommitCompletion, HumanRecipeRebind>;
 struct HumanResidentQuery {
   ResidentControlWork input;
   HumanResidentContinuation next;
@@ -158,6 +156,7 @@ struct HumanResidentReply {
   DialogueRecipeChange recipe{KeepDialogueRecipe{}};
   std::optional<HumanReply> followup;
   std::optional<Fault> transport;
+  std::optional<std::uint64_t> catalogue_generation;
 };
 using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
 

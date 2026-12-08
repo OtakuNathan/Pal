@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
+#include "model_refresh_values.hpp"
 #include "pal_native/resident.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -55,7 +56,7 @@ public:
 // A single admitted local control may continue across several exact
 // owner receipts (route, advice, confirmation, recipe binding).
 using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
-                                           model::HostCatalogueRouteQuery, DialogueSwitchRequest, DialogueConfirmSelection>;
+                                           model::HostCatalogueRouteQuery, DialogueSwitchRequest, DialogueConfirmSelection, DialogueCatalogueRefreshRequest>;
 // The profile belongs to the retained Identity owner. The common loop
 // merely starts the reserved continuation and observes its exact wake.
 struct IdentityPromptRead {};
@@ -82,9 +83,9 @@ struct ResetAdmissionRefused {
   DialogueFault failure;
 };
 using ResidentControlWork = std::variant<CatalogueControlInput, DialogueCompactInput, IdentityPromptRead, IdentityPromptWait, ResetOfferRequest,
-                                         ResetDiscardRequest, DialogueResetInput>;
+                                         ResetDiscardRequest, DialogueResetInput, RefreshSourceReadRequest>;
 using CatalogueControlResult =
-    std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake, ResetOfferObserved, ResetDiscarded, ResetAdmissionRefused>;
+    std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake, ResetOfferObserved, ResetDiscarded, ResetAdmissionRefused, RefreshSourceObserved>;
 using DialogueEpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
 struct KeepDialogueRecipe {};
 struct DropDialogueRecipe {};
@@ -93,7 +94,15 @@ struct UnresolvedDialogueRecipe {
   DialogueCode code;
 };
 using DialogueRecipeChange = std::variant<KeepDialogueRecipe, DialogueTextRecipe, DropDialogueRecipe, NoSelectedDialogueRecipe, UnresolvedDialogueRecipe>;
-using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueRecipeChange>;
+struct DialogueControlPublication {
+  DialogueRecipeChange recipe;
+  // Only an actual admitted catalogue commit can advance this fence.
+  std::optional<std::uint64_t> catalogue_generation;
+  // Detached channel presentation is published only after the owner
+  // has actually applied this recipe/generation fence.
+  std::function<void(std::optional<DialogueCode>)> settled;
+};
+using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueControlPublication>;
 using CatalogueControlDone = std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;

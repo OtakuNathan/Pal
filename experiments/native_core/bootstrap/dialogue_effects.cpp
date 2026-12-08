@@ -1,4 +1,6 @@
 #include "dialogue_effects.hpp"
+#include "pal_native/static_flow.hpp"
+#include <openssl/crypto.h>
 #include <algorithm>
 #include <array>
 #include <new>
@@ -6,7 +8,61 @@
 #include <uv.h>
 
 namespace pal::native_v1::bootstrap {
+struct RefreshReadJob {
+  uv_loop_t* loop;
+  HumanRefreshSourceAccess source;
+};
+struct RefreshFlowError {
+  int system;
+};
+}
+namespace flux_foundry {
+template <> struct awaitable_creating_error<pal::native_v1::bootstrap::RefreshFlowError> {
+  static auto make() noexcept { return pal::native_v1::bootstrap::RefreshFlowError{UV_ENOMEM}; }
+};
+template <> struct async_submission_failed_error<pal::native_v1::bootstrap::RefreshFlowError> {
+  static auto make(int status) noexcept { return pal::native_v1::bootstrap::RefreshFlowError{status}; }
+};
+template <> struct cancel_error<pal::native_v1::bootstrap::RefreshFlowError> {
+  static auto make(cancel_kind) noexcept { return pal::native_v1::bootstrap::RefreshFlowError{UV_ECANCELED}; }
+};
+}
+namespace pal::native_v1::bootstrap {
 namespace {
+// Only the read Lease crosses to libuv's worker. Its unique host owner
+// remains reserved by the exact control until the FF physical receipt.
+class RefreshSourceAwaitable final : public flux_foundry::fast_awaitable_base<RefreshSourceAwaitable, HumanRefreshSourceRead, RefreshFlowError> {
+  std::optional<RefreshReadJob> job_;
+  std::optional<HumanRefreshSourceRead> result_;
+  uv_work_t work_{};
+  static void work(uv_work_t* request) noexcept {
+    auto* self = static_cast<RefreshSourceAwaitable*>(request->data);
+    self->result_.emplace(self->job_->source.read([](HumanModelRefreshSource const& source) { return source.read(); }));
+    OPENSSL_thread_stop();
+  }
+  static void joined(uv_work_t* request, int status) noexcept {
+    auto* self = static_cast<RefreshSourceAwaitable*>(request->data);
+    self->job_.reset(); // retire cross-thread authority before resuming
+    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+    else self->resume(async_result_type(flux_foundry::error_tag, RefreshFlowError{status ? status : UV_EIO}));
+  }
+
+public:
+  using async_result_type = flux_foundry::result_t<HumanRefreshSourceRead, RefreshFlowError>;
+  explicit RefreshSourceAwaitable(flux_foundry::result_t<RefreshReadJob, RefreshFlowError>&& input) noexcept {
+    if(input.has_value()) job_.emplace(std::move(input.value()));
+  }
+  bool available() const noexcept { return bool(job_); }
+  int submit() noexcept {
+    work_.data = this;
+    auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
+    if(status) {
+      job_.reset();
+      resume(async_result_type(flux_foundry::error_tag, RefreshFlowError{status}));
+    }
+    return 0;
+  }
+};
 bool same(Lease const& a, Lease const& b) noexcept { return a.turn_id == b.turn_id && a.kind == b.kind && a.generation == b.generation; }
 bool same(Ticket const& a, Ticket const& b) noexcept { return same(a.owner, b.owner) && a.sequence == b.sequence; }
 Extent extent(model::Extent value) noexcept {
@@ -142,8 +198,18 @@ class DialogueTextEffects::Impl {
         },
         std::move(request));
   }
-  void finish_catalogue(DialogueRecipeChange change) {
+  void finish_catalogue(DialogueControlPublication publication) {
     catalogue_done_ = {};
+    auto change = std::move(publication.recipe);
+    std::optional<DialogueCode> publication_failure;
+    if(publication.catalogue_generation) {
+      if(catalogue_generation_ == std::numeric_limits<std::uint64_t>::max() || *publication.catalogue_generation != catalogue_generation_ + 1)
+        publication_failure = DialogueCode::invariant;
+      else catalogue_generation_ = *publication.catalogue_generation;
+    }
+    if(auto* recipe = std::get_if<DialogueTextRecipe>(&change); recipe && recipe->policy.generation != catalogue_generation_)
+      publication_failure = DialogueCode::invariant;
+    if(publication_failure) change = UnresolvedDialogueRecipe{*publication_failure};
     if(auto* replacement = std::get_if<DialogueTextRecipe>(&change)) {
       recipe_ = std::move(*replacement);
       selection_absent_ = false;
@@ -152,6 +218,7 @@ class DialogueTextEffects::Impl {
       selection_absent_ = std::holds_alternative<NoSelectedDialogueRecipe>(change);
       if(auto* unresolved = std::get_if<UnresolvedDialogueRecipe>(&change)) unresolved_control_ = unresolved->code;
     }
+    if(publication.settled) publication.settled(publication_failure);
     if(catalogue_join_) {
       auto joined = std::exchange(catalogue_join_, {});
       joined();
@@ -163,11 +230,11 @@ class DialogueTextEffects::Impl {
     if(auto* more = std::get_if<ResidentControlWork>(&next)) {
       if(failed) {
         poisoned_ = true;
-        return finish_catalogue(DropDialogueRecipe{});
+        return finish_catalogue({DropDialogueRecipe{}, {}});
       }
       return run_control(std::move(*more));
     }
-    finish_catalogue(std::get<DialogueRecipeChange>(std::move(next)));
+    finish_catalogue(std::get<DialogueControlPublication>(std::move(next)));
   }
   void io_fault(int status) {
     poisoned_ = true;
@@ -425,6 +492,21 @@ public:
     recipe_ = std::move(recipe);
     return true;
   }
+  struct RefreshReceiver {
+    using value_type = RefreshSourceAwaitable::async_result_type;
+    Impl* owner;
+    void emplace(value_type&& result) noexcept {
+      if(result.has_value()) owner->control_result(RefreshSourceObserved{std::move(result.value())});
+      else owner->control_result(Fault{FaultKind::transport, Extent::not_applied, "native catalogue source read: " + std::to_string(result.error().system)});
+    }
+  };
+  void start_refresh(RefreshSourceReadRequest value) {
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<RefreshReadJob, RefreshFlowError>() | ff_static::await_inline<RefreshSourceAwaitable>() | flux_foundry::end();
+    RefreshReceiver receiver{this};
+    auto runner = flux_foundry::make_runner_view(blueprint, receiver);
+    if(!runner(RefreshReadJob{loop_, std::move(value.source)})) receiver.emplace(flux_foundry::error_t<RefreshFlowError>{RefreshFlowError{UV_ENOMEM}});
+  }
   void run_control(ResidentControlWork input) {
     std::visit(
         [this](auto value) {
@@ -441,6 +523,7 @@ public:
               if(auto refusal = owner_->cancel_reset_offer()) return control_result(ResetOfferObserved{std::move(*refusal)});
             control_result(ResetOfferObserved{owner_->offer_reset()});
           } else if constexpr(std::is_same_v<T, ResetDiscardRequest>) control_result(ResetDiscarded{owner_->cancel_reset_offer()});
+          else if constexpr(std::is_same_v<T, RefreshSourceReadRequest>) start_refresh(std::move(value));
           else {
             auto step = owner_->reset(std::move(value));
             if(auto* refused = std::get_if<DialogueFault>(&step)) control_result(ResetAdmissionRefused{std::move(*refused)});
@@ -459,11 +542,15 @@ public:
                         return std::visit(
                             [this](auto const& request) {
                               if constexpr(requires { request.generation; }) return request.generation == catalogue_generation_;
+                              else if constexpr(std::is_same_v<std::decay_t<decltype(request)>, DialogueCatalogueRefreshRequest>)
+                                return request.candidate.expected_generation == catalogue_generation_;
                               else return true; // domain checks exact advice
                             },
                             value);
                       else if constexpr(std::is_same_v<T, DialogueCompactInput>) return value.generation == catalogue_generation_;
-                      else return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest>; // other actions are continuations
+                      else
+                        return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest> ||
+                               std::is_same_v<T, RefreshSourceReadRequest>; // other actions are continuations
                     },
                     input))
       return Enqueue::invalid;

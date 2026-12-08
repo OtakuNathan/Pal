@@ -137,6 +137,27 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        refresh = SPEC / "HumanResidentRefreshSafety.tla"
+        check(refresh, "resident_refresh", phase)
+        for name, before, after, invariant in (
+            ("resident_refresh_release_early", r"/\ held'=TRUE /\ joined'=FALSE", r"/\ held'=FALSE /\ joined'=FALSE", "SourceLeaseUntilJoin"),
+            ("resident_refresh_without_source", r"/\ joined /\ valid /\ ~held /\ Next", r"/\ Next", "SourceBeforeCandidate"),
+            ("resident_refresh_stale_generation", r"/\ effectGen'=controllerGen /\ recipeGen'=(IF selected THEN modelGen ELSE 0)",
+             r"/\ effectGen'=effectGen /\ recipeGen'=(IF selected THEN modelGen ELSE 0)", "IdleGeneration"),
+            ("resident_refresh_stale_recipe", r"recipeGen'=(IF selected THEN modelGen ELSE 0)", r"recipeGen'=recipeGen", "IdleRecipe"),
+            ("resident_refresh_unready_recipe", r"/\ recipeGen'=0 /\ unresolved'=TRUE", r"/\ recipeGen'=recipeGen /\ unresolved'=TRUE", "UnresolvedHasNoRecipe"),
+            ("resident_refresh_unselected_ordinary", r"/\ ~unresolved /\ selected /\ recipeGen=modelGen /\ effectGen=modelGen",
+             r"/\ ~unresolved", "NoOrdinaryWithoutBinding"),
+        ):
+            source = refresh.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / refresh.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)

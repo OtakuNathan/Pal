@@ -157,7 +157,7 @@ class ManifestModelRefreshSource final : public HumanModelRefreshSource {
 public:
   ManifestModelRefreshSource(std::string path, std::optional<std::string> system, std::vector<p::manifest::Module> modules, std::uint64_t attempts)
       : path_(std::move(path)), system_(std::move(system)), modules_(ordered(std::move(modules))), attempts_(attempts) {}
-  HumanRefreshSourceRead read() override {
+  HumanRefreshSourceRead read() const override {
     auto candidate = deployment(path_);
     if(!candidate) return HumanRefreshSourceError::invalid_deployment;
     if(candidate->system != system_ || ordered(std::move(candidate->modules)) != modules_) return HumanRefreshSourceError::changed_composition;
@@ -175,7 +175,7 @@ class BundleModelRefreshSource final : public HumanModelRefreshSource {
 
 public:
   BundleModelRefreshSource(m::HostEndpointPolicyQuery initial, std::uint64_t attempts) : initial_(std::move(initial)), attempts_(attempts) {}
-  HumanRefreshSourceRead read() override {
+  HumanRefreshSourceRead read() const override {
     auto bundle = read_native_bundle();
     auto* inventory = std::get_if<BundleInventory>(&bundle);
     if(!inventory) return HumanRefreshSourceError::invalid_deployment;

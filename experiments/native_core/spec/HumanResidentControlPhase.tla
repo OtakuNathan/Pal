@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Catalogue", "TargetRoute", "Advice", "Profile", "Compact", "ResetOffer", "Reset", "ResetCleanup", "Confirm", "Rebind", "Closed"}
-Events == {"CatalogueQuery", "SwitchQuery", "ConfirmQuery", "ProfileQuery", "ProfileConfirm", "ProfileCompact", "ResetOfferQuery", "ProfileReset", "ResetCommitted", "DiscardReset", "CompactCommitted", "RouteBound", "SelectionCommitted", "Finish", "Close"}
+States == {"Idle", "Catalogue", "TargetRoute", "Advice", "Profile", "Compact", "ResetOffer", "Reset", "ResetCleanup", "RefreshSource", "RefreshCommit", "Confirm", "Rebind", "Closed"}
+Events == {"CatalogueQuery", "SwitchQuery", "ConfirmQuery", "ProfileQuery", "ProfileConfirm", "ProfileCompact", "ResetOfferQuery", "ProfileReset", "ResetCommitted", "DiscardReset", "RefreshQuery", "RefreshSourceRead", "RefreshCommitted", "CompactCommitted", "RouteBound", "SelectionCommitted", "Finish", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -16,6 +16,9 @@ Next ==
   \/ /\ state = "Idle" /\ state' = "Confirm" /\ event' = "ConfirmQuery"
   \/ /\ state = "Idle" /\ state' = "Profile" /\ event' = "ProfileQuery"
   \/ /\ state = "Idle" /\ state' = "ResetOffer" /\ event' = "ResetOfferQuery"
+  \/ /\ state = "Idle" /\ state' = "RefreshSource" /\ event' = "RefreshQuery"
+  \/ /\ state = "RefreshSource" /\ state' = "RefreshCommit" /\ event' = "RefreshSourceRead"
+  \/ /\ state = "RefreshCommit" /\ state' = "Rebind" /\ event' = "RefreshCommitted"
   \/ /\ state = "Profile" /\ state' = "Confirm" /\ event' = "ProfileConfirm"
   \/ /\ state = "Profile" /\ state' = "Compact" /\ event' = "ProfileCompact"
   \/ /\ state = "Profile" /\ state' = "Reset" /\ event' = "ProfileReset"
@@ -34,6 +37,8 @@ Next ==
   \/ /\ state = "ResetOffer" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Reset" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "ResetCleanup" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "RefreshSource" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "RefreshCommit" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Confirm" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Rebind" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Idle" /\ state' = "Closed" /\ event' = "Close"

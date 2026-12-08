@@ -401,7 +401,9 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     if(!refresh_source_) return HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable};
     auto source = refresh_source_->read();
     if(auto* failure = std::get_if<HumanRefreshSourceError>(&source)) return HumanRefreshSourceRefused{*failure};
-    auto exchange = control(owner, joiner, DialogueCatalogueRefreshRequest{{generation_, std::get<m::HostEndpointPolicyQuery>(std::move(source))}});
+    return refresh_result(control(owner, joiner, DialogueCatalogueRefreshRequest{{generation_, std::get<m::HostEndpointPolicyQuery>(std::move(source))}}));
+  }
+  HumanReply refresh_result(HumanControlEvidence exchange) {
     auto* refreshed = receipt<m::HostCatalogueRefreshReceipt>(exchange);
     if(!refreshed) return HumanFailed{HumanError::refresh_wait, std::move(exchange)};
     if((refreshed->published ? generation_ == std::numeric_limits<std::uint64_t>::max() || refreshed->generation != generation_ + 1
@@ -738,10 +740,10 @@ public:
     return reply;
   }
   HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change = KeepDialogueRecipe{}, std::optional<HumanReply> followup = {},
-                                     std::optional<Fault> transport = {}) {
+                                     std::optional<Fault> transport = {}, std::optional<std::uint64_t> generation = {}) {
     if(resident_phase_.state() != RS::Idle && !resident_phase_.dispatch<RE::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
     if(!phase_.dispatch<E::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
-    return {std::move(result), std::move(change), std::move(followup), std::move(transport)};
+    return {std::move(result), std::move(change), std::move(followup), std::move(transport), generation};
   }
   bool retire_resident_advice(std::uint64_t scope) {
     if(!on_owner() || phase_.state() != S::Ready || !scope) return false;
@@ -802,6 +804,12 @@ public:
     }
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
+    if((kind == Command::model && args.size() == 1 && args[0] == "refresh") || (kind == Command::refresh_model && args.empty())) {
+      if(!refresh_source_) return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable});
+      if(!resident_phase_.dispatch<RE::RefreshQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      return HumanResidentQuery{RefreshSourceReadRequest{lease::access::make_ro<lease::access::shared>(std::as_const(*refresh_source_))},
+                                HumanRefreshReadCompletion{}};
+    }
     if(kind == Command::compact && args.size() <= 1) {
       auto id = identifier();
       if(!id) return resident_finish(HumanFailed{HumanError::compact_prepare});
@@ -840,10 +848,22 @@ public:
           else if constexpr(std::is_same_v<T, HumanResetOfferCompletion>) return RS::ResetOffer;
           else if constexpr(std::is_same_v<T, HumanResetCompletion>) return RS::Reset;
           else if constexpr(std::is_same_v<T, HumanResetCleanup>) return RS::ResetCleanup;
+          else if constexpr(std::is_same_v<T, HumanRefreshReadCompletion>) return RS::RefreshSource;
+          else if constexpr(std::is_same_v<T, HumanRefreshCommitCompletion>) return RS::RefreshCommit;
           else return RS::Rebind;
         },
         continuation);
     if(resident_phase_.state() != expected) return resident_finish(HumanFailed{HumanError::not_ready}, DropDialogueRecipe{});
+    if(std::holds_alternative<HumanRefreshReadCompletion>(continuation)) {
+      if(auto* fault = std::get_if<Fault>(&result))
+        return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable}, KeepDialogueRecipe{}, {}, std::move(*fault));
+      auto* source = std::get_if<RefreshSourceObserved>(&result);
+      if(!source) return resident_finish(HumanFailed{HumanError::refresh_wait});
+      if(auto* refused = std::get_if<HumanRefreshSourceError>(&source->value)) return resident_finish(HumanRefreshSourceRefused{*refused});
+      if(!resident_phase_.dispatch<RE::RefreshSourceRead>()) return resident_finish(HumanFailed{HumanError::not_ready});
+      return HumanResidentQuery{DialogueCatalogueRefreshRequest{{generation_, std::get<m::HostEndpointPolicyQuery>(std::move(source->value))}},
+                                HumanRefreshCommitCompletion{}};
+    }
     if(std::holds_alternative<HumanResetOfferCompletion>(continuation)) {
       auto* offered = std::get_if<ResetOfferObserved>(&result);
       if(!offered) return resident_finish(HumanFailed{HumanError::reset_prepare});
@@ -909,19 +929,42 @@ public:
       bool selection = std::holds_alternative<HumanSwitchConfirm>(continuation);
       bool compaction = std::holds_alternative<HumanCompactCompletion>(continuation);
       bool reset = std::holds_alternative<HumanResetCompletion>(continuation);
+      bool refresh = std::holds_alternative<HumanRefreshCommitCompletion>(continuation);
       if(auto* rebind = std::get_if<HumanRecipeRebind>(&continuation))
-        return resident_finish(std::move(rebind->outcome), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare}, std::move(*fault));
-      return resident_finish(HumanFailed{selection    ? HumanError::selection_wait
-                                         : compaction ? HumanError::compact_wait
-                                         : reset      ? HumanError::reset_wait
-                                                      : HumanError::catalogue_view},
-                             selection || compaction || reset ? DialogueRecipeChange{DropDialogueRecipe{}} : DialogueRecipeChange{KeepDialogueRecipe{}}, {},
-                             std::move(*fault));
+        return resident_finish(std::move(rebind->outcome), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare}, std::move(*fault),
+                               rebind->catalogue_generation);
+      auto stage = selection    ? HumanError::selection_wait
+                   : compaction ? HumanError::compact_wait
+                   : reset      ? HumanError::reset_wait
+                   : refresh    ? HumanError::refresh_wait
+                                : HumanError::catalogue_view;
+      return resident_finish(HumanFailed{stage},
+                             selection || compaction || reset || refresh ? DialogueRecipeChange{DropDialogueRecipe{}}
+                                                                         : DialogueRecipeChange{KeepDialogueRecipe{}},
+                             {}, std::move(*fault));
     }
     if(std::holds_alternative<HumanResetCompletion>(continuation))
       if(auto* refused = std::get_if<ResetAdmissionRefused>(&result)) return resident_finish(HumanResetRefused{std::move(refused->failure)});
     if(!std::holds_alternative<DialogueStep>(result)) return resident_finish(HumanFailed{HumanError::not_ready}, DropDialogueRecipe{});
     auto step = std::get<DialogueStep>(std::move(result));
+    if(std::holds_alternative<HumanRefreshCommitCompletion>(continuation)) {
+      auto previous = generation_;
+      auto outcome = refresh_result(evidence(std::move(step)));
+      std::optional<std::uint64_t> published;
+      if(generation_ != previous) published = generation_;
+      auto* observed = std::get_if<m::HostCatalogueRefreshReceipt>(&outcome);
+      if(!observed) return resident_finish(std::move(outcome), DropDialogueRecipe{});
+      if(!observed->ready) { return resident_finish(std::move(outcome), UnresolvedDialogueRecipe{DialogueCode::settings_unobserved}, {}, {}, published); }
+      if(!observed->published) return resident_finish(std::move(outcome));
+      if(!published || !observed->selection || observed->code != m::HostCatalogueRefreshCode::ok)
+        return resident_finish(std::move(outcome), UnresolvedDialogueRecipe{DialogueCode::invariant}, {}, {}, published);
+      auto endpoint = observed->selection->active;
+      bool absent = !endpoint;
+      if(!resident_phase_.dispatch<RE::RefreshCommitted>())
+        return resident_finish(std::move(outcome), UnresolvedDialogueRecipe{DialogueCode::invariant}, {}, {}, published);
+      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, {}, false},
+                                HumanRecipeRebind{std::move(outcome), std::move(endpoint), absent, absent, published}};
+    }
     if(auto* reset = std::get_if<HumanResetCompletion>(&continuation)) {
       auto outcome = reset_result(std::move(step), std::move(reset->profile));
       if(auto* report = std::get_if<DialogueResetReport>(&outcome); report && report->ready && (report->published || report->already_empty)) {
@@ -1007,15 +1050,17 @@ public:
     }
     auto rebind = std::get<HumanRecipeRebind>(std::move(continuation));
     auto prepared = text_from_route(evidence(std::move(step)), std::move(observed));
-    if(auto* failed = std::get_if<HumanFailed>(&prepared)) return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, std::move(*failed));
+    if(auto* failed = std::get_if<HumanFailed>(&prepared))
+      return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, std::move(*failed), {}, rebind.catalogue_generation);
     if(auto* refused = std::get_if<HumanRefused>(&prepared)) {
-      if(rebind.allow_absent && refused->reason == HumanRefusal::no_active_model) return resident_finish(std::move(rebind.outcome), NoSelectedDialogueRecipe{});
-      return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, std::move(*refused));
+      if(rebind.allow_absent && refused->reason == HumanRefusal::no_active_model)
+        return resident_finish(std::move(rebind.outcome), NoSelectedDialogueRecipe{}, {}, {}, rebind.catalogue_generation);
+      return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, std::move(*refused), {}, rebind.catalogue_generation);
     }
     auto recipe = std::move(std::get<PreparedText>(prepared).recipe);
-    if(rebind.expected_endpoint && rebind.expected_endpoint != recipe.policy.endpoint)
-      return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare});
-    return resident_finish(std::move(rebind.outcome), std::move(recipe));
+    if(rebind.require_absent || (rebind.expected_endpoint && rebind.expected_endpoint != recipe.policy.endpoint))
+      return resident_finish(std::move(rebind.outcome), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare}, {}, rebind.catalogue_generation);
+    return resident_finish(std::move(rebind.outcome), std::move(recipe), {}, {}, rebind.catalogue_generation);
   }
   std::uint64_t generation() const noexcept { return on_owner() ? generation_ : 0; }
   bool consuming() const noexcept { return on_owner() && phase_.state() == S::Consuming; }

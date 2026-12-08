@@ -1389,7 +1389,7 @@ class CommonTextService final : public LoopService {
   std::array<bool, 2> signal_initialized_{};
   DialogueClose dialogue_{true, {}};
 
-  static void control_reply(HumanResidentReply value, LocalCatalogueFrames done) {
+  static std::vector<Json> control_frames(HumanResidentReply value) {
     std::vector<DisplayEvent> events;
     auto output = [&events](DisplayKind kind, Json body) {
       events.push_back({kind, std::move(body)});
@@ -1405,33 +1405,45 @@ class CommonTextService final : public LoopService {
                                     {"diagnostic", std::move(fault.diagnostic)}});
       shown = DisplayResult::failed;
     }
-    done(socket_frames(std::move(events), shown, {}));
+    return socket_frames(std::move(events), shown, {});
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
     if(continuation_) return Enqueue::full;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
-      control_reply(std::move(*reply), std::move(done));
+      done(control_frames(std::move(*reply)));
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(std::move(step));
     continuation_.emplace(std::move(query.next));
-    auto admitted =
-        effects_.catalogue(std::move(query.input),
-                           [this, done = std::move(done)](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
-                             auto next = std::exchange(continuation_, {});
-                             if(!next) return DialogueRecipeChange{DropDialogueRecipe{}};
-                             auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
-                             if(auto* work = std::get_if<HumanResidentQuery>(&advanced)) {
-                               continuation_.emplace(std::move(work->next));
-                               return std::move(work->input);
-                             }
-                             auto final = std::get<HumanResidentReply>(std::move(advanced));
-                             auto change = std::move(final.recipe);
-                             control_reply(std::move(final), std::move(done));
-                             return change;
-                           });
+    auto admitted = effects_.catalogue(
+        std::move(query.input),
+        [this, done = std::move(done)](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
+          auto next = std::exchange(continuation_, {});
+          if(!next) return DialogueControlPublication{DropDialogueRecipe{}, {}};
+          auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
+          if(auto* work = std::get_if<HumanResidentQuery>(&advanced)) {
+            continuation_.emplace(std::move(work->next));
+            return std::move(work->input);
+          }
+          auto final = std::get<HumanResidentReply>(std::move(advanced));
+          auto recipe = std::move(final.recipe);
+          auto generation = final.catalogue_generation;
+          auto frames = control_frames(std::move(final));
+          return DialogueControlPublication{std::move(recipe), generation,
+                                            [done = std::move(done), frames = std::move(frames)](std::optional<DialogueCode> failed) mutable {
+                                              if(failed) {
+                                                Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
+                                                if(!frames.empty()) {
+                                                  if(frames.back().contains("error_text")) diagnostic["prior_error"] = std::move(frames.back()["error_text"]);
+                                                  frames.pop_back(); // replace the single terminal
+                                                }
+                                                frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostic.dump()}});
+                                              }
+                                              done(std::move(frames));
+                                            }};
+        });
     if(admitted != Enqueue::queued) {
       continuation_.reset();
       if(!host_->abandon_text_control(*ticket_)) return Enqueue::closed;

@@ -1798,8 +1798,18 @@ A durable reset with unresolved reconciliation is reported separately
 from the physical close and remains a recovery obligation; no stale
 recipe is reused.
 
+Catalogue refresh now reads the trusted source with a constexpr FF
+work blueprint. Only an immutable shared-mode read Lease crosses to
+libuv's worker, which is retired before the physical receipt resumes.
+The actual model owner validates and publishes the new generation;
+the human controller and ordinary recipe fence advance only from its
+joined receipt. An absent model remains absent across refresh. The
+channel receives the terminal success only after the effect owner
+applies that publication, and a failed/uncertain catalogue keeps a
+known-ready old recipe or explicitly withdraws it.
+
 The independent `dialogue-socket` remains a diagnostic comparison
-path, including remaining catalogue refresh, stream preview, side
-question and configuration operations. Missing capabilities are
-explicitly refused, not silently redirected to Python. This is not a
-production `run` selection.
+path, including remaining stream preview, side question and
+configuration operations. Missing capabilities are explicitly
+refused, not silently redirected to Python. This is not a production
+`run` selection.
