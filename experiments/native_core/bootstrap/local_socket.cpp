@@ -286,6 +286,14 @@ Parsed parse_configuration_frame(std::string bytes) {
     }
     return ConfigurationRequest{std::move(request), *query, std::move(patch)};
   }
+  if(*query == ConfigurationQuery::memory_inspect && !params->empty()) {
+    // This graph has one admitted passive storage provider, not a plugin
+    // dispatch surface. Do not normalize unknown names into that provider.
+    auto name = params->find("name");
+    if(params->size() != 1 || name == params->end() || !name->is_string() || *name != "sqlite_vec_l3")
+      return Refusal{std::move(request), "Unknown or invalid memory provider"};
+    return ConfigurationRequest{std::move(request), *query, {}};
+  }
   if(!params->empty())
     return Refusal{std::move(request), *query == ConfigurationQuery::identity_refresh ? "refresh takes no arguments" : "inspect takes no arguments"};
   return ConfigurationRequest{std::move(request), *query, {}};

@@ -256,6 +256,12 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
                  json);
   return render_exchange(exchange(directory.string(), query, timeout_ms), json);
 }
+int configuration_memory_live(std::string root, bool providers, std::optional<std::string> provider, bool json, std::uint32_t timeout_ms) {
+  Json params = Json::object();
+  if(provider) params["name"] = std::move(*provider);
+  return render_exchange(
+      exchange(std::move(root), providers ? ConfigurationQuery::memory_providers : ConfigurationQuery::memory_inspect, timeout_ms, std::move(params)), json);
+}
 int configuration_cache_live(std::string root, model::cache_configuration::Patch patch, bool json, std::uint32_t timeout_ms) {
   namespace c = model::cache_configuration;
   auto query = patch.empty() ? ConfigurationQuery::cache_inspect : ConfigurationQuery::cache_configure;

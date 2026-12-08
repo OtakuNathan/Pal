@@ -1,4 +1,5 @@
 #pragma once
+#include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
 #include "configuration_query.hpp"
 #include "../identity/read_values.hpp"
@@ -100,12 +101,16 @@ struct HumanSessionOptions {
 // Closed set of human configuration operations in this composition.
 // Each command reaches its owning domain, not a model or tool route.
 struct ConfigurationUnavailable {};
-using ConfigurationReply =
-    std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus, model::cache_configuration::Receipt>;
+struct MemoryInspectionReceipt {
+  ConfigurationQuery query;
+  memory::l3_inventory::Inspection outcome;
+};
+using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus,
+                                        model::cache_configuration::Receipt, MemoryInspectionReceipt>;
 class IdentityReceiptJoiner {
 public:
   virtual ~IdentityReceiptJoiner() = default;
-  // Only observes the exact physical wake; it cannot call the lane or
+  // Shared by identity and Memory storage lanes. Only observes the exact physical wake; it cannot call the lane or
   // retain owner state. Zero means readable, otherwise a typed OS/uv error.
   [[nodiscard]] virtual int wait_identity(int fd) = 0;
 };
@@ -162,6 +167,10 @@ public:
   [[nodiscard]] bool close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&);
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
+  // The actual host composition supplies its full ConfigurationPort for
+  // every scoped join, including in-flight ordinary human generation.
+  [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
+  [[nodiscard]] bool consuming() const noexcept;
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;
 }

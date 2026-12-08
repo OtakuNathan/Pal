@@ -8478,3 +8478,66 @@ mypy passed.
 The independent Native production composition remains open (the 20
 known old construction/effect sites are not resolved by data-only migration).
 Do not publish the incomplete graph. No deployment, push or remote CI.
+
+### Native host Memory inspection and one full configuration port
+
+The independent ordinary-human host now composes an actual Memory
+inspection owner with its other Native domains. An FF lane receives an
+owning scoped directory descriptor from the held host lease and the
+admitted configuration value. It performs the existing native committed
+catalogue/generation SQLite snapshot and reader-lease observation off the
+human-facing libuv lane. The roster query observes only the committed
+binding, without reading generation data or migration diagnostics.
+The typed asynchronous transport reuses the existing generated journal
+slot; after exact join the host presents the owning value. It physically
+joins the storage producer before releasing the root lease.
+
+Both the existing local configuration protocol and actual native CLI
+now reach that owner for memory.providers and memory.inspect. A busy
+runtime is an instruction to query its owner; failure does not fall
+back to offline storage. The existing portable CLI reaches the same
+local protocol. This graph has no mounted embedding/plugin provider:
+the returned inventory is explicitly resident storage, read-only and
+not mounted; the committed provider is distinct from the null active
+provider. No provider health, plugin, tool or external authority has
+been invented. A public migration value beyond the bounded local
+presentation domain refuses rather than rounds; the roster remains
+independent of such an unrelated diagnostic.
+
+A real in-flight composition defect was exposed by this wiring:
+HumanDialogueSession previously installed its own narrower
+ConfigurationPort for scoped joins, so a domain mounted only in
+HumanDialogueHost could be reached when idle but not during generation.
+The actual host now supplies its full port throughout the scoped
+human operation, preserving the existing session-level prohibition
+on reentrant configuration writes. Direct session fixtures may retain
+their standalone port, but the actual host does not use that partial
+path. All borrows remain synchronous on the native owner thread.
+
+The actual exception-disabled standalone image and lane driver rebuilt.
+51 focused L3/configuration CLI cases and 12 independent actual dialogue
+modes passed. The held-stream integration exercises both native and
+independent legacy CLI clients against the actual Native server, a
+busy physical reader lock, updated inventory during the held provider
+stream, roster independence, out-of-range migration refusal, unchanged
+cache-write admission, and successful subsequent compact/close.
+The standalone lane exercises exact ticket, busy submit/close, stale
+join, physical failure join and root release with no data change.
+It retains the FF transport on a stable owner whose callbacks are
+physically joined; business job inputs/outputs are owning values.
+
+Unsuppressed Memcheck on the actual held-stream native socket/compact/
+shutdown process: zero definite/indirect/possible loss and zero errors,
+3,532 still-reachable bytes in the Lease/loader/timezone
+allocation paths. The independent native lane process had three standard
+FDs only at exit, zero lost bytes/errors and the 200-byte JSON scanner
+Lease pool also observed before in the independent review driver.
+The existing generated journal-slot relation and safety, human session,
+local socket/outbox, configuration-identity and other dialogue lifecycle
+suites passed their actual TLC checks (including expected mutants); no
+new standalone lifecycle topology was introduced. No suppressions were
+added. This is targeted native lifecycle evidence, not the complete
+production graph release gate. The original source
+audit against the actual binary still reports 20 old Python
+construction/effect sites and no advertised production run. No
+activation, push or remote CI.

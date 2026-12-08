@@ -1428,6 +1428,43 @@ private process tests exercise empty catalogue startup, failed and
 successful refresh, explicit selection, warm restore, competing
 persistent setting changes, and the local socket human surface.
 
+### Resident-owned read-only Memory inspection
+
+The actual ordinary-human host admits a dedicated native FF storage lane
+before publishing its complete local configuration port. It has no
+embedding provider invocation or mutation authority. The original local
+configuration protocol now accepts `memory.providers` (no parameters) and
+`memory.inspect` (no parameters or the exact `sqlite_vec_l3` name).
+The host transfers a fresh scoped descriptor from its existing root lease
+and an immutable configuration value to that lane. The real catalogue
+and generation SQLite snapshot, physical reader lease, inventory and
+public migration view are produced by the shared existing L3 owner,
+not reread by the client. A roster query observes only the committed
+binding; it does not open the generation or migration report.
+
+The real native host supplies this full ConfigurationPort to every
+scoped ordinary-text/control receipt join. During an outstanding model
+stream the libuv loop may service the same admitted read-only queries,
+without a different session-local configuration owner, a new model
+request, or an implicit change in the busy configuration-write policy.
+The exact FF receipt is joined before its result is published; close
+joins the storage lane before releasing the runtime lease. Native
+`pal-native memory inspect/providers --runtime-root <directory> --json`
+uses the existing configuration socket if the runtime is owned; it never
+falls back to offline inspection after a live query refusal. The existing
+Python CLI talks to the same protocol. The standalone offline inventory
+command retains its established result.
+
+The ordinary-dialogue composition has no active embedding/plugin provider
+mounted. The live observation explicitly says `mounted:false`,
+`read_only:true`, `source:resident_storage`, with the real persisted
+generation. Provider roster reports a committed storage provider separately
+from a null active provider. No provider health or tool capability is
+fabricated. In-range migration diagnostics are typed local wire values;
+unrepresentable wide numeric values refuse instead of rounding. This is an
+actual native read-only Memory configuration service, not the remaining
+full active Memory/provider/plugin graph or production `pal run`.
+
 ### Independent offline cache policy configuration
 
 The local human offline command uses the same persisted settings owner as

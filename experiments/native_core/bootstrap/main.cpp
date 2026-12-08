@@ -42,7 +42,7 @@ int configure_cache_reminder(std::string root, model::cache_configuration::Patch
 
 #ifdef PAL_NATIVE_MEMORY_INSPECT
 namespace pal::native_v1::bootstrap {
-int inspect_memory(std::string root, std::optional<std::string> provider);
+int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms);
 }
 #endif
 
@@ -72,8 +72,8 @@ constexpr char usage[] =
     "       pal-native core cache-reminder configure --runtime-root <directory> [--mode reminder|keep-alive] [--enabled|--no-enabled] [--lead-seconds <integer>] [--min-prefix-tokens <integer>] [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_MEMORY_INSPECT
-    "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
-    "       pal-native memory providers --runtime-root <offline-directory> [--json]\n"
+    "       pal-native memory inspect [provider] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native memory providers --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_STORAGE_INIT
     "       pal-native init-storage --runtime-root <new-private-directory>\n"
@@ -244,15 +244,27 @@ int main(int argc, char** argv) {
     if(operation == "inspect" || operation == "providers") {
       std::string root;
       std::optional<std::string> provider;
-      bool json = false, valid = true;
+      bool json = false, valid = true, timeout_set = false;
+      std::uint32_t timeout_ms = 30000;
       for(int i = 3; i < argc && valid; ++i) {
         auto flag = std::string_view(argv[i]);
         if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
         else if(flag == "--json" && !json) json = true;
-        else if(operation == "inspect" && !provider && !flag.empty() && !flag.starts_with('-')) provider = argv[i];
+        else if(flag == "--timeout-seconds" && !timeout_set && i + 1 < argc && argv[i + 1][0]) {
+          auto* raw = argv[++i];
+          char* end = nullptr;
+          errno = 0;
+          auto value = std::strtod(raw, &end);
+          if(errno || end == raw || *end || !std::isfinite(value) || value <= 0 || value > std::numeric_limits<std::uint32_t>::max() / 1000.0) valid = false;
+          else {
+            timeout_ms = static_cast<std::uint32_t>(std::ceil(value * 1000));
+            timeout_set = true;
+          }
+        } else if(operation == "inspect" && !provider && !flag.empty() && !flag.starts_with('-')) provider = argv[i];
         else valid = false;
       }
-      if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_memory(std::move(root), std::move(provider));
+      if(valid && !root.empty())
+        return pal::native_v1::bootstrap::inspect_memory(std::move(root), std::move(provider), operation == "providers", json, timeout_ms);
     }
   }
 #endif

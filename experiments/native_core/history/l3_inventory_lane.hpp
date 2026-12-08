@@ -1,0 +1,130 @@
+#pragma once
+#include "l3_inventory.hpp"
+#include "../persistence/async_slot.hpp"
+#if __has_include(<flux_foundry/executor/uv_executor.h>)
+#include <flux_foundry/executor/uv_executor.h>
+#else
+#include <executor/uv_executor.h>
+#endif
+#include <uv.h>
+#include <semaphore>
+
+namespace pal::native_v1::memory::l3_inventory {
+enum class InspectionKind { inventory, providers };
+struct InspectionJob {
+  std::string root;
+  p::Descriptor directory;
+  config::RuntimeConfig configuration;
+  InspectionKind kind = InspectionKind::inventory;
+};
+// One native storage producer. All SQLite work, including FTS/inventory
+// traversal, happens off the resident's libuv lane. It receives an owning
+// scoped root descriptor, never a pointer to the host or configuration.
+class Lane final {
+  using Executor = flux_foundry::uv_executor;
+  using Task = flux_foundry::task_wrapper_sbo;
+  const std::thread::id consumer_ = std::this_thread::get_id();
+  p::TypedAsyncTransport<Outcome> receipts_;
+  uv_loop_t loop_{};
+  uv_thread_t thread_{};
+  std::binary_semaphore ready_{0};
+  std::optional<Executor> executor_;
+  p::Failure init_{p::Code::unavailable};
+  int producer_cleanup_ = 0;
+  bool started_ = false;
+  bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
+  static void entry(void* raw) noexcept { static_cast<Lane*>(raw)->run(); }
+  void run() noexcept {
+    if(auto error = uv_loop_init(&loop_)) {
+      init_.system = error;
+      ready_.release();
+      return;
+    }
+    executor_.emplace(std::nothrow, &loop_, 32, 16);
+    if(executor_->error() != 0) {
+      init_.system = executor_->error();
+      executor_.reset();
+      producer_cleanup_ = uv_loop_close(&loop_);
+      ready_.release();
+      return;
+    }
+    init_ = {};
+    ready_.release();
+    (void)uv_run(&loop_, UV_RUN_DEFAULT);
+    producer_cleanup_ = uv_loop_close(&loop_);
+  }
+  p::Failure stop_producer() noexcept {
+    if(started_) {
+      if(executor_) executor_->close();
+      if(auto error = uv_thread_join(&thread_); error != 0) {
+        std::fprintf(stderr, "native L3 inventory FF thread join failed (%d)\n", error);
+        std::terminate();
+      }
+      started_ = false;
+      init_ = {p::Code::unavailable};
+    }
+    return producer_cleanup_ ? p::Failure{p::Code::cleanup, producer_cleanup_} : p::Failure{};
+  }
+
+public:
+  Lane() {
+    if(auto status = receipts_.status(); !status.ok()) {
+      init_ = status;
+      return;
+    }
+    if(auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+      init_.system = error;
+      return;
+    }
+    started_ = true;
+    // Only the cold owner construction waits for executor initialization.
+    ready_.acquire();
+  }
+  Lane(Lane const&) = delete;
+  Lane& operator=(Lane const&) = delete;
+  ~Lane() {
+    if(!stop_producer().ok()) std::fputs("native L3 inventory FF loop join failed\n", stderr);
+    receipts_.after_producer_join();
+  }
+  [[nodiscard]] p::Failure status() const noexcept { return init_; }
+  [[nodiscard]] int wake_fd() const noexcept { return receipts_.fd(); }
+  [[nodiscard]] p::Admission submit(InspectionJob job) noexcept {
+    if(!on_consumer()) return {{p::Code::unavailable}};
+    if(!init_.ok()) return {init_};
+    if(job.root.empty() || !job.directory.valid()) return {{p::Code::invalid}};
+    auto admission = receipts_.preview();
+    if(!admission.failure.ok()) return admission;
+    auto ticket = admission.ticket;
+    Task task{[this, ticket, job = std::move(job)]() mutable noexcept {
+      auto value = job.kind == InspectionKind::providers ? providers(std::move(job.root), std::move(job.directory))
+                                                         : inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
+      receipts_.complete(ticket, std::move(value));
+    }};
+    if(executor_->try_dispatch_batch(&task, 1) != 1) return {{p::Code::busy}};
+    if(!receipts_.admit(ticket)) std::terminate();
+    return admission;
+  }
+  [[nodiscard]] p::TypedTaken<Outcome> take(p::JournalNumber ticket) noexcept { return receipts_.take(ticket); }
+  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system) noexcept {
+    if(!on_consumer()) return {{p::Code::unavailable}};
+    auto taken = receipts_.take(ticket);
+    if(!taken.transport.ok() && !taken.ready) return {taken.transport};
+    auto cleanup = stop_producer();
+    if(!taken.ready) taken = receipts_.take(ticket);
+    auto closed = receipts_.close();
+    return {{p::Code::io, system, p::Extent::not_applied,
+             !cleanup.ok()  ? cleanup.system
+             : !closed.ok() ? closed.system
+                            : taken.transport.system},
+            taken.ready ? std::optional<Outcome>(std::move(taken.reply)) : std::nullopt};
+  }
+  [[nodiscard]] p::Failure close() noexcept {
+    if(!on_consumer()) return {p::Code::unavailable};
+    auto idle = receipts_.can_close();
+    if(!idle.ok()) return idle;
+    auto joined = stop_producer();
+    auto closed = receipts_.close();
+    return joined.ok() ? closed : joined;
+  }
+};
+}

@@ -154,6 +154,14 @@ def test_native_l3_inspection_refuses_without_partial_output(tmp_path, case):
         actual = invoke(tmp_path, *("unattached_provider",) if case == "unknown_provider" else ())
     assert actual.returncode == 2 and actual.stdout == "", actual
     diagnostics = [line.removeprefix("pal-native memory: ") for line in actual.stderr.splitlines() if line.startswith("pal-native memory: ")]
+    if case == "held_lease" and not diagnostics:
+        # A full native build now asks only the existing live owner. A
+        # held lease without a reachable configuration socket must never
+        # fall back to offline data or report a successful observation.
+        response = [json.loads(line) for line in actual.stderr.splitlines() if line.startswith("{")]
+        assert len(response) == 1 and response[0]["outcome"] == "not_submitted", actual.stderr
+        assert snapshot(storage, generation) == before
+        return
     assert len(diagnostics) == 1, actual.stderr
     expected = {"missing_catalogue":"catalogue","missing_binding":"binding","other_provider":"binding","retired":"binding",
         "collected":"binding","invalid_generation":"binding","missing_db":"generation","missing_readers":"readers",
@@ -229,3 +237,22 @@ def test_native_l3_reads_only_committed_generation_rows(tmp_path):
         assert json.loads(actual.stdout) == json.loads(baseline.stdout)
         writer.rollback()
     assert json.loads(invoke(tmp_path).stdout) == json.loads(baseline.stdout)
+
+
+def test_native_l3_inventory_ff_lane_exact_receipts(tmp_path):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_l3_inventory_lane_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native L3 inventory lane driver not built")
+    storage, generation = seed(tmp_path)
+    before = snapshot(storage, generation)
+    command = [str(driver), str(tmp_path)]
+    memcheck = os.environ.get("PAL_NATIVE_L3_MEMCHECK") == "1"
+    if memcheck:
+        command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                   "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+    result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    if memcheck:
+        assert "ERROR SUMMARY: 0 errors" in result.stderr
+    assert snapshot(storage, generation) == before

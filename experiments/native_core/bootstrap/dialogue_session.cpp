@@ -500,6 +500,8 @@ public:
       return routes_.status();
     case ConfigurationQuery::cache_inspect:
     case ConfigurationQuery::cache_configure:
+    case ConfigurationQuery::memory_inspect:
+    case ConfigurationQuery::memory_providers:
       return ConfigurationUnavailable{};
     }
     return ConfigurationUnavailable{};
@@ -534,9 +536,10 @@ public:
       identity_->retire_cold();
     return reply;
   }
-  HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+  bool consuming() const noexcept { return on_owner() && phase_.state() == S::Consuming; }
+  HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};
-    ConfigurationJoiner scoped(joiner, *this);
+    ConfigurationJoiner scoped(joiner, configuration);
     auto result = dispatch(owner, scoped, std::move(input));
     if(!phase_.dispatch<E::Finish>()) std::terminate();
     return result;
@@ -650,6 +653,10 @@ bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->ac
 bool HumanDialogueSession::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return impl_->configuration(query, joiner); }
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
-  return impl_->consume(owner, joiner, std::move(input));
+  return impl_->consume(owner, joiner, std::move(input), *impl_);
 }
+HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
+  return impl_->consume(owner, joiner, std::move(input), configuration);
+}
+bool HumanDialogueSession::consuming() const noexcept { return impl_->consuming(); }
 }

@@ -1,5 +1,9 @@
 #include "runtime_root_lease.hpp"
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+#include "configuration_client.hpp"
+#endif
 #include "../history/l3_inventory.hpp"
+#include "memory_inspection_presentation.hpp"
 #include <cstdio>
 #include <filesystem>
 
@@ -20,46 +24,27 @@ int failure(std::string_view stage, int code = 0, int system = 0, int sqlite = 0
   std::fprintf(stderr, "pal-native memory: %s\n", report.c_str());
   return 2;
 }
-Json inventory(l3::Inventory value) {
-  Json errors = Json::array();
-  for(auto& row : value.recent)
-    errors.push_back(Json{{"embedding_id", std::move(row.embedding)},
-                          {"document_id", std::move(row.document)},
-                          {"embedding_kind", std::move(row.kind)},
-                          {"provider_id", std::move(row.provider)},
-                          {"model_name", std::move(row.model)},
-                          {"last_error", row.error ? Json(std::move(*row.error)) : Json(nullptr)},
-                          {"updated_at", std::move(row.updated_at)}});
-  return Json{{"fact_count", value.facts},
-              {"case_count", value.cases},
-              {"topic_count", value.topics},
-              {"embedding_count", value.embeddings},
-              {"ready_embeddings", value.ready},
-              {"pending_embeddings", value.pending},
-              {"stale_embeddings", value.stale},
-              {"failed_embeddings", value.failed},
-              {"retryable_embeddings", value.retryable()},
-              {"recent_embedding_errors", std::move(errors)}};
-}
-Json embedding_identity(l3::EmbeddingIdentity value) {
-  return Json{{"provider_id", std::move(value.provider)},
-              {"model_name", std::move(value.model)},
-              {"model_revision", value.revision ? Json(std::move(*value.revision)) : Json(nullptr)},
-              {"text_processing_version", std::move(value.processing)},
-              {"configuration_fingerprint", std::move(value.fingerprint)}};
-}
 
 }
-int inspect_memory(std::string root, std::optional<std::string> provider) {
-  if(provider && *provider != "sqlite_vec_l3") return failure("provider");
+int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;
   auto directory = std::filesystem::canonical(std::move(root), ec);
   if(ec || !std::filesystem::is_directory(directory, ec) || ec) return failure("root", 0, ec.value());
   if(!std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return failure("database", 0, ec.value());
   auto acquired = RuntimeRootLease::acquire(directory.string());
-  if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
+  if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired)) {
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+    if(fault->cleanup.ok() && !fault->directory_cleanup && (fault->code == RuntimeLeaseCode::native_busy || fault->code == RuntimeLeaseCode::legacy_busy))
+      return configuration_memory_live(directory.string(), providers, std::move(provider), json, timeout_ms);
+#else
+    (void)providers;
+    (void)json;
+    (void)timeout_ms;
+#endif
     return failure("root_lock", static_cast<int>(fault->code), fault->system, 0, fault->cleanup, fault->directory_cleanup);
+  }
   auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  if(provider && *provider != "sqlite_vec_l3") return failure("provider", 0, 0, 0, lease.close());
   config::Owner configuration((directory / "config.toml").string());
   auto config = configuration.read();
   if(config.code != config::LoadCode::loaded && config.code != config::LoadCode::missing)
@@ -76,8 +61,8 @@ int inspect_memory(std::string root, std::optional<std::string> provider) {
                     {"mounted", false},
                     {"source", "offline_storage"},
                     {"generation_id", std::move(value.generation)},
-                    {"embedding_identity", embedding_identity(std::move(value.embedding_identity))},
-                    {"inventory", inventory(std::move(value.counts))}}
+                    {"embedding_identity", memory_presentation::embedding_identity(std::move(value.embedding_identity))},
+                    {"inventory", memory_presentation::inventory(std::move(value.counts))}}
                    .dump(2);
   // Migration is a raw, strict JSON object projection, so exact arbitrary
   // width values never take a round trip through a native floating number.

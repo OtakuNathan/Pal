@@ -6,8 +6,9 @@
 
 namespace pal::native_v1::bootstrap {
 // Closed, human-only surface. Both the local client and the listener use
-// this declaration; only the fixed typed cache patch has parameters.
-enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect, cache_inspect, cache_configure };
+// this declaration; parameters are restricted to the typed cache patch
+// and the exact optional Memory provider identity.
+enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect, cache_inspect, cache_configure, memory_providers, memory_inspect };
 [[nodiscard]] constexpr std::string_view configuration_method(ConfigurationQuery value) noexcept {
   switch(value) {
   case ConfigurationQuery::identity_inspect:
@@ -20,12 +21,17 @@ enum class ConfigurationQuery { identity_inspect, identity_refresh, control_insp
     return "cache_reminder.inspect";
   case ConfigurationQuery::cache_configure:
     return "cache_reminder.configure";
+  case ConfigurationQuery::memory_providers:
+    return "memory.providers";
+  case ConfigurationQuery::memory_inspect:
+    return "memory.inspect";
   }
   return {};
 }
 [[nodiscard]] constexpr std::optional<ConfigurationQuery> configuration_query(std::string_view name) noexcept {
-  for(auto value : {ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect,
-                    ConfigurationQuery::cache_inspect, ConfigurationQuery::cache_configure})
+  for(auto value :
+      {ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
+       ConfigurationQuery::cache_configure, ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect})
     if(name == configuration_method(value)) return value;
   return {};
 }

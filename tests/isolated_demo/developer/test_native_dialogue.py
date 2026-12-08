@@ -430,6 +430,10 @@ def test_native_dialogue_owner(mode, tmp_path):
                 from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
                 from pal.tty.session import SocketSession
 
+                if mode == "cli-identity-config":
+                    from tests.isolated_demo.developer.test_native_l3_inventory import seed as seed_memory, snapshot as memory_snapshot
+                    memory_storage, memory_generation = seed_memory(tmp_path)
+                    memory_before = memory_snapshot(memory_storage, memory_generation)
                 tmp_path.chmod(0o700)
                 configuration.write_text(configuration.read_text().replace("request_timeout_seconds=3", "request_timeout_seconds=15"))
                 command[1] = "dialogue-socket"
@@ -540,6 +544,26 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 "commands": expected_commands, "source": "resident_control_registry"}}
                             with pytest.raises(SidecarRpcError, match="inspect takes no arguments"):
                                 await config.request("control.inspect", {"name": "model"})
+                            memory_state = await config.request("memory.inspect", {})
+                            assert memory_state["activation"] == "live"
+                            assert memory_state["state"]["source"] == "resident_storage"
+                            assert memory_state["state"]["generation_id"] == memory_generation
+                            assert memory_state["state"]["mounted"] is False and memory_state["state"]["read_only"] is True
+                            assert memory_state["state"]["inventory"]["fact_count"] == 1
+                            assert memory_state["state"]["inventory"]["retryable_embeddings"] == 9
+                            assert await native_command("inspect", "memory", extra=("sqlite_vec_l3",)) == memory_state
+                            assert await legacy_command("inspect", "memory", extra=("sqlite_vec_l3",)) == memory_state
+                            memory_providers = await config.request("memory.providers", {})
+                            assert memory_providers["state"] == {"active_provider_id": None,
+                                "committed_provider_id": "sqlite_vec_l3",
+                                "items": [{"provider_id": "sqlite_vec_l3", "mounted": False}]}
+                            assert await native_command("providers", "memory") == memory_providers
+                            assert await legacy_command("providers", "memory") == memory_providers
+                            with pytest.raises(SidecarRpcError, match="Unknown or invalid memory provider"):
+                                await config.request("memory.inspect", {"name": "absent"})
+                            with pytest.raises(SidecarRpcError, match="Unknown configuration operation"):
+                                await config.request("memory.refresh-indexes", {})
+                            assert memory_snapshot(memory_storage, memory_generation) == memory_before
                             cache = await config.request("cache_reminder.inspect", {})
                             assert cache == {"status": "ok", "activation": "on_start", "timer_owner": "not_mounted",
                                              "state": {"mode": "reminder", "enabled": True, "lead_seconds": 300,
@@ -619,6 +643,30 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert await config.request("identity.inspect", {}) == before
                             assert await config.request("control.inspect", {}) == control_state
                             assert await native_command("show") == before
+                            # The memory owner reads a real native snapshot while
+                            # the provider is still waiting, without submitting
+                            # a model request or mounting an embedding provider.
+                            assert await config.request("memory.inspect", {}) == memory_state
+                            import fcntl
+                            with (memory_storage.path(memory_generation).parent / "readers.lock").open("rb") as held:
+                                fcntl.flock(held, fcntl.LOCK_EX)
+                                with pytest.raises(SidecarRpcError, match="Native memory inventory refused") as busy_memory:
+                                    await asyncio.wait_for(config.request("memory.inspect", {}), 3)
+                                assert busy_memory.value.payload["details"]["stage"] == 3
+                                assert await config.request("memory.providers", {}) == memory_providers
+                            assert await config.request("memory.inspect", {}) == memory_state
+                            journal = memory_storage.root / "embedding-migration.json"
+                            journal.write_text(json.dumps({"run_id": "fixture", "refreshed": 2**150}))
+                            with pytest.raises(SidecarRpcError, match="presentation range"):
+                                await config.request("memory.inspect", {})
+                            assert await config.request("memory.providers", {}) == memory_providers
+                            journal.unlink()
+                            assert await config.request("memory.inspect", {}) == memory_state
+                            with sqlite3.connect(memory_storage.path(memory_generation)) as stored:
+                                stored.execute("UPDATE memory_facts SET lifecycle='retired' WHERE fact_id='one'")
+                            changed_memory = await config.request("memory.inspect", {})
+                            assert changed_memory["state"]["inventory"]["fact_count"] == 0
+                            assert not socket_preview_release.is_set() and len(seen) == 1
                             with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as busy_cache:
                                 await config.request("cache_reminder.configure", {"enabled": True})
                             assert busy_cache.value.payload["details"]["storage_code"] == 5

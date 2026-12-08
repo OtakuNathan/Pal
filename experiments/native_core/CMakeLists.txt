@@ -1518,6 +1518,15 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto
             ${PAL_NATIVE_LIBUV_LIBRARY} pthread ${CMAKE_DL_LIBS})
         if(PAL_NATIVE_BUILD_TESTS)
+            add_executable(native_l3_inventory_lane_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/l3_inventory_lane_driver.cpp)
+            target_include_directories(native_l3_inventory_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/execution ${PAL_NATIVE_FF_INCLUDE_DIR}
+                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(native_l3_inventory_lane_driver PRIVATE pal_native_ir pal_native_config pal_native_model_compile_mode
+                nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_compile_options(native_l3_inventory_lane_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_l3_inventory_lane_driver PRIVATE JSON_NOEXCEPTION)
             add_executable(native_identity_read_lane_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_read_lane_driver.cpp)
             target_include_directories(native_identity_read_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/identity ${CMAKE_CURRENT_SOURCE_DIR}/include

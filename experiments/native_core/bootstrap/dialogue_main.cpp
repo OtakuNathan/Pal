@@ -2,6 +2,7 @@
 #include "dialogue_ingress.hpp"
 #include "dialogue_host.hpp"
 #include "local_socket.hpp"
+#include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
 #include <functional>
 #include <charconv>
@@ -248,6 +249,46 @@ Json configuration_response(ConfigurationReply reply) {
                 {"lead_seconds", *lead},
                 {"min_prefix_tokens", *minimum}}},
               {"timer_owner", "not_mounted"}}}};
+  }
+  if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply)) {
+    namespace l3 = memory::l3_inventory;
+    auto refused = [](std::string message, Json details) -> Json {
+      return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(message)}, {"details", std::move(details)}}}};
+    };
+    if(auto* failure = std::get_if<l3::InspectionFailure>(&inspection->outcome))
+      return refused("Native memory inventory lane receipt failed", {{"transport_code", static_cast<int>(failure->transport.code)},
+                                                                     {"system", failure->transport.system},
+                                                                     {"cleanup", failure->transport.cleanup},
+                                                                     {"physical_joined", failure->joined.has_value()}});
+    auto outcome = std::get<l3::Outcome>(std::move(inspection->outcome));
+    if(auto* fault = std::get_if<l3::Fault>(&outcome))
+      return refused("Native memory inventory refused",
+                     {{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}});
+    // This graph owns storage, not an embedding plugin instance. Never
+    // invent health, a mounted provider, or an active model tool route.
+    Json state;
+    if(inspection->query == ConfigurationQuery::memory_providers) {
+      if(!std::holds_alternative<l3::ProviderSnapshot>(outcome)) return refused("Native memory receipt kind mismatch", Json::object());
+      state = {{"active_provider_id", nullptr},
+               {"committed_provider_id", "sqlite_vec_l3"},
+               {"items", Json::array({Json{{"provider_id", "sqlite_vec_l3"}, {"mounted", false}}})}};
+    } else {
+      auto* value = std::get_if<l3::Snapshot>(&outcome);
+      if(!value) return refused("Native memory receipt kind mismatch", Json::object());
+      auto snapshot = std::move(*value);
+      auto migration = ir::parse_json(snapshot.migration);
+      auto* view = std::get_if<Json>(&migration);
+      if(!view || !view->is_object()) return refused("Memory migration diagnostics exceed local presentation range", Json::object());
+      state = {{"provider_id", "sqlite_vec_l3"},
+               {"mounted", false},
+               {"read_only", true},
+               {"source", "resident_storage"},
+               {"generation_id", std::move(snapshot.generation)},
+               {"embedding_identity", memory_presentation::embedding_identity(std::move(snapshot.embedding_identity))},
+               {"inventory", memory_presentation::inventory(std::move(snapshot.counts))},
+               {"migration", std::move(*view)}};
+    }
+    return {{"type", "response"}, {"ok", true}, {"result", {{"status", "ok"}, {"activation", "live"}, {"state", std::move(state)}}}};
   }
   if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
     if(status->code != execution::GateCode::ok)
@@ -581,8 +622,8 @@ public:
     if(!ready_ || fd < 0) return UV_EINVAL;
     ReceiptWatch watch(&loop_);
     if(auto code = watch.arm(fd)) return code;
-    // Identity owns its SQLite lane. Only join its physical wake; do
-    // not reenter identity or consume another owner's receipt here.
+    // The storage domain owns its SQLite lane. Only join its physical
+    // wake; do not reenter that owner or consume another receipt here.
     while(!watch.ready()) {
       if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
       collect_socket_receipts();
@@ -1051,9 +1092,25 @@ void Consumer::complete_side(HumanReply reply) {
 }
 int startup_error(HumanStartupFailure failure) {
   using Stage = HumanStartupStage;
-  static constexpr std::string_view stages[] = {
-      "root",         "root_lock", "database",  "deployment", "configuration", "identity",       "identity_profile",  "key", "restore_wait", "restore", "epoch",
-      "secret_store", "settings",  "catalogue", "timestamp",  "selection",     "control_routes", "endpoint_migration"};
+  static constexpr std::string_view stages[] = {"root",
+                                                "root_lock",
+                                                "database",
+                                                "deployment",
+                                                "configuration",
+                                                "identity",
+                                                "identity_profile",
+                                                "key",
+                                                "restore_wait",
+                                                "restore",
+                                                "epoch",
+                                                "secret_store",
+                                                "settings",
+                                                "catalogue",
+                                                "timestamp",
+                                                "selection",
+                                                "control_routes",
+                                                "endpoint_migration",
+                                                "memory_inspection"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
   if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
     diagnostic["lease_code"] = static_cast<int>(lock->code);
@@ -1096,6 +1153,11 @@ int startup_error(HumanStartupFailure failure) {
   if(!failure.cleanup.controls_closed) error("control_close");
   if(!failure.cleanup.lease.ok())
     emit({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", failure.cleanup.lease.package}, {"root_cleanup", failure.cleanup.lease.root}});
+  if(!failure.cleanup.memory_inspection.ok())
+    emit({{"event", "error"},
+          {"stage", "memory_inspection_close"},
+          {"system", failure.cleanup.memory_inspection.system},
+          {"cleanup", failure.cleanup.memory_inspection.cleanup}});
   if(!failure.cleanup.dialogue.closed) emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(failure.cleanup.dialogue.failure)}});
   return 1;
 }
@@ -1183,6 +1245,11 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   auto input_closed = consumer.close_input();
   auto closed = ready.host->close();
   if(!closed.controls_closed) return error("control_close");
+  if(!closed.memory_inspection.ok()) {
+    emit(
+        {{"event", "error"}, {"stage", "memory_inspection_close"}, {"system", closed.memory_inspection.system}, {"cleanup", closed.memory_inspection.cleanup}});
+    return 1;
+  }
   if(!closed.dialogue.closed) {
     emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed.dialogue.failure)}});
     return 1;

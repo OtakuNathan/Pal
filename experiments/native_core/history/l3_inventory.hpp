@@ -1,5 +1,6 @@
 #pragma once
 #include "../persistence/io.hpp"
+#include "l3_inventory_values.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -10,35 +11,7 @@
 #include <array>
 
 namespace pal::native_v1::memory::l3_inventory {
-namespace p = persistence;
 using Json = ir::Json;
-enum class Stage { catalogue, binding, generation, readers, inventory, migration, identity, close };
-struct Fault {
-  Stage stage;
-  int sqlite = 0, system = 0, cleanup = 0;
-};
-struct EmbeddingError {
-  std::string embedding, document, kind, provider, model;
-  std::optional<std::string> error;
-  std::string updated_at;
-};
-struct Inventory {
-  std::uint64_t facts, cases, topics, embeddings, ready, pending, stale, failed;
-  std::vector<EmbeddingError> recent;
-  [[nodiscard]] std::uint64_t retryable() const noexcept { return pending + stale + failed; }
-};
-struct EmbeddingIdentity {
-  std::string provider, model;
-  std::optional<std::string> revision;
-  std::string processing, fingerprint;
-};
-struct Snapshot {
-  std::string generation;
-  Inventory counts;
-  EmbeddingIdentity embedding_identity;
-  std::string migration;
-};
-using Outcome = std::variant<Snapshot, Fault>;
 
 namespace detail {
 inline bool generation_name(std::string_view value) {
@@ -226,8 +199,27 @@ inline std::optional<Fault> close_read(sqlite::Database db) {
   return {};
 }
 }
+// Provider roster observation does not read generation contents, embedding
+// vectors or migration reports. It needs only the committed binding.
+inline Outcome providers(std::string root, p::Descriptor directory) {
+  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
+  auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
+  if(!catalog_file.valid()) return Fault{Stage::catalogue};
+  auto opened = detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue);
+  if(auto* fault = std::get_if<Fault>(&opened)) return *fault;
+  auto db = std::get<sqlite::Database>(std::move(opened));
+  auto binding = detail::committed(db.get());
+  if(auto* fault = std::get_if<Fault>(&binding)) return *fault;
+  if(!detail::same_entry(directory.get(), "memory", memory.get()) || !detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get()))
+    return Fault{Stage::catalogue, 0, ESTALE};
+  if(auto fault = detail::close_read(std::move(db))) return *fault;
+  for(auto* fd : {&catalog_file, &memory, &directory})
+    if(auto error = fd->close()) return Fault{Stage::close, 0, error};
+  return ProviderSnapshot{std::get<std::string>(std::move(binding))};
+}
 // The supplied root descriptor is a scoped capability from the exact
-// offline runtime lease. The committed catalogue read transaction and
+// host or offline runtime lease. The committed catalogue read transaction and
 // shared generation-reader lock both stay alive through the snapshot.
 inline Outcome inspect(std::string root, p::Descriptor directory, config::RuntimeConfig config) {
   p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
