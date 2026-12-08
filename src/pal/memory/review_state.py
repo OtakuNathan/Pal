@@ -1,0 +1,135 @@
+"""Detached memory-review domain state contract and portable oracle."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any, Protocol
+
+from pal.control.contracts import ControlRoute
+from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryCandidateNormalizer, STAR_FIELDS
+
+
+ReviewState = dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewAction:
+    state: ReviewState
+    submit: bool = False
+
+
+class ReviewStatePolicy(Protocol):
+    def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
+               candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState: ...
+    def check_owner(self, state: ReviewState, route: ControlRoute | None) -> None: ...
+    def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState: ...
+    def apply(self, state: ReviewState, args: dict[str, Any]) -> ReviewAction: ...
+    def submit(self, state: ReviewState, args: dict[str, Any], requests: int, digest: str) -> ReviewState: ...
+    def check_submission(self, state: ReviewState, digest: str) -> None: ...
+    def finish(self, state: ReviewState, refs: list[str], provider_result: dict[str, Any] | None = None) -> ReviewState: ...
+    def fail(self, state: ReviewState, error: str, provider_result: dict[str, Any]) -> ReviewState: ...
+
+
+def editable_fields(draft: dict[str, Any]) -> list[str]:
+    return ["title", "summary", "search_text", "topics", *(STAR_FIELDS if draft["content"]["kind"] == "case" else ())]
+
+
+class PortableReviewStatePolicy:
+    def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
+               candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState:
+        candidates, diagnostics = normalizer(candidates, limit=None if legacy else MAX_MEMORY_CANDIDATES)
+        diagnostics.extend(source.get("normalization_diagnostics") or [])
+        drafts = []
+        for index, item in enumerate(candidates):
+            item["search_text"] = item.get("search_text") or item["source_excerpt"]
+            item.setdefault("topics", [])
+            drafts.append({"candidate_id": f"c{index + 1}", "content": item, "decision": "pending", "edited": False})
+        return {"batch_id": batch_id, "revision": 1, "status": "reviewing" if drafts else "completed",
+                "source": source, "route": asdict(route), "drafts": drafts, "diagnostics": diagnostics,
+                "provider_id": provider_id, "authorization": "", "result": {}, "error": ""}
+
+    def check_owner(self, state: ReviewState, route: ControlRoute | None) -> None:
+        owner = state["route"]
+        if route is None or route.endpoint_id != owner["endpoint_id"]:
+            raise ValueError("This review belongs to a different endpoint.")
+        old = owner.get("reply_target") or {}
+        for key in ("chat_id", "thread_id", "user_id"):
+            if key == "user_id" and not old.get(key):
+                continue
+            if str(old.get(key) or "") != str(route.reply_target.get(key) or ""):
+                raise ValueError("This review belongs to a different user or conversation.")
+
+    def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
+        state["route"] = asdict(route)
+        state["revision"] += 1
+        return state
+
+    def apply(self, state: ReviewState, args: dict[str, Any]) -> ReviewAction:
+        if state["status"] == "completed":
+            return ReviewAction(state)
+        if str(args.get("revision")) != str(state["revision"]):
+            raise ValueError("This review has changed; reopen the current batch.")
+        operation = args.get("decision")
+        if operation in {"submit", "retry"}:
+            if any(item["decision"] == "pending" for item in state["drafts"]):
+                raise ValueError("Mark every candidate before submitting the batch.")
+            return ReviewAction(state, True)
+        if operation in {"accept", "skip", "save"}:
+            draft = next((item for item in state["drafts"] if item["candidate_id"] == args.get("candidate_id")), None)
+            if draft is None:
+                raise ValueError("Candidate not found.")
+            if operation == "save":
+                key = str(args.get("field") or "")
+                if key not in editable_fields(draft):
+                    raise ValueError("This field cannot be edited.")
+                values = args.get("input_values")
+                value = values.get("value") if isinstance(values, dict) else None
+                if not isinstance(value, str) or (key != "topics" and not value.strip()):
+                    raise ValueError("Enter the complete field value.")
+                if key in STAR_FIELDS:
+                    draft["content"]["star"][key] = value
+                elif key == "topics":
+                    draft["content"][key] = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
+                else:
+                    draft["content"][key] = value
+                draft["edited"] = True
+                draft["decision"] = "pending"
+            else:
+                draft["decision"] = "accepted" if operation == "accept" else "skipped"
+            state["authorization"] = ""
+            state["status"] = "reviewing"
+        elif operation not in {"view", "edit", "field", "overview"}:
+            raise ValueError("Unknown review action.")
+        state["revision"] += 1
+        return ReviewAction(state)
+
+    def submit(self, state: ReviewState, args: dict[str, Any], requests: int, digest: str) -> ReviewState:
+        if not requests:
+            state = self.finish(state, [])
+        else:
+            state["authorization"] = digest
+            state["status"] = "authorized"
+        state["revision"] += 1
+        return state
+
+    def check_submission(self, state: ReviewState, digest: str) -> None:
+        if state["status"] != "authorized" or state["authorization"] != digest:
+            raise ValueError("This batch has not received final submission authorization.")
+
+    def finish(self, state: ReviewState, refs: list[str], provider_result: dict[str, Any] | None = None) -> ReviewState:
+        state["result"] = {"references": refs, "accepted": sum(item["decision"] == "accepted" for item in state["drafts"]),
+                           "skipped": sum(item["decision"] == "skipped" for item in state["drafts"])}
+        state["status"] = "completed"
+        state["drafts"] = []
+        state["authorization"] = ""
+        state["error"] = ""
+        state["revision"] += 1
+        if provider_result is not None:
+            state["result"]["provider_result"] = provider_result
+        return state
+
+    def fail(self, state: ReviewState, error: str, provider_result: dict[str, Any]) -> ReviewState:
+        state["status"] = "failed"
+        state["error"] = error
+        state["revision"] += 1
+        state["result"]["provider_result"] = provider_result
+        return state

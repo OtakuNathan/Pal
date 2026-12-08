@@ -16,6 +16,30 @@ class _Module(Protocol):
     def MemoryCandidateNormalizer(self, version: int) -> _Normalizer: ...
 
 
+def encode_json_value(value: object) -> str:
+    # The cross-language edge supplies JSON values. Do not let json.dumps
+    # silently convert tuples into arrays or non-string keys into strings.
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind in (str, int, float, bool, type(None)):
+            continue
+        if kind not in (list, dict):
+            raise ValueError("native memory candidate input must be a JSON value")
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, dict):
+            if any(type(key) is not str for key in item):
+                raise ValueError("native memory candidate input must be a JSON value")
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
 class NativeMemoryCandidateNormalizer:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
@@ -25,27 +49,7 @@ class NativeMemoryCandidateNormalizer:
         self._owner = native.MemoryCandidateNormalizer(1)
 
     def __call__(self, value: object, *, limit: int | None = MAX_MEMORY_CANDIDATES) -> tuple[list[dict[str, Any]], list[str]]:
-        # The cross-language edge supplies JSON values. Do not let json.dumps
-        # silently convert tuples into arrays or non-string keys into strings.
-        pending = [value]
-        seen: set[int] = set()
-        while pending:
-            item = pending.pop()
-            kind = type(item)
-            if kind in (str, int, float, bool, type(None)):
-                continue
-            if kind not in (list, dict):
-                raise ValueError("native memory candidate input must be a JSON value")
-            if id(item) in seen:
-                continue
-            seen.add(id(item))
-            if isinstance(item, dict):
-                if any(type(key) is not str for key in item):
-                    raise ValueError("native memory candidate input must be a JSON value")
-                pending.extend(item.values())
-            elif isinstance(item, list):
-                pending.extend(item)
-        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        raw = encode_json_value(value)
         bound = 0 if limit is None else max(0, min(limit, 2**32 - 1))
         code, candidates, diagnostics = self._owner.normalize(raw, limit is not None, bound)
         if code == 1:

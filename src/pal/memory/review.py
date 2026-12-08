@@ -13,8 +13,9 @@ from pal.foundation import utc_now
 from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.contracts import L3BatchCommitRequest, L3CommitRequest
 from pal.memory.mutations import content_hash
-from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryProposalBatch, STAR_FIELDS
+from pal.memory.proposals import MemoryProposalBatch, STAR_FIELDS
 from pal.memory.review_store import ReviewRecord
+from pal.memory.review_state import ReviewState, ReviewStatePolicy, editable_fields
 
 FIELD_LABELS = {"title": "Title", "summary": "Body", "search_text": "Search text", "topics": "Topics",
     "situation": "Situation", "task": "Task", "action": "Action", "result": "Result"}
@@ -36,6 +37,7 @@ class MemoryReviewService:
     def __init__(self, memory, storage=None):
         self.memory = memory
         self.normalizer = memory.memory_candidate_normalizer
+        self.state_policy: ReviewStatePolicy = memory.review_state_policy
         self.storage = storage
         self.lock = threading.RLock()
         self.store = memory.review_store_factory(storage)
@@ -67,16 +69,8 @@ class MemoryReviewService:
                 if row.source_hash != digest:
                     raise ValueError("Proposal content changed under the same ID; use a new proposal version.")
                 return state
-            candidates, diagnostics = self.normalizer(list(proposal.candidates), limit=None if legacy else MAX_MEMORY_CANDIDATES)
-            diagnostics.extend(source.get("normalization_diagnostics") or [])
-            drafts = []
-            for index, item in enumerate(candidates):
-                item["search_text"] = item.get("search_text") or item["source_excerpt"]
-                item.setdefault("topics", [])
-                drafts.append({"candidate_id": f"c{index + 1}", "content": item, "decision": "pending", "edited": False})
-            state = {"batch_id": batch_id, "revision": 1, "status": "reviewing" if drafts else "completed",
-                "source": source, "route": asdict(route), "drafts": drafts, "diagnostics": diagnostics,
-                "provider_id": self.memory.l3_selector.active_provider_id, "authorization": "", "result": {}, "error": ""}
+            state = self.state_policy.create(batch_id, self.memory.l3_selector.active_provider_id,
+                                             source, route, list(proposal.candidates), self.normalizer, legacy=legacy)
             db.insert(ReviewRecord(batch_id, digest, json.dumps(state, ensure_ascii=False), utc_now()))
             return state
 
@@ -86,17 +80,8 @@ class MemoryReviewService:
         stable_id = str(payload.get("candidate_batch_id") or payload.get("source_ref") or content_hash(payload))
         return self.stage(MemoryProposalBatch(stable_id, tuple(payload.get("memory_candidates") or ()), source), route, legacy=legacy)
 
-    @staticmethod
-    def _check_owner(state, route):
-        owner = state["route"]
-        if route is None or route.endpoint_id != owner["endpoint_id"]:
-            raise ValueError("This review belongs to a different endpoint.")
-        old = owner.get("reply_target") or {}
-        for key in ("chat_id", "thread_id", "user_id"):
-            if key == "user_id" and not old.get(key):
-                continue  # Legacy routes rely on the endpoint binding.
-            if str(old.get(key) or "") != str(route.reply_target.get(key) or ""):
-                raise ValueError("This review belongs to a different user or conversation.")
+    def _check_owner(self, state: ReviewState, route: ControlRoute | None) -> None:
+        self.state_policy.check_owner(state, route)
 
     def get(self, batch_id, route, *, resume=False):
         with self.lock, self.store.transaction() as db:
@@ -117,10 +102,9 @@ class MemoryReviewService:
             else:
                 state = self._read(db, batch_id)
             self._check_owner(state, route)
-            self._reconcile(state)
+            state = self._reconcile(state)
             if resume:
-                state["route"] = asdict(route)
-                state["revision"] += 1
+                state = self.state_policy.resume(state, route)
             self._save(db, state)
             return state
 
@@ -147,74 +131,31 @@ class MemoryReviewService:
 
     def _reconcile(self, state):
         if state["status"] == "completed" or not state.get("authorization"):
-            return
+            return state
         provider = self.memory._resolve_l3_provider()
         repo = getattr(provider, "repository", None)
         if repo is None or getattr(provider, "provider_id", None) != state["provider_id"]:
-            return
+            return state
         receipt = repo.database.execute_sql("SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()
         if receipt is not None:
             if receipt[0] != content_hash([asdict(item) for item in self._requests(state)]):
                 raise ValueError("The batch commit receipt does not match the draft.")
-            self._finish(state, json.loads(receipt[1]))
-
-    @staticmethod
-    def _finish(state, refs):
-        state["result"] = {"references": refs, "accepted": sum(item["decision"] == "accepted" for item in state["drafts"]),
-            "skipped": sum(item["decision"] == "skipped" for item in state["drafts"])}
-        state["status"] = "completed"
-        state["drafts"] = []
-        state["authorization"] = ""
-        state["error"] = ""
-        state["revision"] += 1
+            return self.state_policy.finish(state, json.loads(receipt[1]))
+        return state
 
     def apply(self, batch_id, args, route):
         with self.lock, self.store.transaction() as db:
             state = self._read(db, batch_id)
             self._check_owner(state, route)
-            self._reconcile(state)
-            if state["status"] == "completed":
-                self._save(db, state)
-                return state
-            if str(args.get("revision")) != str(state["revision"]):
-                raise ValueError("This review has changed; reopen the current batch.")
-            operation = args.get("decision")
-            if operation in {"submit", "retry"}:
-                if any(item["decision"] == "pending" for item in state["drafts"]):
-                    raise ValueError("Mark every candidate before submitting the batch.")
+            state = self._reconcile(state)
+            action = self.state_policy.apply(state, args)
+            state = action.state
+            if action.submit:
+                # Canonical request bytes are the original provider-facing
+                # digest contract, shared with independent legacy receipts.
                 requests = self._requests(state)
-                if not requests:
-                    self._finish(state, [])
-                else:
-                    state["authorization"] = content_hash([asdict(item) for item in requests])
-                    state["status"] = "authorized"
-            elif operation in {"accept", "skip", "save"}:
-                draft = next((item for item in state["drafts"] if item["candidate_id"] == args.get("candidate_id")), None)
-                if draft is None:
-                    raise ValueError("Candidate not found.")
-                if operation == "save":
-                    key = str(args.get("field") or "")
-                    if key not in self.fields(draft):
-                        raise ValueError("This field cannot be edited.")
-                    values = args.get("input_values")
-                    value = values.get("value") if isinstance(values, dict) else None
-                    if not isinstance(value, str) or (key != "topics" and not value.strip()):
-                        raise ValueError("Enter the complete field value.")
-                    if key in STAR_FIELDS:
-                        draft["content"]["star"][key] = value
-                    elif key == "topics":
-                        draft["content"][key] = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
-                    else:
-                        draft["content"][key] = value
-                    draft["edited"] = True
-                    draft["decision"] = "pending"
-                else:
-                    draft["decision"] = "accepted" if operation == "accept" else "skipped"
-                state["authorization"] = ""
-                state["status"] = "reviewing"
-            elif operation not in {"view", "edit", "field", "overview"}:
-                raise ValueError("Unknown review action.")
-            state["revision"] += 1
+                digest = content_hash([asdict(item) for item in requests]) if requests else ""
+                state = self.state_policy.submit(state, args, len(requests), digest)
             self._save(db, state)
             return state
 
@@ -222,14 +163,13 @@ class MemoryReviewService:
         with self.lock:
             with self.store.transaction() as db:
                 state = self._read(db, batch_id)
-                self._reconcile(state)
+                state = self._reconcile(state)
                 if state["status"] == "completed":
                     self._save(db, state)
                     return {"status": "ok", **state["result"]}
                 requests = self._requests(state)
                 digest = content_hash([asdict(item) for item in requests])
-                if state["status"] != "authorized" or state["authorization"] != digest:
-                    raise ValueError("This batch has not received final submission authorization.")
+                self.state_policy.check_submission(state, digest)
             provider = self.memory._resolve_l3_provider()
             commit = getattr(provider, "commit_batch", None)
             if not callable(commit) or getattr(provider, "provider_id", None) != state["provider_id"]:
@@ -245,20 +185,18 @@ class MemoryReviewService:
                 if catalog and any(catalog.is_deleted(ref) for ref in state["source"].get("memory_refs", [])):
                     raise ValueError("The proposal references forgotten content; review its source again.")
                 result = commit(L3BatchCommitRequest(batch_id, requests))
+            provider_result = asdict(result)
             with self.store.transaction() as db:
                 if result.status == "ok":
-                    self._finish(state, [item.document_id for item in result.results])
+                    state = self.state_policy.finish(state, [item.document_id for item in result.results], provider_result)
                 else:
-                    state["status"] = "failed"
-                    state["error"] = _batch_failure_notice(asdict(result))
-                    state["revision"] += 1
-                state["result"]["provider_result"] = asdict(result)
+                    state = self.state_policy.fail(state, _batch_failure_notice(provider_result), provider_result)
                 self._save(db, state)
-            return {"status": result.status, **state["result"]}
+            return {"status": result.status, **state["result"], "provider_result": provider_result}
 
     @staticmethod
     def fields(draft):
-        return ["title", "summary", "search_text", "topics", *(STAR_FIELDS if draft["content"]["kind"] == "case" else ())]
+        return editable_fields(draft)
 
     def delivery(self, state, route, *, view="overview", candidate_id="", field="", banner="", opening=False):
         batch_id = state["batch_id"]

@@ -32,10 +32,13 @@ def setup_review(tmp_path, request):
     options = {}
     if request.param == "native":
         from pal.memory.native_review_store import NativeReviewStoreFactory
+        from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
-        if getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1:
-            pytest.skip("native review storage requires the full history image")
+        if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 1):
+            pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
+        options["review_state_policy"] = NativeReviewStatePolicy(module)
     memory = MemoryService(review_storage=storage, **options)
     provider = SQLiteVecL3Plugin(service=memory, repository=repo, embedder=HashingEmbedder())
     memory.l3_selector = L3ProviderSelector(resolver=lambda _: provider, active_provider_id=provider.provider_id)
@@ -421,3 +424,18 @@ def test_compact_repairs_latest_visible_output_and_prioritizes_source():
     assert result.success
     assert not any(m.semantic_kind == "compaction_failed_output" for m in llm.generate_requests[1].messages)
     assert llm.generate_requests[0].messages[-1].text.count("### memory:") == llm.generate_requests[1].messages[-2].text.count("### memory:")
+
+
+def test_tampered_draft_cannot_reuse_submission_authorization(setup_review):
+    import json
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    altered = json.loads(json.dumps(state))
+    altered["drafts"][0]["content"]["title"] = "different after approval"
+    with reviews.store.transaction() as txn:
+        txn.save(state["batch_id"], json.dumps(altered, ensure_ascii=False), "fixture")
+    with pytest.raises(ValueError, match="not received final submission authorization"):
+        reviews.commit(state["batch_id"])
+    assert provider.repository.list_projection_rows() == []

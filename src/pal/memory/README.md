@@ -130,9 +130,18 @@ not open Python SQLite connections for this table. A failed or unknown
 commit preserves its explicit extent; an unproven cleanup poisons the
 store rather than admitting another transaction. The existing catalog
 transaction semantics also serialize with portable/other catalog writers.
-The resident Memory quiesce/shutdown joins the review store owner. Human
-decision semantics, provider mutation/receipt reconciliation and
-forgetting remain the existing separate domain operations.
+The resident Memory quiesce/shutdown joins the review store owner.
+
+Native review state uses a detached typed reducer on the durable review
+record. It creates normalized drafts, compares the channel-neutral owner
+identity facts, validates revision, applies the edit and decision,
+clears stale authorization, and publishes the authorized/completed/failed
+state using its Jacquard phase relation. The canonical provider request
+bytes and digest keep the original cross-version contract; the Native
+submission gate checks the exact supplied digest and authorized phase.
+Actual provider mutation, external receipt reconciliation and forgetting
+remain separate domain operations. The existing review facade still
+coordinates those callbacks and the storage transaction.
 
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and

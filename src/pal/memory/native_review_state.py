@@ -1,0 +1,122 @@
+"""Native review state reducer facade; channel facts stay at the language edge."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from typing import Any, Protocol, cast
+
+from pal.control.contracts import ControlRoute
+from pal.memory.native_proposals import encode_json_value
+from pal.memory.proposals import MemoryCandidateNormalizer
+from pal.memory.review_state import ReviewAction, ReviewState
+
+
+Receipt = tuple[int, str, str, bool]
+Identity = tuple[bool, str, str, str, str, bool]
+Action = tuple[str, str, str, str, str | None]
+
+
+class _Owner(Protocol):
+    def create(self, batch: str, provider: str, source: str, route: str, candidates: str, legacy: bool) -> Receipt: ...
+    def check_owner(self, value: tuple[Identity, Identity]) -> Receipt: ...
+    def resume(self, state: str, route: str) -> Receipt: ...
+    def apply(self, state: str, value: Action) -> Receipt: ...
+    def submit(self, state: str, value: Action, requests: int, digest: str) -> Receipt: ...
+    def check_submission(self, state: str, digest: str) -> Receipt: ...
+    def finish(self, state: str, refs: str, result: str) -> Receipt: ...
+    def fail(self, state: str, error: str, result: str) -> Receipt: ...
+
+
+class _Module(Protocol):
+    MEMORY_REVIEW_STATE_ENABLED: int
+    def MemoryReviewState(self, version: int) -> _Owner: ...
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _identity(route: dict[str, Any] | None) -> Identity:
+    # These are channel-neutral normalized identity facts, not a permission
+    # decision. Native compares exactly the same legacy route strings.
+    if route is None:
+        return False, "", "", "", "", False
+    target = route.get("reply_target") or {}
+    return (True, route["endpoint_id"], str(target.get("chat_id") or ""),
+            str(target.get("thread_id") or ""), str(target.get("user_id") or ""),
+            bool(target.get("user_id")))
+
+
+def _action(args: dict[str, Any]) -> Action:
+    decision, candidate = args.get("decision"), args.get("candidate_id")
+    values = args.get("input_values")
+    value = values.get("value") if isinstance(values, dict) else None
+    return (str(args.get("revision")), decision if isinstance(decision, str) else "",
+            candidate if isinstance(candidate, str) else "", str(args.get("field") or ""),
+            value if isinstance(value, str) else None)
+
+
+def _check(receipt: Receipt) -> None:
+    code, diagnostic, _, _ = receipt
+    if code == 1:
+        raise ValueError(diagnostic)
+    if code:
+        raise RuntimeError(diagnostic or f"native memory review state refused (code={code})")
+
+
+def _state(receipt: Receipt) -> ReviewState:
+    _check(receipt)
+    _, _, raw, submit = receipt
+    if not raw or submit:
+        raise RuntimeError("native memory review state receipt mismatch")
+    return cast(ReviewState, json.loads(raw))
+
+
+class NativeReviewStatePolicy:
+    def __init__(self, module: object) -> None:
+        native = cast(_Module, module)
+        try:
+            enabled, factory = native.MEMORY_REVIEW_STATE_ENABLED, native.MemoryReviewState
+        except AttributeError as error:
+            raise RuntimeError("native memory review state contract unavailable") from error
+        if enabled != 1 or not callable(factory):
+            raise RuntimeError("native memory review state contract unavailable")
+        self._owner = factory(1)
+
+    def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
+               candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState:
+        # The native stage directly reuses the compiled candidate normalizer;
+        # the portable normalizer argument is only used by the legacy policy.
+        return _state(self._owner.create(batch_id, provider_id, _json(source), _json(asdict(route)),
+                                         encode_json_value(candidates), legacy))
+
+    def check_owner(self, state: ReviewState, route: ControlRoute | None) -> None:
+        receipt = self._owner.check_owner((_identity(state["route"]), _identity(asdict(route) if route else None)))
+        _check(receipt)
+        if receipt[2] or receipt[3]:
+            raise RuntimeError("native memory review ownership receipt mismatch")
+
+    def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
+        return _state(self._owner.resume(_json(state), _json(asdict(route))))
+
+    def apply(self, state: ReviewState, args: dict[str, Any]) -> ReviewAction:
+        receipt = self._owner.apply(_json(state), _action(args))
+        _check(receipt)
+        if not receipt[2]:
+            raise RuntimeError("native memory review action receipt mismatch")
+        return ReviewAction(cast(ReviewState, json.loads(receipt[2])), receipt[3])
+
+    def submit(self, state: ReviewState, args: dict[str, Any], requests: int, digest: str) -> ReviewState:
+        return _state(self._owner.submit(_json(state), _action(args), requests, digest))
+
+    def check_submission(self, state: ReviewState, digest: str) -> None:
+        receipt = self._owner.check_submission(_json(state), digest)
+        _check(receipt)
+        if receipt[2] or receipt[3]:
+            raise RuntimeError("native memory review submission receipt mismatch")
+
+    def finish(self, state: ReviewState, refs: list[str], provider_result: dict[str, Any] | None = None) -> ReviewState:
+        return _state(self._owner.finish(_json(state), _json(refs), _json(provider_result)))
+
+    def fail(self, state: ReviewState, error: str, provider_result: dict[str, Any]) -> ReviewState:
+        return _state(self._owner.fail(_json(state), error, _json(provider_result)))

@@ -838,6 +838,34 @@ BEGIN_CLASS(pal_live, MemoryReviewStore)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, MemoryReviewState)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(create)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string, std::string, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(check_owner)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, ::pal::native_v1::memory::review_state::OwnerCheck)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resume)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::Action)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::Action, unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(check_submission)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(fail)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 #endif
 
 // Cold resident identity projection publication and immutable prompt reads.

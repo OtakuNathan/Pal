@@ -1,0 +1,66 @@
+#include "review_state.hpp"
+#include <cassert>
+
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
+#error Native review state requires exception-disabled compilation
+#endif
+
+using namespace pal::native_v1::memory::review_state;
+int main() {
+  auto initial = create(
+      "batch", "provider", R"({"normalization_diagnostics":["source"]})", R"({"endpoint_id":"local","reply_target":{}})",
+      R"([null,{"kind":"FACT","title":"title","summary":"body","source_excerpt":"excerpt"},{"kind":"fact","title":"two","summary":"body","source_excerpt":"source"}])",
+      false);
+  assert(initial.code == Code::ok);
+  auto state = decode(initial.state);
+  assert(state && state->phase == S::Reviewing && state->revision == 1 && state->value.at("drafts").size() == 2);
+  assert(state->value.at("diagnostics").dump() == R"(["memory_candidates[0]:invalid_object","source"])");
+  assert(check_owner({{true, "local", "chat", "thread", "", false}, {true, "local", "chat", "thread", "new", true}}).code == Code::ok);
+  assert(check_owner({{true, "local", "chat", "thread", "old", true}, {true, "local", "chat", "thread", "new", true}}).code == Code::refused);
+  assert(apply(initial.state, {"0", "accept", "c1", ""}).code == Code::refused);
+  assert(apply(initial.state, {"1", "submit", "", ""}).code == Code::refused);
+  auto one = apply(initial.state, {"1", "accept", "c1", ""});
+  assert(one.code == Code::ok);
+  auto edited = apply(one.state, {"2", "save", "c1", "topics",
+                                  " a\r\na\xe2\x80\xa8"
+                                  "中文\xc2\x85"
+                                  "b\x1c"
+                                  " b"});
+  auto edit = decode(edited.state);
+  assert(edit && edit->revision == 3 && edit->value.at("drafts").at(0).at("decision") == "pending");
+  assert(edit->value.at("drafts").at(0).at("content").at("topics").dump() == R"(["a","中文","b"])");
+  auto again = apply(edited.state, {"3", "accept", "c1", ""});
+  auto marked = apply(again.state, {"4", "skip", "c2", ""});
+  auto prepared = apply(marked.state, {"5", "submit", "", ""});
+  assert(prepared.code == Code::ok && prepared.submit && prepared.state == marked.state);
+  std::string digest(64, 'a');
+  assert(submit(marked.state, {"4", "submit", "", ""}, 1, digest).code == Code::refused);
+  assert(submit(marked.state, {"5", "submit", "", ""}, 0, "").code == Code::malformed);
+  auto authorized = submit(marked.state, {"5", "submit", "", ""}, 1, digest);
+  auto auth = decode(authorized.state);
+  assert(auth && auth->phase == S::Authorized && auth->revision == 6 && auth->value.at("authorization") == digest);
+  assert(check_submission(authorized.state, digest).code == Code::ok);
+  assert(check_submission(authorized.state, std::string(64, 'b')).code == Code::refused);
+  assert(check_submission(marked.state, digest).code == Code::refused);
+  auto failed = fail(authorized.state, "provider failed", R"({"status":"error"})");
+  auto failed_state = decode(failed.state);
+  assert(failed_state && failed_state->phase == S::Failed && failed_state->revision == 7 && failed_state->value.at("authorization") == digest);
+  auto cleared = apply(failed.state, {"7", "save", "c1", "title", "new"});
+  auto cleared_state = decode(cleared.state);
+  assert(cleared_state && cleared_state->phase == S::Reviewing && cleared_state->value.at("authorization") == "");
+  assert(finish(cleared.state, R"(["id"])", "null").code == Code::malformed);
+  auto completed = finish(failed.state, R"(["id"])", "null");
+  auto done = decode(completed.state);
+  assert(done && done->phase == S::Completed && done->revision == 8 && done->value.at("drafts").empty());
+  assert(done->value.at("result").dump() == R"({"references":["id"],"accepted":1,"skipped":1})");
+  assert(apply(completed.state, {"0", "accept", "c1", ""}).state == completed.state);
+  auto resumed = decode(resume(completed.state, R"({"endpoint_id":"local","reply_target":{"session_id":"new"}})").state);
+  assert(resumed && resumed->phase == S::Completed && resumed->revision == 9);
+
+  auto skipped = apply(initial.state, {"1", "skip", "c1", ""});
+  skipped = apply(skipped.state, {"2", "skip", "c2", ""});
+  auto empty = decode(submit(skipped.state, {"3", "submit", "", ""}, 0, "").state);
+  assert(empty && empty->phase == S::Completed && empty->revision == 5);
+  assert(empty->value.at("result").at("skipped") == 2);
+  assert(apply("{}", {"1", "view", "", ""}).code == Code::malformed);
+}

@@ -6268,3 +6268,53 @@ files: 117 vs 120 diagnostics, no new diagnostics. New native CTest
 registration includes the storage and review suite. No live activation
 or remote CI. This retires the review-record persistence boundary, not
 the remaining review domain owner or independent production cutover.
+
+### Native review domain state and exact submission guard
+
+Actual Native Memory Bootstrap now requires and injects NativeReviewStatePolicy.
+The C++ detached durable-record reducer creates normalized review drafts
+(using the compiled memory-candidate normalizer directly), checks normalized
+channel owner facts, validates the exact revision, owns candidate decisions
+and edits, clears authorization on changes, and publishes reviewing,
+authorized, failed or completed state. Native owns the zero-accepted
+completion revision, the provider outcome state, and the exact submission
+authorization comparison. Native validates the expected accepted count and
+digest spelling before authorization; the existing canonical request
+serialization/digest is deliberately retained unchanged as the provider
+receipt compatibility contract. The human authorization path is not
+broadened; actual provider commit remains the existing external callback
+after source/forgetting checks. Review storage stays on the native FF lane.
+The adapter does not mutate these business state fields. Pending-batch
+inventory selection, provider request projection/receipt reconciliation
+and canonical byte encoding still belong to the remaining facade.
+
+Jacquard-generated ReviewStatePhase conformance and actual TLC passed
+two positive models and seven expected counterexamples (stale revision,
+pending authorization, edit retaining authorization, empty completion
+with accepted records, missing provider receipt, wrong submission digest
+and wrong revision advancement). The bounded relation abstracts the
+external hash/read facts; actual C++ guards and real provider tests
+check them independently. Existing legacy TLC inventory passed.
+Exception-disabled standalone CTest and Memcheck passed: zero definite,
+indirect or possible losses and zero memory errors, with 200 bytes still
+reachable in linked Lease registry state.
+
+Five seeded independent portable/native state comparisons exercised
+1,200 operations, including Unicode line splitting, exact revision,
+failure/retry and completed receipt behavior. Owner comparisons include
+missing legacy user scope and exact channel identity metadata.
+The actual private Native Bootstrap stages through C++ without invoking
+the old normalizer or Python catalog connection. Existing review service
+tests run both native state/storage and portable implementations; a
+tampered draft cannot reuse the prior authorization or submit a provider
+mutation. Final relevant suite 174 passed including native L3, memory
+swap, review, compact and both real-local-HTTP dialogue/restore cases.
+Focused new facade/state contracts pass mypy; exact parent comparison
+for changed existing sources is 82 vs 93 diagnostics, no new diagnostics.
+No remote CI or live activation.
+
+Original-plan read-only source audit rerun: still 20 known Python
+construction/call sites; independent binary exposes check-checkpoint,
+check-config, check-restore, dialogue, dialogue-socket and identity,
+not the full production run entry. This change retires a real review
+state authority within mixed composition, not the whole resident cutover.

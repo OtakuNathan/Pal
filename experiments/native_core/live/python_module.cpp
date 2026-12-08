@@ -48,6 +48,7 @@
 #include "history_table_binding.hpp"
 #include "../history/compact_checkpoint.hpp"
 #include "review_store_binding.hpp"
+#include "review_state_binding.hpp"
 #endif
 #include <Python.h>
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -918,6 +919,7 @@ namespace portal::pal_live {
 #include "history_table_converters.hpp"
 #include "compact_checkpoint_converters.hpp"
 #include "review_store_converters.hpp"
+#include "review_state_converters.hpp"
 #endif
 
 #include <exception>
@@ -1509,6 +1511,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::CompactCheckpoint::register_all(*state->context, module);
     portal::exports::MemoryCandidateNormalizer::register_all(*state->context, module);
     portal::exports::MemoryReviewStore::register_all(*state->context, module);
+    portal::exports::MemoryReviewState::register_all(*state->context, module);
     portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
     portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
@@ -1716,6 +1719,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_REVIEW_STATE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||

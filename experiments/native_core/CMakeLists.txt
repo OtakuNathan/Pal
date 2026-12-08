@@ -899,7 +899,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_review_store
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_review_store.py tests/test_memory_review.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_review_store.py tests/test_native_review_state.py tests/test_memory_review.py)
         set_tests_properties(native_live_review_store PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_control
@@ -1141,6 +1141,19 @@ if(PAL_NATIVE_BUILD_IR)
             target_link_libraries(native_cold_history_record_driver PRIVATE pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto ${CMAKE_DL_LIBS})
         endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_review_state_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/review_state_driver.cpp)
+            if(TARGET pal_native_cold_restore)
+                target_link_libraries(native_review_state_driver PRIVATE pal_native_cold_restore)
+            else()
+                target_sources(native_review_state_driver PRIVATE ${PAL_NATIVE_IR_SOURCES})
+            endif()
+            target_include_directories(native_review_state_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_link_libraries(native_review_state_driver PRIVATE nlohmann_json::nlohmann_json)
+            target_compile_options(native_review_state_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_review_state_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+            add_test(NAME native_review_state_test COMMAND native_review_state_driver)
             add_executable(native_turn_table_noexcept_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_table_driver.cpp)
             if(TARGET pal_native_cold_restore)
