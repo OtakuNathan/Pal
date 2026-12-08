@@ -54,7 +54,27 @@ bool exact(Json const& value, std::initializer_list<std::string_view> keys) {
 struct Deployment {
   std::optional<std::string> system;
   m::HostEndpointPolicyQuery query;
+  std::vector<p::manifest::Module> modules;
 };
+std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value) {
+  // The trusted deployment names mounted modules. Their schemas and
+  // restoration order come from the built-in native owners, not the disk.
+  if(!value.is_array() || value.empty() || value.size() > 2) return {};
+  std::vector<p::manifest::Module> result;
+  bool memory = false, checklist = false;
+  for(auto const& item : value) {
+    if(!item.is_string()) return {};
+    if(item == "memory" && !memory) {
+      result.push_back({"memory", "6", {"6"}, 100});
+      memory = true;
+    } else if(item == "checklist" && !checklist) {
+      result.push_back({"checklist", "1", {"1"}, 150});
+      checklist = true;
+    } else return {};
+  }
+  if(!memory) return {};
+  return result;
+}
 std::optional<Deployment> deployment(std::string path) {
   auto bytes = read_manifest(std::move(path));
   if(!bytes) return {};
@@ -63,14 +83,20 @@ std::optional<Deployment> deployment(std::string path) {
   if(!value) return {};
   auto schema = field(*value, "schema");
   std::optional<std::string> system;
+  std::vector<p::manifest::Module> modules{{"memory", "6", {"6"}, 100}};
   if(schema == "pal.native.dialogue.v1") {
     if(!exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"})) return {};
     system = field(*value, "system");
     if(!system || prompt::trim_render_text(*system).empty()) return {};
   } else if(schema == "pal.native.dialogue.v2") {
     if(!exact(*value, {"schema", "shapes", "assemblies", "strategies", "selections"})) return {};
+  } else if(schema == "pal.native.dialogue.v3") {
+    if(!exact(*value, {"schema", "modules", "shapes", "assemblies", "strategies", "selections"})) return {};
+    auto roster = passive_roster((*value)["modules"]);
+    if(!roster) return {};
+    modules = std::move(*roster);
   } else return {};
-  Deployment result{std::move(system), {}};
+  Deployment result{std::move(system), {}, std::move(modules)};
   auto artifacts = [&](char const* key, std::vector<m::ColdImageArtifact>& out) {
     auto const& array = (*value)[key];
     if(!array.is_array() || array.empty()) return false;
@@ -162,8 +188,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);
   impl.owner = std::make_unique<DialogueOwner>(
-      root, std::move(*key.key), ColdRestoreInput{{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""},
-      4);
+      root, std::move(*key.key), ColdRestoreInput{{"pal:resident", std::move(spec->modules), p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""}, 4);
   auto& owner = *impl.owner;
   auto started = joiner.finish(owner, owner.start());
   if(!started) return fail(Stage::restore_wait);

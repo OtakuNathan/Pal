@@ -5,6 +5,7 @@
 #include "pal_native/model_host_port.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include <cstdlib>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -228,6 +229,18 @@ void private_head(std::string directory, bool active, bool checklist = false, bo
   wait(saved);
   auto joined = writer.take_save(saved.ticket);
   check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == 1 && writer.close().ok());
+}
+void verify_passive(std::string directory, std::uint64_t sequence, bool empty = false) {
+  auto result = b::read_cold_restore(std::move(directory), passive_descriptors());
+  check(result.code == b::ColdRestoreCode::prepared && result.sequence == sequence && !result.upgraded && result.persisted_cut);
+  auto packed = p::decode_value(std::move(result.module_shell));
+  check(packed.failure.ok());
+  check(packed.value["modules"].contains("checklist"));
+  auto const& record = packed.value["modules"]["checklist"];
+  check(record["schema_version"] == "1" && record["payload"].contains("plan"));
+  auto plan = record["payload"]["plan"];
+  if(empty) check(plan.is_null());
+  else check(plan == p::Json::array({{{"step", "private checklist note"}, {"status", "pending"}}, {{"step", "second note"}, {"status", "in_progress"}}}));
 }
 // The SQLite database is a private fixture using the original schema.
 // All production reads/writes are performed by the native model owner.
@@ -1052,13 +1065,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
     private_head(directory, false, true);
   }
   auto verify_modules = [&](std::uint64_t sequence) {
-    if(!checklist) return;
-    auto result = b::read_cold_restore(directory, roster);
-    check(result.code == b::ColdRestoreCode::prepared && result.sequence == sequence);
-    auto packed = p::decode_value(std::move(result.module_shell));
-    check(packed.failure.ok());
-    auto plan = packed.value["modules"]["checklist"]["payload"]["plan"];
-    check(plan == p::Json::array({{{"step", "private checklist note"}, {"status", "pending"}}, {{"step", "second note"}, {"status", "in_progress"}}}));
+    if(checklist) verify_passive(directory, sequence);
   };
   auto root = std::filesystem::path(image).parent_path();
   auto artifact = [&](std::string name) { return m::ColdImageArtifact{name, (root / ("pal_model_" + name + ".so")).string(), "fixture-v1"}; };
@@ -1231,6 +1238,20 @@ void composed_human_host(std::string root, std::string manifest) {
   check(done.controls_closed && done.dialogue.closed);
 }
 int main(int argc, char** argv) {
+  if(argc == 3 && (std::string_view(argv[1]) == "--seed-passive" || std::string_view(argv[1]) == "--seed-memory")) {
+    auto created = p::runtime_key::resolve(argv[2], p::runtime_key::Policy::create_if_pristine);
+    check(created.failure.ok() && created.key);
+    private_head(argv[2], false, std::string_view(argv[1]) == "--seed-passive");
+    return 0;
+  }
+  if(argc == 4 && (std::string_view(argv[1]) == "--verify-passive" || std::string_view(argv[1]) == "--verify-empty-passive")) {
+    std::uint64_t sequence = 0;
+    auto text = std::string_view(argv[3]);
+    auto parsed = std::from_chars(text.data(), text.data() + text.size(), sequence);
+    check(parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && sequence);
+    verify_passive(argv[2], sequence, std::string_view(argv[1]) == "--verify-empty-passive");
+    return 0;
+  }
   if(argc == 4 && std::string_view(argv[1]) == "human-host") {
     composed_human_host(argv[2], argv[3]);
     std::cout << "native dialogue host passed\n";

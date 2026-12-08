@@ -30,15 +30,17 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
+    if mode.startswith("cli-passive") and not driver.exists():
+        pytest.skip("native passive module fixture not built")
     seen = []
     bindings = []
     authorizations = []
@@ -87,7 +89,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if number == 6:
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE pal_personas SET core_policy='invalid'")
-            if mode in ("owner-compact", "owner-compact-modules"):
+            if mode in ("owner-compact", "owner-compact-modules", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade"):
                 answer = {1: "private first answer", 2: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
                     "summary": {"summary": "Private fixture dialogue was summarized."},
@@ -139,8 +141,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -164,7 +166,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -177,10 +179,13 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
                                     "strategy": "common_strategies", "ca": "", "direct": True}
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
-            if mode == "cli-profile":
+            if mode == "cli-profile" or mode.startswith("cli-passive"):
                 create_identity_profile(db)
                 spec["schema"] = "pal.native.dialogue.v2"
                 del spec["system"]
+            if mode.startswith("cli-passive"):
+                spec["schema"] = "pal.native.dialogue.v3"
+                spec["modules"] = ["memory", "checklist"]
             manifest.write_text(json.dumps(spec))
             configuration = tmp_path / "config.toml"
             configuration.write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\n")
@@ -344,6 +349,51 @@ def test_native_dialogue_owner(mode, tmp_path):
                     print(result.stderr.decode())
                 assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["ready", "closed"]
                 assert len(seen) == 3
+                return
+            if mode.startswith("cli-passive"):
+                populated = mode == "cli-passive"
+                fresh = mode == "cli-passive-fresh"
+                base = 0 if fresh else 1
+                verify = "--verify-passive" if populated else "--verify-empty-passive"
+                if populated:
+                    # This is an explicit owner graph declaration, never a
+                    # disk-derived roster or per-request compatibility mode.
+                    for invalid in ([], ["checklist"], ["memory", "memory"], ["memory", "missing"],
+                                    ["memory", {"id": "checklist"}], "memory"):
+                        manifest.write_text(json.dumps({**spec, "modules": invalid}))
+                        assert invoke("", 1) == [{"event": "error", "stage": "deployment"}]
+                    manifest.write_text(json.dumps(spec))
+                    # Create a current authenticated private multi-module
+                    # checkpoint with a nonempty passive plan.
+                    subprocess.run([driver, "--seed-passive", tmp_path], check=True, timeout=10)
+                    legacy_spec = {key: value for key, value in spec.items() if key != "modules"}
+                    legacy_spec["schema"] = "pal.native.dialogue.v2"
+                    manifest.write_text(json.dumps(legacy_spec))
+                    refusal = invoke("", 1)
+                    assert refusal[-1]["stage"] == "restore"
+                    subprocess.run([driver, verify, tmp_path, "1"], check=True, timeout=10)
+                    manifest.write_text(json.dumps(spec))
+                elif not fresh:
+                    # The existing authenticated Checklist-addition upgrade is
+                    # explicitly selected by this new deployment's roster.
+                    subprocess.run([driver, "--seed-memory", tmp_path], check=True, timeout=10)
+                assert not seen
+                first = invoke("first question\n/compact\n/quit\n")
+                assert [event["event"] for event in first] == ["ready", "reply", "compacted", "closed"], first
+                assert first[0]["restored"] == (not fresh) and first[0]["checkpoint"] == base
+                assert first[1]["checkpoint"] == base + 1 and first[2]["checkpoint"] == base + 2
+                subprocess.run([driver, verify, tmp_path, str(base + 2)], check=True, timeout=10)
+                # Restore order originates in the native declaration and
+                # cannot be changed by reordering the input roster.
+                manifest.write_text(json.dumps({**spec, "modules": ["checklist", "memory"]}))
+                second = invoke("second question\n/quit\n")
+                assert [event["event"] for event in second] == ["ready", "reply", "closed"], second
+                assert second[0]["restored"] and second[0]["checkpoint"] == base + 2
+                assert second[1]["checkpoint"] == base + 3
+                subprocess.run([driver, verify, tmp_path, str(base + 3)], check=True, timeout=10)
+                assert len(seen) == 3 and authorizations == ["Bearer private-fixture-key"] * 3
+                assert all(not body.get("tools") and "Original Pal" in json.dumps(body) for _, body in seen)
+                assert "private checklist note" not in str(seen) and "second note" not in str(seen)
                 return
             if mode == "cli-profile":
                 # An invalid native persisted profile is rejected before

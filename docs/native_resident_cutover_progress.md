@@ -4896,3 +4896,33 @@ expected. Verification: 30 dialogue/legacy oracle pytest, 10 focused CTest,
 dialogue lifecycle Memcheck: zero definite, indirect or possible loss,
 zero memory errors, 3,532 bytes still reachable in loader/library allocations.
 No production service was activated.
+
+### Native Bootstrap declares the passive module roster
+
+The actual HumanDialogueHost startup accepts the strict new v3 deployment
+schema with a mandatory explicit `modules` roster. It binds the known
+current Memory/Checklist native descriptors before starting any dialogue
+owner or provider operation. Configuration names modules, not schema
+versions, restore order, callbacks, or code. Earlier v1/v2 deployments
+remain Memory-only; they cannot silently discard Checklist checkpoint
+state. The v3 declaration also explicitly selects the existing authenticated
+Checklist-addition upgrade when the old manifest had only Memory. The next
+durable ordinary checkpoint rebases to the exact new manifest.
+
+Actual standalone CLI acceptance covers a fresh graph, authenticated
+nonempty Checklist restore and Memory-only upgrade. In all three cases:
+ordinary turn, manual Compact, close, restart and resumed turn run against
+the same encrypted journal. A separate native reader verifies the stored
+schema-1 payload and current manifest (not a synthesized upgrade) after
+Compact and subsequent dialogue. Different declaration order gives the same
+manifest; malformed or unknown rosters fail before provider submission.
+This composition is passive, adds no model tool declarations, and does not
+expose the complete production extension graph.
+
+Independent exception-disabled build with model host SONAME 139 and IR 32;
+no libpython link. Native dialogue pytest 27/27, focused CTest 10/10 including
+the staged bundle check. Unsuppressed Memcheck of actual CLI upgrade and
+restart: both processes zero definite, indirect and possible loss, zero
+errors (3,404 and 2,676 bytes still reachable respectively). No lifecycle
+topology was changed; the preceding actual TLC and relation checks still
+apply. Production remains on legacy pending full graph and release gates.

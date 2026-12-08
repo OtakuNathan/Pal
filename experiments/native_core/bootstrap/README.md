@@ -269,7 +269,8 @@ targets are all built, `pal-native dialogue --runtime-root <directory>
 --deployment <manifest.json>` links the actual DialogueOwner rather than a
 driver or CPython. The root must be an existing **private/offline** runtime
 directory with `pal.sqlite3` and optionally `config.toml`. It is not the
-production Pal entrypoint: only the Memory-only manifest is supported.
+production Pal entrypoint: it supports the declared Memory-only or
+Memory-and-Checklist passive state graph, not the full plugin graph.
 The native directory lock excludes other instances of this executable,
 not older Python processes; never run it against a live runtime root.
 Authenticated presence/absence and the existing durable checkpoint
@@ -278,14 +279,29 @@ CAS remain authoritative.
 The operator-provided, trusted deployment manifest is a strict JSON
 object (up to 1 MiB):
 
-- `schema`: `pal.native.dialogue.v2` for persisted identity. The
-  existing `pal_personas` and `user_preferences` tables are read by the
-  native Identity repository/projection. A missing or invalid persona
+- `schema`: `pal.native.dialogue.v3` for an explicit passive module
+  roster and persisted identity. Version 2 remains the original
+  Memory-only persisted-identity schema. The existing `pal_personas`
+  and `user_preferences` tables are read by the native Identity
+  repository/projection. A missing or invalid persona
   is a typed startup refusal, not a synthetic default.
 - The original private fixture schema `pal.native.dialogue.v1` still
-  accepts an explicit nonempty `system` literal. Version 2 forbids that
-  field: identity has one persisted source. Neither schema rewrites a
+  accepts an explicit nonempty `system` literal. Versions 2 and 3 forbid
+  that field: identity has one persisted source. No schema rewrites a
   committed frozen preamble.
+- `modules` (required only in v3): `["memory"]` or
+  `["memory", "checklist"]`. Memory is mandatory, Checklist optional,
+  and duplicates, unknown names and non-string entries are refused
+  at deployment admission. The trusted startup declaration selects the
+  live native owners, not the recovered checkpoint. Schema and restore
+  order are fixed by those native owners (Memory 6 / 100, Checklist 1 /
+  150); input order is irrelevant. Restoring a checkpoint with extra
+  modules is a refusal, never a silent deletion. Explicitly selecting
+  Checklist in v3 can use the existing authenticated Checklist-addition
+  upgrade from a matching Memory-only checkpoint; a successful next
+  checkpoint persists the new exact manifest. Earlier Memory schemas
+  need the separately supported cold migration path. The Checklist here
+  is passive state only, not an additional tool/command surface.
 - `shapes`, `assemblies`, `strategies`: arrays of
   `{identity,path,revision}` records. Paths are absolute and the actual
   Model registry validates descriptor identities and ABI. Never derive
@@ -296,8 +312,8 @@ object (up to 1 MiB):
 
 The executable reads typed configuration, existing runtime key/secret
 owners and stored endpoints, publishes a complete catalogue, captures
-settings and restores native history. One human-authored stdin line is
-one ordinary dialogue turn. One resident-affine libuv loop owns both
+settings and restores native history and declared passive state.
+One human-authored stdin line is one ordinary dialogue turn. One resident-affine libuv loop owns both
 human input readiness and the exact model/storage receipt watches.
 A bounded byte mailbox accepts local input during an outstanding
 receipt, and applies backpressure when full. It validates complete
