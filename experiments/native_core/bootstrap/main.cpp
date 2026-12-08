@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cerrno>
+#include <charconv>
 #include <limits>
 #include <optional>
 #include <string>
@@ -20,6 +21,9 @@ int check_restore(std::string root, std::string descriptor_path);
 #endif
 
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
+#ifdef PAL_NATIVE_DIALOGUE
+#include "pal_native/endpoint_presentation.hpp"
+#endif
 namespace pal::native_v1::bootstrap {
 int inspect_endpoints(std::string root, bool all, bool json);
 int erase_endpoint(std::string root, std::string endpoint);
@@ -53,34 +57,36 @@ int run_dialogue(std::string root, std::optional<std::string> deployment, bool s
 
 namespace {
 using namespace pal::native_v1::config;
-constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
-                         "       pal-native check-checkpoint --runtime-root <directory>\n"
+constexpr char usage[] =
+    "Usage: pal-native check-config --runtime-root <directory>\n"
+    "       pal-native check-checkpoint --runtime-root <directory>\n"
 #ifdef PAL_NATIVE_MEMORY_INSPECT
-                         "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
-                         "       pal-native memory providers --runtime-root <offline-directory> [--json]\n"
+    "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
+    "       pal-native memory providers --runtime-root <offline-directory> [--json]\n"
 #endif
 #ifdef PAL_NATIVE_STORAGE_INIT
-                         "       pal-native init-storage --runtime-root <new-private-directory>\n"
+    "       pal-native init-storage --runtime-root <new-private-directory>\n"
 #endif
 #ifdef PAL_NATIVE_COLD_RESTORE
-                         "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
+    "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
-                         "       pal-native dialogue --runtime-root <directory> [--deployment <manifest.json>]\n"
-                         "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
+    "       pal-native dialogue --runtime-root <directory> [--deployment <manifest.json>]\n"
+    "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
-                         "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
-                         "       pal-native control status --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native control status --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
-                         "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
+    "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
 #ifdef PAL_NATIVE_DIALOGUE
-                         "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory>\n"
+    "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory>\n"
+    "       pal-native llm update <endpoint-id> --runtime-root <offline-directory> [--display-name <text>|--clear-display-name] [--notes <text>|--clear-notes] [--priority <integer>]\n"
 #endif
-                         "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
+    "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
 #endif
-                         "       pal-native --help\n";
+    "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
 // configuration (URLs, names and other authored text may be sensitive).
 constexpr char const* spelling(LoadCode code) noexcept {
@@ -213,6 +219,27 @@ int main(int argc, char** argv) {
     if(valid && !root.empty()) return pal::native_v1::bootstrap::inspect_endpoints(std::move(root), all, json);
   }
 #ifdef PAL_NATIVE_DIALOGUE
+  if(argc >= 6 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "update" && argv[3][0]) {
+    pal::native_v1::model::endpoints::PresentationPatch patch;
+    std::string root;
+    bool valid = true;
+    for(int i = 4; i < argc && valid; ++i) {
+      auto flag = std::string_view(argv[i]);
+      if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+      else if(flag == "--display-name" && !patch.display_name && i + 1 < argc) patch.display_name.emplace(std::string(argv[++i]));
+      else if(flag == "--clear-display-name" && !patch.display_name) patch.display_name.emplace(std::nullopt);
+      else if(flag == "--notes" && !patch.notes && i + 1 < argc) patch.notes.emplace(std::string(argv[++i]));
+      else if(flag == "--clear-notes" && !patch.notes) patch.notes.emplace(std::nullopt);
+      else if(flag == "--priority" && !patch.priority && i + 1 < argc) {
+        auto raw = std::string_view(argv[++i]);
+        std::int64_t value{};
+        auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+        valid = parsed.ec == std::errc{} && parsed.ptr == raw.data() + raw.size();
+        if(valid) patch.priority = value;
+      } else valid = false;
+    }
+    if(valid && !root.empty() && !patch.empty()) return pal::native_v1::bootstrap::update_endpoint_presentation(std::move(root), argv[3], std::move(patch));
+  }
   if(argc == 7 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "add" && argv[4][0] && argv[6][0]) {
     auto first = std::string_view(argv[3]), second = std::string_view(argv[5]);
     if(first == "--declaration" && second == "--runtime-root") return pal::native_v1::bootstrap::add_endpoint(argv[6], argv[4]);

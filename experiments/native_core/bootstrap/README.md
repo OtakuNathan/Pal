@@ -1336,6 +1336,30 @@ provisioning, replacement guards and live configuration mutation remain
 separate cutover work.
 
 
+### Explicit offline endpoint presentation update
+
+```sh
+pal-native llm update <endpoint-id> --runtime-root <offline-directory> \
+  --display-name "Display name" --notes "Purpose" --priority 5
+```
+
+At least one field is required. `--clear-display-name` and `--clear-notes`
+explicitly write SQL NULL, distinct from omission or empty strings. Priority
+is a signed integer and changes inventory ordering. The operation changes
+only those three presentation/ordering fields and the row's update
+timestamp. It holds the existing offline runtime/package lease and endpoint
+migration fence, uses the persisted catalogue schema validator and one
+SQLite writer transaction, rejects extra trigger effects, and verifies the
+complete expected inventory before committing. It neither opens model
+images nor changes the wire declaration, stored active selection, effort,
+or credential material. A missing endpoint is a refusal, not an insert.
+
+This is the native counterpart to the presentation-only subset of the
+existing legacy endpoint upsert. Wire/identity/access/strategy replacement
+still requires the corresponding complete history and replay compatibility
+transaction; those fields are not admitted by this command. The existing
+insert and delete commands retain their contracts.
+
 ### Explicit offline endpoint removal
 
 The full independent build also implements

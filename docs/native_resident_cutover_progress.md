@@ -7684,3 +7684,37 @@ the whitelist. No native state machine or C++ implementation changed.
 The 20 old Python construction/call sites remain in the source gate,
 including LLMRuntime orchestration; this is not whole native service
 or release acceptance. No live activation or remote CI.
+
+### Independent native endpoint presentation transaction
+
+The independent no-exception executable now accepts a human, offline
+`llm update <endpoint-id>` for the legacy upsert's display_name, notes
+and priority fields. The typed patch distinguishes omission from
+explicit SQL NULL. No wire/access/enablement/strategy field is part of
+the command. It reuses the offline runtime/package lease, migration
+fence, persisted inventory and existing SQLite commit/rollback
+receipts. The source is loaded inside BEGIN IMMEDIATE, the update is
+limited to the requested presentation fields plus timestamp, and the
+whole expected catalogue/active setting is verified before commit.
+Extra trigger effects, missing endpoints, invalid UTF-8, invalid flags,
+competing runtime leases and migration markers refuse. The operation
+opens no model image, provider, credential store or history. Priority
+can change inventory ordering, not the stored active selection. The
+existing insert-only and removal commands are unchanged. Full
+wire-changing endpoint replacement and its history compatibility gate
+remain separate work.
+
+The actual exception-disabled standalone artifact was rebuilt (including
+the new model/endpoint presentation contract). 82 focused independent
+native endpoint inspection/insertion/removal/update tests passed; the
+final presentation-only suite passed 18/18 again after diagnostic text
+clarification. The exact pinned Python 27874658 repository yields the
+same presentation and other semantic values, while the native patch
+also preserves the raw opaque JSON lexemes and unrelated settings and
+credential bytes. Eight targeted Memcheck cases across nine process
+invocations passed with definite/indirect/possible loss and memory-error
+exit checking enabled. This is one synchronous SQLite transaction,
+reusing its existing receipts, not a new lifecycle state machine.
+No production activation or remote CI. The production source gate
+still refuses 20 Python construction/call sites and the private
+standalone artifact still does not advertise production run.

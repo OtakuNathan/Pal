@@ -2,6 +2,7 @@
 #include "../model/endpoint_mutation.hpp"
 #ifdef PAL_NATIVE_DIALOGUE
 #include "../model/endpoint_insert.hpp"
+#include "../model/endpoint_presentation.hpp"
 #include "bundle_deployment.hpp"
 #include "pal_native/cold_endpoint_policy.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -95,6 +96,44 @@ int erase_endpoint(std::string root, std::string endpoint) {
   return 0;
 }
 #ifdef PAL_NATIVE_DIALOGUE
+int update_endpoint_presentation(std::string root, std::string endpoint, e::PresentationPatch patch) {
+  endpoint = text::strip(std::move(endpoint));
+  if(endpoint.empty() || !ir::valid_utf8(endpoint) || !e::valid_presentation(patch)) return error("input", 1, 0, s::Extent::not_applied);
+  std::error_code ec;
+  auto directory = std::filesystem::canonical(std::move(root), ec);
+  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return error("root", 1, ec.value(), s::Extent::not_applied);
+  auto database = directory / "pal.sqlite3";
+  if(!std::filesystem::is_regular_file(database, ec) || ec) return error("database", 1, ec.value(), s::Extent::not_applied);
+  auto acquired = RuntimeRootLease::acquire(directory.string());
+  if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
+    return error("root_lock", static_cast<int>(fault->code), fault->system, s::Extent::not_applied, fault->cleanup, fault->directory_cleanup);
+  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  if(auto marker = lease.endpoint_migration_fence())
+    return error("endpoint_migration", static_cast<int>(marker->code), marker->system, s::Extent::not_applied, lease.close());
+  auto outcome = e::update_presentation(database.string(), std::move(endpoint), std::move(patch));
+  auto cleanup = lease.close();
+  if(auto* fault = std::get_if<e::PresentationFault>(&outcome)) {
+    static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "missing", "endpoint", "verify", "commit"};
+    auto output = Json{{"status", "error"},
+                       {"stage", stages[static_cast<unsigned>(fault->stage)]},
+                       {"storage_code", static_cast<int>(fault->storage.code)},
+                       {"sqlite_code", fault->storage.sqlite_code},
+                       {"cleanup_code", fault->storage.cleanup_code},
+                       {"extent", static_cast<int>(fault->storage.extent)},
+                       {"package_cleanup", cleanup.package},
+                       {"root_cleanup", cleanup.root}}
+                      .dump();
+    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    return 2;
+  }
+  auto receipt = std::get<e::PresentationReceipt>(std::move(outcome));
+  if(!cleanup.ok()) return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
+  constexpr std::string_view output =
+      "LLM endpoint presentation updated. Wire declaration, persisted active selection and stored credentials were unchanged.\n";
+  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
+    return error("output", 1, errno, receipt.storage.extent);
+  return 0;
+}
 int add_endpoint(std::string root, std::string declaration) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
