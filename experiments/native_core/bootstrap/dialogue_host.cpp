@@ -1,0 +1,209 @@
+#include "dialogue_host.hpp"
+#include "../persistence/runtime_key.hpp"
+#include <cstdio>
+#include <filesystem>
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/file.h>
+#include <thread>
+#include <unistd.h>
+
+namespace pal::native_v1::bootstrap {
+namespace {
+namespace m = model;
+namespace p = persistence;
+using Json = ir::Json;
+constexpr std::size_t max_line = 1024 * 1024;
+struct File {
+  FILE* value;
+  ~File() {
+    if(value) std::fclose(value);
+  }
+};
+struct Directory {
+  int fd = -1;
+  ~Directory() {
+    if(fd >= 0) ::close(fd);
+  }
+};
+std::optional<std::string> read_manifest(std::string path) {
+  File file{std::fopen(path.c_str(), "rb")};
+  if(!file.value) return {};
+  std::string data;
+  char bytes[4096];
+  while(auto count = std::fread(bytes, 1, sizeof(bytes), file.value)) {
+    if(count > max_line - data.size()) return {};
+    data.append(bytes, count);
+  }
+  if(std::ferror(file.value)) return {};
+  return data;
+}
+std::optional<std::string> field(Json const& value, std::string_view key) {
+  auto it = value.find(std::string(key));
+  if(it == value.end() || !it->is_string()) return {};
+  auto text = it->get<std::string>();
+  if(text.find('\0') != text.npos) return {};
+  return text;
+}
+bool exact(Json const& value, std::initializer_list<std::string_view> keys) {
+  if(!value.is_object() || value.size() != keys.size()) return false;
+  for(auto key : keys)
+    if(!value.contains(std::string(key))) return false;
+  return true;
+}
+struct Deployment {
+  std::optional<std::string> system;
+  m::HostEndpointPolicyQuery query;
+};
+std::optional<Deployment> deployment(std::string path) {
+  auto bytes = read_manifest(std::move(path));
+  if(!bytes) return {};
+  auto parsed = ir::parse_json(*bytes);
+  auto* value = std::get_if<Json>(&parsed);
+  if(!value) return {};
+  auto schema = field(*value, "schema");
+  std::optional<std::string> system;
+  if(schema == "pal.native.dialogue.v1") {
+    if(!exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"})) return {};
+    system = field(*value, "system");
+    if(!system || prompt::trim_render_text(*system).empty()) return {};
+  } else if(schema == "pal.native.dialogue.v2") {
+    if(!exact(*value, {"schema", "shapes", "assemblies", "strategies", "selections"})) return {};
+  } else return {};
+  Deployment result{std::move(system), {}};
+  auto artifacts = [&](char const* key, std::vector<m::ColdImageArtifact>& out) {
+    auto const& array = (*value)[key];
+    if(!array.is_array() || array.empty()) return false;
+    for(auto const& item : array) {
+      if(!exact(item, {"identity", "path", "revision"})) return false;
+      auto identity = field(item, "identity"), file = field(item, "path"), revision = field(item, "revision");
+      if(!identity || identity->empty() || !file || !std::filesystem::path(*file).is_absolute() || !revision || revision->empty()) return false;
+      out.push_back({std::move(*identity), std::move(*file), std::move(*revision)});
+    }
+    return true;
+  };
+  if(!artifacts("shapes", result.query.shapes) || !artifacts("assemblies", result.query.assemblies) || !artifacts("strategies", result.query.strategies))
+    return {};
+  auto const& selections = (*value)["selections"];
+  if(!selections.is_array() || selections.empty()) return {};
+  for(auto const& item : selections) {
+    if(!exact(item, {"endpoint", "assembly", "strategy", "ca", "direct"}) || !item["direct"].is_boolean()) return {};
+    auto endpoint = field(item, "endpoint"), assembly = field(item, "assembly"), strategy = field(item, "strategy"), ca = field(item, "ca");
+    if(!endpoint || endpoint->empty() || !assembly || assembly->empty() || !strategy || strategy->empty() || !ca) return {};
+    result.query.selections.push_back({std::move(*endpoint), std::move(*assembly), std::move(*strategy), std::move(*ca), item["direct"].get<bool>()});
+  }
+  return result;
+}
+}
+
+class HumanDialogueHost::Impl {
+public:
+  const std::thread::id thread = std::this_thread::get_id();
+  bool on_owner() const noexcept { return std::this_thread::get_id() == thread; }
+  Directory guard;
+  std::unique_ptr<HumanDialogueSession> human;
+  std::unique_ptr<DialogueOwner> owner;
+  HumanHostClose close() {
+    if(!on_owner()) return {false, {false, DialogueFault{DialogueCode::wrong_owner}}};
+    if(human && !human->close()) return {false, {false, {}}};
+    if(owner) {
+      auto result = owner->close();
+      if(!result.closed) return {true, std::move(result)};
+      owner.reset();
+    }
+    human.reset();
+    // Release the runtime-root lock only after both owners closed.
+    if(guard.fd >= 0) {
+      ::close(guard.fd);
+      guard.fd = -1;
+    }
+    return {};
+  }
+};
+HumanDialogueHost::HumanDialogueHost() : impl_(std::make_unique<Impl>()) {}
+HumanDialogueHost::~HumanDialogueHost() {
+  auto result = impl_->close();
+  if(!result.controls_closed || !result.dialogue.closed) std::fputs("native human host cleanup failed\n", stderr);
+}
+HumanReply HumanDialogueHost::consume(DialogueJoiner& joiner, HumanLine input) {
+  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return HumanFailed{HumanError::not_ready};
+  return impl_->human->consume(*impl_->owner, joiner, std::move(input));
+}
+HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
+
+HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest, DialogueJoiner& joiner) {
+  using Stage = HumanStartupStage;
+  auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
+  auto& impl = *host->impl_;
+  auto fail = [&](Stage stage, HumanStartupEvidence evidence = {}) -> HumanHostStartup {
+    return HumanStartupFailure{stage, std::move(evidence), impl.close()};
+  };
+  std::error_code ec;
+  root = std::filesystem::canonical(root, ec).string();
+  if(ec || !std::filesystem::is_directory(root, ec) || ec) return fail(Stage::root);
+  impl.guard.fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if(impl.guard.fd < 0 || flock(impl.guard.fd, LOCK_EX | LOCK_NB)) return fail(Stage::root_lock);
+  auto db = root + "/pal.sqlite3";
+  if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
+  auto spec = deployment(std::move(manifest));
+  if(!spec) return fail(Stage::deployment);
+  config::Owner config_owner(root + "/config.toml");
+  auto configuration = config_owner.dialogue();
+  auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
+  if(!cfg) return fail(Stage::configuration, std::get<config::DialogueConfigFailure>(std::move(configuration)));
+  auto* user = getpwuid(getuid());
+  char hostname[256]{};
+  if(!user || !user->pw_name || gethostname(hostname, sizeof(hostname)) || hostname[sizeof(hostname) - 1]) return fail(Stage::identity);
+  std::string username(user->pw_name);
+  std::vector<std::string> shapes;
+  for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
+  impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms});
+  if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
+  auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
+  if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);
+  impl.owner = std::make_unique<DialogueOwner>(
+      root, std::move(*key.key), ColdRestoreInput{{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""},
+      4);
+  auto& owner = *impl.owner;
+  auto started = joiner.finish(owner, owner.start());
+  if(!started) return fail(Stage::restore_wait);
+  if(auto* fault = std::get_if<DialogueFault>(&*started)) return fail(Stage::restore, std::move(*fault));
+  auto* initial = std::get_if<DialogueStarted>(&*started);
+  if(!initial) return fail(Stage::restore);
+  auto observed_epoch = owner.epoch();
+  auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
+  if(!initial_epoch) return fail(Stage::epoch, std::get<DialogueFault>(std::move(observed_epoch)));
+  if(!impl.human->initialize_identity(initial_epoch->cold())) return fail(Stage::identity_profile);
+  auto access = owner.configure_secret_store({root, std::move(username), hostname});
+  auto* closed = std::get_if<m::CloseResult>(&access);
+  if(!closed) return fail(Stage::secret_store, std::get<DialogueFault>(std::move(access)));
+  if(!std::holds_alternative<m::Joined>(*closed)) return fail(Stage::secret_store, std::move(*closed));
+  auto settings = joiner.finish(owner, owner.control(m::settings::Configure{std::move(db)}));
+  if(!settings) return fail(Stage::settings);
+  if(auto* fault = std::get_if<DialogueFault>(&*settings)) return fail(Stage::settings, std::move(*fault));
+  auto* setting_receipt = std::get_if<DialogueControlReceipt>(&*settings);
+  if(!setting_receipt) return fail(Stage::settings);
+  if(!std::holds_alternative<m::settings::Reply>(setting_receipt->value) || !std::get<m::settings::Reply>(setting_receipt->value))
+    return fail(Stage::settings, std::move(*setting_receipt));
+  spec->query.default_recovery_attempts = cfg->recovery_attempts;
+  auto committed = owner.configure_persisted({0, std::move(spec->query)});
+  auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&committed);
+  if(!catalogue) return fail(Stage::catalogue, std::get<DialogueFault>(std::move(committed)));
+  auto* published = std::get_if<m::HostCatalogReceipt>(catalogue);
+  if(!published || published->code != m::HostCatalogCode::ok) return fail(Stage::catalogue, std::move(*catalogue));
+  auto generation = published->generation;
+  auto now = dialogue_timestamp();
+  if(!now) return fail(Stage::timestamp);
+  auto capture = joiner.finish(owner, owner.control(m::HostCatalogueSettingsQuery{generation, false, *now}));
+  if(!capture) return fail(Stage::selection);
+  if(auto* fault = std::get_if<DialogueFault>(&*capture)) return fail(Stage::selection, std::move(*fault));
+  auto* receipt = std::get_if<DialogueControlReceipt>(&*capture);
+  if(!receipt) return fail(Stage::selection);
+  auto* captured = std::get_if<m::HostCatalogueSettingsReceipt>(&receipt->value);
+  if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage || captured->setting.rejected_declaration ||
+     !captured->setting.view->active)
+    return fail(Stage::selection, std::move(*receipt));
+  if(!impl.human->activate(generation)) return fail(Stage::control_routes);
+  return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured)};
+}
+}

@@ -9267,3 +9267,23 @@ SONAME 129 (additive native port symbols).
   errors. CLI SHA256
   0ee8d889dd00596675bc86fd00ebb62ef10244017f4f2ab14490b35e4b77389c.
   No live activation or full production acceptance.
+
+### Independent ordinary-human host composition
+
+- The CLI and direct native driver now link the same startup composition.
+  The direct fixture verifies missing deployment and late missing-image
+  refusal with cleanup receipts, contention on the actual root lock,
+  foreign-thread and reentrant close/input refusal, two actual local
+  provider responses and the authenticated recovered checkpoint after
+  closing/reopening the same root. No tool surface. The generated
+  DialoguePhase/HumanSessionPhase relations are unchanged.
+- Final exception-disabled independent Release: 23 dialogue pytest,
+  11 focused CTest; unsuppressed Memcheck on the actual direct host
+  fixture and CLI failure/startup/recovery paths: 2 pytest, 8 processes,
+  zero definite, indirect or possible lost bytes and zero memory
+  access errors. CLI SHA256
+  4a49cbde28edf604531c2963279d5ebacd26adea9abc0a9e0ae309c0ba9895b2,
+  direct driver SHA256
+  be8a3d029e45158025ddd353917f6357357cd80bf0c2c68599c66d7e944776a1.
+  Host ABI 139 and IR ABI 32; no libpython. Independent host only,
+  no production graph acceptance or live activation.

@@ -30,7 +30,7 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "human-session", "cli-human-session", "owner-compact"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
@@ -139,8 +139,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "owner-compact"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "owner-compact", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -164,7 +164,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox", "cli-human-session", "human-host"):
             cli = root / "pal-native"
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -197,6 +197,20 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     print(result.stderr)
                 return [json.loads(line) for line in result.stdout.splitlines()]
+            if mode == "human-host":
+                invocation = [str(driver), "human-host", str(tmp_path), str(manifest)]
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *invocation]
+                result = subprocess.run(invocation, capture_output=True, text=True, timeout=60,
+                                        env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
+                                             "PYTHONPATH": "/pal-fixture-no-python",
+                                             "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    print(result.stderr)
+                assert len(seen) == 2 and all(not body.get("tools") for _, body in seen)
+                assert "first question" in str(seen[1][1]) and "second question" in str(seen[1][1])
+                return
             if mode == "cli-human-session":
                 events = invoke("/MODEL@Pal mirror-offline low\n/confirm\n/confirm\n/model fixture-offline high\nfirst question\n/confirm\n/think\n/think nonexistent\n/quit extra\n/quit\n")
                 assert [event["event"] for event in events] == ["ready", "advice", "selected", "refused", "advice", "reply", "refused", "effort_view", "refused", "refused", "closed"], events

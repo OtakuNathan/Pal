@@ -1338,11 +1338,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         set_target_properties(pal_native_dialogue PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_link_libraries(pal_native_dialogue PUBLIC pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
-        add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp)
+        add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp bootstrap/dialogue_host.cpp)
         set_target_properties(pal_native_human_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
         target_link_libraries(pal_native_human_session PUBLIC pal_native_dialogue
-            PRIVATE pal_native_identity_owner pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto)
+            PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto)
         if(TARGET pal-native)
             target_sources(pal-native PRIVATE bootstrap/dialogue_main.cpp)
             target_compile_definitions(pal-native PRIVATE PAL_NATIVE_DIALOGUE=1)

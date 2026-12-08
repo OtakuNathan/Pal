@@ -1,13 +1,7 @@
 #include "dialogue.hpp"
 #include "dialogue_ingress.hpp"
-#include "dialogue_session.hpp"
-#include "../persistence/runtime_key.hpp"
-#include "pal_native/runtime_config.hpp"
+#include "dialogue_host.hpp"
 #include <cstdio>
-#include <filesystem>
-#include <fcntl.h>
-#include <pwd.h>
-#include <sys/file.h>
 #include <unistd.h>
 #include <uv.h>
 
@@ -16,7 +10,6 @@ namespace {
 namespace m = model;
 namespace p = persistence;
 using Json = ir::Json;
-constexpr std::size_t max_line = 1024 * 1024;
 bool emit(Json value) {
   auto text = value.dump(-1, ' ', false, Json::error_handler_t::replace);
   return std::fputs(text.c_str(), stdout) >= 0 && std::fputc('\n', stdout) != EOF && std::fflush(stdout) == 0;
@@ -47,86 +40,6 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
       result["archive_code"] = static_cast<int>(archive->archive->receipt.code);
       result["archive_extent"] = static_cast<int>(archive->archive->receipt.extent);
     }
-  }
-  return result;
-}
-struct File {
-  FILE* value;
-  ~File() {
-    if(value) std::fclose(value);
-  }
-};
-struct Directory {
-  int fd;
-  ~Directory() {
-    if(fd >= 0) ::close(fd);
-  }
-};
-std::optional<std::string> read_manifest(std::string path) {
-  File file{std::fopen(path.c_str(), "rb")};
-  if(!file.value) return {};
-  std::string data;
-  char bytes[4096];
-  while(auto count = std::fread(bytes, 1, sizeof(bytes), file.value)) {
-    if(count > max_line - data.size()) return {};
-    data.append(bytes, count);
-  }
-  if(std::ferror(file.value)) return {};
-  return data;
-}
-std::optional<std::string> field(Json const& value, std::string_view key) {
-  auto it = value.find(std::string(key));
-  if(it == value.end() || !it->is_string()) return {};
-  auto text = it->get<std::string>();
-  if(text.find('\0') != text.npos) return {};
-  return text;
-}
-bool exact(Json const& value, std::initializer_list<std::string_view> keys) {
-  if(!value.is_object() || value.size() != keys.size()) return false;
-  for(auto key : keys)
-    if(!value.contains(std::string(key))) return false;
-  return true;
-}
-struct Deployment {
-  std::optional<std::string> system;
-  m::HostEndpointPolicyQuery query;
-};
-std::optional<Deployment> deployment(std::string path) {
-  auto bytes = read_manifest(std::move(path));
-  if(!bytes) return {};
-  auto parsed = ir::parse_json(*bytes);
-  auto* value = std::get_if<Json>(&parsed);
-  if(!value) return {};
-  auto schema = field(*value, "schema");
-  std::optional<std::string> system;
-  if(schema == "pal.native.dialogue.v1") {
-    if(!exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"})) return {};
-    system = field(*value, "system");
-    if(!system || prompt::trim_render_text(*system).empty()) return {};
-  } else if(schema == "pal.native.dialogue.v2") {
-    if(!exact(*value, {"schema", "shapes", "assemblies", "strategies", "selections"})) return {};
-  } else return {};
-  Deployment result{std::move(system), {}};
-  auto artifacts = [&](char const* key, std::vector<m::ColdImageArtifact>& out) {
-    auto const& array = (*value)[key];
-    if(!array.is_array() || array.empty()) return false;
-    for(auto const& item : array) {
-      if(!exact(item, {"identity", "path", "revision"})) return false;
-      auto identity = field(item, "identity"), file = field(item, "path"), revision = field(item, "revision");
-      if(!identity || identity->empty() || !file || !std::filesystem::path(*file).is_absolute() || !revision || revision->empty()) return false;
-      out.push_back({std::move(*identity), std::move(*file), std::move(*revision)});
-    }
-    return true;
-  };
-  if(!artifacts("shapes", result.query.shapes) || !artifacts("assemblies", result.query.assemblies) || !artifacts("strategies", result.query.strategies))
-    return {};
-  auto const& selections = (*value)["selections"];
-  if(!selections.is_array() || selections.empty()) return {};
-  for(auto const& item : selections) {
-    if(!exact(item, {"endpoint", "assembly", "strategy", "ca", "direct"}) || !item["direct"].is_boolean()) return {};
-    auto endpoint = field(item, "endpoint"), assembly = field(item, "assembly"), strategy = field(item, "strategy"), ca = field(item, "ca");
-    if(!endpoint || endpoint->empty() || !assembly || assembly->empty() || !strategy || strategy->empty() || !ca) return {};
-    result.query.selections.push_back({std::move(*endpoint), std::move(*assembly), std::move(*strategy), std::move(*ca), item["direct"].get<bool>()});
   }
   return result;
 }
@@ -209,13 +122,6 @@ public:
       step = std::move(*pending.result);
     }
     return step;
-  }
-  std::optional<DialogueControlReceipt> control(DialogueOwner& owner, DialogueControlInput value) {
-    auto result = finish(owner, owner.control(std::move(value)));
-    if(!result) return {};
-    if(auto* receipt = std::get_if<DialogueControlReceipt>(&*result)) return std::move(*receipt);
-    if(auto* fault = std::get_if<DialogueFault>(&*result)) emit({{"event", "control_fault"}, {"fault", fault_json(*fault)}});
-    return {};
   }
 };
 bool turn_result(DialogueTurn value) {
@@ -399,98 +305,52 @@ DisplayResult present(HumanReply value) {
       },
       std::move(value));
 }
+int startup_error(HumanStartupFailure failure) {
+  using Stage = HumanStartupStage;
+  static constexpr std::string_view stages[] = {"root",      "root_lock",    "database",      "deployment", "configuration", "identity", "identity_profile",
+                                                "key",       "restore_wait", "restore",       "epoch",      "secret_store",  "settings", "catalogue",
+                                                "timestamp", "selection",    "control_routes"};
+  Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
+  if(auto* cfg = std::get_if<config::DialogueConfigFailure>(&failure.evidence)) {
+    Json fields = Json::array();
+    for(auto const& item : cfg->diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});
+    diagnostic["config_code"] = static_cast<int>(cfg->code);
+    diagnostic["load_code"] = static_cast<int>(cfg->source);
+    diagnostic["line"] = cfg->line;
+    diagnostic["column"] = cfg->column;
+    diagnostic["fields"] = std::move(fields);
+  } else if(auto* fault = std::get_if<DialogueFault>(&failure.evidence)) {
+    if(failure.stage == Stage::settings || failure.stage == Stage::selection) emit({{"event", "control_fault"}, {"fault", fault_json(*fault)}});
+    else diagnostic["fault"] = fault_json(*fault);
+  } else if(auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&failure.evidence)) {
+    if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(catalogue)) {
+      diagnostic["policy_code"] = static_cast<int>(refused->code);
+      diagnostic["diagnostic"] = refused->diagnostic;
+      diagnostic["refused"] = refused->refused;
+      diagnostic["field"] = static_cast<int>(refused->field);
+    } else if(auto* published = std::get_if<m::HostCatalogReceipt>(catalogue)) {
+      diagnostic["catalogue_code"] = static_cast<int>(published->code);
+      diagnostic["refused"] = published->refused;
+    }
+  }
+  emit(std::move(diagnostic));
+  if(!failure.cleanup.controls_closed) error("control_close");
+  if(!failure.cleanup.dialogue.closed) emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(failure.cleanup.dialogue.failure)}});
+  return 1;
+}
 } // namespace
 
 int run_dialogue(std::string root, std::string manifest) {
-  std::error_code ec;
-  root = std::filesystem::canonical(root, ec).string();
-  if(ec || !std::filesystem::is_directory(root, ec) || ec) return error("root");
-  Directory guard{::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
-  if(guard.fd < 0 || flock(guard.fd, LOCK_EX | LOCK_NB)) return error("root_lock");
-  auto db = root + "/pal.sqlite3";
-  if(!std::filesystem::is_regular_file(db, ec) || ec) return error("database");
-  auto spec = deployment(std::move(manifest));
-  if(!spec) return error("deployment");
-  config::Owner config_owner(root + "/config.toml");
-  auto configuration = config_owner.dialogue();
-  auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
-  if(!cfg) {
-    auto failure = std::get<config::DialogueConfigFailure>(std::move(configuration));
-    Json fields = Json::array();
-    for(auto const& item : failure.diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});
-    emit({{"event", "error"},
-          {"stage", "configuration"},
-          {"config_code", static_cast<int>(failure.code)},
-          {"load_code", static_cast<int>(failure.source)},
-          {"line", failure.line},
-          {"column", failure.column},
-          {"fields", std::move(fields)}});
-    return 1;
-  }
-  auto* user = getpwuid(getuid());
-  char hostname[256]{};
-  if(!user || !user->pw_name || gethostname(hostname, sizeof(hostname)) || hostname[sizeof(hostname) - 1]) return error("identity");
-  std::string username(user->pw_name);
-  std::vector<std::string> shapes;
-  for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
-  HumanDialogueSession human({cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms});
-  if(!human.configure_identity(db, std::move(spec->system))) return error("identity_profile");
-  auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
-  if(!key.failure.ok() || !key.key) return error("key");
-  DialogueOwner owner(root, std::move(*key.key), {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""},
-                      4);
+  Consumer consumer;
+  auto startup = HumanDialogueHost::open(std::move(root), std::move(manifest), consumer);
+  if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure));
+  auto ready = std::get<HumanHostReady>(std::move(startup));
   auto session = [&]() -> int {
-    Consumer consumer;
-    auto started = consumer.finish(owner, owner.start());
-    if(!started) return error("restore_wait");
-    if(auto* fault = std::get_if<DialogueFault>(&*started)) {
-      emit({{"event", "error"}, {"stage", "restore"}, {"fault", fault_json(*fault)}});
-      return 1;
-    }
-    if(!std::holds_alternative<DialogueStarted>(*started)) return error("restore");
-    auto observed_epoch = owner.epoch();
-    auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
-    if(!initial_epoch) return error("epoch");
-    if(!human.initialize_identity(initial_epoch->cold())) return error("identity_profile");
-    auto access = owner.configure_secret_store({root, std::move(username), hostname});
-    auto* closed = std::get_if<m::CloseResult>(&access);
-    if(!closed || !std::holds_alternative<m::Joined>(*closed)) return error("secret_store");
-    auto settings = consumer.control(owner, m::settings::Configure{std::move(db)});
-    if(!settings || !std::holds_alternative<m::settings::Reply>(settings->value) || !std::get<m::settings::Reply>(settings->value)) return error("settings");
-    spec->query.default_recovery_attempts = cfg->recovery_attempts;
-    auto committed = owner.configure_persisted({0, std::move(spec->query)});
-    auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&committed);
-    auto* published = catalogue ? std::get_if<m::HostCatalogReceipt>(catalogue) : nullptr;
-    if(!published || published->code != m::HostCatalogCode::ok) {
-      Json diagnostic{{"event", "error"}, {"stage", "catalogue"}};
-      if(catalogue) {
-        if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(catalogue)) {
-          diagnostic["policy_code"] = static_cast<int>(refused->code);
-          diagnostic["diagnostic"] = refused->diagnostic;
-          diagnostic["refused"] = refused->refused;
-          diagnostic["field"] = static_cast<int>(refused->field);
-        } else if(published) {
-          diagnostic["catalogue_code"] = static_cast<int>(published->code);
-          diagnostic["refused"] = published->refused;
-        }
-      }
-      emit(std::move(diagnostic));
-      return 1;
-    }
-    auto generation = published->generation;
-    auto now = dialogue_timestamp();
-    if(!now) return error("timestamp");
-    auto capture = consumer.control(owner, m::HostCatalogueSettingsQuery{generation, false, *now});
-    auto* captured = capture ? std::get_if<m::HostCatalogueSettingsReceipt>(&capture->value) : nullptr;
-    if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage) return error("selection");
-    if(captured->setting.rejected_declaration || !captured->setting.view->active) return error("selection");
-    if(!human.activate(generation)) return error("control_routes");
-    auto initial = std::get<DialogueStarted>(std::move(*started));
     if(!emit({{"event", "ready"},
-              {"restored", initial.restored},
-              {"checkpoint", initial.sequence},
-              {"endpoint", captured->setting.view->active.value_or("")},
-              {"effort", captured->setting.view->effort}}))
+              {"restored", ready.restored.restored},
+              {"checkpoint", ready.restored.sequence},
+              {"endpoint", ready.selection.setting.view->active.value_or("")},
+              {"effort", ready.selection.setting.view->effort}}))
       return 1;
     if(!consumer.start_input()) return error("stdin");
     for(;;) {
@@ -501,20 +361,20 @@ int run_dialogue(std::string root, std::string manifest) {
       }
       auto* text = std::get_if<std::string>(&next);
       if(!text) return error("stdin");
-      auto shown = present(human.consume(owner, consumer, HumanLine{std::move(*text)}));
+      auto shown = present(ready.host->consume(consumer, HumanLine{std::move(*text)}));
       if(shown == DisplayResult::failed) return 1;
       if(shown == DisplayResult::quit) break;
     }
-    if(!consumer.close_input()) return error("stdin_close");
     return 0;
   }();
-  auto closed_human = human.close();
-  auto closed_owner = owner.close();
-  if(!closed_owner.closed) {
-    emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed_owner.failure)}});
+  auto input_closed = consumer.close_input();
+  auto closed = ready.host->close();
+  if(!closed.controls_closed) return error("control_close");
+  if(!closed.dialogue.closed) {
+    emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed.dialogue.failure)}});
     return 1;
   }
-  if(!closed_human) return error("control_close");
+  if(!input_closed) return error("stdin_close");
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;
 }

@@ -635,3 +635,30 @@ the explicit default policy. Malformed, unreadable and invalid values
 retain their distinct refusal reasons; the CLI reports only field
 identifiers, code and syntax coordinates, not configuration contents.
 The legacy general configuration loader and its defaults are unchanged.
+
+### Ordinary-session host composition
+
+The same native session library now exports a resident-affine
+`HumanDialogueHost` composition. It owns the canonical runtime-root
+lock, native session and DialogueOwner. A startup factory returns an
+owning host only after authentic restore, identity preparation, model
+settings and catalogue receipts, selected route observation and manual
+control mount have completed. Refusal retains its typed startup stage,
+available domain receipt and actual cleanup result. No model responses
+are submitted as human inputs.
+
+The host delegates the existing exact business joins to the embedding's
+local join adapter. It does not add another state machine: the existing
+generated DialoguePhase and HumanSessionPhase govern admission and close.
+Close withdraws controls, joins the underlying owners and only then
+releases the root lock. A close during an outstanding human call refuses
+without destroying the graph; after clean close the same root may be
+opened again. The embedding owns the host's lifetime on its owner
+thread. The CLI retains only libuv input/receipt watching and NDJSON
+presentation, not runtime-root or startup business ownership.
+
+The direct native fixture links this same composition and exercises a
+missing deployment, a late image admission failure, root lock contention,
+foreign-thread refusal, reentrant close/consume refusal, actual dialogue
+and durable recovery after a clean close. This does not compose the
+production plugin/channel graph or change the legacy activation.

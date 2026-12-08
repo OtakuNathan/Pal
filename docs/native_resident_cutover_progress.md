@@ -4676,3 +4676,22 @@ failing an otherwise admitted manual Compact/handoff later. The
 general loader, external TOML schema and production Python path are
 unchanged. This is part of the configuration/Bootstrap ownership
 cutover, not completion of the production composition.
+
+### Independent native host composition
+
+Moved the runtime-root lock, startup configuration, deployment parsing,
+identity initialization, model catalogue/settings receipts, manual route
+activation and clean closure from the stdin executable into the
+resident-affine HumanDialogueHost in the actual shared native session
+library. A successful startup publishes an owning host and real selection
+and restore receipts. A refusal preserves its stage/evidence and the
+cleanup outcome. The CLI now owns local input/receipt watching and
+presentation only. The existing generated owner phases remain the
+lifecycle authority; no new dispatch or automatic invocation surface was
+introduced.
+
+The direct C++ fixture exercises early and late startup refusal, root
+contention, rejected wrong-thread and recursive access, clean close and
+reopening the same root with its durable ordinary dialogue. The
+production extension/Channel composition, remaining old Python owners
+and full release gate are still open.

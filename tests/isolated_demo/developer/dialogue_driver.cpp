@@ -1,5 +1,6 @@
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
+#include "../../../experiments/native_core/bootstrap/dialogue_host.hpp"
 #include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
 #include "pal_native/model_host_port.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
@@ -1130,7 +1131,73 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
     }
   check(rows == 2);
 }
+void composed_human_host(std::string root, std::string manifest) {
+  class Joiner final : public b::DialogueJoiner {
+    Consumer consumer_;
+
+  public:
+    b::HumanDialogueHost* host = nullptr;
+    bool tested = false;
+    std::optional<b::DialogueStep> finish(b::DialogueOwner& owner, b::DialogueStep step) override {
+      if(host && std::holds_alternative<b::DialogueWait>(step) && !tested) {
+        tested = true;
+        auto rejected = host->close();
+        check(!rejected.controls_closed && !rejected.dialogue.closed);
+        auto recursive = host->consume(*this, {"not a second input"});
+        check(take<b::HumanFailed>(std::move(recursive)).stage == b::HumanError::not_ready);
+      }
+      return consumer_.finish(owner, std::move(step));
+    }
+  } joiner;
+  auto malformed = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest + ".missing", joiner));
+  check(malformed.stage == b::HumanStartupStage::deployment && malformed.cleanup.controls_closed && malformed.cleanup.dialogue.closed);
+  // A late failure after physical restore and settings configuration must
+  // also withdraw the prepared graph and release the same root lock.
+  auto bad_manifest = manifest + ".invalid";
+  {
+    std::ifstream source(manifest);
+    std::string bytes((std::istreambuf_iterator<char>(source)), {});
+    auto parsed = ir::parse_json(bytes);
+    auto* spec = std::get_if<ir::Json>(&parsed);
+    check(spec && (*spec)["shapes"].is_array());
+    (*spec)["shapes"][0]["path"] = root + "/missing-image.so";
+    std::ofstream output(bad_manifest);
+    output << spec->dump();
+    check(output.good());
+  }
+  auto late_failure = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, bad_manifest, joiner));
+  check(late_failure.stage == b::HumanStartupStage::catalogue && late_failure.cleanup.controls_closed && late_failure.cleanup.dialogue.closed &&
+        std::holds_alternative<m::HostPersistedCatalogueReceipt>(late_failure.evidence));
+  auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
+  check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
+  auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, joiner));
+  check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed && locked.cleanup.dialogue.closed);
+  std::thread foreign([&] {
+    auto rejected = first.host->close();
+    check(!rejected.controls_closed && !rejected.dialogue.closed && rejected.dialogue.failure &&
+          rejected.dialogue.failure->code == b::DialogueCode::wrong_owner);
+    check(take<b::HumanFailed>(first.host->consume(joiner, {"foreign input"})).stage == b::HumanError::not_ready);
+  });
+  foreign.join();
+  joiner.host = first.host.get();
+  successful(take<b::DialogueTurn>(first.host->consume(joiner, {"first question"})), 1, "private first answer");
+  check(joiner.tested);
+  auto closed = first.host->close();
+  check(closed.controls_closed && closed.dialogue.closed && first.host->close().dialogue.closed);
+  check(take<b::HumanFailed>(first.host->consume(joiner, {"no further input"})).stage == b::HumanError::not_ready);
+  joiner.host = nullptr;
+  auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
+  check(second.restored.restored && second.restored.sequence == 1);
+  successful(take<b::DialogueTurn>(second.host->consume(joiner, {"second question"})), 2, "private second answer");
+  auto done = second.host->close();
+  check(done.controls_closed && done.dialogue.closed);
+}
 int main(int argc, char** argv) {
+  if(argc == 4 && std::string_view(argv[1]) == "human-host") {
+    composed_human_host(argv[2], argv[3]);
+    std::cout << "native dialogue host passed\n";
+    return 0;
+  }
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
   check(active_fixture || argc == 4 || (argc == 5 && (std::string_view(argv[3]) == "persisted" || std::string_view(argv[3]) == "owner-compact")));
   auto mode = active_fixture ? std::string_view("active") : std::string_view(argv[3]);
