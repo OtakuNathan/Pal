@@ -26,6 +26,12 @@ struct StorageReply {
   Rows rows{};
   explicit operator bool() const noexcept { return code == StorageCode::ok; }
 };
+// Archive policy is a cold configuration read, separate from persona
+// and prompt projection. A missing preference is an explicit absence.
+struct ArchiveTimezoneRead {
+  StorageReply storage;
+  std::optional<std::string> timezone;
+};
 struct ReadIdentity {};
 struct EnsureDefaults {
   std::string timestamp;

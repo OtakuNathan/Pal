@@ -1995,3 +1995,22 @@ round-trip is an optimization, not permission to reuse weaker evidence.
 The user-withdrawn active compact verdict has a separate typed
 abandonment operation, rather than fabricating an invalid-request
 failure for a cancellation.
+
+### Archive calendar belongs to cold Identity configuration
+
+The Identity ReadLane captures the persisted default user's archive
+timezone once on its SQLite owner thread at initialization, independently
+of the persona/prompt projection. A missing preference selects UTC;
+an invalid named zone is resolved to UTC by the existing legacy
+calendar policy and emits an explicit startup diagnostic. A failed
+storage read refuses initialization. Fixture-only fixed identities
+continue using UTC.
+
+Manual Compact without an explicit zone, automatic budget Compact,
+confirmed model handoff and Reset all consume that one selected zone.
+The existing explicit manual Compact timezone argument remains an
+override for that operation. A profile edit, refresh or Compact does
+not replace the archive policy during the current process; an actual
+restart reads the latest configured zone. This matches the legacy
+ResidentHistory calendar lifetime while leaving the committed prompt
+preamble and the archived UTC instants independently owned.

@@ -9966,3 +9966,46 @@ Valgrind (tight successor, provider refusal, held count and fitting
 count) had zero definite/indirect/possible losses, zero access errors
 and only standard descriptors; the final held-count run repeated
 that result after the withdrawal change.
+
+### Cold Identity owns the actual archive calendar policy
+
+The former standalone human composition passed UTC independently at
+manual/automatic Compact, Reset and portable model handoff. The actual
+legacy RuntimeApp instead initializes ResidentHistory using the startup
+user preference. A narrow native read of the default user's timezone
+now runs once on the existing Identity SQLite/FF owner during cold
+initialization. The detached result is published with the lane's
+initialization receipt. It does not read, decode or publish the persona
+projection, so a warm recovered preamble can still survive an invalid
+prospective persona. No new SQLite connection or mutable preference
+store is introduced.
+
+The chosen archive calendar is retained for the process lifetime and
+is passed through all four operations, including renewed model recipes.
+Explicit manual timezone override remains intact. A missing preference
+uses UTC; an invalid named zone follows the legacy UTC default with
+a visible startup diagnostic; a storage read error refuses startup.
+The native calendar applies the existing CCTZ validation. Historical
+timestamp/partition and archive commitment relations are unchanged.
+
+The actual common socket fixture verifies a persisted non-UTC zone,
+a database change during the process with unchanged archive policy,
+restart selecting the newly configured zone, and Reset using that
+new zone. Missing and invalid preference cases verify the explicit
+legacy UTC behavior. The native archive's actual records, dates and
+zone are compared with the original independently pinned legacy
+ConversationTextJournal in a separate Python interpreter. Automatic
+semantic and opaque compact fixtures exercise the same non-UTC
+policy, and the actual portable handoff fixture distinguishes the
+explicit manual zone override from the retained default zone.
+The Identity lane driver verifies the narrow startup read remains
+independent of later malformed persona/profile updates.
+
+Direct exception-disabled Lease-checked Release build passed. Fourteen
+actual common auto-compact/calendar cases, seventeen focused dialogue
+cases (including portable handoff, reset and identity), and both
+Identity/Calendar CTests passed. The three calendar cases used the
+pinned independent writer; Memcheck on their four actual native
+processes reported zero definite/indirect/possible loss, zero memory
+access errors and only standard descriptors. No new state-machine
+topology or runtime activation.

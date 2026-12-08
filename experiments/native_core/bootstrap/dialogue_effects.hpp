@@ -14,6 +14,7 @@ struct DialogueTextRecipe {
   std::uint32_t timeout_ms = 30000;
   bool stream = false;
   std::uint32_t compact_timeout_ms = 30000;
+  std::string archive_timezone = "UTC";
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;

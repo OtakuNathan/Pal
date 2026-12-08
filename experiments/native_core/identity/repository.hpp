@@ -155,6 +155,19 @@ public:
     access_ = access;
     return {};
   }
+  [[nodiscard]] ArchiveTimezoneRead read_archive_timezone() {
+    if(!database_) return {{StorageCode::unavailable}, {}};
+    sqlite3_stmt* raw = nullptr;
+    auto code = sqlite3_prepare_v2(database_.get(), "SELECT timezone FROM user_preferences WHERE preference_id='default'", -1, &raw, nullptr);
+    sqlite::Statement stmt(raw);
+    if(code != SQLITE_OK) return {sql_failure(), {}};
+    code = sqlite3_step(stmt.get());
+    if(code == SQLITE_DONE) return {};
+    if(code != SQLITE_ROW) return {sql_failure(), {}};
+    auto field = sqlite::column_text(stmt.get(), 0);
+    if(!field.valid) return {{StorageCode::invalid}, {}};
+    return {{}, std::move(field.value)};
+  }
   [[nodiscard]] StorageReply read() {
     auto started = begin(false);
     if(!started) return started;

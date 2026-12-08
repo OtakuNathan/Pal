@@ -909,6 +909,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     db = _seed(root, url)
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE llm_endpoints SET context_window=2400")
+        connection.execute("UPDATE user_preferences SET timezone='Pacific/Kiritimati'")
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
     mode = request.node.callspec.params["provider"]
     valid = mode in ("valid", "opaque_valid", "opaque_tight", "opaque_count_fits")
@@ -1084,9 +1085,127 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     assert all(not body.get("tools") for body in seen)
     snapshot = open_resident_journal(root, read_only=True).read()
     assert snapshot["sequence"] == (6 if valid and count_only else 7 if valid else 6 if held and not count_only else 5)
+    if not count_only and (valid or held):
+        files = list((root / "data/conversation-history").glob("*.jsonl"))
+        assert files and all(json.loads(file.read_text().splitlines()[0])["timezone"] == "Pacific/Kiritimati" for file in files)
     if not valid:
         records = snapshot["modules"]["memory"]["payload"]["l1_turns"]
         assert len(records) == 2 and records[-1]["state"] == ("interrupted" if held else "aborted")
         if held and not count_only:
             assert records[0]["turn_id"] == "compact-summary"
     assert snapshot["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 2
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Invalid/PrivateZone", None])
+def test_common_archive_timezone_is_startup_policy(tmp_path, provider, zone):
+    import asyncio
+    import sys
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.tty.session import SocketSession
+
+    executable = _build() / "pal-native"
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE user_preferences SET timezone=?", (zone,))
+
+    async def run(reset=False):
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"] and ready["restored"] == reset, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"calendar-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                frames = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in frames)
+                return frames
+            label = "private second calendar question" if reset else "private first calendar question"
+            assert (await send(label))[-1]["type"] == "llm_done"
+            if reset:
+                offer = await send("/reset")
+                assert offer[-1]["type"] == "done", offer
+                confirm = offer[0]["text"].splitlines()[-1]
+                assert confirm.startswith("/reset confirm ")
+                assert (await send(confirm))[-1]["type"] == "done"
+            else:
+                if zone == "Pacific/Kiritimati":
+                    # The profile is prospective, but the archive owner has
+                    # already selected its calendar for this incarnation of
+                    # the service. A later DB edit is not a live policy switch.
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE user_preferences SET timezone='Etc/GMT+12'")
+                assert (await send("/compact"))[-1]["type"] == "done"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if proc.returncode == 0:
+                assert ("invalid configured archive timezone" in stderr) == (zone == "Invalid/PrivateZone")
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    assert "ERROR SUMMARY: 0 errors" in stderr
+
+    def archive():
+        result = []
+        for path in (root / "data/conversation-history").glob("*.jsonl"):
+            header, *rows = [json.loads(line) for line in path.read_text().splitlines()]
+            assert header["type"] == "header" and path.name == header["date"] + ".jsonl"
+            result.extend({"file": path.name, "zone": header["timezone"], "record": row} for row in rows if row["type"] == "message")
+        return result
+
+    asyncio.run(run())
+    records = archive()
+    expected = zone if zone == "Pacific/Kiritimati" else "UTC"
+    assert len(records) == 2 and all(row["zone"] == expected for row in records)
+    assert any(row["record"]["text"] == "private first calendar question" for row in records)
+    if zone == "Pacific/Kiritimati":
+        asyncio.run(run(reset=True))
+        records = archive()
+        first = [row for row in records if row["record"]["text"] == "private first calendar question"]
+        second = [row for row in records if row["record"]["text"] == "private second calendar question"]
+        assert len(first) == len(second) == 1
+        assert first[0]["zone"] == "Pacific/Kiritimati" and second[0]["zone"] == "Etc/GMT+12"
+        assert first[0]["file"] != second[0]["file"]
+        assert len(seen) == 3
+
+    # Use the original Python writer's date and fallback behavior, in a
+    # separate interpreter from the independently pinned legacy checkout.
+    pinned = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not pinned:
+        pytest.skip("pinned independent legacy archive writer required")
+    legacy = Path(pinned).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    assert not subprocess.check_output(["git", "-C", str(legacy), "status", "--porcelain", "--", "src"], text=True).strip()
+    oracle = """
+from pathlib import Path
+import json, sys
+from pal.memory.persistence import conversation
+from pal.memory.persistence.conversation import ConversationTextJournal
+assert Path(conversation.__file__).resolve().is_relative_to(Path.cwd() / "src")
+rows = json.load(sys.stdin)
+print(json.dumps([{"file": ConversationTextJournal(Path("."), row["configured"] or "UTC").record_path(row["record"]).name,
+                   "zone": str(ConversationTextJournal(Path("."), row["configured"] or "UTC").timezone)} for row in rows]))
+"""
+    inputs = [{**row, "configured": row["zone"] if zone == "Pacific/Kiritimati" else zone} for row in records]
+    result = subprocess.run([sys.executable, "-c", oracle], cwd=legacy,
+                            env={**os.environ, "PYTHONPATH": str(legacy / "src"), "PYTHONNOUSERSITE": "1"},
+                            input=json.dumps(inputs), capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [{"file": row["file"], "zone": row["zone"]} for row in records]

@@ -41,6 +41,8 @@ int main() {
                 "INSERT INTO user_preferences VALUES('default','brief','UTC','{}','initial','initial');");
   i::ReadLane lane(path);
   assert(lane.status().ok() && lane.storage_status());
+  auto calendar = lane.archive_timezone();
+  assert(calendar.storage && calendar.timezone == "UTC");
   auto first = lane.submit(i::ReadOperation::prompt);
   assert(first.failure.ok());
   assert(lane.submit(i::ReadOperation::refresh).failure.code == p::Code::busy);
@@ -64,7 +66,13 @@ int main() {
   auto updated = join(lane, lane.submit(i::ReadOperation::prompt));
   assert(updated.storage && updated.snapshot.persona && updated.snapshot.persona->name == "Updated Pal");
   assert(updated.prompt.system == "Name: Updated Pal" && original.prompt.system == "Name: Original Pal");
-  sql(db.get(), "UPDATE pal_personas SET core_policy='invalid'");
+  sql(db.get(), "UPDATE pal_personas SET core_policy='invalid'; UPDATE user_preferences SET timezone='Pacific/Kiritimati'");
+  assert(lane.archive_timezone().timezone == "UTC");
+  {
+    i::ReadLane next(path);
+    assert(next.status().ok() && next.archive_timezone().storage && next.archive_timezone().timezone == "Pacific/Kiritimati");
+    assert(next.close().ok());
+  }
   assert(join(lane, lane.submit(i::ReadOperation::refresh)).storage.code == i::StorageCode::invalid);
   auto stable = join(lane, lane.submit(i::ReadOperation::inspect));
   assert(stable.storage && stable.snapshot.persona && stable.snapshot.persona->name == "Updated Pal");

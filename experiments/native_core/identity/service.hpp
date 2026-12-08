@@ -21,5 +21,6 @@ class ResidentIdentityOwner {
 public:
   StorageReply configure(std::string path, Access access = Access::read_write);
   ServiceReply apply(ServiceCommand command);
+  [[nodiscard]] ArchiveTimezoneRead archive_timezone() { return repository_.read_archive_timezone(); }
 };
 }

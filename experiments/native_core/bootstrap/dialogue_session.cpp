@@ -4,6 +4,7 @@
 #include "../control/route_registry.hpp"
 #include "../control/pending_control.hpp"
 #include "../identity/read_lane.hpp"
+#include "pal_native/archive_calendar.hpp"
 #include <openssl/rand.h>
 #include <array>
 #include <string_view>
@@ -26,6 +27,7 @@ namespace {
 class IdentitySource final {
   std::unique_ptr<identity::ReadLane> owner_;
   identity::PromptText current_;
+  std::string archive_timezone_ = "UTC";
   using ProfileResult = std::variant<identity::PromptText, HumanIdentityEvidence>;
   static HumanIdentityEvidence storage_facts(identity::StorageReply const& value) {
     return {{}, value.code, value.extent, value.sqlite_code, value.cleanup_code};
@@ -70,7 +72,15 @@ public:
       return true;
     }
     owner_ = std::make_unique<identity::ReadLane>(std::move(database));
-    return owner_->status().ok() && bool(owner_->storage_status());
+    if(!owner_->status().ok() || !owner_->storage_status()) return false;
+    auto calendar = owner_->archive_timezone();
+    if(!calendar.storage) return false;
+    if(calendar.timezone && !calendar.timezone->empty()) {
+      namespace dates = persistence::archive_calendar;
+      if(dates::resolve({*calendar.timezone, {}}).code == dates::Code::ok) archive_timezone_ = std::move(*calendar.timezone);
+      else std::fputs("Native identity: invalid configured archive timezone; using UTC (legacy calendar policy).\n", stderr);
+    }
+    return true;
   }
   [[nodiscard]] bool initialize(bool cold, IdentityReceiptJoiner& joiner) {
     // Existing History is the authority for its fixed preamble. A broken
@@ -82,6 +92,7 @@ public:
     return true;
   }
   [[nodiscard]] bool persisted() const noexcept { return bool(owner_); }
+  [[nodiscard]] std::string archive_timezone() const { return archive_timezone_; }
   [[nodiscard]] std::optional<identity::PromptText> read(IdentityReceiptJoiner& joiner) {
     if(!owner_) return current_;
     auto result = project(perform(identity::ReadOperation::prompt, joiner));
@@ -492,7 +503,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     if(draft_->request != args[1]) return HumanRefused{HumanRefusal::no_confirmation};
     auto permit = *draft_;
     if(auto code = consume_draft(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
-    return DialogueResetInput{permit.ticket, std::move(permit.request), "UTC"};
+    return DialogueResetInput{permit.ticket, std::move(permit.request), identity_->archive_timezone()};
   }
   HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
     if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
@@ -542,7 +553,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         }
         successor = persisted_authors(*profile);
       }
-      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms, std::move(successor)});
+      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms, std::move(successor)});
     }
     if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
     return selection_result(joiner.finish(owner, owner.control(std::move(confirmed))));
@@ -741,7 +752,8 @@ public:
                          configured_authors(false),
                          options_.request_ms,
                          options_.stream && route->supports_streaming,
-                         options_.compact_ms},
+                         options_.compact_ms,
+                         identity_->archive_timezone()},
                         std::move(epoch)};
   }
   PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
@@ -854,7 +866,7 @@ public:
       if(facts.stage == control::PendingStage::confirm) {
         auto id = identifier();
         if(!id) return resident_finish(HumanFailed{HumanError::handoff_prepare});
-        confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms});
+        confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms});
         if(!resident_phase_.dispatch<RE::ProfileQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
         // The producer starts only after the effect port reserves the
         // entire control. The exact human permit survives this read.
@@ -876,7 +888,7 @@ public:
     if(kind == Command::compact && args.size() <= 1) {
       auto id = identifier();
       if(!id) return resident_finish(HumanFailed{HumanError::compact_prepare});
-      auto timezone = args.empty() ? std::string("UTC") : std::move(args[0]);
+      auto timezone = args.empty() ? identity_->archive_timezone() : std::move(args[0]);
       auto work = DialogueCompactInput{std::move(*id), std::move(*now), std::move(timezone), generation_, policy(), limits(), options_.compact_ms};
       if(!resident_phase_.dispatch<RE::ProfileQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       return HumanResidentQuery{IdentityPromptRead{}, HumanProfileRead{std::move(work), {}}};
@@ -1192,7 +1204,7 @@ private:
         if(args.empty()) return HumanQuit{};
         break;
       case Command::compact:
-        if(args.size() <= 1) return compact(owner, joiner, std::move(*now), args.empty() ? "UTC" : std::move(args[0]));
+        if(args.size() <= 1) return compact(owner, joiner, std::move(*now), args.empty() ? identity_->archive_timezone() : std::move(args[0]));
         break;
       case Command::think:
         if(args.size() <= 1) return think(owner, joiner, std::move(*now), std::move(args));

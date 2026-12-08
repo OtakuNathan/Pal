@@ -301,6 +301,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
             if mode in ("cli-profile", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-reset", "cli-identity-config", "cli-common-config") or mode.startswith("cli-passive"):
                 create_identity_profile(db)
+                if mode == "cli-common-compact-profile":
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE user_preferences SET timezone='Pacific/Kiritimati'")
                 spec["schema"] = "pal.native.dialogue.v2"
                 del spec["system"]
             if mode.startswith("cli-passive") or mode in ("cli-reset", "cli-common-reset"):
@@ -568,7 +571,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 unchanged = json.dumps(seen[2][1])
                                 assert "Original Pal" in unchanged and "Updated Pal" not in unchanged
                                 assert "invalid continuity checkpoint" not in unchanged and "question before portable handoff" in unchanged
-                                explicit = await send(first, "/compact UTC")
+                                explicit = await send(first, "/compact Etc/GMT+12")
                                 assert explicit[-1]["type"] == "done", explicit
                                 compacted = json.loads(explicit[0]["text"])
                                 assert compacted["event"] == "compacted" and compacted["installed"] and len(seen) == 4
@@ -643,6 +646,15 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 if persisted:
                                     assert "Later Pal" in wire and "Updated Pal" not in wire and "Original Pal" not in wire
                                     assert all(json.dumps(body).count(REPOSITORY_WORK_GUIDANCE) == 1 for _, body in seen)
+                                    archive_zones = {}
+                                    for file in (tmp_path / "data/conversation-history").glob("*.jsonl"):
+                                        header, *rows = [json.loads(line) for line in file.read_text().splitlines()]
+                                        for row in rows:
+                                            if row["type"] == "message":
+                                                archive_zones[row["text"]] = header["timezone"]
+                                    assert archive_zones["question before portable handoff"] == "Etc/GMT+12"
+                                    assert archive_zones["question after explicit compact"] == "Pacific/Kiritimati"
+                                    assert archive_zones["question after refused handoff"] == "Pacific/Kiritimati"
                                 assert "Private portable switch summary." in wire and "question after portable handoff" in wire
                                 assert "question before portable handoff" not in wire and seen[-1][1]["reasoning_effort"] == "low"
                                 assert (await send(successor, "/quit"))[-1]["type"] == "done"

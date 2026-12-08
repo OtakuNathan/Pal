@@ -551,7 +551,7 @@ class DialogueTextEffects::Impl {
     if(!now || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
       return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
     consume(
-        owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), "UTC", recipe_->policy.generation, recipe_->policy.request,
+        owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), recipe_->archive_timezone, recipe_->policy.generation, recipe_->policy.request,
                                         recipe_->limits, recipe_->compact_timeout_ms, std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
   }
   void begin(Request<Open> const& request) {
