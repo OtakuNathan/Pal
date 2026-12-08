@@ -198,9 +198,10 @@ def test_batch_permission_error_retains_cause_and_authorized_draft(setup_review,
     assert provider.repository.database.execute_sql("SELECT count(*) FROM memory_batch_receipts").fetchone()[0] == 0
 
 
-def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setup_review):
+@pytest.mark.parametrize("source", [{}, {"opaque": {"counter": 2**100 + 5}}])
+def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setup_review, source):
     reviews, provider, storage = setup_review
-    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, stage(reviews, source=source), "accept", candidate_id="c1")
     state = decision(reviews, state, "submit")
     original_save = reviews._save
     def crash(db, value):
@@ -223,6 +224,7 @@ def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setu
         db.execute_sql("UPDATE memory_batch_receipts SET request_hash=? WHERE batch_id=?", (digest, state["batch_id"]))
         recovered = restored.get(state["batch_id"], ROUTE)
         assert recovered["status"] == "completed"
+        assert recovered["source"] == source
         assert len(provider.repository.list_projection_rows()) == 1
         ref = recovered["result"]["references"][0]
         provider.delete(L3DeleteRequest(ref))
@@ -484,3 +486,24 @@ def test_tampered_draft_cannot_reuse_submission_authorization(setup_review):
     with pytest.raises(ValueError, match="not received final submission authorization"):
         reviews.commit(state["batch_id"])
     assert provider.repository.list_projection_rows() == []
+
+
+def test_review_opaque_source_survives_durable_provider_receipt(setup_review):
+    import json
+
+    reviews, provider, _ = setup_review
+    source = {"opaque": {"counter": 2**140 + 17, "negative": -(2**120 + 3)}, "source_label": "中文"}
+    state = stage(reviews, source=source)
+    assert state["source"] == source
+    state = decision(reviews, state, "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    result = reviews.commit(state["batch_id"])
+    assert result["status"] == "ok"
+    document = provider.repository.get_document(result["references"][0])
+    assert document["payload"]["source"] == source
+    reloaded = reviews.get(state["batch_id"], ROUTE)
+    assert reloaded["source"] == source
+    assert reloaded["result"]["provider_result"] == json.loads(json.dumps(result["provider_result"]))
+    assert reviews.commit(state["batch_id"])["references"] == result["references"]
+    rows = provider.repository.database.execute_sql("SELECT count(*) FROM memory_batch_receipts").fetchone()
+    assert rows[0] == 1

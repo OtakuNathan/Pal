@@ -6693,3 +6693,43 @@ positive models and seven expected counterexamples. The changed typed
 modules pass mypy, and their import graph is acyclic. General architecture
 checks: 13 passed, one known pre-existing file_edit/native_file_async
 cycle remains outside these changes. No live activation or remote CI.
+
+### Preserve opaque review source and provider receipt without using the wire numeric domain
+
+The previous review digest regression exposed a real cold-state parity
+gap: the legacy owner can preserve arbitrary-size integers in source
+metadata, while the strict native IR DOM rejects such values. The native
+review owner now separates source metadata and provider_result into
+validated raw JSON member lexemes. Only the actual source policy inputs
+(Task identity, source kind and normalization diagnostics) and the
+other typed state fields enter the strict DOM. Raw source values
+remain bound by the exact provider request digest and existing source
+validation; provider receipt evidence is retained rather than interpreted
+as a model request or policy. This also avoids a new failure after an
+actual provider commit returns those same opaque values in its result.
+
+The additive strict raw-object scanner uses the existing bounded grammar,
+refuses duplicate keys at every depth, preserves number lexemes, and
+does not alter the existing typed decoder or raw catalogue API. Its
+business consumer composes validated raw values by exact decoded member
+identity, not substring replacement. Typed task/revision/authorization
+and result-count checks, provider callback and authorized receipt
+settlement remain unchanged. Unlike the previous source-wide-integer
+refusal, an opaque source integer now survives staging, editing, resume,
+authorization, provider request hashing, final settlement and durable
+reload; an out-of-domain typed Task identity still refuses. Provider
+result data remains lossless on failure and completion. No extra state
+machine, provider execution authority or model admission was introduced.
+
+Rebuilt the actual rich extension and checked exception-disabled
+standalone IR/review targets; 262 focused regressions passed (including
+72 review/store cases, real provider settlement, crash-after-commit
+recovery, wrong receipt rejection and no duplicate provider mutation).
+Independent IR regression 85 passed. A separate pinned legacy process
+confirmed 100 digest batches with 3,200 signed wide integer samples
+(65–511 requested random bits) and nested Unicode values. Standalone
+review CTest and Memcheck passed (zero definite/indirect/possible losses,
+zero memory errors, three standard descriptors and 200 still-reachable
+Lease registry bytes). Actual generated review relation/TLC rerun
+passed two positive models and seven expected counterexamples.
+No live activation or remote CI.

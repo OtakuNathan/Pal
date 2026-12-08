@@ -141,7 +141,7 @@ struct NumericLocale {
 };
 #endif
 
-template <class Cursor, bool Raw = false> class Scanner {
+template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner {
   std::string_view input_;
   Cursor cursor_;
   using Sink = std::conditional_t<Raw, JsonObjectMembers, lease::access::exclusive_access<JsonTokenSink>>;
@@ -330,10 +330,13 @@ template <class Cursor, bool Raw = false> class Scanner {
       if(!sink_->start_object(std::numeric_limits<std::size_t>::max())) return false;
     space();
     if(consume('}')) return end_object();
+    std::conditional_t<StrictKeys, std::set<std::string, std::less<>>, std::monostate> keys;
     do {
       space();
       std::string key;
       if(!read_string(key)) return false;
+      if constexpr(StrictKeys)
+        if(!keys.insert(key).second) return fail(ErrorKind::schema, "duplicate JSON object member");
       if constexpr(!Raw)
         if(!sink_->key(key)) return false;
       space();
@@ -461,5 +464,10 @@ Result<JsonObjectMembers> split_json_object(std::string_view input) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
   return Scanner<DirectCursor, true>(input).members();
+}
+Result<JsonObjectMembers> split_json_object_strict(std::string_view input) {
+  if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
+  if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
+  return Scanner<DirectCursor, true, true>(input).members();
 }
 }

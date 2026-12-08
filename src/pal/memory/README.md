@@ -159,7 +159,18 @@ number spelling. The provider-facing dataclasses remain unchanged;
 the provider independently retains its original digest verification.
 The facade no longer re-encodes the provider batch for submission or
 reconciliation. The Native submission gate checks the exact supplied
-digest and authorized phase. Native also decides whether a durable provider receipt
+digest and authorized phase. Review source metadata and the provider's
+detached result record are retained as validated raw JSON lexemes outside
+the strict typed numeric domain. The review owner reads only its actual
+source policy fields (Task identity, source kind and normalization
+diagnostics) and typed result counts/flags; opaque source values remain
+bound by the exact request digest and the existing external source
+verification, not by an unrelated numeric admission check. They do not
+enter model admission. Wide integer source facts and
+provider receipt metadata remain lossless across every review transition
+and hashing. All nested duplicate keys, malformed JSON, invalid authority
+fields and out-of-domain typed numbers still refuse. Native also decides
+whether a durable provider receipt
 can be consulted, matches the original provider identity, checks the exact
 request hash, and settles the recovered result without replaying the
 provider. Review card text, candidate selection, final-review buttons,

@@ -42,6 +42,28 @@ int main() {
   auto canonical = pal::native_v1::persistence::legacy_display::canonical_json(R"({"z":-0.0,"a":123456789012345678901234567890,"😀":1e-7})");
   assert(canonical && *canonical == R"({"a":123456789012345678901234567890,"z":-0.0,"😀":1e-07})");
   assert(!pal::native_v1::persistence::legacy_display::canonical_json("{"));
+  auto wide = create("wide", "provider",
+                     R"({"task_id":"task","opaque":{"n":123456789012345678901234567890}})",
+                     R"({"endpoint_id":"local","reply_target":{}})",
+                     R"([{"kind":"fact","title":"one","summary":"body","source_excerpt":"source"}])", false);
+  assert(wide.code == Code::ok);
+  auto accepted = apply(wide.state, {"1", "accept", "c1", ""});
+  auto decoded = decode(accepted.state);
+  assert(decoded && decoded->source_json.find("123456789012345678901234567890") != std::string::npos);
+  auto wide_batch = request_batch(accepted.state, "task");
+  assert(wide_batch.code == Code::ok && wide_batch.requests.find("123456789012345678901234567890") != std::string::npos);
+  assert(request_batch(accepted.state, "other").code == Code::malformed);
+  auto wide_authorized = submit(accepted.state, {"2", "submit", "", ""}, 1, wide_batch.digest);
+  auto wide_finished = finish(wide_authorized.state, R"(["ref"])", R"({"metadata":{"n":123456789012345678901234567890}})");
+  assert(wide_finished.code == Code::ok);
+  auto wide_reloaded = decode(wide_finished.state);
+  assert(wide_reloaded && wide_reloaded->provider_result_json &&
+         wide_reloaded->provider_result_json->find("123456789012345678901234567890") != std::string::npos);
+  auto wide_resumed = resume(wide_finished.state, R"({"endpoint_id":"local","reply_target":{}})");
+  assert(wide_resumed.code == Code::ok && wide_resumed.state.find("123456789012345678901234567890") != std::string::npos);
+
+  assert(create("wide", "provider", R"({"nested":{"k":1,"k":2}})", "{}", "[]", false).code == Code::malformed);
+
 #endif
   auto rows = parsed(projected.state);
   assert(rows && rows->size() == 1 && rows->at(0).at("mutation_id") == "batch:c1");

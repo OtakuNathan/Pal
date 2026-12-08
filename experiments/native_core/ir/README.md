@@ -304,3 +304,10 @@ The existing typed scalar/batched/SIMD and reference scanner contracts
 remain unchanged. Actual policy fields still enter the strict native
 DOM parser; purely opaque catalogue metadata can be retained verbatim.
 No IR value layout or existing token sink ABI changes.
+
+The additive `split_json_object_strict` entry point uses the same raw
+capture grammar but rejects duplicate decoded member names at every
+object depth. The durable Memory Review owner uses it to retain opaque
+source and provider-result values while interpreting its actual typed
+policy fields separately. The original scanner modes, existing raw
+catalogue entry point and typed numeric restrictions remain unchanged.

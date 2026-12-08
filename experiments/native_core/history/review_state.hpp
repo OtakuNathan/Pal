@@ -1,5 +1,6 @@
 #pragma once
 #include "memory_proposals.hpp"
+#include "pal_native/json_tokens.hpp"
 #include <limits>
 #include <set>
 #include <vector>
@@ -37,10 +38,17 @@ struct Action {
   std::string revision, operation, candidate, field;
   std::optional<std::string> value{};
 };
+struct SourceRecord {
+  // Only decision-relevant fields enter the strict numeric domain.
+  Json policy;
+  std::string raw;
+};
 struct State {
   Json value;
   S phase;
   std::uint64_t revision;
+  std::string source_json;
+  std::optional<std::string> provider_result_json;
 };
 inline Reply refused(std::string reason) { return {Code::refused, std::move(reason)}; }
 inline Reply malformed() { return {Code::malformed, "invalid durable memory review state"}; }
@@ -80,9 +88,91 @@ inline std::optional<Json> parsed(std::string raw) {
   if(auto* value = std::get_if<Json>(&result)) return std::move(*value);
   return {};
 }
+inline std::optional<SourceRecord> source_record(std::string input) {
+  auto split = ir::split_json_object_strict(input);
+  auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+  if(!members) return {};
+  SourceRecord source{Json::object(), "{"};
+  bool first = true;
+  for(auto& member : *members) {
+    if(member.key == "task_id" || member.key == "source_kind" || member.key == "normalization_diagnostics") {
+      auto value = parsed(member.value);
+      if(!value) return {};
+      source.policy[member.key] = std::move(*value);
+    }
+    if(!first) source.raw += ',';
+    first = false;
+    source.raw += Json(member.key).dump();
+    source.raw += ':';
+    source.raw += member.value;
+  }
+  source.raw += '}';
+  return source;
+}
+// Both the object and member lexemes are already validated. Compose by
+// decoded key identity, never by text search or an injected sentinel.
+inline std::string with_raw_members(Json object, ir::JsonObjectMembers members) {
+  std::string result = "{";
+  bool first = true;
+  for(auto it = object.begin(); it != object.end(); ++it) {
+    if(!first) result += ',';
+    first = false;
+    result += Json(it.key()).dump();
+    result += ':';
+    auto found = std::ranges::find_if(members, [&](auto const& member) { return member.key == it.key(); });
+    result += found == members.end() ? it->dump() : found->value;
+  }
+  result += '}';
+  return result;
+}
+inline std::string with_raw_member(Json object, std::string key, std::string raw) {
+  ir::JsonObjectMembers members;
+  members.push_back({std::move(key), std::move(raw)});
+  return with_raw_members(std::move(object), std::move(members));
+}
+inline std::optional<std::string> opaque_object(std::string input) {
+  auto split = ir::split_json_object_strict(input);
+  auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+  if(!members) return {};
+  Json shell = Json::object();
+  for(auto const& member : *members) shell[member.key] = nullptr;
+  return with_raw_members(std::move(shell), std::move(*members));
+}
 inline std::optional<State> decode(std::string raw) {
-  auto data = parsed(std::move(raw));
-  if(!data || !data->is_object()) return {};
+  auto split = ir::split_json_object_strict(raw);
+  auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+  if(!members) return {};
+  auto data = std::optional<Json>(Json::object());
+  std::optional<std::string> source_json, provider_result_json;
+  for(auto& member : *members) {
+    if(member.key == "source") {
+      auto source = source_record(std::move(member.value));
+      if(!source) return {};
+      (*data)["source"] = std::move(source->policy);
+      source_json = std::move(source->raw);
+    } else if(member.key == "result") {
+      auto split_result = ir::split_json_object_strict(member.value);
+      auto* result_members = std::get_if<ir::JsonObjectMembers>(&split_result);
+      if(!result_members) return {};
+      Json result = Json::object();
+      for(auto& entry : *result_members) {
+        if(entry.key == "provider_result") {
+          provider_result_json = std::move(entry.value);
+          result[entry.key] = nullptr;
+        } else {
+          auto value = parsed(std::move(entry.value));
+          if(!value) return {};
+          result[entry.key] = std::move(*value);
+        }
+      }
+      (*data)["result"] = std::move(result);
+    } else {
+      auto value = parsed(std::move(member.value));
+      if(!value) return {};
+      (*data)[member.key] = std::move(*value);
+    }
+  }
+  if(!source_json) return {};
   for(auto key : {"batch_id", "status", "provider_id", "authorization", "error"})
     if(!field(*data, key, Json::value_t::string)) return {};
   for(auto key : {"source", "route", "result"})
@@ -114,7 +204,7 @@ inline std::optional<State> decode(std::string raw) {
     } else if(content.at("kind") != "fact") return {};
   }
   auto revision = rev->get<std::uint64_t>();
-  return State{std::move(*data), *state, revision};
+  return State{std::move(*data), *state, revision, std::move(*source_json), std::move(provider_result_json)};
 }
 inline bool advance(State& state, std::uint64_t count = 1) {
   if(state.revision > std::numeric_limits<std::uint64_t>::max() - count) return false;
@@ -129,7 +219,15 @@ inline bool transition(State& state, E event) {
   state.value["status"] = spelling(*next);
   return true;
 }
-inline Reply output(State state, bool submit = false) { return {Code::ok, {}, state.value.dump(), submit}; }
+inline Reply output(State state, bool submit = false) {
+  ir::JsonObjectMembers members;
+  members.push_back({"source", std::move(state.source_json)});
+  if(state.provider_result_json) {
+    auto result = with_raw_member(std::move(state.value.at("result")), "provider_result", std::move(*state.provider_result_json));
+    members.push_back({"result", std::move(result)});
+  }
+  return {Code::ok, {}, with_raw_members(std::move(state.value), std::move(members)), submit};
+}
 inline Reply check_owner(OwnerCheck value) {
   if(!value.saved.present || !value.incoming.present || value.saved.endpoint != value.incoming.endpoint)
     return refused("This review belongs to a different endpoint.");
@@ -157,7 +255,8 @@ inline Reply requests(std::string raw, std::string source_task) {
   } else if(source_task.empty() || (task->is_string() && *task != source_task)) return malformed();
   if(auto kind = source.find("source_kind"); kind != source.end() && *kind == "bunshin" && source_task.empty())
     return refused("Bunshin proposal has no authoritative Task binding.");
-  Json rows = Json::array();
+  std::string rows = "[";
+  bool first = true;
   auto batch = state->value.at("batch_id").get<std::string>();
   for(auto const& draft : state->value.at("drafts")) {
     if(draft.at("decision") != "accepted") continue;
@@ -173,7 +272,7 @@ inline Reply requests(std::string raw, std::string source_task) {
       canonical = *item;
     }
     Json payload{
-        {"memory_candidate_source", "approval"}, {"source", source}, {"source_excerpt", content.at("source_excerpt")}, {"user_edited", draft.at("edited")}};
+        {"memory_candidate_source", "approval"}, {"source", nullptr}, {"source_excerpt", content.at("source_excerpt")}, {"user_edited", draft.at("edited")}};
     Json row{{"kind", content.at("kind")},
              {"mutation_id", batch + ":" + draft.at("candidate_id").get<std::string>()},
              {"title", content.at("title")},
@@ -200,10 +299,13 @@ inline Reply requests(std::string raw, std::string source_task) {
       }
       row[std::string(key) + "_text"] = std::move(field);
     }
-    row["payload"] = std::move(payload);
-    rows.push_back(std::move(row));
+    row["payload"] = nullptr;
+    if(!first) rows += ',';
+    first = false;
+    rows += with_raw_member(std::move(row), "payload", with_raw_member(std::move(payload), "source", state->source_json));
   }
-  return {Code::ok, {}, rows.dump()};
+  rows += ']';
+  return {Code::ok, {}, std::move(rows)};
 }
 inline std::size_t line_break(std::string_view value) noexcept {
   if(value.empty()) return 0;
@@ -234,11 +336,12 @@ inline Json topics(std::string value) {
   return result;
 }
 inline Reply create(std::string batch, std::string provider, std::string source_raw, std::string route_raw, std::string candidates_raw, bool legacy) {
-  auto source = parsed(std::move(source_raw)), route = parsed(std::move(route_raw)), candidates = parsed(std::move(candidates_raw));
-  if(!source || !route || !candidates || !source->is_object() || !route->is_object() || batch.empty() || provider.empty()) return malformed();
+  auto source = source_record(std::move(source_raw));
+  auto route = parsed(std::move(route_raw)), candidates = parsed(std::move(candidates_raw));
+  if(!source || !route || !candidates || !route->is_object() || batch.empty() || provider.empty()) return malformed();
   auto normalized = proposal::normalize(std::move(*candidates), legacy ? std::nullopt : std::optional<std::size_t>(proposal::default_limit));
   Json diagnostics = std::move(normalized.diagnostics), drafts = Json::array();
-  if(auto found = source->find("normalization_diagnostics"); found != source->end() && proposal::truthy(*found)) {
+  if(auto found = source->policy.find("normalization_diagnostics"); found != source->policy.end() && proposal::truthy(*found)) {
     // Preserve the existing JSON iterable behavior at the stored source
     // boundary. Strings iterate Unicode scalars, objects iterate keys.
     if(found->is_array()) {
@@ -268,7 +371,7 @@ inline Reply create(std::string batch, std::string provider, std::string source_
   Json state{{"batch_id", std::move(batch)},
              {"revision", 1},
              {"status", drafts.empty() ? "completed" : "reviewing"},
-             {"source", std::move(*source)},
+             {"source", std::move(source->policy)},
              {"route", std::move(*route)},
              {"drafts", std::move(drafts)},
              {"diagnostics", std::move(diagnostics)},
@@ -276,7 +379,7 @@ inline Reply create(std::string batch, std::string provider, std::string source_
              {"authorization", ""},
              {"result", Json::object()},
              {"error", ""}};
-  return {Code::ok, {}, state.dump()};
+  return {Code::ok, {}, with_raw_member(std::move(state), "source", std::move(source->raw))};
 }
 inline Reply resume(std::string raw, std::string route_raw) {
   auto state = decode(std::move(raw));
@@ -323,10 +426,11 @@ inline Reply apply(std::string raw, Action action) {
   if(!advance(*state)) return refused("Memory review revision exhausted.");
   return output(std::move(*state));
 }
-inline bool complete(State& state, E event, Json refs, std::optional<Json> provider, std::uint64_t increments = 1) {
+inline bool complete(State& state, E event, Json refs, std::optional<std::string> provider, std::uint64_t increments = 1) {
   if(!transition(state, event) || !advance(state, increments)) return false;
   Json result{{"references", std::move(refs)}, {"accepted", count(state, "accepted")}, {"skipped", count(state, "skipped")}};
-  if(provider && !provider->is_null()) result["provider_result"] = std::move(*provider);
+  if(provider) result["provider_result"] = nullptr;
+  state.provider_result_json = std::move(provider);
   state.value["result"] = std::move(result);
   state.value["drafts"] = Json::array();
   state.value["authorization"] = "";
@@ -370,10 +474,13 @@ inline Reply matches_provider(std::string raw, std::string provider, bool availa
 }
 inline Reply finish(std::string raw, std::string refs_raw, std::string provider_raw) {
   auto state = decode(std::move(raw));
-  auto refs = parsed(std::move(refs_raw)), provider = parsed(std::move(provider_raw));
-  if(!state || !refs || !strings(*refs) || !provider || !(provider->is_null() || provider->is_object()) ||
-     !digest_string(state->value.at("authorization").get<std::string>()))
-    return malformed();
+  auto refs = parsed(std::move(refs_raw));
+  auto provider = opaque_object(provider_raw);
+  if(!provider) {
+    auto absent = parsed(std::move(provider_raw));
+    if(!absent || !absent->is_null()) return malformed();
+  }
+  if(!state || !refs || !strings(*refs) || !digest_string(state->value.at("authorization").get<std::string>())) return malformed();
   if(!complete(*state, E::CompleteReceipt, std::move(*refs), std::move(provider))) return malformed();
   return output(std::move(*state));
 }
@@ -384,12 +491,13 @@ inline Reply reconcile(std::string raw, std::string digest, std::string receipt_
 }
 inline Reply fail(std::string raw, std::string diagnostic, std::string provider_raw) {
   auto state = decode(std::move(raw));
-  auto provider = parsed(std::move(provider_raw));
-  if(!state || !provider || !provider->is_object() || !digest_string(state->value.at("authorization").get<std::string>()) || !transition(*state, E::Fail) ||
+  auto provider = opaque_object(std::move(provider_raw));
+  if(!state || !provider || !digest_string(state->value.at("authorization").get<std::string>()) || !transition(*state, E::Fail) ||
      !advance(*state))
     return malformed();
   state->value["error"] = std::move(diagnostic);
-  state->value.at("result")["provider_result"] = std::move(*provider);
+  state->value.at("result")["provider_result"] = nullptr;
+  state->provider_result_json = std::move(*provider);
   return output(std::move(*state));
 }
 }

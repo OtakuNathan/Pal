@@ -281,10 +281,58 @@ def test_native_review_request_digest_matches_python_numeric_and_unicode_corpus(
         assert batch.digest == PortableReviewStatePolicy().request_batch(state).digest
 
 
-def test_native_review_request_digest_preserves_strict_state_refusal(native_policy):
-    # The existing strict native state decoder has a bounded numeric
-    # domain. Refuse rather than hashing a silently rounded source integer.
-    state = stage(PortableReviewStatePolicy(), {"large": 2**100 + 1})
+def test_native_review_source_opaque_integers_preserve_every_transition(native_policy):
+    portable = PortableReviewStatePolicy()
+    from dataclasses import asdict
+    from pal.memory.mutations import content_hash
+
+    source = {"source_kind": "compact", "task_id": "real-task",
+              "source_dependencies": [{"reference": "local", "opaque": 2**180 + 17}],
+              "nested": {"😀": [None, 2**100 + 1, -(2**127 + 3)], "zero": -0.0},
+              "normalization_diagnostics": ["fixture"]}
+    state = stage(native_policy, source, [FACT])
+    expected = stage(portable, source, [FACT])
+    assert state == expected
+    for policy in (native_policy, portable):
+        state = policy.apply(state, {"revision": state["revision"], "decision": "save",
+                                     "candidate_id": "c1", "field": "title",
+                                     "input_values": {"value": "修改"}}).state
+        assert state["source"] == source
+    state = native_policy.resume(state, ROUTE)
+    state = native_policy.apply(state, {"revision": state["revision"], "decision": "accept",
+                                       "candidate_id": "c1"}).state
+    batch = native_policy.request_batch(state)
+    assert batch.requests[0].payload["source"] == source
+    assert batch.digest == portable.request_batch(state).digest
+    assert batch.digest == content_hash([asdict(row) for row in batch.requests])
+    authorized = native_policy.submit(state, {"revision": state["revision"], "decision": "submit"},
+                                      len(batch.requests), batch.digest)
+    portable.check_submission(authorized, portable.request_batch(authorized).digest)
+    native_policy.check_submission(authorized, batch.digest)
+    provider_result = {"status": "error", "metadata": {"counter": 2**145 + 9}}
+    failed = native_policy.fail(authorized, "fixture", provider_result)
+    assert failed["source"] == source
+    assert failed["result"]["provider_result"] == provider_result
+    assert native_policy.resume(failed, ROUTE)["result"]["provider_result"] == provider_result
+    completed = native_policy.reconcile(failed, batch.digest, batch.digest, '["ref"]')
+    assert completed["source"] == source
+    assert completed["result"]["references"] == ["ref"]
+    assert "provider_result" not in completed["result"]
+    final_result = {**provider_result, "status": "ok", "payload": source}
+    finished = native_policy.finish(authorized, ["ref"], final_result)
+    assert finished["result"]["provider_result"] == final_result
+    assert native_policy.resume(finished, ROUTE)["result"]["provider_result"] == final_result
+
+
+def test_native_review_source_keeps_strict_authority_and_duplicate_refusals(native_policy):
+    # Opaque values do not change the existing typed binding domain.
+    state = stage(PortableReviewStatePolicy(), {"task_id": 2**100 + 1})
     state["drafts"][0]["decision"] = "accepted"
     with pytest.raises(RuntimeError, match="invalid durable"):
         native_policy.request_batch(state)
+    # An ambiguous nested object cannot silently alter a durable record.
+    state = stage(PortableReviewStatePolicy(), {"opaque": {"key": 1}})
+    state["drafts"][0]["decision"] = "accepted"
+    raw = json.dumps(state, separators=(",", ":")).replace('"key":1', '"key":1,"key":2')
+    receipt = native_policy._owner.requests(raw, "")
+    assert receipt[0] != 0 and receipt[2:] == ("", "")

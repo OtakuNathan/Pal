@@ -43,4 +43,7 @@ struct JsonObjectMember {
 };
 using JsonObjectMembers = std::vector<JsonObjectMember>;
 [[nodiscard]] Result<JsonObjectMembers> split_json_object(std::string_view input);
+// Same raw numeric domain, with duplicate keys refused at every depth.
+// Durable owner records use this without weakening the typed IR decoder.
+[[nodiscard]] Result<JsonObjectMembers> split_json_object_strict(std::string_view input);
 }
