@@ -12,6 +12,11 @@ struct RuntimeLeaseFailure {
   int system = 0, directory_cleanup = 0;
   RuntimeLeaseCleanup cleanup{};
 };
+enum class EndpointMigrationFenceCode { pending, inspection_failed };
+struct EndpointMigrationFenceFailure {
+  EndpointMigrationFenceCode code;
+  int system = 0;
+};
 // The root-directory lease excludes older independent Native hosts. The
 // package file lease is the exact inode used by the portable host, config
 // CLIs and offline package operations. Neither lock is a readiness flag.
@@ -34,6 +39,18 @@ public:
   RuntimeRootLease(RuntimeRootLease&&) noexcept = default;
   RuntimeRootLease& operator=(RuntimeRootLease&&) noexcept = default;
   [[nodiscard]] RuntimeLeaseCleanup close() noexcept { return {package_.close(), root_.close()}; }
+  // The offline endpoint migration owns this marker under the same package
+  // lease. Observe it relative to the held directory, before any database,
+  // journal or secret owner opens. Never read, follow, remove or repair it.
+  [[nodiscard]] std::optional<EndpointMigrationFenceFailure> endpoint_migration_fence() const noexcept {
+    if(!root_.valid() || !package_.valid()) return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed, EBADF};
+    struct stat info{};
+    int code;
+    do { code = ::fstatat(root_.get(), "endpoint-id-migration.json", &info, AT_SYMLINK_NOFOLLOW); } while(code && errno == EINTR);
+    if(!code) return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::pending};
+    if(errno == ENOENT) return {};
+    return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed, errno};
+  }
   [[nodiscard]] static std::variant<RuntimeRootLease, RuntimeLeaseFailure> acquire(std::string root_path) {
     persistence::Descriptor root, packages, file;
     auto fail = [&](RuntimeLeaseCode code, int system) -> std::variant<RuntimeRootLease, RuntimeLeaseFailure> {

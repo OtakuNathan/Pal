@@ -6629,3 +6629,28 @@ transaction mutants and five new operation mutants. The new bounded
 operation safety model explored 132 distinct states. No live activation
 or remote CI. This closes one ownership seam, not the full resident
 cutover or the remaining provider facade.
+
+### Fence incomplete offline endpoint migrations at independent startup
+
+The independent executable previously held the legacy offline-runtime
+lease but did not honor the existing endpoint ID migration recovery
+marker. A partially completed offline migration could therefore reach
+Native business composition. It now observes the exact existing
+endpoint-id-migration.json entry relative to the held root directory
+descriptor, after acquiring both leases and before even opening the
+database or reading the deployment. A present marker or an inspection
+failure refuses with a typed startup stage, code and OS error. The
+marker is not read, followed, rewritten or removed. A dangling symlink
+or FIFO also refuses immediately; the offline migration owner alone
+remains responsible for settlement. This is a cold durable-configuration
+guard, not a per-message or model-request compatibility gate.
+
+The rebuilt independent exception-disabled executable passed five
+local startup lease/migration regressions including the pinned legacy
+CLI refusal on the same private marker. Four marker types passed
+Memcheck with no definite/indirect/possible losses or memory errors.
+Eight focused bootstrap/restore/identity/control/bundle CTests passed.
+The refusal preserves the marker inode/content, database bytes and
+absence of journal or credential files, and relinquishes the exact
+legacy lease. No new state machine or change to generation, tool,
+plugin, or authorization behavior. No live activation/remote CI.

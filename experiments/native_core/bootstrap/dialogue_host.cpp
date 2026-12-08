@@ -209,6 +209,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   auto lease = RuntimeRootLease::acquire(root);
   if(auto* failure = std::get_if<RuntimeLeaseFailure>(&lease)) return fail(Stage::root_lock, std::move(*failure));
   impl.guard = std::get<RuntimeRootLease>(std::move(lease));
+  if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   manifest = std::filesystem::absolute(manifest, ec).lexically_normal().string();

@@ -24,10 +24,11 @@ enum class HumanStartupStage {
   catalogue,
   timestamp,
   selection,
-  control_routes
+  control_routes,
+  endpoint_migration
 };
 using HumanStartupEvidence = std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt,
-                                          model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure>;
+                                          model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure>;
 struct HumanHostClose {
   bool controls_closed = true;
   DialogueClose dialogue{true, {}};

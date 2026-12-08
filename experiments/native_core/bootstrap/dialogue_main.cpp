@@ -877,7 +877,7 @@ int startup_error(HumanStartupFailure failure) {
   using Stage = HumanStartupStage;
   static constexpr std::string_view stages[] = {"root",      "root_lock",    "database",      "deployment", "configuration", "identity", "identity_profile",
                                                 "key",       "restore_wait", "restore",       "epoch",      "secret_store",  "settings", "catalogue",
-                                                "timestamp", "selection",    "control_routes"};
+                                                "timestamp", "selection",    "control_routes", "endpoint_migration"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
   if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
     diagnostic["lease_code"] = static_cast<int>(lock->code);
@@ -885,6 +885,9 @@ int startup_error(HumanStartupFailure failure) {
     diagnostic["directory_cleanup"] = lock->directory_cleanup;
     diagnostic["package_cleanup"] = lock->cleanup.package;
     diagnostic["root_cleanup"] = lock->cleanup.root;
+  } else if(auto* migration = std::get_if<EndpointMigrationFenceFailure>(&failure.evidence)) {
+    diagnostic["migration_code"] = static_cast<int>(migration->code);
+    diagnostic["system"] = migration->system;
   } else if(auto* cfg = std::get_if<config::DialogueConfigFailure>(&failure.evidence)) {
     Json fields = Json::array();
     for(auto const& item : cfg->diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});

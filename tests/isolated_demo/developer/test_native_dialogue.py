@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sqlite3
+import sys
 import threading
 import select
 import time
@@ -1744,3 +1745,59 @@ def test_native_bootstrap_uses_legacy_exclusive_runtime_lease(tmp_path):
     path.unlink()
     attempt("deployment")
     assert path.is_file()
+
+
+@pytest.mark.parametrize("marker_kind", ["file", "directory", "dangling", "fifo"])
+def test_native_bootstrap_refuses_pending_endpoint_migration_before_opening_owners(tmp_path, marker_kind):
+    from pal.packages.process import runtime_lease
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root or not (Path(root) / "pal-native").is_file():
+        pytest.skip("independent native bootstrap not built")
+    cli = Path(root) / "pal-native"
+    db = tmp_path / "pal.sqlite3"
+    db.write_bytes(b"private unconverted database fixture")
+    marker = tmp_path / "endpoint-id-migration.json"
+    if marker_kind == "file":
+        marker.write_text('{"private":"opaque migration receipt"}')
+    elif marker_kind == "directory":
+        marker.mkdir()
+    elif marker_kind == "dangling":
+        marker.symlink_to("missing-target")
+    else:
+        os.mkfifo(marker)
+    before = marker.lstat()
+    command = [str(cli), "dialogue", "--runtime-root", str(tmp_path),
+               "--deployment", str(tmp_path / "missing-deployment.json")]
+    if os.environ.get("PAL_NATIVE_MIGRATION_MEMCHECK") == "1":
+        command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--track-fds=yes",
+                   "--errors-for-leak-kinds=definite,indirect,possible", *command]
+
+    # Refusal happens under the exact legacy lease, before reading either
+    # the marker body or the malformed database, deployment or key.
+    result = subprocess.run(command, input="", capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1, result.stderr
+    assert [json.loads(line) for line in result.stdout.splitlines()] == [
+        {"event": "error", "stage": "endpoint_migration", "migration_code": 0, "system": 0}
+    ]
+    after = marker.lstat()
+    assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
+        before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns)
+    assert db.read_bytes() == b"private unconverted database fixture"
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "secrets.json").exists()
+    assert "opaque migration receipt" not in result.stdout + result.stderr
+    if marker_kind == "file":
+        assert marker.read_text() == '{"private":"opaque migration receipt"}'
+        legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+        if legacy:
+            assert subprocess.check_output(["git", "-C", legacy, "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+            prior = subprocess.run(
+                [sys.executable, "-m", "pal.main", "llm", "list", "--runtime-root", str(tmp_path), "--json"],
+                cwd=legacy, env=dict(os.environ, PYTHONPATH=str(Path(legacy) / "src")),
+                capture_output=True, text=True, timeout=15)
+            assert prior.returncode == 2 and "Incomplete endpoint migration" in prior.stderr
+    # No orphan lock or irreversible change: the external migration owner
+    # remains responsible for resolving the marker.
+    with runtime_lease(tmp_path):
+        pass

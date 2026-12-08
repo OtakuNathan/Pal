@@ -299,7 +299,14 @@ directory/regular-file inodes; symlink and non-regular targets are
 refused without following or waiting on them. Both descriptors remain
 owned through physical shutdown, and failure releases any partial
 acquisition with explicit evidence. Release never unlinks the lease
-file. This does not make the private human composition production-ready;
+file. While holding both leases the host observes the existing
+`endpoint-id-migration.json` marker relative to the leased root descriptor.
+A present marker (including a symlink or non-regular entry), or an
+unprovable inspection, refuses startup with typed `endpoint_migration`
+evidence before opening any database, deployment, key or checkpoint.
+The native host never follows, reads, repairs or removes the marker.
+The offline migration owner retains its existing recovery responsibility.
+This does not make the private human composition production-ready;
 use only an isolated, offline runtime root. Authenticated presence/absence
 and the existing durable checkpoint CAS remain authoritative.
 
