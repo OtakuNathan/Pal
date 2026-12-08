@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import os
 import logging
 from dataclasses import asdict
 from typing import TYPE_CHECKING
@@ -17,7 +16,7 @@ from pal.control import ControlPlane, register_with_core as register_control_wit
 from pal.control.configuration import CoreConfigurationService
 from pal.core.runtime import PalCore
 from pal.core.native_host import NativeCoreHost
-from pal.core.native_profile import NativeCompositionProfile, select_native_profile
+from pal.core.native_profile import NativeCompositionProfile
 from pal.core.capabilities import register_with_core as register_core_with_core, register_native_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.native_runtime_config import NativeRuntimeConfiguration
@@ -143,12 +142,18 @@ def compose_runtime(
 
     from pal.memory.embedding_migration import require_completed_migration
     require_completed_migration(registration.runtime.runtime_root)
-    from pal.core.native_backend import load_native_extension
     if _native_startup is not None and (
             not native_core or _native_startup.root != registration.runtime.runtime_root.resolve()):
         raise RuntimeError("native startup selection belongs to another runtime")
-    native_module = (_native_startup.module if _native_startup is not None
-                     else load_native_extension() if native_core else None)
+    if native_core and _native_startup is None:
+        from pal.bootstrap.native_startup import NativeStartupSelection
+        _native_startup = NativeStartupSelection.select(registration.runtime.runtime_root)
+    native_module = _native_startup.module if _native_startup is not None else None
+    native_profile = _native_startup.profile if _native_startup is not None else NativeCompositionProfile()
+    persistence_bindings = _native_startup.persistence if _native_startup is not None else None
+    prompt_layout = _native_startup.prompt_layout if _native_startup is not None else None
+    history_bindings = _native_startup.history if _native_startup is not None else None
+    model_data_contract = _native_startup.model_data if _native_startup is not None else None
     passive = None
     if native_module is not None:
         from pal.bootstrap.native_passive import NativePassiveOwners
@@ -156,25 +161,6 @@ def compose_runtime(
     native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
-    native_profile = (_native_startup.profile if _native_startup is not None
-                      else select_native_profile(native_module, registration.runtime.runtime_root, os.environ))
-    if native_module is not None and _native_startup is None:
-        from pal.bootstrap.native_startup import NativeStartupSelection
-        _native_startup = NativeStartupSelection.bind(registration.runtime.runtime_root, native_module, native_profile)
-    persistence_bindings = _native_startup.persistence if _native_startup is not None else None
-    prompt_layout = _native_startup.prompt_layout if _native_startup is not None else None
-    history_bindings = None
-    if native_module is not None:
-        from pal.bootstrap.native_history import NativeHistoryBindings
-        history_bindings = NativeHistoryBindings.bind(native_module, native_profile)
-    model_data_contract = None
-    if native_module is not None:
-        from pal.llm.native_model_service import NativeModelDataContract
-        if native_profile.mode == "default" and not native_profile.model_required:
-            raise RuntimeError("native resident requires the complete model service declaration")
-        if native_profile.model:
-            model_data_contract = NativeModelDataContract.bind(
-                native_module, required=native_profile.mode == "default")
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():

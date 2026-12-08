@@ -42,7 +42,7 @@ The consuming Memory facade receives the exact admitted store and
 factories, not a second table constructed later.
 
 The default Native profile also binds `NativeModelDataContract` before
-memory storage recovery/migration. It requires the native model service and
+public provisioning or memory storage recovery/migration. It requires the native model service and
 the persisted data ABI declarations rather than selecting portable settings,
 endpoint catalogue or usage owners. The constructed ModelHost subsequently
 validates the actual required data methods before opening model settings
@@ -50,8 +50,12 @@ transactions. Explicit experimental pilots retain their declared selection;
 this is not yet independent Native LLM or resident composition.
 
 `NativeStartupSelection` transfers the one selected ABI inventory and
-already-bound persistence/Prompt owners across provisioning into
-composition. Default Native startup refuses an unmigrated legacy
+already-bound persistence, Prompt, History and Model data owners across
+provisioning into composition. Both public startup and direct composition
+use this same entry, with no second owner selection. The selected History
+table and model data contract are created without opening provider access
+or touching the runtime database; their exact identities reach Memory and
+ModelHost. Default Native startup refuses an unmigrated legacy
 journal or incomplete required journal/archive/Prompt contracts, rather
 than choosing a Python journal or layout. The root-format and these ABI
 checks occur before public runtime provisioning; direct composition

@@ -7790,3 +7790,33 @@ passed eight actual TLC models and nine expected mutant counterexamples.
 No new state machine. The production source gate still reports 20 old
 construction/call sites; the private artifact still has no production
 run command. No production activation or remote CI.
+
+### Admit History and Model data before runtime provisioning
+
+Public and direct Native bootstrap now use a single NativeStartupSelection
+entry. It binds the required History store, owner factory and checkpoint
+metadata and the required Model data contract alongside persistence and
+Prompt before public provisioning. The exact admitted objects reach the
+Memory and Model facades; composition does not reselect the profile or
+bind those declarations after provisioning. History allocation is in
+memory, and Model data binding opens no provider or database. Explicit
+pilot selection remains explicit. The remaining mixed-profile source gate
+now points at the actual selection call in NativeStartupSelection, not
+the removed duplicate selection in compose_runtime; no claim that the
+profile matrix or old Python business owners have been retired.
+
+Eight negative public startup cases with incomplete History or Model ABI
+cover new and existing roots; they refuse before the wizard is invoked,
+without creating the new root or changing existing database bytes. An
+actual Native session poisons profile selection and the two binding
+functions after selection and verifies that the same History table,
+checkpoint metadata and Model data contract reach their consumers.
+75 focused startup/profile/contract/source tests passed. Another 99
+boundary, storage, model-settings and cold-history cases passed, and
+the initially skipped pinned independent 27874658 Python settings oracle
+passed on rerun with its actual root supplied. Contract mypy (120 files)
+and strict startup mypy passed. Dynamic-access debt still fails its
+global gate: 31 pre-existing occurrences, zero new occurrences verified
+against HEAD and no allowlist change. No C++ state machine changed.
+20 production source sites, the full independent resident and release
+acceptance remain open. No live or remote CI changes.

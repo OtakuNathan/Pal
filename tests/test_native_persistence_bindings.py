@@ -1,4 +1,4 @@
-"""Default Native startup has one admitted persistence and Prompt boundary."""
+"""Default Native startup retains one admitted set of core data owners."""
 import asyncio
 from types import SimpleNamespace
 
@@ -167,33 +167,84 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     asyncio.run(run())
 
 
-def test_open_runtime_selects_and_binds_persistence_only_once(native_module, tmp_path, monkeypatch):
-    from pal.bootstrap import service
+@pytest.mark.parametrize("existing_database", [False, True])
+@pytest.mark.parametrize("field,diagnostic", [
+    ("HISTORY_PAYLOAD_ENABLED", "requires the complete history cut and payload contract"),
+    ("HISTORY_CONVERSATION_STAMPS_ENABLED", "conversation stamp owner contract unavailable"),
+    ("MODEL_SETTINGS_STORE_ENABLED", "model data contract unavailable: settings_store"),
+    ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
+])
+def test_public_startup_rejects_incomplete_history_and_model_before_provisioning(
+        native_module, tmp_path, monkeypatch, existing_database, field, diagnostic):
+    from pal.runtime_app import open_runtime
+    from pal.wizard import WizardService
+
+    clear_pilots(monkeypatch)
+    root = tmp_path / "runtime"
+    if existing_database:
+        root.mkdir()
+        (root / "pal.sqlite3").write_bytes(b"existing database sentinel")
+    monkeypatch.setattr(native_module, field, 0)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("provisioning entered without required History/Model ABI")
+
+    monkeypatch.setattr(WizardService, "provision_runtime", unexpected)
+    monkeypatch.setattr(WizardService, "provision_stub_runtime", unexpected)
+    with pytest.raises(RuntimeError, match=diagnostic):
+        open_runtime(root, native_core=True)
+    if existing_database:
+        assert list(root.iterdir()) == [root / "pal.sqlite3"]
+        assert (root / "pal.sqlite3").read_bytes() == b"existing database sentinel"
+    else:
+        assert not root.exists()
+
+
+def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp_path, monkeypatch):
+    from pal.bootstrap import native_startup
+    from pal.bootstrap.native_history import NativeHistoryBindings
+    from pal.llm.native_model_service import NativeModelDataContract, NativeModelHost
     from pal.runtime_app import open_runtime
 
     clear_pilots(monkeypatch)
     selected = []
+    host_contracts = []
     original = NativeStartupSelection.select
+    construct_host = NativeModelHost.__init__
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("composition selected an already admitted startup owner again")
 
     def observe(root):
         selection = original(root)
         selected.append(selection)
+        assert not root.exists()
+        monkeypatch.setattr(native_startup, "select_native_profile", unexpected)
+        monkeypatch.setattr(NativeHistoryBindings, "bind", staticmethod(unexpected))
+        monkeypatch.setattr(NativeModelDataContract, "bind", staticmethod(unexpected))
         return selection
 
+    def capture_host(self, module, **kwargs):
+        host_contracts.append(kwargs["data_contract"])
+        construct_host(self, module, **kwargs)
+
     monkeypatch.setattr(NativeStartupSelection, "select", staticmethod(observe))
-
-    def unexpected(*args):
-        pytest.fail("composition selected the runtime profile a second time")
-
-    monkeypatch.setattr(service, "select_native_profile", unexpected)
+    monkeypatch.setattr(NativeModelHost, "__init__", capture_host)
 
     async def run():
         handle = open_runtime(tmp_path / "runtime", native_core=True)
         try:
             assert len(selected) == 1
-            assert handle.native_profile is selected[0].profile
-            assert handle.native_persistence is selected[0].persistence
-            assert handle.core.context.prompt_layout is selected[0].prompt_layout
+            selection = selected[0]
+            assert handle.native_profile is selection.profile
+            assert handle.native_persistence is selection.persistence
+            assert handle.core.context.prompt_layout is selection.prompt_layout
+            assert handle.memory_service.l1_store.turns is selection.history.turns
+            assert handle.memory_service.history_owner_factory is selection.history.history_owner_factory
+            assert handle.core.context.module_registry.require(
+                "memory").runtime_state_port.native_checkpoint_metadata is selection.history.checkpoint_metadata
+            assert len(host_contracts) == 1 and host_contracts[0] is selection.model_data
+            assert selection.model_data.required
         finally:
             await handle.stop_async()
 

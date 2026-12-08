@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 from types import ModuleType
 
+from pal.bootstrap.native_history import NativeHistoryBindings
 from pal.bootstrap.native_persistence import NativePersistenceBindings
 from pal.core.native_backend import load_native_extension
 from pal.core.native_profile import NativeCompositionProfile, select_native_profile
 from pal.core.native_prompt_layout import NativePromptLayout
+from pal.llm.native_model_service import NativeModelDataContract
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +21,8 @@ class NativeStartupSelection:
     profile: NativeCompositionProfile
     persistence: NativePersistenceBindings
     prompt_layout: NativePromptLayout | None
+    history: NativeHistoryBindings
+    model_data: NativeModelDataContract | None
 
     @classmethod
     def bind(cls, root: Path, module: ModuleType, profile: NativeCompositionProfile) -> NativeStartupSelection:
@@ -27,7 +31,12 @@ class NativeStartupSelection:
         if profile.mode == "default" and not profile.prompt_layout:
             raise RuntimeError("native resident requires the prompt layout contract")
         layout = NativePromptLayout(module) if profile.prompt_layout else None
-        return cls(canonical, module, profile, persistence, layout)
+        history = NativeHistoryBindings.bind(module, profile)
+        if profile.mode == "default" and not profile.model_required:
+            raise RuntimeError("native resident requires the complete model service declaration")
+        model_data = (NativeModelDataContract.bind(module, required=profile.mode == "default")
+                      if profile.model else None)
+        return cls(canonical, module, profile, persistence, layout, history, model_data)
 
     @classmethod
     def select(cls, root: Path) -> NativeStartupSelection:
