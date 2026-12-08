@@ -193,7 +193,7 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   return {value.transport, true, std::move(value.reply)};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory const& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                                  std::string timezone) noexcept {
+                                                                  std::string timezone, std::optional<FixedPreambleCommit> next_preamble) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
@@ -212,6 +212,10 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   auto frozen = memory.records->validate_owned_compact_span(source.pin, source.stamp);
   if(!frozen.outcome) return {MemoryCheckpointCode::history, {}, frozen.outcome};
   if(!frozen.seen) return {MemoryCheckpointCode::history, {}, {TableCode::stale, "compact archive source changed"}};
+  if(next_preamble) {
+    auto valid = validate_fixed_preamble_commit(source.stamp, *next_preamble);
+    if(!valid) return {MemoryCheckpointCode::history, {}, valid};
+  }
   // The selected native history proof supplies all archived rows.
   // Calendar projection and authored outbox body are the existing native
   // codec; no compatibility DTO or old-mode fallback enters this owner.
@@ -222,11 +226,11 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   auto receipt = lane_->submit_archive_current({std::move(*prepared.batch), true});
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
   staged_.reset();
-  pending_.emplace(
-      Pending{Operation::archive_stage,
-              receipt.ticket.value,
-              {},
-              MemoryArchiveStaged{table.table, *sequence_, source.stamp, std::move(run), std::move(candidate), source.pin.stamp, std::move(prepared.header)}});
+  pending_.emplace(Pending{Operation::archive_stage,
+                           receipt.ticket.value,
+                           {},
+                           MemoryArchiveStaged{table.table, *sequence_, source.stamp, std::move(run), std::move(candidate), source.pin.stamp,
+                                               std::move(prepared.header), std::move(next_preamble)}});
   admitted.ticket = receipt.ticket.value;
   admitted.fd = lane_->archive_wake_fd();
   return admitted;
@@ -330,7 +334,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   auto prepared = memory.records->prepare_owned_compact_install(
       source.pin, source.stamp,
       {"compact-summary", TurnState::settled, 0, ir::Json{{"compact_retained_result_refs", ir::Json::array()}}, std::get<ir::MessageBatch>(std::move(sealed))},
-      false);
+      false, staged_->next_preamble);
   if(!prepared.outcome) return {{MemoryCheckpointCode::history, {}, prepared.outcome}};
   MemoryCompactInstall result;
   auto reject_table = [&](MemoryCheckpointAdmission failure) {

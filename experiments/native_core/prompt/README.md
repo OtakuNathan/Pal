@@ -164,3 +164,14 @@ source/target inputs reuse the same typed fixed-message validation;
 warm advice continues to consume the committed pin. A prospective
 next-epoch candidate may be passed to a confirmed portable handoff
 for post-compact target assessment, independently of the source seal.
+
+The native next-epoch projection uses the actual committed cut
+incarnation/generation to construct the successor message IDs and
+instruction baseline before compact. The detached baseline uses the
+existing planner's initial instruction-source ledger, not a second
+digest/coverage algorithm. The native History installation publishes
+that candidate with the new summary in the same table/cut/checkpoint
+transaction. Cold read-only advice still cannot publish anything;
+post-compact advice observes the newly committed pin. The actual
+driver verifies canonical message equality and the initial baseline
+against normal native cold PromptPlan publication.

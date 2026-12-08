@@ -112,7 +112,7 @@ struct DialogueHandoffOptions {
   std::uint32_t timeout_ms;
   // Read only upon explicit compact confirmation. The detached next
   // preamble is for post-compact advice, never the source projection.
-  std::optional<ir::MessageBatch> fixed_after_compact{};
+  std::optional<std::vector<prompt::EpochContribution>> next_authors{};
 };
 struct DialogueConfirmSelection {
   DialogueTicket advice;
@@ -136,7 +136,7 @@ struct DialogueCompactInput {
   model::policy::Request policy;
   model::budget::Limits limits;
   std::uint32_t timeout_ms;
-  std::optional<ir::MessageBatch> fixed_after_compact{};
+  std::optional<std::vector<prompt::EpochContribution>> next_authors{};
 };
 struct DialogueCompactReport {
   std::string run;

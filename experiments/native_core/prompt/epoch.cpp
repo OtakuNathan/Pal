@@ -78,6 +78,41 @@ FixedEpochResult prepare_fixed_epoch(std::string epoch, std::vector<EpochContrib
   if(auto* error = std::get_if<EpochFailure>(&authored)) return *error;
   return render_fixed(std::move(epoch), std::get<CompiledL1Surface>(authored), contributions);
 }
+FixedSuccessorResult prepare_fixed_successor(h::OwnerStamp source, std::vector<EpochContribution> contributions) {
+  if(source.generation == std::numeric_limits<std::uint64_t>::max() || !ir::valid_utf8(source.incarnation))
+    return EpochFailure{EpochCode::cut, {}, h::Status::invalid};
+  auto epoch = h::fixed_epoch_id(source.incarnation, source.generation + 1);
+  auto authored = compile_authors(contributions, true);
+  if(auto* error = std::get_if<EpochFailure>(&authored)) return *error;
+  auto compiled = std::get<CompiledL1Surface>(std::move(authored));
+  auto fixed = render_fixed(epoch, compiled, contributions);
+  if(auto* error = std::get_if<EpochFailure>(&fixed)) return *error;
+  // Derive the source baseline using the same history planner's initial
+  // instruction ledger algorithm, with no active record or dynamic R.
+  pc::Request plan;
+  plan.boundary = "compact-fixed";
+  plan.epoch = epoch;
+  for(auto const& entry : compiled.base.surface.entries) {
+    if(entry.kind != CandidateKind::instruction) continue;
+    if(entry.ordinal >= compiled.base.layout.blocks.size()) return author_failure(entry.ordinal);
+    auto const& block = compiled.base.layout.blocks[entry.ordinal];
+    auto& author = contributions[block.ordinal];
+    if(author.context || !valid_text(author.text)) return author_failure(block.ordinal);
+    auto candidate = text_candidate(ir::Role::developer, true, std::move(*author.text));
+    candidate.key = entry.key;
+    candidate.title = block.title;
+    plan.candidates.push_back(std::move(candidate));
+  }
+  auto baseline = pc::prepare("compact-summary", ir::Json::object(), h::MessageSeries{}, pc::ActiveIndex{}, std::move(plan), nullptr, nullptr,
+                              [](pc::ChecklistView&) -> std::optional<pc::Failure> { return {}; });
+  if(auto* error = std::get_if<pc::Failure>(&baseline)) return EpochFailure{EpochCode::history, {h::TableCode::plan, error->diagnostic}};
+  auto* result = std::get_if<pc::Plan>(&baseline);
+  if(!result || !result->additions.empty() || !result->state.contains("preamble_sources"))
+    return EpochFailure{EpochCode::history, {h::TableCode::plan, "invalid next fixed instruction baseline"}};
+  h::FixedPreambleCommit candidate{std::move(epoch), std::get<ir::MessageBatch>(std::move(fixed)), std::move(result->state["preamble_sources"])};
+  if(auto valid = h::validate_fixed_preamble_commit(source, candidate); !valid) return history_failure(valid);
+  return candidate;
+}
 bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept {
   if(!fixed) return false;
   for(auto const& message : *fixed)
@@ -96,7 +131,7 @@ EpochRead observe_epoch(h::TurnTable const& table, h::CutAuthority const& cut) {
   if(!ir::valid_utf8(current.stamp->incarnation)) return EpochFailure{EpochCode::cut, {}, h::Status::invalid};
   // Same schema/spelling as the portable owner, including non-ASCII
   // incarnation escaping. Promotion changes cut revision, not this epoch.
-  auto epoch = ir::Json::array({current.stamp->incarnation, current.stamp->generation}).dump(-1, ' ', true);
+  auto epoch = h::fixed_epoch_id(current.stamp->incarnation, current.stamp->generation);
   auto pinned = table.preamble_identity(epoch);
   if(!pinned.outcome) return history_failure(pinned.outcome);
   return EpochObservation{identity.table, std::move(epoch), pinned.token};

@@ -167,6 +167,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        fixed_commit = SPEC / "DialogueFixedCommitSafety.tla"
+        check(fixed_commit, "fixed_commit", True)
+        source = fixed_commit.read_text()
+        for name, before, after, invariant in (
+            ("fixed_restore_db", r"/\ live'=durable", r"/\ live'=db", "BeforeInstall"),
+            ("fixed_stage_db", r"/\ staged'=candidate", r"/\ staged'=db", "StagedExact"),
+            ("fixed_install_db", r"/\ live'=staged", r"/\ live'=db", "InstalledExact"),
+            ("fixed_unjoined_save", r'/\ live=durable /\ Next /\ event' + "'=\"ReconcileCompact\"",
+             r'/\ Next /\ event' + "'=\"ReconcileCompact\"", "BeforeInstall"),
+            ("fixed_generation_db", r"/\ used'=live", r"/\ used'=db", "GenerationExact"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / fixed_commit.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         # Verify the actual generated model-host compact phase as well
         # for the new standalone fixed-successor identity invariant.
         compact_phase = SPEC / "CompactAdmissionPhase.tla"

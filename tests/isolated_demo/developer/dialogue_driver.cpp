@@ -577,7 +577,15 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(failure.ready && failure.transport.ok() && failure.storage && failure.storage->code != archive::Code::ok &&
         failure.storage->extent == archive::Extent::not_applied && !failure.staged);
   check(std::filesystem::remove(nonexistent, ec) && !ec);
-  auto pending = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  std::vector<pr::EpochContribution> authors{
+      {{"identity", "system", "", "", 10, 0, true, false, false}, {"private.identity", "", false, false}, "next fixture identity", {}},
+      {{"persona", "developer", "", "", 11, 0, true, false, false}, {"private.persona", "", false, false}, "next fixture persona", {}}};
+  auto next_preamble = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(source.stamp, std::move(authors)));
+  auto wrong_preamble = next_preamble;
+  wrong_preamble.epoch = "wrong-epoch";
+  auto invalid_preamble = storage.begin_compact_archive(*memory, source, run, candidate, "UTC", std::move(wrong_preamble));
+  check(invalid_preamble.code == b::MemoryCheckpointCode::history && invalid_preamble.history.code == h::TableCode::schema);
+  auto pending = storage.begin_compact_archive(*memory, source, run, candidate, "UTC", next_preamble);
   check(pending.code == b::MemoryCheckpointCode::ok && pending.fd >= 0);
   check(storage.take_compact_archive(pending.ticket + 1).transport.code == p::Code::stale &&
         storage.take_save(pending.ticket).transport.code == p::Code::stale && storage.begin_restore().code == b::MemoryCheckpointCode::busy &&
@@ -585,6 +593,10 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
         storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::busy && storage.close().code == p::Code::busy);
   wait(pending);
   auto joined = storage.take_compact_archive(pending.ticket);
+  check(joined.staged && joined.staged->next_preamble && joined.staged->next_preamble->messages == next_preamble.messages);
+  // The returned receipt is detached evidence, not mutable authority.
+  // Its alteration cannot substitute the actual staged fixed candidate.
+  joined.staged->next_preamble->epoch = "not-authority";
   check(joined.ready && joined.transport.ok() && joined.storage && joined.storage->code == archive::Code::ok &&
         joined.storage->extent == archive::Extent::committed && joined.staged && joined.staged->checkpoint_sequence == 2 &&
         joined.staged->table == projection.epoch.table && joined.staged->run == run && joined.staged->candidate == candidate &&
@@ -650,7 +662,12 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto record = memory->cut->read_run(run);
   check(record.status == h::Status::ok && record.run && record.run->phase == h::RunPhase::committed &&
         record.run->committed_revision == installed.cut->revision);
-  check(take<pr::EpochObservation>(pr::observe_epoch(*memory->records, *memory->cut)).cold());
+  auto committed_epoch = take<pr::EpochObservation>(pr::observe_epoch(*memory->records, *memory->cut));
+  check(!committed_epoch.cold() && committed_epoch.epoch == next_preamble.epoch);
+  auto fixed = memory->records->preamble_batch(committed_epoch.epoch, committed_epoch.preamble);
+  check(bool(fixed.outcome) && fixed.wire && fixed.wire->size() == next_preamble.messages->size());
+  for(std::size_t i = 0; i < fixed.wire->size(); ++i)
+    check(take<ir::Json>(ir::encode_message((*fixed.wire)[i])) == take<ir::Json>(ir::encode_message((*next_preamble.messages)[i])));
   auto metadata = memory->metadata->read();
   check(metadata.code == p::memory_metadata::Code::ok && metadata.context_epoch == 1 && metadata.receipts.size() == 1 &&
         metadata.receipts.front().op_id == run && metadata.receipts.front().removed_turn_ids == installed.retired);
@@ -681,6 +698,11 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     wait(reading);
     auto fresh = external.take_restore(reading.ticket);
     check(fresh.ready && fresh.transport.ok() && fresh.recovery && fresh.recovery->sequence == 3 && fresh.recovery->memory);
+    auto restored_epoch = take<pr::EpochObservation>(pr::observe_epoch(*fresh.recovery->memory->records, *fresh.recovery->memory->cut));
+    check(!restored_epoch.cold() && restored_epoch.epoch == next_preamble.epoch);
+    auto restored_fixed = fresh.recovery->memory->records->frozen_preamble(restored_epoch.epoch, {});
+    check(bool(restored_fixed.outcome) &&
+          h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(restored_fixed.payload))["sources"], next_preamble.sources));
     auto changed = fresh.recovery->memory->metadata->read();
     changed.background_ids.push_back("private-concurrent-checkpoint");
     check(fresh.recovery->memory->metadata->replace({changed.context_epoch, std::move(changed.background_ids), std::move(changed.receipts), {}}).code ==

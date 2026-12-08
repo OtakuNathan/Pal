@@ -689,7 +689,7 @@ class DialogueOwner::Impl {
     if(!available_ticket()) return finish_compact(true, fault(DialogueCode::exhausted));
     auto receipt = memory_->read([&](ColdMemory const& state) {
       return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
-                                             current.input.timezone);
+                                             current.input.timezone, std::move(current.source.next_preamble));
     });
     auto operation = storage_operation<E::ArchiveCompact>(DialogueOperation::compact_archive, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
@@ -859,11 +859,11 @@ public:
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
     return std::get<pr::EpochObservation>(std::move(value));
   }
-  std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<ir::MessageBatch> next_fixed = {}) {
+  std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors = {}) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
-    auto captured = memory_->read([next_fixed = std::move(next_fixed)](ColdMemory const& state) mutable {
-      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_fixed));
+    auto captured = memory_->read([next_authors = std::move(next_authors)](ColdMemory const& state) mutable {
+      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_authors));
     });
     if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
@@ -877,7 +877,7 @@ public:
     if(!valid_identity(input.run) || input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms ||
        !input.limits.catalogue_owned || input.limits.verify)
       return fault(DialogueCode::invalid);
-    auto source = capture_compact(std::move(input.fixed_after_compact));
+    auto source = capture_compact(std::move(input.next_authors));
     if(auto* error = std::get_if<DialogueFault>(&source)) return std::move(*error);
     return start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(source)));
   }
@@ -1074,8 +1074,7 @@ public:
     if(!confirmation.handoff) return fault(DialogueCode::advice_required);
     if(!valid_identity(confirmation.timestamp) || !valid_identity(confirmation.handoff->run) || confirmation.handoff->run.size() > 256 ||
        !valid_identity(confirmation.handoff->timezone) || !confirmation.handoff->timeout_ms || !advice_->proposal.expected_active ||
-       advice_->proposal.expected_active != observed_active_ ||
-       (confirmation.handoff->fixed_after_compact && !pr::valid_fixed_epoch(*confirmation.handoff->fixed_after_compact)))
+       advice_->proposal.expected_active != observed_active_)
       return fault(DialogueCode::invalid);
     // Reobserve the actual durable selection before any model effect;
     // a stale external settings writer must not authorize old advice.
@@ -1112,7 +1111,8 @@ public:
         if(!pinned.wire) return fault(DialogueCode::history);
         fixed = std::move(pinned.wire);
       }
-      auto source = pr::capture_compact_projection(*state.records, *state.cut, epoch.cold() ? std::optional<ir::MessageBatch>{fixed} : std::nullopt, true);
+      auto source = pr::capture_compact_projection(*state.records, *state.cut, epoch.cold() ? std::optional<ir::MessageBatch>{fixed} : std::nullopt, true,
+                                                   std::move(handoff.options.next_authors));
       if(auto* error = std::get_if<h::TableOutcome>(&source)) return history_fault(*error);
       if(auto* error = std::get_if<pr::EpochFailure>(&source)) return fault(DialogueCode::prompt, *error);
       return std::pair{std::get<pr::CompactProjection>(std::move(source)), std::move(fixed)};
@@ -1130,10 +1130,12 @@ public:
     auto& handoff = *handoff_;
     auto const& request = handoff.request;
     m::HostGenerationPolicyQuery query{request.endpoint, request.digest, request.generation, request.policy, {}, false, ""};
-    auto captured = memory_->write([&](ColdMemory& state) {
+    auto captured = memory_->write([&](ColdMemory& state) -> pr::SwitchProjection {
+      auto observed = pr::observe_epoch(*state.records, *state.cut);
+      if(auto* failure = std::get_if<pr::EpochFailure>(&observed)) return *failure;
+      auto cold = std::get<pr::EpochObservation>(observed).cold();
       return pr::capture_switch(*state.records, *state.cut,
-                                {std::move(query), request.surface, request.limits,
-                                 handoff.options.fixed_after_compact ? handoff.options.fixed_after_compact : std::optional<ir::MessageBatch>{handoff.fixed}});
+                                {std::move(query), request.surface, request.limits, cold ? std::optional<ir::MessageBatch>{handoff.fixed} : std::nullopt});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return finish_handoff(true, history_fault(*error));
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return finish_handoff(true, fault(DialogueCode::prompt, *error));

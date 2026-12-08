@@ -551,3 +551,29 @@ persona visibility on the same opaque shape when the accepted profile
 is unchanged after Compact; durable retention of a prospective profile
 when the DB is edited between Compact and the next cold turn is still
 a separate persistence obligation.
+
+### Durable next-epoch preamble ownership
+
+The persisted-identity v2 route prepares the exact next-epoch fixed
+instructions using the committed source stamp. The same native planner
+constructs their baseline. The next batch is retained separately from
+the actual compact source and, for opaque mode, is the fixed input
+that the model program verifies. Once the actual candidate is accepted,
+the archive-stage receipt retains the fixed candidate until installation.
+
+History commits the next preamble within the compact summary record's
+existing prompt-context metadata. The table/cut/ledger transaction and
+authenticated checkpoint own its publication. No separate profile file
+or mutable copy acts as authority. Restore recovers the summary's pin
+before any new turn. A restored warm pin needs no profile-body read;
+a malformed pending row is a refusal for a future explicit compact,
+not for an ordinary warm turn. Target reassessment after a portable
+handoff uses the committed preamble. The original v1 fixture and legacy
+cold checkpoints without this pin continue using their existing
+cold author supply.
+
+Loopback tests now modify the identity database between durable compact
+and the first new turn/restart, including malformed data. The warm
+shape wire still uses the exact counted/committed fixed instructions.
+This supersedes the pending persistence limitation in the preceding
+opaque successor section, for the independent v2 composition.

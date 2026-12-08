@@ -130,6 +130,41 @@ struct TablePreambleBatch {
   ir::MessageBatch messages{}, wire{};
   bool plain_instruction = false;
 };
+// Detached next-epoch authored fixed instructions. This becomes a
+// History-owned preamble only as part of compact table publication.
+struct FixedPreambleCommit {
+  std::string epoch;
+  ir::MessageBatch messages;
+  ir::Json sources;
+};
+inline std::string fixed_epoch_id(std::string const& incarnation, std::uint64_t generation) {
+  return ir::Json::array({incarnation, generation}).dump(-1, ' ', true);
+}
+inline TableOutcome validate_fixed_preamble_commit(OwnerStamp const& source, FixedPreambleCommit const& value) {
+  if(source.generation == std::numeric_limits<std::uint64_t>::max() || !ir::valid_utf8(source.incarnation) ||
+     value.epoch != fixed_epoch_id(source.incarnation, source.generation + 1) || !value.messages || !prompt_context::valid_sources(value.sources))
+    return {TableCode::schema, "invalid next prompt epoch"};
+  auto digest = prompt_context::digest(value.epoch);
+  auto* hash = std::get_if<std::string>(&digest);
+  if(!hash) return {TableCode::plan, "next prompt epoch identity unavailable"};
+  bool system = false, developer = false;
+  for(auto const& message : *value.messages) {
+    if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
+       message.state != ir::State::complete || message.instruction_scope != ir::Scope::persistent || message.replay || message.controls.has_effort() ||
+       message.controls.cache_boundary != ir::CacheBoundary::none || !message.metadata.empty() || message.owner.conversation.present() ||
+       std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))
+      return {TableCode::schema, "invalid next fixed instruction"};
+    auto is_system = message.role == ir::Role::system;
+    if((is_system && (system || developer)) || (!is_system && developer) || message.message_id != "preamble:" + *hash + (is_system ? ":system" : ":developer"))
+      return {TableCode::schema, "invalid next fixed instruction identity"};
+    if(is_system) system = true;
+    else developer = true;
+  }
+  for(auto const& source : value.sources)
+    if(!prompt_context::truth(source, "instruction") || !prompt_context::truth(source, "prefix") || prompt_context::truth(source, "withdrawn"))
+      return {TableCode::schema, "invalid next fixed instruction evidence"};
+  return {};
+}
 struct TablePreamble {
   TableOutcome outcome;
   TableNumber token{};
@@ -4119,7 +4154,8 @@ public:
     if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
     return prepare_compact_install_decoded(cut, std::get<DecodedTurn>(std::move(decoded)), include_refs);
   }
-  [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs) {
+  [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs,
+                                                                   std::optional<FixedPreambleCommit> next_preamble = {}) {
     auto fence = validate_owned_compact_span(std::move(pin), stamp);
     if(!fence.outcome) return {fence.outcome};
     if(!fence.seen) return {{TableCode::stale, "native frozen compact source changed"}};
@@ -4127,6 +4163,25 @@ public:
        seed.messages->front().role != ir::Role::assistant || seed.messages->front().state != ir::State::complete ||
        seed.messages->front().semantic_kind != "runtime_context_summary")
       return {{TableCode::schema, "invalid native compact seed"}};
+    if(next_preamble) {
+      if(auto valid = validate_fixed_preamble_commit(stamp, *next_preamble); !valid) return {valid};
+      if(seed.metadata.contains("prompt_context_state")) return {{TableCode::schema, "duplicate compact preamble authority"}};
+      ir::Json stable = ir::Json::array();
+      for(auto const& message : *next_preamble->messages) {
+        auto encoded = ir::encode_message(message);
+        if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
+        stable.push_back(std::get<ir::Json>(std::move(encoded)));
+      }
+      // Use the existing checkpoint/restore record schema. The summary's
+      // metadata owns the same pin as later ordinary records, not an
+      // additional provider-facing History message.
+      seed.metadata["prompt_context_state"] = {{"version", 1},
+                                               {"stable", std::move(stable)},
+                                               {"preamble_epoch", std::move(next_preamble->epoch)},
+                                               {"preamble_sources", std::move(next_preamble->sources)},
+                                               {"sources", ir::Json::object()},
+                                               {"events", ir::Json::object()}};
+    }
     auto decoded = validate_turn(std::move(seed));
     if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
     return prepare_compact_install_decoded({stamp.whole, stamp.intra}, std::get<DecodedTurn>(std::move(decoded)), include_refs);

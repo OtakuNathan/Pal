@@ -56,6 +56,7 @@ struct MemoryArchiveStaged {
   std::uint64_t table, checkpoint_sequence;
   history::OwnerStamp cut;
   std::string run, candidate, source_stamp, header;
+  std::optional<history::FixedPreambleCommit> next_preamble{};
 };
 struct MemoryArchiveJoin {
   persistence::Failure transport{};
@@ -137,7 +138,7 @@ public:
   // necessary but not sufficient: the exact captured cut/generation, table,
   // messages, record headers and current candidate are all checked.
   [[nodiscard]] MemoryCheckpointAdmission begin_compact_archive(ColdMemory const&, MemoryArchiveSource, std::string run, std::string candidate,
-                                                                std::string timezone) noexcept;
+                                                                std::string timezone, std::optional<history::FixedPreambleCommit> next_preamble = {}) noexcept;
   [[nodiscard]] MemoryArchiveJoin take_compact_archive(std::uint64_t ticket) noexcept;
   // Requires the owner's internally retained successful archive receipt.
   // The candidate document is independently revalidated and identity-

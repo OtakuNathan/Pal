@@ -58,6 +58,8 @@ using FixedEpochResult = std::variant<ir::MessageBatch, EpochFailure>;
 // layout, renderer and stable message construction. No table mutation.
 [[nodiscard]] FixedEpochResult prepare_fixed_epoch(std::string epoch, std::vector<EpochContribution> contributions);
 [[nodiscard]] bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept;
+using FixedSuccessorResult = std::variant<history::FixedPreambleCommit, EpochFailure>;
+[[nodiscard]] FixedSuccessorResult prepare_fixed_successor(history::OwnerStamp source, std::vector<EpochContribution> contributions);
 
 // The only synchronous local borrows are the two resident-affine owners.
 // No reference crosses a suspension. The enclosing publication transaction

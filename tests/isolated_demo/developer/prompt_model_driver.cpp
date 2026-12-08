@@ -282,6 +282,9 @@ void epoch_only() {
   invalid_utf8.front().text = std::string(1, static_cast<char>(0xff));
   auto malformed = pr::prepare_epoch(*state.records, *state.cut, {cold, "epoch-turn", "private-continuity", opening.token, std::move(invalid_utf8)}, false);
   check(std::get<pr::EpochFailure>(malformed).code == pr::EpochCode::author);
+  auto source_stamp = state.cut->read();
+  check(source_stamp.status == h::Status::ok && source_stamp.stamp);
+  auto initial_baseline = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(*source_stamp.stamp, contributions(true)));
   auto expected_fixed = take<ir::MessageBatch>(pr::prepare_fixed_epoch(cold.epoch, contributions(true)));
   check(pr::valid_fixed_epoch(expected_fixed) && cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
   auto invalid_fixed = contributions(true);
@@ -299,6 +302,9 @@ void epoch_only() {
   check(expected_fixed->size() == pinned.wire->size());
   for(std::size_t i = 0; i < expected_fixed->size(); ++i)
     check(take<ir::Json>(ir::encode_message((*expected_fixed)[i])) == take<ir::Json>(ir::encode_message((*pinned.wire)[i])));
+  auto initial_ledger = state.records->frozen_preamble(warm.epoch, {});
+  check(bool(initial_ledger.outcome) &&
+        h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(initial_ledger.payload))["sources"], initial_baseline.sources));
   auto prior = state.records->model_projection("", "epoch-turn", token);
   check(bool(prior.outcome) && prior.right);
   // A changed persona is not read on the warm epoch; an actual changed
@@ -337,6 +343,8 @@ void epoch_only() {
   check(staged.mutation.changed);
   auto old = state.cut->read();
   check(old.status == h::Status::ok && old.stamp);
+  auto next_fixed = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(*old.stamp, contributions(true, "new persona", "new guidance")));
+  check(bool(h::validate_fixed_preamble_commit(*old.stamp, next_fixed)));
   auto next = *old.stamp;
   next.cut_id = "new-cut";
   next.whole = 1;
@@ -355,6 +363,9 @@ void epoch_only() {
   auto refreshed = state.records->preamble_batch(frozen.epoch, frozen.preamble);
   check(!frozen.cold() && bool(refreshed.outcome) && refreshed.wire != pinned.wire &&
         std::get<ir::Text>((*refreshed.wire)[1].parts.front()).text.find("new persona") != std::string::npos);
+  check(next_fixed.epoch == frozen.epoch && next_fixed.messages->size() == refreshed.wire->size());
+  for(std::size_t i = 0; i < next_fixed.messages->size(); ++i)
+    check(take<ir::Json>(ir::encode_message((*next_fixed.messages)[i])) == take<ir::Json>(ir::encode_message((*refreshed.wire)[i])));
   check(bool(state.records->model_projection("", "epoch-turn", token).outcome));
 }
 int main(int argc, char** argv) {

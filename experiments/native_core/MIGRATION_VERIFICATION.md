@@ -9149,3 +9149,44 @@ SONAME 129 (additive native port symbols).
   dialogue driver
   389da600bb71aaf256b585339907659864c474d9ebdc07cf50d79308fd588586.
   No production activation or full production graph acceptance.
+
+### Durable next-epoch preamble in native compact publication
+
+- Native Prompt constructs fixed messages for the actual next committed
+  cut generation and obtains initial instruction baseline from the
+  existing History planner. The staged archive receipt retains that
+  candidate, independently of the old source. Native History installs
+  it in the existing summary prompt-context record, with the table/cut/
+  ledger and authenticated checkpoint. No host/image/IR ABI or storage
+  schema revision, no new runtime phase. Returned archive receipt
+  mutation cannot replace the owner's candidate.
+- Actual native driver compares exact successor message records and
+  the initial-source baseline to normal cold PromptPlan, refuses a
+  wrong successor epoch before archive effect, validates staged receipt
+  isolation, and verifies the committed pin/ledger after authenticated
+  restore and subsequent ordinary generation. Existing archive
+  obstruction and stale-head checks retained.
+- Actual private v2 CLI tests semantic, opaque and portable handoff
+  compact; valid or malformed persona DB edits after successful
+  compact but before first next-epoch generation/restart do not thaw
+  the preamble. Failed compact retains old epoch; opaque verified
+  successor count input equals next actual shape input prefix.
+  Warm restore skips the profile-body read; temporary cold author
+  copies are retired after publication. Direct compatible controls
+  keep the committed pin even when pending identity is invalid.
+- Final independent exception-disabled Release: 23 focused pytest,
+  8 CTest. Rebuilt rich edge history/restore/checkpoint/prompt/archives:
+  283 focused pytest and 3 CTest, no skips. Generated Dialogue and
+  CompactAdmission phase conformance and pinned TLC: 14 safe models,
+  37 expected mutants (including the new staged/installed/restore/
+  generation fixed-identity and unjoined-save guard checks).
+- Unsuppressed Valgrind Memcheck of the final CLI profile fixtures and
+  persisted native storage driver: zero definite, indirect, possible
+  lost bytes and zero memory access errors. CLI links host 139, IR 32,
+  no libpython. Final SHA256 CLI
+  1513ddfe57e379b4363884a7658e107bc20f5c623d34645c2713a659c914b7c7;
+  dialogue driver
+  acd6af8883adcfaf5197e1cd5f2d9614c8d78deb8d1a56df493c38a4143d00f1;
+  prompt driver
+  a9e25ac491910a1b4f64f9e376429761d390c705645c641dab04f36aabca2798.
+  No full production graph acceptance or live activation.

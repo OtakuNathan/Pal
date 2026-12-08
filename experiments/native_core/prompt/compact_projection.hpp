@@ -15,11 +15,12 @@ struct CompactProjection {
   history::FrozenSpanPin source_pin;
   history::FrozenCompactInput source;
   history::CompactSuccessorPin successor;
+  std::optional<history::FixedPreambleCommit> next_preamble{};
 };
 using CompactProjectionResult = std::variant<CompactProjection, history::TableOutcome, EpochFailure>;
 [[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut,
                                                                         std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false,
-                                                                        std::optional<ir::MessageBatch> next_fixed = {}) {
+                                                                        std::optional<std::vector<EpochContribution>> next_authors = {}) {
   namespace h = history;
   auto current = cut.read();
   if(current.status != h::Status::ok || !current.stamp)
@@ -54,11 +55,16 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
   auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema);
   if(!source.outcome) return source.outcome;
-  if(next_fixed && !valid_fixed_epoch(*next_fixed)) return h::TableOutcome{h::TableCode::schema, "invalid compact successor instructions"};
+  std::optional<h::FixedPreambleCommit> next_preamble;
+  if(next_authors) {
+    auto prepared = prepare_fixed_successor(stamp, std::move(*next_authors));
+    if(auto* failure = std::get_if<EpochFailure>(&prepared)) return *failure;
+    next_preamble.emplace(std::get<h::FixedPreambleCommit>(std::move(prepared)));
+  }
   auto successor =
-      h::project_owned_compact_successor(table, captured.pin, next_fixed ? std::move(*next_fixed) : std::move(preamble), model::replay::window_schema);
+      h::project_owned_compact_successor(table, captured.pin, next_preamble ? next_preamble->messages : std::move(preamble), model::replay::window_schema);
   if(!successor.outcome) return successor.outcome;
-  return CompactProjection{std::move(stamp), std::move(epoch), std::move(captured.pin), std::move(source), std::move(successor.pin)};
+  return CompactProjection{std::move(stamp), std::move(epoch), std::move(captured.pin), std::move(source), std::move(successor.pin), std::move(next_preamble)};
 }
 [[nodiscard]] inline std::optional<history::TableOutcome> validate_compact_source(history::TurnTable const& table, history::CutAuthority const& cut,
                                                                                   CompactProjection const& projection) {

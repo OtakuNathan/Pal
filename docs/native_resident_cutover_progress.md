@@ -4534,3 +4534,66 @@ The next separate persistence obligation is to retain the accepted
 prospective preamble across a profile database edit between successful
 Compact and the next cold turn/restart; the CLI currently reloads
 identity at startup. No production activation or full graph acceptance.
+
+### Compact publishes the next fixed preamble in the same durable history transaction
+
+The fixed-successor ownership obligation above is now composed into
+the actual History/Memory transaction. The native Prompt owner prepares
+the prospective stable message batch for the exact next committed cut
+generation, and derives its instruction baseline using the same existing
+history planner's initial-source ledger. The current frozen source is
+untouched. Opaque successor counting consumes the prospective batch;
+semantic/handoff compaction uses the same candidate for publication.
+The Memory archive-stage receipt retains that exact validated candidate
+together with the run/cut/candidate/source identity. Altering a detached
+receipt cannot change the retained candidate.
+
+The native compact summary's existing prompt-context metadata carries
+the next epoch id, stable message records and baseline. It is prepared
+inside the original whole-record table replacement and cut transaction
+and saved through the existing authenticated checkpoint. No additional
+history message, new file, external DB write, or alternate schema is
+introduced. Restoring the summary reconstitutes its preamble pin before
+the first ordinary turn. Post-compact model advice now reads that
+committed pin rather than a separate speculative body. A failed compact
+or unjoined checkpoint cannot grant a new durable fixed epoch.
+
+The independent persisted-identity entry only reads profile bodies
+on genuinely cold startup or explicit compact control. A restored
+warm pin is authoritative even if the pending profile row is malformed.
+Temporary cold author copies are retired after successful ordinary
+publication or Compact. The v1/private literal path and old checkpoints
+without a pinned compact preamble remain readable; the v2 persisted
+identity path supplies the new fixed candidate.
+
+Private actual CLI fixtures alter persona/preferences after successful
+compact but before the first new generation, both with valid and
+malformed replacement rows. Semantic and opaque compaction and
+cross-shape handoff continue with the committed previous candidate;
+opaque count wire exactly matches the subsequent real generation
+prefix. The native storage fixture tests wrong successor epoch refusal,
+detached stage receipt modification, correct install/save/restore,
+and archive contention/recovery. This closes the described independent
+fixed-prefix persistence obligation. Production Bootstrap/Control/
+Channel/extension integration and full release gates remain open.
+
+### Current original-plan gate audit
+
+The prior stage audit was recorded at host ABI 123. Current host ABI
+139 and the independent executable provide substantially stronger
+module/composition evidence, but do not establish the production exit
+condition.
+
+| Original stage | Current evidence / outstanding gate |
+| --- | --- |
+| 0 — Baseline / entry | Independent exception-disabled native executable with no libpython, authenticated restore and actual ordinary dialogue; production entry still uses Python `runtime_app` / `asyncio.run`. |
+| 1 — Dual-track IR / History | Native semantic/owner separation, frozen projection, native checkpoint codec and cold history restoration, durable fixed epoch. Full production import/materialization boundary is not established. |
+| 2 — LLM / model control | Independent actual catalogue, model/effort controls, portable handoff and both compact strategies, shape-owned access and count receipts. Python production bootstrap still constructs `LLMRuntime`; `NativeRouteAdmission` and legacy _admit remain reachable in the mixed runtime. |
+| 3 — Prompt / Turn | Independent ordinary human dialogue uses native prompt, model, physical joins and Memory publication; production `native_host.py` still builds `NativeRoundEffects`. The complete production effect/turn graph has not been accepted. |
+| 4 — Memory / configuration / identity | Independent actual authenticated save/restore, archive reconciliation, semantic/opaque compaction, durable next preamble, native configuration/identity reads. Production bootstrap still constructs Python `MemoryService`; complete production module snapshot/restoration remains open. |
+| 5 — Control / Channel / extension boundary | Native components and human-control lexer/transactions exist; standalone stdin dialogue is not production Channel Hub or complete extension graph. |
+| 6 — Formal composition / cleanup | Production entry, plugin and other resident compositions still need their own acceptance; mixed migration paths still exist. No release gate or deployment claim. |
+
+Focused verification and private local fixtures must not be read as
+whole-production parity. Keep the original plan as the authoritative
+exit condition.

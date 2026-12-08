@@ -146,7 +146,12 @@ public:
       return true;
     }
     owner_.emplace();
-    if(!owner_->configure(std::move(database))) return false;
+    return bool(owner_->configure(std::move(database)));
+  }
+  [[nodiscard]] bool initialize(bool cold) {
+    // Existing History is the authority for its fixed preamble. A broken
+    // pending profile cannot block a restored warm epoch or direct switch.
+    if(!owner_ || !cold) return true;
     auto candidate = read();
     if(!candidate) return false;
     current_ = std::move(*candidate);
@@ -163,7 +168,9 @@ public:
       return {};
     return std::move(projected.prompt);
   }
-  void accept(identity::PromptText next) { current_ = std::move(next); }
+  void retire_cold() {
+    if(owner_) current_ = {};
+  }
   [[nodiscard]] static std::vector<prompt::EpochContribution> contributions(identity::PromptText const& text, bool cold) {
     std::vector<prompt::EpochContribution> result{{{"identity", "system", "", "", 10, 0, true, false, false},
                                                    {"identity.prompt.default", "", false, false},
@@ -408,6 +415,10 @@ int run_dialogue(std::string root, std::string manifest) {
       return 1;
     }
     if(!std::holds_alternative<DialogueStarted>(*started)) return error("restore");
+    auto observed_epoch = owner.epoch();
+    auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
+    if(!initial_epoch) return error("epoch");
+    if(!identity.initialize(initial_epoch->cold())) return error("identity_profile");
     auto access = owner.configure_secret_store({root, std::move(username), hostname});
     auto* closed = std::get_if<m::CloseResult>(&access);
     if(!closed || !std::holds_alternative<m::Joined>(*closed)) return error("secret_store");
@@ -448,7 +459,6 @@ int run_dialogue(std::string root, std::string manifest) {
               {"effort", captured->setting.view->effort}}))
       return 1;
     std::optional<std::pair<DialogueTicket, bool>> confirmation;
-    std::optional<identity::PromptText> pending_profile;
     for(;;) {
       auto next = line();
       if(std::holds_alternative<InputEnd>(next)) {
@@ -472,19 +482,15 @@ int run_dialogue(std::string root, std::string manifest) {
             auto id = identifier();
             auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
             if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("handoff_prepare");
-            std::optional<ir::MessageBatch> successor;
+            std::optional<std::vector<prompt::EpochContribution>> successor;
             if(identity.persisted()) {
-              pending_profile = identity.read();
-              if(!pending_profile) {
+              auto profile = identity.read();
+              if(!profile) {
                 confirmation.reset();
                 if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
                 continue;
               }
-              auto observed = owner.epoch();
-              auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-              if(!epoch) return error("epoch");
-              successor = fixed_prompt(epoch->epoch, IdentitySource::contributions(*pending_profile, true));
-              if(!successor) return error("fixed_prompt");
+              successor = IdentitySource::contributions(*profile, true);
             }
             confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", static_cast<std::uint32_t>(compact_ms), std::move(successor)});
           }
@@ -492,12 +498,10 @@ int run_dialogue(std::string root, std::string manifest) {
           auto step = consumer.finish(owner, owner.control(std::move(confirmed)));
           if(!step) return error("selection_wait");
           if(auto* handoff = std::get_if<DialogueHandoffReport>(&*step)) {
-            if(pending_profile && handoff->compact && compact_complete(*handoff->compact)) identity.accept(std::move(*pending_profile));
-            pending_profile.reset();
+            if(handoff->compact && compact_complete(*handoff->compact)) identity.retire_cold();
             if(!handoff_result(std::move(*handoff))) return 1;
             continue;
           }
-          pending_profile.reset();
           auto* receipt = std::get_if<DialogueControlReceipt>(&*step);
           auto* result = receipt ? std::get_if<m::HostSelectionReceipt>(&receipt->value) : nullptr;
           if(!result || result->code != m::HostSelectionCode::ok || !result->settings_committed || !result->published || !result->setting.view ||
@@ -507,7 +511,6 @@ int run_dialogue(std::string root, std::string manifest) {
           continue;
         }
         confirmation.reset();
-        pending_profile.reset();
         if(command.name == "quit" && args.empty()) break;
         // Standalone explicit human command. No auto-compact and no
         // control command is passed to the model as a user turn.
@@ -520,21 +523,15 @@ int run_dialogue(std::string root, std::string manifest) {
             if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
             continue;
           }
-          std::optional<ir::MessageBatch> successor;
-          if(identity.persisted()) {
-            auto observed = owner.epoch();
-            auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-            if(!epoch) return error("epoch");
-            successor = fixed_prompt(epoch->epoch, IdentitySource::contributions(*profile, true));
-            if(!successor) return error("fixed_prompt");
-          }
+          std::optional<std::vector<prompt::EpochContribution>> successor;
+          if(identity.persisted()) successor = IdentitySource::contributions(*profile, true);
           auto step = consumer.finish(owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg),
                                                             static_cast<std::uint32_t>(compact_ms), std::move(successor)}));
           if(!step) return error("compact_wait");
           if(auto* refused = std::get_if<DialogueFault>(&*step)) {
             if(!emit({{"event", "compact_refused"}, {"fault", fault_json(*refused)}})) return 1;
           } else if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
-            if(compact_complete(*done)) identity.accept(std::move(*profile));
+            if(compact_complete(*done)) identity.retire_cold();
             if(!compact_result(std::move(*done))) return 1;
           } else return error("compact");
           continue;
@@ -602,7 +599,6 @@ int run_dialogue(std::string root, std::string manifest) {
         continue;
       }
       confirmation.reset();
-      pending_profile.reset();
       auto route = binding(consumer, owner, generation);
       auto observed = owner.epoch();
       auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
@@ -628,8 +624,10 @@ int run_dialogue(std::string root, std::string manifest) {
         emit({{"event", "error"}, {"stage", "turn"}, {"fault", fault_json(*fault)}});
         return 1;
       }
-      if(!std::holds_alternative<DialogueTurn>(*step)) return error("turn");
-      if(!turn_result(std::get<DialogueTurn>(std::move(*step)))) return 1;
+      auto* turn = std::get_if<DialogueTurn>(&*step);
+      if(!turn) return error("turn");
+      if(turn->response && turn->memory_closed && turn->checkpoint && !turn->failure && !turn->cleanup && !turn->persistence) identity.retire_cold();
+      if(!turn_result(std::move(*turn))) return 1;
     }
     if(ferror(stdin)) return error("stdin");
     return 0;

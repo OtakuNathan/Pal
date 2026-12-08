@@ -196,23 +196,28 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert invoke("", 1)[-1] == {"event": "error", "stage": "identity_profile"}
                 with sqlite3.connect(db) as connection:
                     connection.execute("UPDATE pal_personas SET core_policy=?", ('["Verify facts."]',))
-                first = invoke("/model mirror-offline off\n/confirm\nfirst question\n/compact\nsecond question\n/compact\nthird question\n/quit\n")
-                assert [event["event"] for event in first] == ["ready", "advice", "selected", "reply", "compact_failed", "reply", "compacted", "reply", "closed"], first
+                first = invoke("/model mirror-offline off\n/confirm\nfirst question\n/compact\nsecond question\n/compact\n/quit\n")
+                assert [event["event"] for event in first] == ["ready", "advice", "selected", "reply", "compact_failed", "reply", "compacted", "closed"], first
                 assert first[3]["checkpoint"] == 1 and first[5]["checkpoint"] == 2
                 assert not first[4]["installed"] and first[4]["ready"]
-                assert first[6]["checkpoint"] == 3 and first[7]["checkpoint"] == 4
-                second = invoke("fourth question\n/model fixture-offline off\n/confirm\n/compact\n/quit\n")
-                assert second[0]["restored"] and second[0]["checkpoint"] == 4
-                assert second[1]["checkpoint"] == 5
+                assert first[6]["checkpoint"] == 3
+                # Change the database after the durable compact but before
+                # the very first generation of the committed new epoch.
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE pal_personas SET display_name='Later Pal',language='later'")
+                    connection.execute("UPDATE user_preferences SET style_preference='later'")
+                second = invoke("third question\nfourth question\n/model fixture-offline off\n/confirm\n/compact\n/quit\n")
+                assert second[0]["restored"] and second[0]["checkpoint"] == 3
+                assert second[1]["checkpoint"] == 4 and second[2]["checkpoint"] == 5
                 # A broken pending identity is irrelevant to a direct
                 # compatible switch on the committed warm preamble.
-                assert [event["event"] for event in second] == ["ready", "reply", "advice", "selected", "refused", "closed"], second
-                assert second[2]["confirmable"] and second[3]["endpoint"] == "fixture-offline"
-                assert second[4]["reason"] == "identity_profile"
+                assert [event["event"] for event in second] == ["ready", "reply", "reply", "advice", "selected", "refused", "closed"], second
+                assert second[3]["confirmable"] and second[4]["endpoint"] == "fixture-offline"
+                assert second[5]["reason"] == "identity_profile"
                 assert len(seen) == 6 and all(not body.get("tools") for _, body in seen)
                 wires = [json.dumps(body) for _, body in seen]
                 assert all("Original Pal" in wire and "Updated Pal" not in wire and "Style: concise" in wire for wire in wires[:4])
-                assert all("Updated Pal" in wire and "Original Pal" not in wire and "Style: detailed" in wire for wire in wires[4:])
+                assert all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Style: detailed" in wire for wire in wires[4:])
                 assert all("Portable profile history." in wire for wire in wires[4:])
                 assert all("favorite: tea" in wire and "Verify facts." in wire for wire in wires)
                 assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
@@ -349,7 +354,8 @@ def test_native_dialogue_owner(mode, tmp_path):
             assert len(compact_source) == len(second) + 2
             # The completion shape coalesces adjacent user messages;
             # the native summary seal and new R remain separate in IR.
-            assert compacted[0] == first[0] and compacted[-1][0] == "user"
+            assert compacted[0] == ("system", '<identity>\nnext fixture identity\n</identity>\n\n<persona>\n<pal_defaults key="persona">\nnext fixture persona\n</pal_defaults>\n</persona>')
+            assert compacted[-1][0] == "user"
             assert compacted[-1][1].endswith("third question")
             assert "".join(text for _, text in compacted).count("Private fixture dialogue was summarized.") == 1
             assert all(text not in str(compacted) for text in ("first question", "second question", "private first answer", "private second answer"))
@@ -522,6 +528,14 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             else:
                 assert first[2]["event"] == "compacted" and first[2]["checkpoint"] == 2, first
             checkpoint = 3 if failure else 2
+            # The authenticated summary must already own the exact fixed
+            # successor. A pending DB edit, even an invalid profile, is
+            # not a reason to thaw it at restart.
+            with sqlite3.connect(db) as connection:
+                connection.execute("UPDATE pal_personas SET display_name='Later Pal'")
+                connection.execute("UPDATE user_preferences SET style_preference='later'")
+                if failure:
+                    connection.execute("UPDATE pal_personas SET core_policy='invalid'")
             second = invoke(("third question" if failure else "second question") + "\n/quit\n")
             assert second[0]["restored"] and second[0]["checkpoint"] == checkpoint
             assert second[1]["checkpoint"] == checkpoint + 1
@@ -535,7 +549,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             assert all("Original Pal" in json.dumps(body) and "Updated Pal" not in json.dumps(body) for body in ordinary_wire[:-1])
             assert ordinary_wire[-1]["input"][:-1] == verify_wire[-1]["input"], seen
             assert sum(item.get("type") == "compaction" for item in ordinary_wire[-1]["input"]) == 1
-            assert "Updated Pal" in json.dumps(ordinary_wire[-1])
+            assert "Updated Pal" in json.dumps(ordinary_wire[-1]) and "Later Pal" not in json.dumps(ordinary_wire[-1])
             assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
             archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]
             messages = [row for row in archived if row["type"] == "message"]
@@ -545,7 +559,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             first = invoke("first question\n/compact\n/quit\n")
             assert first[2]["event"] == "compacted" and first[2]["checkpoint"] == 2, first
             overflow = refuse.endswith("overflow")
-            commands = "second question\n/model fixture-offline off\n/confirm\n" + ("" if overflow else "third question\n") + "/quit\n"
+            commands = "second question\n/model fixture-offline off\n/confirm\n/quit\n"
             second = invoke(commands)
             assert second[0]["restored"] and second[0]["checkpoint"] == 2
             assert second[1]["event"] == "reply" and second[1]["checkpoint"] == 3
@@ -559,12 +573,15 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 assert not any(path.endswith("/chat/completions") for path, _ in seen)
             else:
                 assert second[3] == {"event": "selected", "endpoint": "fixture-offline", "effort": "off", "compact_checkpoint": 4}, second
-                assert second[4] == {"event": "reply", "text": "portable answer 3", "checkpoint": 5}
-                third = invoke("fourth question\n/quit\n")
-                assert third[0]["restored"] and third[0]["checkpoint"] == 5
-                assert third[1] == {"event": "reply", "text": "portable answer 4", "checkpoint": 6}
+                assert second[4] == {"event": "closed"}
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE pal_personas SET display_name='Later Pal',core_policy='invalid'")
+                third = invoke("third question\nfourth question\n/quit\n")
+                assert third[0]["restored"] and third[0]["checkpoint"] == 4
+                assert third[1] == {"event": "reply", "text": "portable answer 3", "checkpoint": 5}
+                assert third[2] == {"event": "reply", "text": "portable answer 4", "checkpoint": 6}
                 target = [json.dumps(body) for path, body in seen if path.endswith("/chat/completions")]
-                assert len(target) == 2 and all("Updated Pal" in wire and "Original Pal" not in wire and "Style: detailed" in wire and "Portable continuity fixture." in wire for wire in target)
+                assert len(target) == 2 and all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Style: detailed" in wire and "Portable continuity fixture." in wire for wire in target)
             source = [json.dumps(body) for path, body in seen if path.endswith("/responses")]
             assert len(source) == 3 and "Original Pal" in source[0] and "Style: concise" in source[0]
             # Opaque shape replay deliberately suppresses the plaintext
