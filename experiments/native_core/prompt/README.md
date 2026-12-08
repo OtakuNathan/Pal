@@ -18,8 +18,18 @@ as a Python plan; the existing public validation message is constructed on the
 refusal path only.
 
 The process selects `PROMPT_LAYOUT_ENABLED` at Bootstrap (or explicit
-`PAL_NATIVE_PROMPT_LAYOUT_PILOT=1`). The stateless binding is also reused by
-resident temporary turns. A portable profile is the independent reference.
+`PAL_NATIVE_PROMPT_LAYOUT_PILOT=1`). The selected binding also requires
+`PROMPT_FRAGMENT_ORDER_ENABLED=1`: authored values arrive in provider
+registration/emission order, with their explicit priorities. The native
+layout applies the legacy stable priority order before region placement;
+overlays follow authored contributions, and all receipts (including refusal
+ordinals) continue to identify the original source rows. Python retains
+only callback collection and detached public inspection ordering on the
+native path, not a presort of incoming layout values. This applies to
+ordinary layout and cold/warm L1 surface compilation. Failure-specific
+prompt composition still uses its existing separate path. The stateless
+binding is also reused by resident temporary turns. A portable profile
+is the independent reference.
 
 Prompt preamble ownership is in the native L1 table, not the layout compiler.
 A frozen preamble is bound to the history root incarnation plus its committed

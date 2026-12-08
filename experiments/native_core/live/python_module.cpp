@@ -1742,9 +1742,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_ORDER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_COMMIT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_IO_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_READ_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_TEXT_ENABLED", 1) != 0 ||

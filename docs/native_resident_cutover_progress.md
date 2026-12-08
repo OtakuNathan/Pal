@@ -7544,3 +7544,38 @@ The source gate still refuses at 20 known old Python construction/call
 sites, and the private standalone binary does not advertise production
 `run`. No native implementation, state machine, deployment, or remote CI
 changed in this stage. Full independent resident release is not certified.
+
+### Move authored fragment priority ordering into native Prompt layout
+
+The actual native ordinary Prompt facade now supplies original provider
+registration/emission ordinals, without Python's priority presort. The
+existing C++ value layout owns the stable priority pass before region
+placement and returns original source ordinals for both accepted blocks and
+refusals. Overlay order is preserved. Cold and warm L1 surfaces consume the
+same layout and do not invoke the portable sorting path. Public inspection
+and the separate failure-specific prompt keep their existing ordering.
+The native binding explicitly requires PROMPT_FRAGMENT_ORDER_ENABLED=1,
+so an earlier extension cannot silently accept the new input contract.
+
+A mixed-priority differential corpus exposed a pre-existing native
+developer-region mismatch (raw zero priority versus the legacy secondary
+rank's zero-as-1000 rule). The native comparator now preserves the latter
+rule while keeping the original priority in the source ordering and
+detached metadata. Forty deterministic fixtures, each with three providers
+and 36 contributions including negative/zero/tied priorities, compared
+both PromptIR and canonical request fields against the exact c0906dbf
+Python compiler (excluding independently generated message IDs only).
+All passed; the corpus is also a permanent focused regression. Priority
+ordered first-refusal, native cold/warm L1, and old-ABI refusal have
+explicit regressions.
+
+The exception-disabled native layout driver passed CTest and Memcheck
+(0 errors, zero allocated blocks at exit). Rebuilt the existing rich
+partial extension with the changed layout and flag, preserving its
+pre-existing File async/helper omissions. Final actual-native and
+architecture focused suite: 97 passed. Separate portable prompt context
+and infrastructure tests: 32 passed, one unrelated Bunshin test deselected.
+Contract mypy passed all 120 files. This is a pure value relation, not
+a lifecycle state-machine change. No performance or whole-process leak
+claim, no production activation, no remote CI. The production source
+gate still identifies 20 old Python construction/call sites.

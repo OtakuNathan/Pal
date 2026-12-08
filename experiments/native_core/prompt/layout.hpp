@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -116,7 +117,19 @@ public:
   [[nodiscard]] Plan compile(Manifest manifest) const {
     Plan plan;
     plan.blocks.reserve(manifest.fragments.size());
-    for(std::size_t i = 0; i < manifest.fragments.size(); ++i) {
+    // Source ordinals are registration order and remain unchanged in all
+    // receipts. The legacy stable priority order precedes region placement;
+    // overlays follow authored contributions regardless of their priority.
+    std::vector<std::size_t> order(manifest.fragments.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+      auto const& left = manifest.fragments[a];
+      auto const& right = manifest.fragments[b];
+      if(left.overlay != right.overlay) return !left.overlay;
+      if(!left.overlay && left.priority != right.priority) return left.priority < right.priority;
+      return a < b;
+    });
+    for(auto i : order) {
       auto& f = manifest.fragments[i];
       if(f.overlay) {
         plan.blocks.push_back({i, Region::reminder, std::move(f.block_id), std::move(f.title), f.reminder_priority});
@@ -135,7 +148,9 @@ public:
       if(target != rule->region && !(section == "task_flow" && target == Region::reminder)) return {Code::invalid_target, i, {}};
       std::string id;
       std::string title = std::move(f.title);
-      auto priority = f.priority;
+      // The portable developer rank used source_priority or 1000.
+      // Keep the raw zero in the source ordering and detached metadata.
+      auto priority = target == Region::developer && !f.priority ? 1000 : f.priority;
       if(target == Region::reminder) {
         id = std::string(strip(f.block_id.empty() ? section : std::string_view(f.block_id)));
         if(title.empty()) title = id;

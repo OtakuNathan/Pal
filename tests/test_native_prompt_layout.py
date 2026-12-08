@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +22,12 @@ def layout(native_module):
 
 def fragment(section, target, title="", content="text", priority=100, **meta):
     return PromptFragment(section, title, content, priority, {"prompt_target": target, **meta})
+
+
+def stable_ids(request):
+    # Fresh IR identities differ on every compile; compare everything else.
+    return replace(request, messages=tuple(
+        replace(message, message_id=str(index)) for index, message in enumerate(request.messages)))
 
 
 def context_for(fragments):
@@ -126,8 +134,8 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
     if not layout.supports_surface:
         pytest.skip("native prompt surface contract required")
     context = context_for([
-        fragment("identity", "system", "identity", content="  identity 中文  "),
-        fragment("identity", "system", "second", content="second identity"),
+        fragment("identity", "system", "identity", content="  identity 中文  ", priority=20),
+        fragment("identity", "system", "second", content="second identity", priority=10),
         fragment("persona", "developer", "persona", content="persona"),
         fragment("output_contract", "developer", "format", content="format"),
         fragment("memory", "user_context", "summary", block_id="memory_current_summary"),
@@ -152,6 +160,7 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
             def no_materialization(*args, **kwargs):
                 pytest.fail("native L1 recreated the full Python prompt document")
             scoped.setattr(compiler, "_native_prompt_ir", no_materialization)
+            scoped.setattr(compiler, "collect_prompt_fragments", no_materialization)
             scoped.setattr(compiler, "_compile_prompt_ir_messages", no_materialization)
             scoped.setattr(layout, "_decode_layout", no_materialization)
             scoped.setattr(layout, "normalize_messages", no_materialization)
@@ -336,3 +345,89 @@ def test_native_layout_refuses_old_l1_surface_contract(version):
                              PromptLayout=lambda _: pytest.fail("old surface attempted construction"))
     with pytest.raises(RuntimeError, match="native prompt surface contract unavailable"):
         NativePromptLayout(module)
+
+
+def test_native_ordering_receives_raw_provider_ordinals(layout, monkeypatch):
+    context = context_for([
+        fragment("identity", "system", content="last", priority=20),
+        fragment("identity", "system", content="first", priority=10),
+        fragment("identity", "system", content="second", priority=10),
+        fragment("memory", "user_context", content="later memory", priority=30, block_id="l1_recent_context_a"),
+        fragment("persona", "developer", content="zero", priority=0),
+        fragment("persona", "developer", content="positive", priority=20),
+        fragment("persona", "developer", content="negative", priority=-1),
+    ])
+    context.prompt_fragment_registry.register(SimpleNamespace(
+        provider_id="other", module_id="other",
+        build_prompt_fragments=lambda _: [
+            fragment("identity", "system", content="third", priority=10),
+            fragment("memory", "user_context", content="earlier memory", priority=1, block_id="l1_recent_context_b"),
+        ]))
+    assembly = PromptAssemblyContext()
+    try:
+        portable = PromptCompiler(context)
+        expected = portable.build_prompt_ir(assembly)
+        assert [b.content for b in expected.system_blocks] == ["first", "second", "third", "last"]
+        assert [b.content for b in expected.user_context_blocks] == ["earlier memory", "later memory"]
+        assert [b.content for b in expected.developer_blocks] == ["negative", "positive", "zero"]
+        assert expected.developer_blocks[-1].metadata["source_priority"] == 0
+        compiler = PromptCompiler(context, layout)
+        assert [f.content for f in compiler._collect_authored_fragments(assembly)][:3] == ["last", "first", "second"]
+        with monkeypatch.context() as scoped:
+            scoped.setattr(compiler, "collect_prompt_fragments", lambda *a: pytest.fail("native used Python sorting"))
+            assert compiler.build_prompt_ir(assembly) == expected
+            assert stable_ids(compiler.build_canonical_prompt(assembly)) == stable_ids(portable.build_canonical_prompt(assembly))
+    finally:
+        context.execution_runtime.shutdown()
+
+
+def test_native_ordered_refusal_matches_portable_priority(layout):
+    context = context_for([fragment("unknown", "system", priority=20),
+                           fragment("identity", "developer", priority=10)])
+    try:
+        with pytest.raises(ValueError) as expected:
+            PromptCompiler(context).build_prompt_ir(PromptAssemblyContext())
+        with pytest.raises(ValueError) as actual:
+            PromptCompiler(context, layout).build_prompt_ir(PromptAssemblyContext())
+        assert str(actual.value) == str(expected.value)
+    finally:
+        context.execution_runtime.shutdown()
+
+
+def test_native_layout_refuses_before_constructing_without_source_order_contract():
+    module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1, PROMPT_TEXT_RENDER_ENABLED=2, PROMPT_SURFACE_ENABLED=2,
+                             PromptLayout=lambda _: pytest.fail("old layout attempted construction"))
+    with pytest.raises(RuntimeError, match="native prompt fragment order contract unavailable"):
+        NativePromptLayout(module)
+
+
+def test_native_multi_provider_ordering_corpus(layout):
+    sections = (("identity", "system"), ("rules", "system"), ("persona", "developer"),
+                ("operating_guidance", "developer"), ("memory", "user_context"), ("runtime", "runtime_reminder"))
+    for seed in range(40):
+        rng = random.Random(seed)
+        context = build_context()
+        try:
+            for provider in range(3):
+                fragments = []
+                for ordinal in range(12):
+                    section, target = rng.choice(sections)
+                    metadata = {"prompt_target": target}
+                    if section == "memory":
+                        metadata["block_id"] = rng.choice(
+                            [f"l1_recent_context_{ordinal}", "memory_current_summary", "other"])
+                    if section == "runtime":
+                        metadata.update(block_id="test_reminder", source_priority=rng.choice([1, 10, 1000]))
+                    fragments.append(PromptFragment(section, rng.choice(["A", "Z", ""]),
+                        rng.choice(["中文", "text", "  ", f"{provider}:{ordinal}"]),
+                        rng.choice([-3, 0, 1, 1, 20]), metadata))
+                context.prompt_fragment_registry.register(SimpleNamespace(
+                    provider_id=str(provider), module_id=str(provider),
+                    build_prompt_fragments=lambda _, rows=tuple(fragments): list(rows)))
+            old = PromptCompiler(context)
+            native = PromptCompiler(context, layout)
+            assembly = PromptAssemblyContext()
+            assert native.build_prompt_ir(assembly) == old.build_prompt_ir(assembly), seed
+            assert stable_ids(native.build_canonical_prompt(assembly)) == stable_ids(old.build_canonical_prompt(assembly)), seed
+        finally:
+            context.execution_runtime.shutdown()

@@ -108,6 +108,7 @@ class NativeLayoutBinding(Protocol):
 
 class NativeLayoutModule(Protocol):
     PROMPT_LAYOUT_ENABLED: int
+    PROMPT_FRAGMENT_ORDER_ENABLED: int
     PROMPT_SURFACE_ENABLED: int
     PROMPT_TEXT_RENDER_ENABLED: int
     PromptLayout: Callable[[int], NativeLayoutBinding]
@@ -119,6 +120,7 @@ class NativePromptLayout:
         require_native_version(lambda: binding.PROMPT_LAYOUT_ENABLED, 1, "native prompt layout capability unavailable")
         require_native_version(lambda: binding.PROMPT_TEXT_RENDER_ENABLED, 2, "native prompt text render contract unavailable")
         require_native_version(lambda: binding.PROMPT_SURFACE_ENABLED, 2, "native prompt surface contract unavailable")
+        require_native_version(lambda: binding.PROMPT_FRAGMENT_ORDER_ENABLED, 1, "native prompt fragment order contract unavailable")
         factory = bind_native_factory(lambda: ((), binding.PromptLayout), (), "native prompt layout capability unavailable")
         self._native = factory(1)
         self.supports_surface = True

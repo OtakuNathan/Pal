@@ -16,6 +16,24 @@ int main() {
   if(plan.code != Code::ok || plan.blocks.size() != 4 || plan.blocks[0].id != "operating_rules" || plan.blocks[1].id != "persona" ||
      plan.blocks[2].id != "memory_current_summary" || plan.blocks[3].id != "task_flow")
     return 1;
+  auto ordered = layout.compile({{{"identity", "system", "first", "", 20, 1000, true, false, false},
+                                  {"identity", "system", "second", "", 10, 1000, true, false, false},
+                                  {"identity", "system", "third", "", 10, 1000, true, false, false},
+                                  {"runtime", "runtime_reminder", "same", "same", 8, 1, true, false, false},
+                                  {"runtime", "runtime_reminder", "same", "same", 2, 1, true, false, false},
+                                  {"", "", "same", "same", 0, 1, true, false, true}}});
+  if(ordered.code != Code::ok || ordered.blocks.size() != 6 || ordered.blocks[0].ordinal != 1 || ordered.blocks[1].ordinal != 2 ||
+     ordered.blocks[2].ordinal != 0 || ordered.blocks[3].ordinal != 4 || ordered.blocks[4].ordinal != 3 || ordered.blocks[5].ordinal != 5)
+    return 60;
+  auto refused_order =
+      layout.compile({{{"unknown", "system", "", "", 20, 1000, true, false, false}, {"persona", "system", "", "", 10, 1000, true, false, false}}});
+  if(refused_order.code != Code::invalid_target || refused_order.ordinal != 1 || !refused_order.blocks.empty()) return 61;
+  auto developer = layout.compile({{{"persona", "developer", "same", "", 0, 1000, true, false, false},
+                                    {"persona", "developer", "same", "", 10, 1000, true, false, false},
+                                    {"persona", "developer", "same", "", -1, 1000, true, false, false}}});
+  if(developer.code != Code::ok || developer.blocks.size() != 3 || developer.blocks[0].ordinal != 2 || developer.blocks[1].ordinal != 1 ||
+     developer.blocks[2].ordinal != 0)
+    return 62;
   auto bad = layout.compile({{{"persona", "system", "", "", 3, 1000, true, false, false}}});
   if(bad.code != Code::invalid_target || !bad.blocks.empty()) return 2;
   auto unknown = layout.compile({{{"unknown", "system", "", "", 0, 1000, false, false, false}}});

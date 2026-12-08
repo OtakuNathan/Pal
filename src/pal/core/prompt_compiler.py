@@ -55,14 +55,14 @@ class PromptCompiler:
     def _project_llm_text(self, value: object) -> str:
         return self.context.execution_runtime.project_llm_text(value)
 
-    def collect_prompt_fragments(self, assembly_context: PromptAssemblyContext) -> list[PromptFragment]:
-        indexed_fragments: list[tuple[int, int, PromptFragment]] = []
-        for registration_order, provider in enumerate(self.context.prompt_fragment_registry.list_for_prompt()):
-            for fragment in provider.build_prompt_fragments(assembly_context):
-                fragment = replace(fragment, metadata={**fragment.metadata, "source_provider": provider.provider_id})
-                indexed_fragments.append((fragment.priority, registration_order, fragment))
-        indexed_fragments.sort(key=lambda item: (item[0], item[1]))
-        fragments = [fragment for _, _, fragment in indexed_fragments]
+    def _collect_authored_fragments(self, assembly_context: PromptAssemblyContext) -> list[PromptFragment]:
+        # The callback boundary preserves provider registration order and each
+        # provider's emission order. Native layout owns ordering decisions.
+        fragments = [
+            replace(fragment, metadata={**fragment.metadata, "source_provider": provider.provider_id})
+            for provider in self.context.prompt_fragment_registry.list_for_prompt()
+            for fragment in provider.build_prompt_fragments(assembly_context)
+        ]
         if not any(fragment.section == "tool_policy" for fragment in fragments):
             return fragments
         runtime = self.context.execution_runtime
@@ -73,13 +73,18 @@ class PromptCompiler:
                              if fragment.section == "tool_policy" else fragment for fragment in fragments]
         return fragments
 
+    def collect_prompt_fragments(self, assembly_context: PromptAssemblyContext) -> list[PromptFragment]:
+        # Preserve the public inspection/portable contract; native compilation
+        # receives the original ordinal ledger rather than sorting twice.
+        return sorted(self._collect_authored_fragments(assembly_context), key=lambda fragment: fragment.priority)
+
     def build_prompt_ir(self, assembly_context: PromptAssemblyContext) -> PromptIR:
         if assembly_context.turn_kind == "failure":
             return self._build_failure_prompt_ir(assembly_context)
         assembly_context = self._ensure_memory_pack(assembly_context)
-        fragments = self.collect_prompt_fragments(assembly_context)
         if self._layout is not None:
-            return self._native_prompt_ir(assembly_context, fragments)[0]
+            return self._native_prompt_ir(assembly_context, self._collect_authored_fragments(assembly_context))[0]
+        fragments = self.collect_prompt_fragments(assembly_context)
         system_blocks: list[PromptIRBlock] = []
         developer_blocks: list[PromptIRBlock] = []
         user_context_blocks: list[PromptIRBlock] = []
@@ -202,7 +207,7 @@ class PromptCompiler:
             # needs a reconstructed Python PromptIR or user message document.
             assert self._layout is not None
             context = self._ensure_memory_pack(assembly_context)
-            fragments = self.collect_prompt_fragments(context)
+            fragments = self._collect_authored_fragments(context)
             overlays = self._build_runtime_overlay_blocks(context)
             if not assembly_context.metadata.get("active_l1_owns_primary_input") or self._extract_primary_input_text(context):
                 raise RuntimeError("native L1 prompt surface requires the admitted input owner")
@@ -221,7 +226,7 @@ class PromptCompiler:
             surface = None
             if native_surface and assembly_context.turn_kind != "failure":
                 context = self._ensure_memory_pack(assembly_context)
-                prompt_ir, surface = self._native_prompt_ir(context, self.collect_prompt_fragments(context),
+                prompt_ir, surface = self._native_prompt_ir(context, self._collect_authored_fragments(context),
                                                             freeze_persona=freeze_persona)
             else:
                 prompt_ir = self.build_prompt_ir(assembly_context)
