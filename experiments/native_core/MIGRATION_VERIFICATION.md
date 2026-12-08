@@ -9223,3 +9223,25 @@ SONAME 129 (additive native port symbols).
   links host 139, IR 32 and no libpython. This is independent local
   ingress acceptance, not production Channel Hub/MPSC or full native
   graph acceptance. No live activation.
+
+### Typed independent human dialogue session
+
+- The independent native session owns manual control routing, the
+  one-use confirmation ticket, identity and typed receipt joins.
+  Both the CLI and the direct native fixture link the same
+  exception-disabled library. Input/output presentation remains
+  outside the session. Literal slash-looking assistant output stays
+  ordinary text, not a control invocation.
+- Final focused independent suite: 26 pytest, 8 CTest; existing rich
+  control boundary regression: 56 pytest. Generated HumanSessionPhase
+  conformance and pinned TLC: 18 safe models, 46 expected mutant
+  counterexamples across the dialogue/compact/ingress/session suite.
+- Unsuppressed Memcheck: 5 focused tests, 10 actual processes, zero
+  definite, indirect or possible lost bytes and zero memory access
+  errors. Final independent CLI SHA256
+  cddd101e693dd979cb4a416c8235d4ece3353fea56200c04d90a94e0a337462d,
+  direct driver SHA256
+  0573ae8c9c665fde095ef49407caa3bab5c04f28f52ca399e083e8785019eb6f.
+  Host ABI 139 and IR ABI 32 unchanged; no libpython dependency.
+- This verifies the independent ordinary human session, not production
+  channel composition or full native cutover. No live activation.

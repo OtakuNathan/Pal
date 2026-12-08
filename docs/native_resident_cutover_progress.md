@@ -4631,3 +4631,35 @@ restoration, malformed UTF-8/NUL and empty input. Existing ordinary
 dialogue, compact and handoff paths are unchanged. This closes the
 local/native readiness composition, not the production MPSC Channel
 Hub, extension registration or full resident graph/activation gate.
+
+### Native typed ordinary human session and control routes
+
+The independent C++ host now links a separate native
+`pal_native_human_session` library. The stdin adapter no longer parses
+slash syntax, consults identity for model requests, performs model
+selection/effort policy transactions or constructs ordinary turns.
+Those operations have moved to the human session, which takes an
+explicit trusted human-line value and returns typed outcome/receipt
+variants. No channel metadata or NDJSON enters its control authority.
+The presentation adapter renders the existing observable CLI events.
+
+The five manual built-in commands share the existing Control RouteRegistry
+publication contract. Exact native slot/mount identity dispatches
+human controls. The session keeps only the one-use advice ticket
+needed for explicit confirmation; the actual Model/Dialogue owner
+still validates and commits it. Identity startup/cold candidate reads,
+compaction and turn formation reuse the existing typed owners.
+A generated HumanSessionPhase verifies preparation, initialization,
+route publication, exclusive call and exact withdrawal. The join
+interface uses only a scoped native owner borrow and the actual
+physical receipts; it does not add a provider request path.
+
+The actual non-CLI native driver consumes the same session library,
+probes refused reentry and close while joining real receipts, and
+verifies typed command results and setting evidence. The actual CLI
+fixture exercises normalized command names, one-use and stale advice,
+unknown commands, invalid effort, preserved control ordering and
+literal slash-looking model output that remains an ordinary assistant
+response. No additional model tool surface or plugin control path
+was introduced. The production channel/extension composition and
+release gates remain independently open.

@@ -1,15 +1,12 @@
 #include "dialogue.hpp"
 #include "dialogue_ingress.hpp"
-#include "../control/command_lexer.hpp"
+#include "dialogue_session.hpp"
 #include "../persistence/runtime_key.hpp"
-#include "../identity/service.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <filesystem>
 #include <fcntl.h>
-#include <openssl/rand.h>
 #include <pwd.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -134,84 +131,9 @@ std::optional<Deployment> deployment(std::string path) {
   }
   return result;
 }
-// Cold/control-only profile reads use the actual Identity repository and
-// projection. L1, not this detached snapshot, owns the committed preamble.
-class IdentitySource {
-  std::optional<identity::ResidentIdentityOwner> owner_;
-  identity::PromptText current_;
-
-public:
-  [[nodiscard]] bool configure(std::string database, std::optional<std::string> fixture) {
-    if(fixture) {
-      current_.system = std::move(*fixture);
-      return true;
-    }
-    owner_.emplace();
-    return bool(owner_->configure(std::move(database)));
-  }
-  [[nodiscard]] bool initialize(bool cold) {
-    // Existing History is the authority for its fixed preamble. A broken
-    // pending profile cannot block a restored warm epoch or direct switch.
-    if(!owner_ || !cold) return true;
-    auto candidate = read();
-    if(!candidate) return false;
-    current_ = std::move(*candidate);
-    return true;
-  }
-  [[nodiscard]] bool persisted() const noexcept { return owner_.has_value(); }
-  [[nodiscard]] std::optional<identity::PromptText> read() {
-    if(!owner_) return current_;
-    auto refresh = owner_->apply(identity::RefreshIdentity{});
-    if(!refresh.storage || !refresh.snapshot.persona) return {};
-    auto projected = owner_->apply(identity::PromptSelection{"", true});
-    if(!projected.storage || prompt::trim_render_text(projected.prompt.system).empty() || !ir::valid_utf8(projected.prompt.system) ||
-       !ir::valid_utf8(projected.prompt.developer))
-      return {};
-    return std::move(projected.prompt);
-  }
-  void retire_cold() {
-    if(owner_) current_ = {};
-  }
-  [[nodiscard]] static std::vector<prompt::EpochContribution> contributions(identity::PromptText const& text, bool cold) {
-    std::vector<prompt::EpochContribution> result{{{"identity", "system", "", "", 10, 0, true, false, false},
-                                                   {"identity.prompt.default", "", false, false},
-                                                   cold ? std::optional<std::string>(text.system) : std::nullopt,
-                                                   {}}};
-    if(!text.developer.empty())
-      result.push_back({{"persona", "developer", "Pal Persona Defaults", "", 11, 0, true, false, false},
-                        {"identity.prompt.default", "", false, false},
-                        cold ? std::optional<std::string>(text.developer) : std::nullopt,
-                        {}});
-    return result;
-  }
-  [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
-};
-std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
-  auto prepared = prompt::prepare_fixed_epoch(std::move(epoch), std::move(contributions));
-  if(auto* batch = std::get_if<ir::MessageBatch>(&prepared); batch && *batch) return std::move(*batch);
-  return {};
-}
-std::optional<std::string> timestamp() {
-  auto now = std::time(nullptr);
-  std::tm time{};
-  char buffer[40]{};
-  if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
-  return std::string(buffer);
-}
-std::optional<std::string> identifier() {
-  unsigned char bytes[16];
-  if(RAND_bytes(bytes, sizeof(bytes)) != 1) return {};
-  std::string result;
-  constexpr char hex[] = "0123456789abcdef";
-  for(auto byte : bytes) {
-    result += hex[byte >> 4];
-    result += hex[byte & 15];
-  }
-  return result;
-}
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
-class Consumer {
+class Consumer final : public DialogueJoiner {
   uv_loop_t loop_{};
   bool ready_ = uv_loop_init(&loop_) == 0;
   std::optional<DialogueIngress> ingress_;
@@ -256,7 +178,7 @@ public:
       }
     }
   }
-  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) {
+  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->fd < 0) return {};
@@ -297,25 +219,6 @@ public:
     return {};
   }
 };
-m::policy::Request policy(config::RuntimeConfig const& config) {
-  return {
-      static_cast<std::uint64_t>(config.fallback_max_output_tokens), {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}};
-}
-m::budget::Surface surface(bool advice = false) {
-  ir::Policy value;
-  value.tool_choice = "none";
-  return {std::move(value), {}, advice ? "" : "pal:resident", "", ""};
-}
-m::budget::Limits limits(config::RuntimeConfig const& config) {
-  return {0, 0, 0, static_cast<std::uint64_t>(config.context_margin_min), 0, 0, false, false, false, true};
-}
-std::optional<m::replay::CatalogBinding> binding(Consumer& consumer, DialogueOwner& owner, std::uint64_t generation, std::optional<std::string> endpoint = {}) {
-  auto result = consumer.control(owner, m::HostCatalogueRouteQuery{generation, std::move(endpoint), false});
-  if(!result) return {};
-  auto* route = std::get_if<m::HostCatalogueBindingReceipt>(&result->value);
-  if(!route || route->code != m::HostCatalogCode::ok) return {};
-  return std::move(route->binding);
-}
 bool turn_result(DialogueTurn value) {
   if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
      !value.checkpoint || !value.response || value.extent != m::Extent::submitted) {
@@ -331,10 +234,6 @@ bool turn_result(DialogueTurn value) {
   for(auto const& part : value.response->message.parts)
     if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
   return emit({{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
-}
-bool compact_complete(DialogueCompactReport const& value) {
-  return value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
-         value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok();
 }
 bool compact_result(DialogueCompactReport value) {
   auto sequence =
@@ -397,6 +296,110 @@ bool handoff_result(DialogueHandoffReport value) {
   }
   return emit(std::move(result)) && value.ready;
 }
+// CLI presentation is deliberately separate from the typed human
+// session. No model/control admission or identity selection lives here.
+enum class DisplayResult { more, quit, failed };
+std::string_view refusal_name(HumanRefusal value) noexcept {
+  switch(value) {
+  case HumanRefusal::unknown_command:
+    return "unknown_command";
+  case HumanRefusal::no_confirmation:
+    return "no_confirmation";
+  case HumanRefusal::identity_profile:
+    return "identity_profile";
+  case HumanRefusal::effort:
+    return "effort";
+  case HumanRefusal::unknown_endpoint:
+    return "unknown_endpoint";
+  case HumanRefusal::switch_advice:
+    return "switch_advice";
+  }
+  std::terminate();
+}
+std::string_view error_stage(HumanError value) noexcept {
+  switch(value) {
+  case HumanError::not_ready:
+    return "control_routes";
+  case HumanError::invalid_input:
+    return "stdin";
+  case HumanError::timestamp:
+    return "timestamp";
+  case HumanError::handoff_prepare:
+    return "handoff_prepare";
+  case HumanError::selection_wait:
+    return "selection_wait";
+  case HumanError::selection_commit:
+    return "selection_commit";
+  case HumanError::compact_prepare:
+    return "compact_prepare";
+  case HumanError::compact_wait:
+    return "compact_wait";
+  case HumanError::compact_result:
+    return "compact";
+  case HumanError::effort_read:
+    return "effort_read";
+  case HumanError::catalogue_view:
+    return "catalogue_view";
+  case HumanError::epoch:
+    return "epoch";
+  case HumanError::fixed_prompt:
+    return "fixed_prompt";
+  case HumanError::turn_prepare:
+    return "turn_prepare";
+  case HumanError::turn_wait:
+    return "turn_wait";
+  case HumanError::turn:
+    return "turn";
+  }
+  std::terminate();
+}
+DisplayResult rendered(bool ok) noexcept { return ok ? DisplayResult::more : DisplayResult::failed; }
+bool render_control_fault(HumanControlEvidence const& evidence) {
+  return !evidence.fault || emit({{"event", "control_fault"}, {"fault", fault_json(*evidence.fault)}});
+}
+DisplayResult present(HumanReply value) {
+  return std::visit(
+      [](auto item) -> DisplayResult {
+        using T = decltype(item);
+        if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
+        else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
+        else if constexpr(std::is_same_v<T, HumanRefused>) {
+          return rendered(render_control_fault(item.evidence) && emit({{"event", "refused"}, {"reason", refusal_name(item.reason)}}));
+        } else if constexpr(std::is_same_v<T, HumanFailed>) {
+          if(item.stage != HumanError::selection_commit && !render_control_fault(item.control)) return DisplayResult::failed;
+          if(item.fault) emit({{"event", "error"}, {"stage", error_stage(item.stage)}, {"fault", fault_json(item.fault)}});
+          else error(std::string(error_stage(item.stage)));
+          return DisplayResult::failed;
+        } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
+          return rendered(emit({{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
+        } else if constexpr(std::is_same_v<T, HumanAdvice>) {
+          auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
+          if(!result || !result->assessment) return DisplayResult::failed;
+          Json advice{{"event", "advice"},
+                      {"confirmable", item.direct},
+                      {"compact_required", result->assessment->advice.compact_required},
+                      {"fixed_fits", result->assessment->advice.fixed_fits}};
+          if(item.compact) advice["compact_confirmable"] = true;
+          return rendered(emit(std::move(advice)));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReadReceipt>) {
+          Json entries = Json::array();
+          for(auto const& entry : item.entries)
+            entries.push_back({{"endpoint", entry.endpoint}, {"levels", entry.levels}, {"level", entry.effective.value_or("")}, {"updates", entry.updates}});
+          return rendered(emit({{"event", "effort_view"}, {"entries", std::move(entries)}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReceipt>) {
+          return rendered(emit({{"event", "effort"}, {"level", item.setting.view->effort}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueViewReceipt>) {
+          Json entries = Json::array();
+          for(auto const& entry : item.entries) entries.push_back({{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}});
+          return rendered(emit({{"event", "models"}, {"entries", std::move(entries)}, {"selected", item.selected.value_or("")}}));
+        } else if constexpr(std::is_same_v<T, m::HostSelectionReceipt>) {
+          return rendered(emit({{"event", "selected"}, {"endpoint", item.setting.view->active.value_or("")}, {"effort", item.setting.view->effort}}));
+        } else if constexpr(std::is_same_v<T, DialogueCompactReport>) return rendered(compact_result(std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueHandoffReport>) return rendered(handoff_result(std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueTurn>) return rendered(turn_result(std::move(item)));
+      },
+      std::move(value));
+}
 } // namespace
 
 int run_dialogue(std::string root, std::string manifest) {
@@ -423,8 +426,9 @@ int run_dialogue(std::string root, std::string manifest) {
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
-  IdentitySource identity;
-  if(!identity.configure(db, std::move(spec->system))) return error("identity_profile");
+  HumanDialogueSession human({static_cast<std::uint64_t>(cfg.fallback_max_output_tokens), static_cast<std::uint64_t>(cfg.context_margin_min),
+                              static_cast<std::uint32_t>(milliseconds), cfg.llm_compaction_timeout_seconds});
+  if(!human.configure_identity(db, std::move(spec->system))) return error("identity_profile");
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return error("key");
   DialogueOwner owner(root, std::move(*key.key), {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""},
@@ -441,7 +445,7 @@ int run_dialogue(std::string root, std::string manifest) {
     auto observed_epoch = owner.epoch();
     auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
     if(!initial_epoch) return error("epoch");
-    if(!identity.initialize(initial_epoch->cold())) return error("identity_profile");
+    if(!human.initialize_identity(initial_epoch->cold())) return error("identity_profile");
     auto access = owner.configure_secret_store({root, std::move(username), hostname});
     auto* closed = std::get_if<m::CloseResult>(&access);
     if(!closed || !std::holds_alternative<m::Joined>(*closed)) return error("secret_store");
@@ -468,12 +472,13 @@ int run_dialogue(std::string root, std::string manifest) {
       return 1;
     }
     auto generation = published->generation;
-    auto now = timestamp();
+    auto now = dialogue_timestamp();
     if(!now) return error("timestamp");
     auto capture = consumer.control(owner, m::HostCatalogueSettingsQuery{generation, false, *now});
     auto* captured = capture ? std::get_if<m::HostCatalogueSettingsReceipt>(&capture->value) : nullptr;
     if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage) return error("selection");
     if(captured->setting.rejected_declaration || !captured->setting.view->active) return error("selection");
+    if(!human.activate(generation)) return error("control_routes");
     auto initial = std::get<DialogueStarted>(std::move(*started));
     if(!emit({{"event", "ready"},
               {"restored", initial.restored},
@@ -482,185 +487,28 @@ int run_dialogue(std::string root, std::string manifest) {
               {"effort", captured->setting.view->effort}}))
       return 1;
     if(!consumer.start_input()) return error("stdin");
-    std::optional<std::pair<DialogueTicket, bool>> confirmation;
     for(;;) {
       auto next = consumer.next_input();
-      if(std::holds_alternative<InputEnd>(next)) {
-        if(std::get<InputEnd>(next) == InputEnd::invalid) { return error("stdin"); }
+      if(auto* end = std::get_if<InputEnd>(&next)) {
+        if(*end == InputEnd::invalid) return error("stdin");
         break;
       }
       auto* text = std::get_if<std::string>(&next);
-      if(text->empty()) continue;
-      now = timestamp();
-      if(!now) return error("timestamp");
-      if(control::slash_candidate(*text, false)) {
-        auto command = control::lex_command(std::move(*text));
-        auto& args = command.arguments;
-        if(command.name == "confirm" && args.empty()) {
-          if(!confirmation) {
-            if(!emit({{"event", "refused"}, {"reason", "no_confirmation"}})) return 1;
-            continue;
-          }
-          DialogueConfirmSelection confirmed{confirmation->first, *now};
-          if(confirmation->second) {
-            auto id = identifier();
-            auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
-            if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("handoff_prepare");
-            std::optional<std::vector<prompt::EpochContribution>> successor;
-            if(identity.persisted()) {
-              auto profile = identity.read();
-              if(!profile) {
-                confirmation.reset();
-                if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
-                continue;
-              }
-              successor = IdentitySource::contributions(*profile, true);
-            }
-            confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", static_cast<std::uint32_t>(compact_ms), std::move(successor)});
-          }
-          confirmation.reset();
-          auto step = consumer.finish(owner, owner.control(std::move(confirmed)));
-          if(!step) return error("selection_wait");
-          if(auto* handoff = std::get_if<DialogueHandoffReport>(&*step)) {
-            if(handoff->compact && compact_complete(*handoff->compact)) identity.retire_cold();
-            if(!handoff_result(std::move(*handoff))) return 1;
-            continue;
-          }
-          auto* receipt = std::get_if<DialogueControlReceipt>(&*step);
-          auto* result = receipt ? std::get_if<m::HostSelectionReceipt>(&receipt->value) : nullptr;
-          if(!result || result->code != m::HostSelectionCode::ok || !result->settings_committed || !result->published || !result->setting.view ||
-             !result->setting.storage || result->setting.storage.extent != m::settings::Extent::committed)
-            return error("selection_commit");
-          if(!emit({{"event", "selected"}, {"endpoint", result->setting.view->active.value_or("")}, {"effort", result->setting.view->effort}})) return 1;
-          continue;
-        }
-        confirmation.reset();
-        if(command.name == "quit" && args.empty()) break;
-        // Standalone explicit human command. No auto-compact and no
-        // control command is passed to the model as a user turn.
-        if(command.name == "compact" && args.size() <= 1) {
-          auto id = identifier();
-          auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
-          if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("compact_prepare");
-          auto profile = identity.read();
-          if(!profile) {
-            if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
-            continue;
-          }
-          std::optional<std::vector<prompt::EpochContribution>> successor;
-          if(identity.persisted()) successor = IdentitySource::contributions(*profile, true);
-          auto step = consumer.finish(owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg),
-                                                            static_cast<std::uint32_t>(compact_ms), std::move(successor)}));
-          if(!step) return error("compact_wait");
-          if(auto* refused = std::get_if<DialogueFault>(&*step)) {
-            if(!emit({{"event", "compact_refused"}, {"fault", fault_json(*refused)}})) return 1;
-          } else if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
-            if(compact_complete(*done)) identity.retire_cold();
-            if(!compact_result(std::move(*done))) return 1;
-          } else return error("compact");
-          continue;
-        }
-        if(command.name == "think" && args.empty()) {
-          auto receipt = consumer.control(owner, m::HostCatalogueEffortRead{generation, {}, false, *now});
-          auto* result = receipt ? std::get_if<m::HostCatalogueEffortReadReceipt>(&receipt->value) : nullptr;
-          if(!result || result->code != m::HostCatalogCode::ok || !result->storage) return error("effort_read");
-          Json entries = Json::array();
-          for(auto const& entry : result->entries)
-            entries.push_back({{"endpoint", entry.endpoint}, {"levels", entry.levels}, {"level", entry.effective.value_or("")}, {"updates", entry.updates}});
-          if(!emit({{"event", "effort_view"}, {"entries", std::move(entries)}})) return 1;
-          continue;
-        }
-        if(command.name == "think" && args.size() == 1) {
-          auto receipt = consumer.control(owner, m::HostCatalogueEffortCommit{generation, {}, args[0], *now});
-          auto* result = receipt ? std::get_if<m::HostCatalogueEffortReceipt>(&receipt->value) : nullptr;
-          if(!result || result->code != m::HostCatalogCode::ok || !result->setting.storage || !result->setting.view ||
-             result->setting.storage.extent != m::settings::Extent::committed) {
-            if(!emit({{"event", "refused"}, {"reason", "effort"}})) return 1;
-          } else if(!emit({{"event", "effort"}, {"level", result->setting.view->effort}})) return 1;
-          continue;
-        }
-        if(command.name == "model" && args.empty()) {
-          auto receipt = consumer.control(owner, m::HostCatalogueViewQuery{generation});
-          auto* result = receipt ? std::get_if<m::HostCatalogueViewReceipt>(&receipt->value) : nullptr;
-          if(!result || result->code != m::HostCatalogCode::ok) return error("catalogue_view");
-          Json entries = Json::array();
-          for(auto const& entry : result->entries) entries.push_back({{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}});
-          if(!emit({{"event", "models"}, {"entries", std::move(entries)}, {"selected", result->selected.value_or("")}})) return 1;
-          continue;
-        }
-        if(command.name == "model" && args.size() == 2) {
-          auto target = binding(consumer, owner, generation, args[0]);
-          auto observed = owner.epoch();
-          auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-          if(!epoch) return error("epoch");
-          if(!target || target->endpoint != args[0]) {
-            if(!emit({{"event", "refused"}, {"reason", "unknown_endpoint"}})) return 1;
-            continue;
-          }
-          std::optional<ir::MessageBatch> fixed;
-          if(epoch->cold()) {
-            fixed = fixed_prompt(epoch->epoch, identity.contributions(true));
-            if(!fixed) return error("fixed_prompt");
-          }
-          auto receipt = consumer.control(
-              owner, DialogueSwitchRequest{target->endpoint, args[1], target->digest, generation, policy(cfg), surface(true), limits(cfg), std::move(fixed)});
-          auto* result = receipt ? std::get_if<m::HostCatalogueSwitchReceipt>(&receipt->value) : nullptr;
-          if(!result || result->admission.code != m::HostCatalogCode::ok || !result->assessment || result->assessment->code != m::budget::Code::ok) {
-            if(!emit({{"event", "refused"}, {"reason", "switch_advice"}})) return 1;
-          } else {
-            if((receipt->confirmable || receipt->compact_confirmable) && !receipt->confirmation_refusal)
-              confirmation.emplace(receipt->ticket, receipt->compact_confirmable);
-            Json advice{{"event", "advice"},
-                        {"confirmable", receipt->confirmable && bool(confirmation)},
-                        {"compact_required", result->assessment->advice.compact_required},
-                        {"fixed_fits", result->assessment->advice.fixed_fits}};
-            if(receipt->compact_confirmable && confirmation) advice["compact_confirmable"] = true;
-            if(!emit(std::move(advice))) return 1;
-          }
-          continue;
-        }
-        if(!emit({{"event", "refused"}, {"reason", "unknown_command"}})) return 1;
-        continue;
-      }
-      confirmation.reset();
-      auto route = binding(consumer, owner, generation);
-      auto observed = owner.epoch();
-      auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-      auto id = identifier();
-      if(!route || !epoch || !id) return error("turn_prepare");
-      auto contributions = identity.contributions(epoch->cold());
-      auto step = consumer.finish(owner, owner.begin({*id,
-                                                      *id + "-user",
-                                                      std::move(*text),
-                                                      *now,
-                                                      *id + "-assistant",
-                                                      "pal:resident:ordinary",
-                                                      std::move(*epoch),
-                                                      std::move(contributions),
-                                                      prompt::RuntimePlacement::history,
-                                                      {route->endpoint, route->digest, generation, policy(cfg), {}, false, *now},
-                                                      surface(),
-                                                      limits(cfg),
-                                                      static_cast<std::uint32_t>(milliseconds),
-                                                      false}));
-      if(!step) return error("turn_wait");
-      if(auto* fault = std::get_if<DialogueFault>(&*step)) {
-        emit({{"event", "error"}, {"stage", "turn"}, {"fault", fault_json(*fault)}});
-        return 1;
-      }
-      auto* turn = std::get_if<DialogueTurn>(&*step);
-      if(!turn) return error("turn");
-      if(turn->response && turn->memory_closed && turn->checkpoint && !turn->failure && !turn->cleanup && !turn->persistence) identity.retire_cold();
-      if(!turn_result(std::move(*turn))) return 1;
+      if(!text) return error("stdin");
+      auto shown = present(human.consume(owner, consumer, HumanLine{std::move(*text)}));
+      if(shown == DisplayResult::failed) return 1;
+      if(shown == DisplayResult::quit) break;
     }
     if(!consumer.close_input()) return error("stdin_close");
     return 0;
   }();
+  auto closed_human = human.close();
   auto closed_owner = owner.close();
   if(!closed_owner.closed) {
     emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed_owner.failure)}});
     return 1;
   }
+  if(!closed_human) return error("control_close");
   if(session != 0) return session;
   return emit({{"event", "closed"}}) ? 0 : 1;
 }

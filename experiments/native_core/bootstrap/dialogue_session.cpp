@@ -1,0 +1,370 @@
+#include "dialogue_session.hpp"
+#include "../control/command_lexer.hpp"
+#include "../control/route_registry.hpp"
+#include "../identity/service.hpp"
+#include <cmath>
+#include <ctime>
+#include <openssl/rand.h>
+#include <thread>
+#define SM_DEF "human_session_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::bootstrap {
+namespace m = model;
+std::optional<std::string> dialogue_timestamp() {
+  auto now = std::time(nullptr);
+  std::tm time{};
+  char buffer[40]{};
+  if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
+  return std::string(buffer);
+}
+
+bool compact_complete(DialogueCompactReport const& value) noexcept {
+  return value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
+         value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok();
+}
+namespace {
+// Cold/control-only profile reads use the actual Identity repository and
+// projection. L1, not this detached snapshot, owns the committed preamble.
+class IdentitySource {
+  std::optional<identity::ResidentIdentityOwner> owner_;
+  identity::PromptText current_;
+
+public:
+  [[nodiscard]] bool configure(std::string database, std::optional<std::string> fixture) {
+    if(fixture) {
+      if(!ir::valid_utf8(*fixture) || fixture->find('\0') != fixture->npos || prompt::trim_render_text(*fixture).empty()) return false;
+      current_.system = std::move(*fixture);
+      return true;
+    }
+    owner_.emplace();
+    return bool(owner_->configure(std::move(database)));
+  }
+  [[nodiscard]] bool initialize(bool cold) {
+    // Existing History is the authority for its fixed preamble. A broken
+    // pending profile cannot block a restored warm epoch or direct switch.
+    if(!owner_ || !cold) return true;
+    auto candidate = read();
+    if(!candidate) return false;
+    current_ = std::move(*candidate);
+    return true;
+  }
+  [[nodiscard]] bool persisted() const noexcept { return owner_.has_value(); }
+  [[nodiscard]] std::optional<identity::PromptText> read() {
+    if(!owner_) return current_;
+    auto refresh = owner_->apply(identity::RefreshIdentity{});
+    if(!refresh.storage || !refresh.snapshot.persona) return {};
+    auto projected = owner_->apply(identity::PromptSelection{"", true});
+    if(!projected.storage || prompt::trim_render_text(projected.prompt.system).empty() || !ir::valid_utf8(projected.prompt.system) ||
+       !ir::valid_utf8(projected.prompt.developer))
+      return {};
+    return std::move(projected.prompt);
+  }
+  void retire_cold() {
+    if(owner_) current_ = {};
+  }
+  [[nodiscard]] static std::vector<prompt::EpochContribution> contributions(identity::PromptText const& text, bool cold) {
+    std::vector<prompt::EpochContribution> result{{{"identity", "system", "", "", 10, 0, true, false, false},
+                                                   {"identity.prompt.default", "", false, false},
+                                                   cold ? std::optional<std::string>(text.system) : std::nullopt,
+                                                   {}}};
+    if(!text.developer.empty())
+      result.push_back({{"persona", "developer", "Pal Persona Defaults", "", 11, 0, true, false, false},
+                        {"identity.prompt.default", "", false, false},
+                        cold ? std::optional<std::string>(text.developer) : std::nullopt,
+                        {}});
+    return result;
+  }
+  [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
+};
+std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
+  auto prepared = prompt::prepare_fixed_epoch(std::move(epoch), std::move(contributions));
+  if(auto* batch = std::get_if<ir::MessageBatch>(&prepared); batch && *batch) return std::move(*batch);
+  return {};
+}
+std::optional<std::string> identifier() {
+  unsigned char bytes[16];
+  if(RAND_bytes(bytes, sizeof(bytes)) != 1) return {};
+  std::string result;
+  constexpr char hex[] = "0123456789abcdef";
+  for(auto byte : bytes) {
+    result += hex[byte >> 4];
+    result += hex[byte & 15];
+  }
+  return result;
+}
+
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model };
+template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
+HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
+  auto step = joiner.finish(owner, owner.control(std::move(input)));
+  if(!step) return {};
+  if(auto* value = std::get_if<DialogueControlReceipt>(&*step)) return {std::move(*value), {}};
+  if(auto* fault = std::get_if<DialogueFault>(&*step)) return {{}, std::move(*fault)};
+  return {};
+}
+}
+class HumanDialogueSession::Impl {
+  struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
+    struct Rules {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  static_assert(Phase::validate_rulebook());
+  using S = Phase::State;
+  using E = Phase::Event;
+  const std::thread::id owner_ = std::this_thread::get_id();
+  Phase phase_;
+  HumanSessionOptions options_;
+  std::unique_ptr<IdentitySource> identity_;
+  control::RouteRegistry routes_;
+  std::uint64_t generation_ = 0, mount_ = 0;
+  std::optional<std::pair<DialogueTicket, bool>> confirmation_;
+  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  m::policy::Request policy() const {
+    return {options_.fallback_output, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}};
+  }
+  static m::budget::Surface surface(bool advice = false) {
+    ir::Policy value;
+    value.tool_choice = "none";
+    return {std::move(value), {}, advice ? "" : "pal:resident", "", ""};
+  }
+  m::budget::Limits limits() const { return {0, 0, 0, options_.context_margin, 0, 0, false, false, false, true}; }
+  std::optional<std::uint32_t> compact_ms() const {
+    auto value = options_.compact_seconds * 1000;
+    if(!std::isfinite(value) || value < 1 || value > UINT32_MAX) return {};
+    return static_cast<std::uint32_t>(value);
+  }
+
+  HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
+    if(!confirmation_) return HumanRefused{HumanRefusal::no_confirmation};
+    DialogueConfirmSelection confirmed{confirmation_->first, std::move(now)};
+    if(confirmation_->second) {
+      auto id = identifier();
+      auto timeout = compact_ms();
+      if(!id || !timeout) return HumanFailed{HumanError::handoff_prepare};
+      std::optional<std::vector<prompt::EpochContribution>> successor;
+      if(identity_->persisted()) {
+        auto profile = identity_->read();
+        if(!profile) {
+          confirmation_.reset();
+          return HumanRefused{HumanRefusal::identity_profile};
+        }
+        successor = IdentitySource::contributions(*profile, true);
+      }
+      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", *timeout, std::move(successor)});
+    }
+    confirmation_.reset();
+    auto step = joiner.finish(owner, owner.control(std::move(confirmed)));
+    if(!step) return HumanFailed{HumanError::selection_wait};
+    if(auto* report = std::get_if<DialogueHandoffReport>(&*step)) {
+      if(report->compact && compact_complete(*report->compact)) identity_->retire_cold();
+      return std::move(*report);
+    }
+    auto* returned = std::get_if<DialogueControlReceipt>(&*step);
+    auto* selected = returned ? std::get_if<m::HostSelectionReceipt>(&returned->value) : nullptr;
+    if(!selected || selected->code != m::HostSelectionCode::ok || !selected->settings_committed || !selected->published || !selected->setting.view ||
+       !selected->setting.storage || selected->setting.storage.extent != m::settings::Extent::committed) {
+      HumanControlEvidence evidence;
+      if(returned) evidence.receipt.emplace(std::move(*returned));
+      if(auto* fault = std::get_if<DialogueFault>(&*step)) evidence.fault.emplace(std::move(*fault));
+      return HumanFailed{HumanError::selection_commit, std::move(evidence)};
+    }
+    return std::move(*selected);
+  }
+
+  HumanReply compact(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::string timezone) {
+    auto id = identifier();
+    auto timeout = compact_ms();
+    if(!id || !timeout) return HumanFailed{HumanError::compact_prepare};
+    auto profile = identity_->read();
+    if(!profile) return HumanRefused{HumanRefusal::identity_profile};
+    std::optional<std::vector<prompt::EpochContribution>> successor;
+    if(identity_->persisted()) successor = IdentitySource::contributions(*profile, true);
+    auto step = joiner.finish(
+        owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(), *timeout, std::move(successor)}));
+    if(!step) return HumanFailed{HumanError::compact_wait};
+    if(auto* refused = std::get_if<DialogueFault>(&*step)) return HumanCompactRefused{std::move(*refused)};
+    if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
+      if(compact_complete(*done)) identity_->retire_cold();
+      return std::move(*done);
+    }
+    return HumanFailed{HumanError::compact_result};
+  }
+
+  HumanReply think(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
+    if(args.empty()) {
+      auto exchange = control(owner, joiner, m::HostCatalogueEffortRead{generation_, {}, false, std::move(now)});
+      auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
+      if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
+      return std::move(*value);
+    }
+    auto exchange = control(owner, joiner, m::HostCatalogueEffortCommit{generation_, {}, std::move(args[0]), std::move(now)});
+    auto* value = receipt<m::HostCatalogueEffortReceipt>(exchange);
+    if(!value || value->code != m::HostCatalogCode::ok || !value->setting.storage || !value->setting.view ||
+       value->setting.storage.extent != m::settings::Extent::committed)
+      return HumanRefused{HumanRefusal::effort, std::move(exchange)};
+    return std::move(*value);
+  }
+
+  HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
+    if(args.empty()) {
+      auto exchange = control(owner, joiner, m::HostCatalogueViewQuery{generation_});
+      auto* value = receipt<m::HostCatalogueViewReceipt>(exchange);
+      if(!value || value->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::catalogue_view, std::move(exchange)};
+      return std::move(*value);
+    }
+    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, args[0], false});
+    auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
+    auto observed = owner.epoch();
+    auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
+    if(!epoch) return HumanFailed{HumanError::epoch, std::move(exchange)};
+    if(!route || route->code != m::HostCatalogCode::ok || !route->binding || route->binding->endpoint != args[0])
+      return HumanRefused{HumanRefusal::unknown_endpoint, std::move(exchange)};
+    auto target = std::move(*route->binding);
+    std::optional<ir::MessageBatch> fixed;
+    if(epoch->cold()) {
+      fixed = fixed_prompt(epoch->epoch, identity_->contributions(true));
+      if(!fixed) return HumanFailed{HumanError::fixed_prompt};
+    }
+    exchange = control(owner, joiner,
+                       DialogueSwitchRequest{std::move(target.endpoint), std::move(args[1]), std::move(target.digest), generation_, policy(), surface(true),
+                                             limits(), std::move(fixed)});
+    auto* assessed = receipt<m::HostCatalogueSwitchReceipt>(exchange);
+    if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->assessment || assessed->assessment->code != m::budget::Code::ok)
+      return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
+    auto& result = *exchange.receipt;
+    if((result.confirmable || result.compact_confirmable) && !result.confirmation_refusal) confirmation_.emplace(result.ticket, result.compact_confirmable);
+    auto direct = result.confirmable && bool(confirmation_);
+    auto compact = result.compact_confirmable && bool(confirmation_);
+    return HumanAdvice{std::move(result), direct, compact};
+  }
+
+public:
+  explicit Impl(HumanSessionOptions options) : options_(options) {}
+  bool configure_identity(std::string database, std::optional<std::string> fixture) {
+    if(!on_owner() || phase_.state() != S::Fresh) return false;
+    auto candidate = std::make_unique<IdentitySource>();
+    if(!candidate->configure(std::move(database), std::move(fixture))) return false;
+    if(!phase_.dispatch<E::Configure>()) return false;
+    identity_ = std::move(candidate);
+    return true;
+  }
+  bool initialize_identity(bool cold) {
+    return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold) && phase_.dispatch<E::Initialize>();
+  }
+  bool activate(std::uint64_t generation) {
+    if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.fallback_output) return false;
+    using K = control::RouteKind;
+    auto mounted = routes_.install({"native.human.dialogue",
+                                    {{K::command, "confirm", static_cast<std::uint64_t>(Command::confirm)},
+                                     {K::command, "quit", static_cast<std::uint64_t>(Command::quit)},
+                                     {K::command, "compact", static_cast<std::uint64_t>(Command::compact)},
+                                     {K::command, "think", static_cast<std::uint64_t>(Command::think)},
+                                     {K::command, "model", static_cast<std::uint64_t>(Command::model)}}});
+    if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
+    mount_ = mounted.mount;
+    generation_ = generation;
+    return phase_.dispatch<E::Activate>();
+  }
+  bool close() {
+    if(!on_owner() || phase_.state() == S::Consuming) return false;
+    if(phase_.state() == S::Closed) return true;
+    if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
+    confirmation_.reset();
+    mount_ = generation_ = 0;
+    identity_.reset();
+    return phase_.dispatch<E::Close>();
+  }
+  HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+    if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};
+    auto result = dispatch(owner, joiner, std::move(input));
+    if(!phase_.dispatch<E::Finish>()) std::terminate();
+    return result;
+  }
+
+private:
+  HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+    if(input.text.size() > 1024 * 1024 || !ir::valid_utf8(input.text) || input.text.find('\0') != input.text.npos) {
+      confirmation_.reset();
+      return HumanFailed{HumanError::invalid_input};
+    }
+    if(input.text.empty()) return HumanEmpty{};
+    auto now = dialogue_timestamp();
+    if(!now) return HumanFailed{HumanError::timestamp};
+    if(control::slash_candidate(input.text, false)) {
+      auto command = control::lex_command(std::move(input.text));
+      auto& args = command.arguments;
+      auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
+      if(pin.code != execution::GateCode::ok || pin.mount != mount_) {
+        confirmation_.reset();
+        return HumanRefused{HumanRefusal::unknown_command};
+      }
+      auto kind = static_cast<Command>(pin.slot);
+      if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
+      confirmation_.reset();
+      switch(kind) {
+      case Command::quit:
+        if(args.empty()) return HumanQuit{};
+        break;
+      case Command::compact:
+        if(args.size() <= 1) return compact(owner, joiner, std::move(*now), args.empty() ? "UTC" : std::move(args[0]));
+        break;
+      case Command::think:
+        if(args.size() <= 1) return think(owner, joiner, std::move(*now), std::move(args));
+        break;
+      case Command::model:
+        if(args.empty() || args.size() == 2) return model_control(owner, joiner, std::move(args));
+        break;
+      default:
+        break;
+      }
+      return HumanRefused{HumanRefusal::unknown_command};
+    }
+    confirmation_.reset();
+    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
+    auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
+    auto observed = owner.epoch();
+    auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
+    auto id = identifier();
+    if(!route || route->code != m::HostCatalogCode::ok || !route->binding || !epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    auto binding = std::move(*route->binding);
+    auto contributions = identity_->contributions(epoch->cold());
+    auto step = joiner.finish(owner, owner.begin({*id,
+                                                  *id + "-user",
+                                                  std::move(input.text),
+                                                  *now,
+                                                  *id + "-assistant",
+                                                  "pal:resident:ordinary",
+                                                  std::move(*epoch),
+                                                  std::move(contributions),
+                                                  prompt::RuntimePlacement::history,
+                                                  {std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, *now},
+                                                  surface(),
+                                                  limits(),
+                                                  options_.request_ms,
+                                                  false}));
+    if(!step) return HumanFailed{HumanError::turn_wait};
+    if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
+    auto* result = std::get_if<DialogueTurn>(&*step);
+    if(!result) return HumanFailed{HumanError::turn};
+    if(result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
+      identity_->retire_cold();
+    return std::move(*result);
+  }
+};
+HumanDialogueSession::HumanDialogueSession(HumanSessionOptions options) : impl_(std::make_unique<Impl>(options)) {}
+HumanDialogueSession::~HumanDialogueSession() {
+  if(!impl_->close()) std::fputs("native human control session cleanup failed\n", stderr);
+}
+bool HumanDialogueSession::configure_identity(std::string database, std::optional<std::string> fixture) {
+  return impl_->configure_identity(std::move(database), std::move(fixture));
+}
+bool HumanDialogueSession::initialize_identity(bool cold) { return impl_->initialize_identity(cold); }
+bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
+bool HumanDialogueSession::close() { return impl_->close(); }
+HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+  return impl_->consume(owner, joiner, std::move(input));
+}
+}

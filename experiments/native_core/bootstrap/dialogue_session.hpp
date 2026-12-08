@@ -1,0 +1,85 @@
+#pragma once
+#include "dialogue.hpp"
+
+namespace pal::native_v1::bootstrap {
+// The trusted human ingress adapter supplies this value. No model output,
+// tool result or general event can enter this command namespace.
+struct HumanLine {
+  std::string text;
+};
+struct HumanEmpty {};
+struct HumanQuit {};
+enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice };
+enum class HumanError {
+  not_ready,
+  invalid_input,
+  timestamp,
+  handoff_prepare,
+  selection_wait,
+  selection_commit,
+  compact_prepare,
+  compact_wait,
+  compact_result,
+  effort_read,
+  catalogue_view,
+  epoch,
+  fixed_prompt,
+  turn_prepare,
+  turn_wait,
+  turn
+};
+struct HumanControlEvidence {
+  std::optional<DialogueControlReceipt> receipt;
+  std::optional<DialogueFault> fault;
+};
+struct HumanRefused {
+  HumanRefusal reason;
+  HumanControlEvidence evidence{};
+};
+struct HumanFailed {
+  HumanError stage;
+  HumanControlEvidence control{};
+  std::optional<DialogueFault> fault{};
+};
+struct HumanCompactRefused {
+  DialogueFault fault;
+};
+struct HumanAdvice {
+  DialogueControlReceipt receipt;
+  bool direct, compact;
+};
+using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
+                                model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport,
+                                DialogueHandoffReport, DialogueTurn>;
+
+struct HumanSessionOptions {
+  std::uint64_t fallback_output, context_margin;
+  std::uint32_t request_ms;
+  double compact_seconds;
+};
+// The join adapter owns the event loop and exact physical receipt watches.
+// The synchronous owner borrow is scoped to this call and cannot escape
+// into the input buffer or be retained by a dialogue controller.
+class DialogueJoiner {
+public:
+  virtual ~DialogueJoiner() = default;
+  [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner&, DialogueStep) = 0;
+};
+class HumanDialogueSession final {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+
+public:
+  explicit HumanDialogueSession(HumanSessionOptions);
+  ~HumanDialogueSession();
+  HumanDialogueSession(HumanDialogueSession const&) = delete;
+  HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
+  [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
+  [[nodiscard]] bool initialize_identity(bool cold);
+  [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
+  [[nodiscard]] bool close();
+  [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
+};
+[[nodiscard]] std::optional<std::string> dialogue_timestamp();
+[[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;
+}

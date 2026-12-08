@@ -1,4 +1,5 @@
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
 #include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
 #include "pal_native/model_host_port.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
@@ -316,6 +317,73 @@ void selected(Consumer& consumer, b::DialogueOwner& owner, b::DialogueTicket tic
   check(result.code == m::HostSelectionCode::ok && result.access_settled && !result.access_rearmed && result.keepalive_cleared && result.transport_retired &&
         result.settings_committed && result.published && result.setting.view && result.setting.view->active == endpoint &&
         result.setting.view->effort == level);
+}
+void human_session(std::string directory, m::MountInput config) {
+  Consumer consumer;
+  config.headers.push_back({"X-Fixture-Binding", "first"});
+  auto db = directory + "/settings.sqlite";
+  database_statement(db,
+                     "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                     "INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint-a','initial');"
+                     "INSERT INTO pal_runtime_settings VALUES('think_level:endpoint-a','off','initial');",
+                     true);
+  auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+  check(key.failure.ok() && key.key);
+  b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+  check(!take<b::DialogueStarted>(consumer.finish(owner, owner.start())).restored);
+  auto generation = configure_controls(owner, config);
+  check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+  auto observed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+  check(observed.code == m::HostCatalogCode::ok && observed.setting.view && observed.setting.view->active == "endpoint-a");
+  b::HumanDialogueSession session({64, 16, 3000, 3});
+  // A non-CLI adapter consumes the same typed native session. Attempted
+  // recursive entry while waiting for the actual physical receipt is
+  // refused before any mutation or route withdrawal.
+  class Joiner final : public b::DialogueJoiner {
+    Consumer* consumer_;
+    b::HumanDialogueSession* session_;
+
+  public:
+    unsigned joined = 0;
+    Joiner(Consumer* consumer, b::HumanDialogueSession* session) : consumer_(consumer), session_(session) {}
+    std::optional<b::DialogueStep> finish(b::DialogueOwner& owner, b::DialogueStep step) override {
+      ++joined;
+      auto nested = session_->consume(owner, *this, b::HumanLine{"/quit"});
+      check(take<b::HumanFailed>(std::move(nested)).stage == b::HumanError::not_ready);
+      check(!session_->close());
+      return consumer_->finish(owner, std::move(step));
+    }
+  } joiner(&consumer, &session);
+  auto call = [&](std::string line) { return session.consume(owner, joiner, {std::move(line)}); };
+  check(!session.activate(generation));
+  check(take<b::HumanFailed>(call("/model")).stage == b::HumanError::not_ready && !joiner.joined);
+  check(session.configure_identity("", "native fixed prompt") && !session.configure_identity("", "replace"));
+  check(!session.activate(generation));
+  check(session.initialize_identity(true) && !session.initialize_identity(true));
+  check(session.activate(generation) && !session.activate(generation));
+  auto proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
+  check(proposal.direct && !proposal.compact);
+  auto selected = take<m::HostSelectionReceipt>(call("/confirm"));
+  check(selected.settings_committed && selected.published && selected.setting.view && selected.setting.view->active == "endpoint-b" &&
+        selected.setting.view->effort == "low");
+  check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
+  auto stale = take<b::HumanAdvice>(call("/model endpoint-c low"));
+  check(stale.direct);
+  successful(take<b::DialogueTurn>(call("first question")), 1, "/think high");
+  check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
+  // An assistant's command-looking string is a response only. It never
+  // passed through the human session or changed the durable effort.
+  auto read = take<m::HostCatalogueEffortReadReceipt>(call("/think"));
+  check(read.code == m::HostCatalogCode::ok && read.entries.size() == 1 && read.entries.front().effective == "low");
+  auto rejected = take<b::HumanRefused>(call("/think nonexistent"));
+  check(rejected.reason == b::HumanRefusal::effort && rejected.evidence.receipt);
+  auto before = joiner.joined;
+  check(take<b::HumanFailed>(call(std::string(1, static_cast<char>(0xff)))).stage == b::HumanError::invalid_input && joiner.joined == before);
+  check(take<b::HumanRefused>(call("/unknown")).reason == b::HumanRefusal::unknown_command && joiner.joined == before);
+  check(std::holds_alternative<b::HumanQuit>(call("/quit")) && joiner.joined == before);
+  check(session.close() && session.close() && take<b::HumanFailed>(call("/think")).stage == b::HumanError::not_ready);
+  check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
+  check(owner.close().closed);
 }
 void controls(std::string directory, m::MountInput config) {
   Consumer consumer;
@@ -1076,6 +1144,13 @@ int main(int argc, char** argv) {
     check(argc == 5);
     if(mode == "persisted") persisted_dialogue(directory, argv[4], argv[1]);
     else owner_compact_recovery(directory, argv[4], argv[1]);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
+  if(mode == "human-session") {
+    human_session(directory, mount(argv[1], argv[2]));
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

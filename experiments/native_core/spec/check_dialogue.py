@@ -240,6 +240,31 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, ingress_phase, invariant)
+        human_phase = SPEC / "HumanSessionPhase.tla"
+        human_emitter = work / "human-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="human_session_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", human_emitter)
+        run(sys.executable, tool, "generate", "--emitter", human_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(human_phase, "human_phase")
+        human = SPEC / "HumanSessionSafety.tla"
+        check(human, "human_safety", human_phase)
+        source = human.read_text()
+        for name, before, after, invariant in (
+            ("human_missing_identity", "prepared'=TRUE", "prepared'=FALSE", "PreparedBeforeUse"),
+            ("human_missing_initialization", "initialized'=TRUE", "initialized'=FALSE", "InitializedBeforeReady"),
+            ("human_missing_routes", "routes'=TRUE", "routes'=FALSE", "RoutePublished"),
+            ("human_unjoined_consume", "active'=FALSE", "active'=TRUE", "CallExclusive"),
+            ("human_unwithdrawn_close", "routes'=FALSE /\\ prepared'=FALSE", "routes'=routes /\\ prepared'=FALSE", "ClosedWithdrawn"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / human.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, human_phase, invariant)
     return 0
 
 

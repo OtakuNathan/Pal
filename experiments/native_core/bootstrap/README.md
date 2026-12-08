@@ -586,3 +586,38 @@ and the first new turn/restart, including malformed data. The warm
 shape wire still uses the exact counted/committed fixed instructions.
 This supersedes the pending persistence limitation in the preceding
 opaque successor section, for the independent v2 composition.
+
+### Typed human control/session composition
+
+The independent entry now links `pal_native_human_session` rather than
+implementing the ordinary turn and slash command transactions in the
+stdin/NDJSON adapter. The session takes an explicit trusted human-line
+value, with its own bounded input validation. It publishes the five
+manual built-in commands (`confirm`, `quit`, `compact`, `think`,
+`model`) through the existing native Control RouteRegistry and uses
+typed slot identity. It owns the display-side one-use confirmation
+ticket; actual advice, model selection, effort, compact and memory
+authority remain in the existing Dialogue and model owners.
+
+The session returns a typed variant, including the actual model
+control, compact, handoff and turn receipts. Refused control attempts
+retain their original control receipt/fault evidence. The CLI owns
+only presentation, its local input readiness and physical receipt
+join adapter. The joiner is an erased native interface for the exact
+owner receipt; the synchronous owner borrow is scoped to the call.
+It does not introduce another provider/runtime orchestration route.
+
+HumanSessionPhase is generated from Jacquard. It admits consumption
+only after actual identity preparation/initialization and built-in
+route publication. A second consume or close during an outstanding
+call is refused; shutdown withdraws the exact mounted route set.
+The direct native driver uses the same library with a distinct test
+joiner and probes recursive entry while real receipts are pending.
+It checks one-use advice, stale confirmation invalidation, unknown
+and invalid control input, effort failure evidence and close. Both
+the direct and CLI loopback tests return a literal slash-looking
+assistant response without any effect on the actual selected effort.
+
+This is the ordinary human control/session boundary of the independent
+native composition. It is not the production channel adapter, plugin
+route-registration lifecycle or general model/tool dispatch.
