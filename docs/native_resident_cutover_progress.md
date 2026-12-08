@@ -7820,3 +7820,30 @@ global gate: 31 pre-existing occurrences, zero new occurrences verified
 against HEAD and no allowlist change. No C++ state machine changed.
 20 production source sites, the full independent resident and release
 acceptance remain open. No live or remote CI changes.
+
+### Independent offline cache policy configuration owner
+
+The standalone executable owns core cache-reminder show/configure with
+the typed four-key cache policy patch and coherent settings snapshot.
+The settings owner now admits a read-only SQLite connection for detached
+inspection, while its existing default writable configure API is unchanged.
+The Native policy projects legacy defaults, boolean spellings, minima
+and arbitrary-width normalized Unicode decimal values; the CLI accepts
+only the specific configured fields. It never opens model/provider
+access, writes through a running owner, or creates a database. The
+complete patch is validated before the existing offline root/package
+lease, checks the migration fence, and preserves actual transaction
+and cleanup evidence on refusal.
+
+The actual exception-disabled standalone artifact was rebuilt. The 12
+native cache configuration cases (including exact independent Python
+27874658 CLI parity) passed; the combined targeted cache, configuration
+and endpoint presentation regression passed 46 cases. The rebuilt native
+settings store CTest passed. Eleven targeted cases rerun under Memcheck
+produced twelve process reports with zero definite/indirect/possible
+loss and zero errors. Seven unrelated timeout cases were not selected.
+No new lifecycle state machine. The current live resident timer/control
+publication is unchanged and remains a separate integration obligation.
+The production source gate still reports 20 Python construction/call
+sites; standalone production run remains absent. No remote CI or live
+activation.

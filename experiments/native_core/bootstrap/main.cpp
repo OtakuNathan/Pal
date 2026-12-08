@@ -33,6 +33,13 @@ int add_endpoint(std::string root, std::string declaration);
 }
 #endif
 
+#ifdef PAL_NATIVE_CACHE_CONFIGURATION
+#include "../model/cache_configuration_values.hpp"
+namespace pal::native_v1::bootstrap {
+int configure_cache_reminder(std::string root, model::cache_configuration::Patch patch, bool json);
+}
+#endif
+
 #ifdef PAL_NATIVE_MEMORY_INSPECT
 namespace pal::native_v1::bootstrap {
 int inspect_memory(std::string root, std::optional<std::string> provider);
@@ -60,6 +67,10 @@ using namespace pal::native_v1::config;
 constexpr char usage[] =
     "Usage: pal-native check-config --runtime-root <directory>\n"
     "       pal-native check-checkpoint --runtime-root <directory>\n"
+#ifdef PAL_NATIVE_CACHE_CONFIGURATION
+    "       pal-native core cache-reminder show --runtime-root <offline-directory> [--json]\n"
+    "       pal-native core cache-reminder configure --runtime-root <offline-directory> [--mode reminder|keep-alive] [--enabled|--no-enabled] [--lead-seconds <integer>] [--min-prefix-tokens <integer>] [--json]\n"
+#endif
 #ifdef PAL_NATIVE_MEMORY_INSPECT
     "       pal-native memory inspect [sqlite_vec_l3] --runtime-root <offline-directory> [--json]\n"
     "       pal-native memory providers --runtime-root <offline-directory> [--json]\n"
@@ -184,6 +195,33 @@ int main(int argc, char** argv) {
         } else valid = false;
       }
       if(valid && !root.empty()) return configuration_cli(std::move(root), *query, json, timeout_ms);
+    }
+  }
+#endif
+#ifdef PAL_NATIVE_CACHE_CONFIGURATION
+  if(argc >= 4 && std::string_view(argv[1]) == "core" && std::string_view(argv[2]) == "cache-reminder") {
+    namespace c = pal::native_v1::model::cache_configuration;
+    auto operation = std::string_view(argv[3]);
+    if(operation == "show" || operation == "configure") {
+      c::Patch patch;
+      std::string root;
+      bool valid = true, json = false, writing = operation == "configure";
+      for(int i = 4; i < argc && valid; ++i) {
+        auto flag = std::string_view(argv[i]);
+        if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+        else if(flag == "--json" && !json) json = true;
+        else if(writing && flag == "--mode" && !patch.mode && i + 1 < argc) {
+          auto value = std::string_view(argv[++i]);
+          if(value == "reminder") patch.mode = c::Mode::reminder;
+          else if(value == "keep-alive") patch.mode = c::Mode::keep_alive;
+          else valid = false;
+        } else if(writing && (flag == "--enabled" || flag == "--no-enabled") && !patch.enabled) patch.enabled = flag == "--enabled";
+        else if(writing && flag == "--lead-seconds" && !patch.lead_seconds && i + 1 < argc) patch.lead_seconds = argv[++i];
+        else if(writing && flag == "--min-prefix-tokens" && !patch.min_prefix_tokens && i + 1 < argc) patch.min_prefix_tokens = argv[++i];
+        else valid = false;
+      }
+      if(valid && !root.empty() && writing == !patch.empty())
+        return pal::native_v1::bootstrap::configure_cache_reminder(std::move(root), std::move(patch), json);
     }
   }
 #endif

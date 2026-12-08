@@ -1415,3 +1415,28 @@ verify bounded selection/refresh/ordinary-admission properties. Actual
 private process tests exercise empty catalogue startup, failed and
 successful refresh, explicit selection, warm restore, competing
 persistent setting changes, and the local socket human surface.
+
+### Independent offline cache policy configuration
+
+The local human offline command uses the same persisted settings owner as
+ModelHost, with a closed typed cache configuration patch:
+
+```sh
+pal-native core cache-reminder show --runtime-root <offline-directory> --json
+pal-native core cache-reminder configure --runtime-root <offline-directory> --no-enabled --lead-seconds 45 --json
+```
+
+The four fixed keys are observed in one snapshot. Show uses a read-only
+SQLite connection. Configure validates the whole patch before acquiring
+the runtime lease, then commits and captures the actual storage values in
+one SnapshotCommand. The legacy whitespace, boolean, default, minimum
+and Unicode decimal conversion policy is owned in C++; arbitrary-width
+legacy integers remain canonical decimal lexemes instead of entering the
+wire numeric domain. The integer parser matches the pinned Unicode 15.1
+and default 4300-digit Python oracle limits. Explicit invalid patches,
+failed SQLite transactions, incomplete migrations and occupied runtime
+leases refuse. Neither provider nor model image is opened. Output matches
+the legacy offline state and on_start activation contract. A running
+resident's timer and live cache policy publication are not implemented
+by this offline command; an occupied lease is not a reason to perform
+a competing database write.

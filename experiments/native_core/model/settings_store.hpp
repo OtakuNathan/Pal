@@ -97,15 +97,15 @@ class Store {
   Reply finish_transaction() noexcept { return commit_transaction(database_); }
 
 public:
-  [[nodiscard]] Reply configure(Configure value) {
+  [[nodiscard]] Reply configure(Configure value, bool read_only = false) {
     if(value.path.empty() || value.path.find('\0') != std::string::npos || database_) return {Code::invalid};
     sqlite3* raw = nullptr;
-    auto code = sqlite3_open_v2(value.path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
+    auto code = sqlite3_open_v2(value.path.c_str(), &raw, (read_only ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX, nullptr);
     detail::Database candidate(raw);
     if(code != SQLITE_OK) return detail::sqlite_failure(code);
     if((code = sqlite3_busy_timeout(candidate.get(), 5000)) != SQLITE_OK) return detail::sqlite_failure(code);
     sqlite3_stmt* test = nullptr;
-    code = sqlite3_prepare_v2(candidate.get(), detail::upsert_sql, -1, &test, nullptr);
+    code = sqlite3_prepare_v2(candidate.get(), read_only ? detail::select_sql : detail::upsert_sql, -1, &test, nullptr);
     detail::Statement statement(test);
     if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(candidate.get()));
     database_ = std::move(candidate);
