@@ -38,6 +38,7 @@ from pal.core.mailbox import Mailbox
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared import ChannelStreamUpdateKind, EventKind, SourceKind
 from pal.channel.ingress import ChannelIngressCompiler
+from pal.channel.native_hub import NativeEndpointHubLifecycle
 
 if TYPE_CHECKING:
     from pal.control.contracts import ControlRoute
@@ -102,39 +103,52 @@ class ChannelEndpointHub:
     buffered_text_bytes: int = 0
     overflowed: bool = False
     last_error: str = ""
+    native_lifecycle: NativeEndpointHubLifecycle | None = field(default=None, repr=False)
 
     @property
     def snapshot(self) -> EndpointHubSnapshot:
-        return EndpointHubSnapshot(
+        observed = EndpointHubSnapshot(
             state=self.state,
             physical_present=self.physical_present,
             transport_present=self.transport_present,
             published=self.published,
             publish_when_ready=self.publish_when_ready,
         )
+        if self.native_lifecycle is not None:
+            authoritative = self.native_lifecycle.read()
+            if authoritative != observed:
+                raise EndpointHubInvariantError("native endpoint hub facade observation diverged")
+            return authoritative
+        return observed
 
-    def apply(self, action: EndpointHubAction | str) -> EndpointHubSnapshot:
-        target = reduce_endpoint_hub(
-            self.snapshot,
-            action,
-            buffer_empty=not self.buffer,
-        )
+    def _observe_snapshot(self, target: EndpointHubSnapshot) -> None:
+        # Detached facade fields for the existing channel adapters. In the
+        # native profile only the owner receipt decides these values.
         self.state = target.state
         self.physical_present = target.physical_present
         self.transport_present = target.transport_present
         self.published = target.published
         self.publish_when_ready = target.publish_when_ready
+
+    def apply(self, action: EndpointHubAction | str, *, provisional: bool = False) -> EndpointHubSnapshot:
+        if self.native_lifecycle is not None:
+            target = self.native_lifecycle.apply(action, buffer_empty=not self.buffer, provisional=provisional)
+        else:
+            target = reduce_endpoint_hub(self.snapshot, action, buffer_empty=not self.buffer)
+        self._observe_snapshot(target)
         return target
 
-    def restore(self, snapshot: EndpointHubSnapshot) -> None:
-        """Restore a pre-action snapshot after an atomic projection abort."""
+    def commit(self) -> None:
+        if self.native_lifecycle is not None:
+            self._observe_snapshot(self.native_lifecycle.commit(buffer_empty=not self.buffer))
 
-        validate_endpoint_hub_snapshot(snapshot, buffer_empty=not self.buffer)
-        self.state = snapshot.state
-        self.physical_present = snapshot.physical_present
-        self.transport_present = snapshot.transport_present
-        self.published = snapshot.published
-        self.publish_when_ready = snapshot.publish_when_ready
+    def restore(self, snapshot: EndpointHubSnapshot) -> None:
+        """Restore the exact pre-action snapshot after an atomic projection abort."""
+        if self.native_lifecycle is not None:
+            snapshot = self.native_lifecycle.abort(snapshot, buffer_empty=not self.buffer)
+        else:
+            validate_endpoint_hub_snapshot(snapshot, buffer_empty=not self.buffer)
+        self._observe_snapshot(snapshot)
 
     def append(
         self,
@@ -285,6 +299,7 @@ class ChannelRuntime(ChannelRuntimePort):
     status_outbox: deque[QueuedStatus] = field(default_factory=deque)
     stream_update_outbox: deque[QueuedStreamUpdate] = field(default_factory=deque)
     endpoint_hubs: dict[str, ChannelEndpointHub] = field(default_factory=dict)
+    hub_lifecycle_factory: Callable[[], NativeEndpointHubLifecycle] | None = field(default=None, repr=False)
     recovery_endpoint_id: str = ""
     on_hub_visibility_changed: Callable[[], None] | None = None
     on_ready: Callable[[], None] | None = None
@@ -433,6 +448,7 @@ class ChannelRuntime(ChannelRuntimePort):
                 provider_id=str(provider_id or ""),
                 channel_kind=str(channel_kind or ""),
                 binding_key=str(binding_key or ""),
+                native_lifecycle=self.hub_lifecycle_factory() if self.hub_lifecycle_factory is not None else None,
             )
             if hub.snapshot != ABSENT_ENDPOINT_HUB_SNAPSHOT:
                 raise EndpointHubInvariantError("new endpoint hub did not start absent")
@@ -494,7 +510,7 @@ class ChannelRuntime(ChannelRuntimePort):
     ) -> EndpointHubSnapshot:
         before = hub.snapshot
         before_published = hub.published
-        target = hub.apply(action)
+        target = hub.apply(action, provisional=True)
         if before_published != target.published and self.on_hub_visibility_changed is not None:
             try:
                 self.on_hub_visibility_changed()
@@ -504,6 +520,7 @@ class ChannelRuntime(ChannelRuntimePort):
                 # hub and registry one atomic publication boundary.
                 hub.restore(before)
                 raise
+        hub.commit()
         return target
 
     def remove_endpoint_hub(self, endpoint_id: str) -> bool:

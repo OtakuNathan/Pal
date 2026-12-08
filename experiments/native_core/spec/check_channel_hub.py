@@ -1,0 +1,76 @@
+"""Verify the Jacquard channel lifecycle and exact publication transaction."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SPEC = Path(__file__).resolve().parent
+DSL = SPEC.parent / "channel"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jacquard", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cxx", default="c++")
+    args = parser.parse_args()
+    jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
+    expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+        parser.error("TLC jar does not match the approved project pin")
+    tool = jacquard / "tools/tla.py"
+
+    def run(*command):
+        subprocess.run([str(item) for item in command], check=True)
+
+    def check(module, name, support=None, invariant=None):
+        command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
+                   "--output", output / name, "--workers", "1", "--heap", "256m", "--timeout", "60"]
+        if support:
+            command += ["--support-module", support]
+        if invariant:
+            command += ["--kind", "mutant", "--expect-invariant", invariant]
+        run(*command)
+
+    with tempfile.TemporaryDirectory(prefix="pal-channel-hub-tlc-") as directory:
+        work = Path(directory)
+        for filename, module in (
+            ("hub_phase.inc", "ChannelHubPhase"),
+            ("hub_publication_phase.inc", "ChannelHubPublicationPhase"),
+        ):
+            emitter = work / module
+            run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+                f'-DSM_DEF="{filename}"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+            run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+                "--check", "--terminals", "{}")
+            check(SPEC / f"{module}.tla", module)
+        phase = SPEC / "ChannelHubPublicationPhase.tla"
+        safety = SPEC / "ChannelHubPublicationSafety.tla"
+        check(safety, "publication", phase)
+        source = safety.read_text()
+        for name, old, new, invariant in (
+            ("stale_commit", "/\\ pin=ticket /\\ attempted'=pin", "/\\ attempted'=pin", "CommitExact"),
+            ("abort_publishes", "UNCHANGED <<committed,serial>>",
+             "committed'=candidate /\\ UNCHANGED serial", "NoUncommittedPublication"),
+            ("stale_mutates", "UNCHANGED <<state,event,committed,candidate,ticket,serial>>",
+             "candidate'=0 /\\ UNCHANGED <<state,event,committed,ticket,serial>>", "StalePreservesCandidate"),
+        ):
+            assert old in source
+            path = work / name
+            path.mkdir()
+            module = path / safety.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

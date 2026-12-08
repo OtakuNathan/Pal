@@ -9,6 +9,25 @@ BEGIN_CALLABLE_GROUP(lex_explicit_control)
     DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::ExplicitCommand)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(reduce_channel_hub)
+    DECL_CALLABLE(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubReduce)
+END_CALLABLE_GROUP
+BEGIN_CLASS(pal_live, ChannelHubLifecycle)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubPrepare)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(commit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubSettle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubSettle)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, HumanControlRoutes)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(install)

@@ -8,6 +8,7 @@
 #include "execution_catalog_binding.hpp"
 #include "../control/command_lexer.hpp"
 #include "control_routes_binding.hpp"
+#include "channel_hub_binding.hpp"
 #include "pending_control_binding.hpp"
 #include "owner_event_refs_binding.hpp"
 #include "model_selection_commit_binding.hpp"
@@ -513,6 +514,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "execution_catalog_converters.hpp"
 #include "control_lexer_converters.hpp"
 #include "control_routes_converters.hpp"
+#include "channel_hub_converters.hpp"
 #include "pending_control_converters.hpp"
 #include "owner_event_refs_converters.hpp"
 #include "model_selection_commit_converters.hpp"
@@ -1065,6 +1067,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     state->context = new portal::py_backend::export_context_t(module);
     portal::exports::LiveSession::register_all(*state->context, module);
     portal::exports::HumanControlRoutes::register_all(*state->context, module);
+    portal::exports::ChannelHubLifecycle::register_all(*state->context, module);
+    portal::export_reduce_channel_hub(*state->context, module, ::pal::native_v1::channel::reduce_hub);
     portal::exports::PendingControlOwner::register_all(*state->context, module);
     portal::exports::OwnerEventRefs::register_all(*state->context, module);
     portal::exports::ModelSelectionCommit::register_all(*state->context, module);

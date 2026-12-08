@@ -246,7 +246,14 @@ def compose_runtime(
             raise RuntimeError("PAL_NATIVE_WS_PILOT requires a WebSocket-enabled native wheel")
     core = NativeCoreHost(context=context, config=config) if native_core else PalCore(config=config, context=context)
     core.context.execution_runtime.configure_runtime_root(registration.runtime.runtime_root)
-    channel_runtime = ChannelRuntime(user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json")
+    hub_lifecycle_factory = None
+    if native_core:
+        from pal.channel.native_hub import native_endpoint_hub_factory
+        hub_lifecycle_factory = native_endpoint_hub_factory(native_module)
+    channel_runtime = ChannelRuntime(
+        user_route_path=registration.runtime.runtime_root / "channel" / "last_user_route.json",
+        hub_lifecycle_factory=hub_lifecycle_factory,
+    )
     secrets_path = registration.runtime.runtime_root / "secrets.json"
     secret_store = EncryptedFileSecretStore(secrets_path=str(secrets_path))
     credential_resolver = LLMCredentialResolver(secret_store=secret_store)
