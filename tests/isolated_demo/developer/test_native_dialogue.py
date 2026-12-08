@@ -15,6 +15,18 @@ import pytest
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
 
 
+def create_channel_endpoint_schema(db):
+    with sqlite3.connect(db) as connection:
+        connection.executescript("""
+            CREATE TABLE channel_endpoints(endpoint_id TEXT PRIMARY KEY,channel_kind TEXT NOT NULL,binding_key TEXT NOT NULL,
+                enabled INTEGER NOT NULL,max_message_chars INTEGER,preferred_parse_mode TEXT,segment_by_default INTEGER NOT NULL,
+                preserve_code_blocks INTEGER NOT NULL,supports_typing INTEGER NOT NULL,supports_receipt_marker INTEGER NOT NULL,
+                supports_message_edit INTEGER NOT NULL,binding_metadata TEXT NOT NULL,send_policy_blob TEXT NOT NULL,
+                created_at TEXT NOT NULL,updated_at TEXT NOT NULL,detached_at TEXT,
+                UNIQUE(channel_kind,binding_key));
+        """)
+
+
 def create_identity_profile(db):
     with sqlite3.connect(db) as connection:
         connection.executescript("""
@@ -287,6 +299,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                     connection.execute("UPDATE llm_endpoints SET supports_streaming=0")
             command.append(str(db))
         if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session", "human-host"):
+            if mode.startswith("cli-common-"):
+                create_channel_endpoint_schema(db)
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")

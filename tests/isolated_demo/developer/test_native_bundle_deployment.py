@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from tests.isolated_demo.developer.test_native_dialogue import create_identity_profile
+from tests.isolated_demo.developer.test_native_dialogue import create_channel_endpoint_schema, create_identity_profile
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
 
 
@@ -165,6 +165,7 @@ def _seed(root, url, declaration=DECLARATION):
         """)
         _insert_endpoint(connection, url, "fixture", declaration)
     create_identity_profile(db)
+    create_channel_endpoint_schema(db)
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\n")
     return db
 
@@ -1209,3 +1210,149 @@ print(json.dumps([{"file": ConversationTextJournal(Path("."), row["configured"] 
                             input=json.dumps(inputs), capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [{"file": row["file"], "zone": row["zone"]} for row in records]
+
+
+@pytest.mark.parametrize("mode", ["empty", "custom", "relocated", "collision", "schema", "write_refused"])
+def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
+    import asyncio
+    import sys
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.tty.session import SocketSession
+
+    executable = _build() / "pal-native"
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    binding = str(root.resolve() / "pal.sock")
+    expected_id = "custom-recovery" if mode in ("custom", "write_refused") else "socket_default"
+
+    def add(connection, identity, kind, path, enabled=1, detached=None):
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (identity, kind, path, enabled, 256, "plain", 1, 0, 1, 1, 1,
+             '{"private":"binding"}', '{"private":"policy"}', "created", "original", detached))
+
+    with sqlite3.connect(db) as connection:
+        add(connection, "extra-channel", "null", "private-discard")
+        add(connection, "disabled-channel", "null", "private-disabled", 0)
+        add(connection, "detached-channel", "null", "private-detached", 1, "detached")
+        if mode in ("custom", "write_refused"):
+            add(connection, expected_id, "socket", binding, 0, "detached")
+        elif mode == "relocated":
+            add(connection, expected_id, "socket", str(tmp_path / "old" / "pal.sock"), 0, "detached")
+        elif mode == "collision":
+            add(connection, expected_id, "null", "private-reserved-collision")
+        if mode == "write_refused":
+            connection.execute("CREATE TRIGGER refuse_recovery BEFORE UPDATE ON channel_endpoints WHEN OLD.endpoint_id='custom-recovery' BEGIN SELECT RAISE(ABORT,'private refusal'); END")
+        if mode == "schema":
+            connection.execute("DROP TABLE channel_endpoints")
+
+    def rows(path):
+        with sqlite3.connect(path) as connection:
+            connection.row_factory = sqlite3.Row
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='channel_endpoints'").fetchone():
+                return {}
+            return {row["endpoint_id"]: dict(row) for row in connection.execute("SELECT * FROM channel_endpoints")}
+
+    before = rows(db)
+    accepted = mode in ("empty", "custom", "relocated")
+    old_db = tmp_path / "old.sqlite3"
+    if accepted:
+        with sqlite3.connect(db) as source, sqlite3.connect(old_db) as destination:
+            source.backup(destination)
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            first = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            if not accepted:
+                assert first["event"] == "error" and first["stage"] == "common_channel_configuration", first
+                assert first["extent"] == 0 and first["cleanup"] == 0
+                assert await asyncio.wait_for(proc.wait(), 30) == 1
+                assert not (root / "pal.sock").exists() and not seen
+                return
+            assert first["event"] == "ready" and first["channel_endpoint"] == expected_id and first["unmounted_channels"] == 1, first
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"channel-owner-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                return await asyncio.wait_for(collect(), 30)
+            assert (await send("private recovery socket question"))[-1]["type"] == "llm_done"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run())
+    after = rows(db)
+    if not accepted:
+        assert after == before
+        return
+
+    assert len(seen) == 1 and not (root / "pal.sock").exists()
+    assert set(after) == set(before) | {expected_id}
+    assert all(after[key] == value for key, value in before.items() if key != expected_id)
+    selected = after[expected_id]
+    assert selected["binding_key"] == binding and selected["channel_kind"] == "socket"
+    assert selected["enabled"] == 1 and selected["detached_at"] is None
+    assert selected["supports_typing"] == selected["supports_receipt_marker"] == 0
+    assert selected["updated_at"] != "original" and selected["created_at"]
+    if expected_id in before:
+        assert selected["created_at"] == "created" and selected["max_message_chars"] == 256
+        assert selected["supports_message_edit"] == 1 and selected["preferred_parse_mode"] == "plain"
+    assert json.loads(selected["binding_metadata"]) == json.loads(selected["send_policy_blob"]) == {}
+
+    # Independently invoke the original wizard/repository transaction on
+    # a detached copy of the same fixture. No channel provider is launched.
+    pinned = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not pinned:
+        pytest.skip("pinned independent legacy recovery repository required")
+    legacy = Path(pinned).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    assert not subprocess.check_output(["git", "-C", str(legacy), "status", "--porcelain", "--", "src"], text=True).strip()
+    oracle = """
+from pathlib import Path
+import sys
+from peewee import SqliteDatabase
+from pal.channel.models import ChannelEndpointModel
+from pal.channel.repository import ChannelEndpointRepository
+from pal.wizard.runtime import ensure_recovery_socket_channel
+from pal.wizard import runtime
+assert Path(runtime.__file__).resolve().is_relative_to(Path.cwd() / "src")
+db = SqliteDatabase(sys.argv[1])
+with db.bind_ctx([ChannelEndpointModel]):
+    print(ensure_recovery_socket_channel(ChannelEndpointRepository(), Path(sys.argv[2])).endpoint_id)
+db.close()
+"""
+    result = subprocess.run([sys.executable, "-c", oracle, str(old_db), str(root.resolve())],
+        cwd=legacy, env={**os.environ, "PYTHONPATH": str(legacy / "src"), "PYTHONNOUSERSITE": "1"},
+        capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected_id
+    old_rows = rows(old_db)
+    assert set(old_rows) == set(after)
+    assert all(old_rows[key] == before[key] for key in before if key != expected_id)
+    def comparable(value):
+        value = dict(value)
+        value.pop("updated_at")
+        value.pop("created_at")
+        for key in ("binding_metadata", "send_policy_blob"):
+            value[key] = json.loads(value[key])
+        return value
+    assert comparable(old_rows[expected_id]) == comparable(selected)

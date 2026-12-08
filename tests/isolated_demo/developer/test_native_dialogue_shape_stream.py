@@ -19,6 +19,7 @@ import pytest
 
 from pal.channel.endpoints.socket_protocol import read_socket_message
 from pal.tty.session import SocketSession
+from tests.isolated_demo.developer.test_native_dialogue import create_channel_endpoint_schema
 from tests.isolated_demo.developer.test_native_item_model_service import events
 from tests.isolated_demo.developer.test_native_model_service import stream_frames
 
@@ -85,6 +86,7 @@ def prepare(root: Path, shape: str, url: str, build: Path, *, stateful=False) ->
                    ("fixture-offline", "fixture", "offline", None, shape, "http", url,
                     "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 65536, 128, '["off","low","high"]',
                     "off", 0, 1, 0, '["text"]', '["text"]', 0, 1, json.dumps(capability), None))
+    create_channel_endpoint_schema(root / "pal.sqlite3")
     def artifact(name):
         path = build / f"pal_model_{name}.so"
         assert path.is_file(), path

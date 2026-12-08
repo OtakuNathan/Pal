@@ -10009,3 +10009,50 @@ pinned independent writer; Memcheck on their four actual native
 processes reported zero definite/indirect/possible loss, zero memory
 access errors and only standard descriptors. No new state-machine
 topology or runtime activation.
+
+### Actual common Resident consumes persisted Channel recovery configuration
+
+The resident's local physical socket previously discovered a synthetic
+`pal:local-human` identity even when the runtime contained actual
+`channel_endpoints` rows. The native cold configuration owner now
+consumes the canonical root from the host holding the actual retained
+runtime lease. One SQLite transaction selects the exact stored recovery
+binding and repairs it using the existing wizard's declared values,
+preserving an existing alternate endpoint identity, ancillary fields
+and unrelated endpoint rows. Empty configuration introduces the
+reserved wizard identity and a relocated reserved socket binding is
+updated. An unrelated channel occupying the reserved identity is
+explicitly refused (rather than overwriting it), as are absent
+schema or failed storage writes. No implicit diagnostic fallback.
+
+The committed endpoint identity is handed by value to the actual
+LocalHumanSocket/HubDirectory discovery before physical setup and
+publication. The existing private fixed recovery socket path and
+generated physical lifecycle remain unchanged. The common readiness
+receipt now names the mounted channel endpoint and counts other
+active attached declarations which remain unmounted by this
+composition. It does not contact, install, or grant access to
+additional providers. Explicit independent low-level fixture
+sockets retain their original fixture-only identity.
+
+Six actual startup/configuration tests exercise creation, restoration
+of a custom disabled/detached record, relocated binding, reserved-ID
+collision, absent schema and an aborted SQLite update. Successful
+records are compared against the actual independently pinned Python
+wizard/repository in a separate interpreter on a detached DB copy;
+other records remain byte-for-byte unchanged. The three refusal cases
+publish no socket, perform no provider request and retain all rows.
+Private fixture schemas now declare the real channel table instead
+of relying on its absence. The overall extension/provider graph remains
+unadmitted; this change is the cold recovery configuration ownership
+cut, not a complete ChannelRuntime replacement.
+
+Direct exception-disabled Lease-checked Release build passed. All 41
+bundle cases, nine actual common dialogue cases, 19 shape-stream
+cases, two independent actual legacy/common end-to-end cases and
+the local physical Hub CTest passed. The existing generated Hub
+relations and five TLC models passed with twelve expected mutant
+counterexamples. Three actual startup/configuration Memcheck cases
+(custom recovery and two refusals) reported zero definite, indirect
+or possible losses, zero memory access errors and only standard
+descriptors. No production activation or push.

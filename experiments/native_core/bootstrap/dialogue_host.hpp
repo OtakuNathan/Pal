@@ -65,6 +65,7 @@ struct HumanHostReady {
   std::unique_ptr<HumanDialogueHost> host;
   DialogueStarted restored;
   model::HostCatalogueSettingsReceipt selection;
+  std::string root; // canonical directory bound by the retained runtime lease
 };
 using HumanHostStartup = std::variant<HumanHostReady, HumanStartupFailure>;
 // A unique native domain transfer for the common owner loop. The host

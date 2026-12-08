@@ -415,7 +415,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
+  bool start(uv_loop_t& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
              LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
        !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
@@ -461,7 +461,7 @@ public:
     }
     socket_ = std::make_unique<LocalHumanSocket>(&loop);
     if(!socket_->close_wakeup([this] { wake(); })) return false;
-    if(auto failure = socket_->start(root)) {
+    if(auto failure = socket_->start(root, std::move(configured))) {
       report_.failure = failure;
       return false;
     }
@@ -567,10 +567,10 @@ public:
 };
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress, LocalCataloguePort catalogue,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                                      LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
-  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port),
+  return impl_->start(loop, std::move(root), std::move(configured), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port),
                       std::move(configuration_port), std::move(terminal_render));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }

@@ -1602,6 +1602,18 @@ public:
     }
     auto ready = std::get<HumanHostReady>(std::move(startup));
     host_ = std::move(ready.host);
+    // The host retains the exclusive runtime lease during this cold
+    // configuration transaction. No provider is contacted here.
+    auto configured = channel::ensure_recovery_endpoint(std::move(ready.root));
+    if(auto* failure = std::get_if<channel::RecoveryConfigFailure>(&configured)) {
+      emit({{"event", "error"}, {"stage", "common_channel_configuration"}, {"code", static_cast<int>(failure->stage)},
+            {"sqlite", failure->sqlite_code}, {"cleanup", failure->cleanup_code}, {"extent", static_cast<int>(failure->extent)}});
+      return false;
+    }
+    auto recovery = std::get<channel::RecoveryEndpoint>(std::move(configured));
+    root_ = recovery.root;
+    auto channel_id = recovery.endpoint;
+    auto unmounted = recovery.unmounted;
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -1627,7 +1639,7 @@ public:
       if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
     }
     if(!socket->start(
-           loop, root_, std::move(ingress), [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
+           loop, root_, std::move(recovery), std::move(ingress), [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
            [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
            [this](LocalStatusFacts facts) { return status(facts); },
            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
@@ -1644,7 +1656,9 @@ public:
                  {"checkpoint", ready.restored.sequence},
                  {"endpoint", ready.selection.setting.view->active.value_or("")},
                  {"effort", ready.selection.setting.view->effort},
-                 {"common_resident", true}});
+                 {"common_resident", true},
+                 {"channel_endpoint", std::move(channel_id)},
+                 {"unmounted_channels", unmounted}});
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {
     channel_close = std::move(receipt);

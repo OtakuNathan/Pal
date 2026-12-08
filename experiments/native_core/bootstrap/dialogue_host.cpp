@@ -547,6 +547,6 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                  {D::memory, {Q::memory_providers, Q::memory_inspect}}});
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
-  return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured)};
+  return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root)};
 }
 }

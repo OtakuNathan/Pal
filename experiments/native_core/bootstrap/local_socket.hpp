@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_host.hpp"
+#include "../channel/recovery_endpoint.hpp"
 #include <functional>
 #include <uv.h>
 
@@ -56,7 +57,7 @@ public:
   explicit LocalHumanSocket(uv_loop_t*);
   ~LocalHumanSocket();
   LocalHumanSocket(LocalHumanSocket const&) = delete;
-  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root);
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::RecoveryEndpoint> configured = {});
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;

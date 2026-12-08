@@ -922,17 +922,20 @@ public:
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept {
     if(!on_owner()) return {C::foreign_owner};
     if(!pin_) return {};
-    return directory_.observe(endpoint, pin_->mount);
+    return directory_.observe(pin_->endpoint, pin_->mount);
   }
   [[nodiscard]] bool admitted() const noexcept {
     if(!on_owner() || close_failure_) return false;
     auto facts = lifecycle();
     return facts.code == C::ok && !facts.ticket && facts.value.state == S::Attached && facts.value.transport && facts.value.published;
   }
-  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root) {
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::RecoveryEndpoint> configured) {
     if(!on_owner()) return LocalHubFailure{LocalHubStage::discover, C::foreign_owner};
     if(pin_ || !transport.fresh()) return LocalHubFailure{LocalHubStage::discover, C::busy};
-    auto claimed = directory_.ensure({std::string(endpoint), "local-socket", "local", "pal.sock"});
+    if(configured && (configured->root != root || configured->binding != root + "/pal.sock" || configured->endpoint.empty()))
+      return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
+    auto claimed = configured ? directory_.ensure({std::move(configured->endpoint), "socket", "socket", std::move(configured->binding)})
+                              : directory_.ensure({std::string(endpoint), "local-socket", "local", "pal.sock"});
     if(claimed.code != C::ok) return LocalHubFailure{LocalHubStage::discover, claimed.code};
     if(!claimed.created || !claimed.row || !claimed.row->pin.mount) return LocalHubFailure{LocalHubStage::discover, C::unavailable};
     pin_ = std::move(claimed.row->pin);
@@ -956,7 +959,9 @@ public:
 };
 LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Impl>(loop)) {}
 LocalHumanSocket::~LocalHumanSocket() = default;
-std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root) { return impl_->start(std::move(root)); }
+std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root, std::optional<channel::RecoveryEndpoint> configured) {
+  return impl_->start(std::move(root), std::move(configured));
+}
 channel::HubReceipt LocalHumanSocket::lifecycle() const noexcept { return impl_->lifecycle(); }
 bool LocalHumanSocket::ready() const noexcept { return !impl_->admitted() || impl_->transport.ready(); }
 LocalSocketInput LocalHumanSocket::take() {

@@ -169,3 +169,36 @@ unsettled delivery cleanup. `LocalChannelCompositionSafety` checks the
 bounded physical-receipt/publication guards using the existing generated
 HubPhase; the existing exact publication and directory models remain
 the separate ticket conformance evidence.
+
+## Configured recovery endpoint in the actual common Resident
+
+The common text composition now consumes the persisted
+`channel_endpoints` configuration, rather than publishing a synthetic
+endpoint name. Cold bootstrap holds the existing exclusive runtime-root
+lease while the native channel configuration owner executes one
+SQLite transaction. It selects the exact canonical recovery socket
+binding, preserving an existing alternate endpoint ID, or inserts/
+repairs the reserved wizard `socket_default` row. Its write matches
+the legacy recovery declaration's fields and preserves ancillary
+presentation settings and unrelated rows. A collision with a reserved
+ID of a different channel kind is refused, rather than overwriting an
+unrelated configuration. Missing schema, busy storage, and failed
+writes are typed startup failures. The transaction does not open any
+external provider, inspect credentials, or authorize delivery.
+
+Only after successful configuration commit does the existing local
+physical HubDirectory discover and publish the actual selected
+identity. The socket path remains the existing fixed local recovery
+path in the canonical leased runtime. Other configured active/attached
+channels are not mounted by this particular common text composition;
+its readiness observation explicitly reports their count alongside
+the mounted recovery endpoint. This is not a complete provider graph.
+The separate independent diagnostic socket driver retains its explicit
+fixture identity, without a configuration-store dependency.
+
+Private actual socket tests cover empty, custom, disabled/detached
+and relocated recovery configuration, missing schema, foreign-kind
+collision, and failed write. Successful rows are compared with the
+independently pinned Python wizard/repository transaction; configured
+but unmounted rows are preserved. The existing generated Hub lifecycle
+and directory guards remain unchanged.
