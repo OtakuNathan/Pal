@@ -1536,3 +1536,16 @@ immediately observable. Arbitrary-width values remain supported
 offline; local MsgPack presentation has the existing bounded integer
 domain and refuses unrepresentable values, preserving commit extent.
 The actual independent reminder timer remains a separate obligation.
+
+### Scoped human confirmation lifecycle
+
+The ordinary human session uses the native `PendingControls` registry
+for its model-selection and reset drafts. Its detached payload binds the
+exact registry token to a domain ticket and human scope. The existing
+Jacquard pending-control relation authorizes direct selection, compact
+confirmation or generic reset entry, and retires the token before the
+domain call. Scope changes, other commands/input and closing retire
+unconsumed drafts. Actual domain ticket validation, reset expiry and
+storage/model commit remain with the corresponding owner; model output
+cannot enter this human command namespace. This is the existing
+independent human composition, not a generic plugin control host.

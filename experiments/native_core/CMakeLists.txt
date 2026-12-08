@@ -1521,6 +1521,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             CONTENT "${PAL_NATIVE_BUNDLE_DECLARATIONS}")
         set_target_properties(pal_native_human_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_human_session PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/kernel
+            ${CMAKE_CURRENT_SOURCE_DIR}/control
             ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_link_libraries(pal_native_human_session PUBLIC pal_native_dialogue
             PRIVATE pal_native_identity_owner pal_native_config pal_native_model_compile_mode SQLite::SQLite3 OpenSSL::Crypto

@@ -8597,3 +8597,39 @@ Lease allocation paths. No suppression or whole-process leak-free
 claim. The source audit against the actual binary still reports the 20
 old Python construction/effect sites; production run remains absent.
 No deployment, push or remote CI.
+
+### Actual native human pending-control ownership
+
+The independent HumanDialogueSession no longer uses two separate
+optional confirmation flags as its admission authority. It now publishes
+one scoped draft into the existing native PendingControls registry,
+retaining only the detached domain ticket/request id and exact registry
+token. Direct selection enters the generated Think/BeginModel relation;
+compact advice requires ConfirmCompact before BeginModel, and reset uses
+Waiting/BeginGeneric. Entry consumes and retires the exact draft before
+calling the actual domain. The existing consuming-session relation
+prevents recursive human entry during the domain join. This does not
+change the Model or Memory Owner's own admission/commit guarantees.
+The domain retains its existing clock and durable-state checks (including
+the actual 60-second reset permit); the session does not invent another
+expiry policy. Scope change, unrelated input, replacement and close
+retire the corresponding draft. Failure receipts retain the typed
+PendingCode rather than silently treating a failed transition as no draft.
+
+Verification against the actual rebuilt exception-disabled standalone
+binary in the private bootstrap build: 20 actual native dialogue/host
+cases passed (including model/think, compact handoff, reset, cross-scope
+socket and refresh), 45 focused control/lexer/transaction/registry
+cases passed using the existing live binding, 4 native CTests passed.
+The native session driver now covers repeated reset offers, wrong
+request ids, model/reset displacement, cross-scope refusal, consumed
+confirmations and close with a real outstanding draft. Ran
+check_execution_registry.py with pinned Jacquard and TLC: 8 positive
+models and 9 expected mutant counterexamples, including the existing
+generated PendingControlPhase and PendingControlSafety, with relation
+conformance. No new state topology. Three actual host/session Memcheck
+cases passed, four native process runs with zero definite, indirect or
+possible loss and zero errors; still-reachable dependency allocations
+528 or 2,548 bytes. No suppression. The source audit still reports
+20 old production construction/effect sites and no production run.
+No deployment, push or remote CI.

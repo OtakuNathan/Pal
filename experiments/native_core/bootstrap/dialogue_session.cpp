@@ -2,6 +2,7 @@
 #include "../prompt/core_guidance.hpp"
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
+#include "../control/pending_control.hpp"
 #include "../identity/read_lane.hpp"
 #include <openssl/rand.h>
 #include <array>
@@ -235,12 +236,62 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   std::unique_ptr<HumanModelRefreshSource> refresh_source_;
   control::RouteRegistry routes_;
   std::uint64_t generation_ = 0, mount_ = 0, scope_ = 0;
-  std::optional<std::pair<DialogueTicket, bool>> confirmation_;
-  struct PendingReset {
+  // Registry owns confirmation admission; the detached payload only binds
+  // the exact registry token to its domain ticket.
+  enum class DraftKind { selection, reset };
+  struct Draft {
+    DraftKind kind;
     std::string request;
     DialogueTicket ticket;
+    std::uint64_t token;
   };
-  std::optional<PendingReset> reset_confirmation_;
+  control::PendingControls pending_;
+  std::optional<Draft> draft_;
+  static control::PendingKey key(std::uint64_t scope, DraftKind kind) {
+    return {std::to_string(scope), kind == DraftKind::selection ? "model_switch" : "reset"};
+  }
+  static HumanFailed pending_failure(control::PendingCode code) { return {HumanError::pending_control, {}, {}, code}; }
+  [[nodiscard]] control::PendingCode discard(DraftKind kind) {
+    if(!draft_ || draft_->kind != kind) return control::PendingCode::ok;
+    auto result = pending_.transition({key(scope_, kind), draft_->request, draft_->token, control::PendingEvent::remove, 0});
+    if(result.code != control::PendingCode::ok) return result.code;
+    if(result.retired != draft_->token || result.stage != control::PendingStage::absent) return control::PendingCode::invalid;
+    draft_.reset();
+    return control::PendingCode::ok;
+  }
+  [[nodiscard]] control::PendingCode discard_all() { return draft_ ? discard(draft_->kind) : control::PendingCode::ok; }
+  [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage) {
+    if(draft_) return control::PendingCode::busy;
+    // Domain tickets own real deadlines (notably the reset offer's 60 s).
+    // Here admission is scoped to a human exchange, not a second clock.
+    auto receipt = pending_.publish({key(scope_, kind), request, std::numeric_limits<std::uint64_t>::max(), true, stage});
+    if(receipt.code != control::PendingCode::ok) return receipt.code;
+    if(!receipt.token || receipt.retired || receipt.stage != stage) return control::PendingCode::invalid;
+    draft_ = Draft{kind, std::move(request), ticket, receipt.token};
+    return control::PendingCode::ok;
+  }
+  [[nodiscard]] control::PendingReceipt observe(DraftKind kind) const {
+    auto receipt = pending_.lookup(key(scope_, kind));
+    if(receipt.code != control::PendingCode::ok) return draft_ && draft_->kind == kind ? control::PendingReceipt{control::PendingCode::invalid} : receipt;
+    if(!draft_ || draft_->kind != kind || receipt.token != draft_->token) return {control::PendingCode::invalid};
+    return receipt;
+  }
+  [[nodiscard]] control::PendingCode consume_draft(DraftKind kind) {
+    auto facts = observe(kind);
+    if(facts.code != control::PendingCode::ok) return facts.code;
+    if((kind == DraftKind::reset && facts.stage != control::PendingStage::waiting) ||
+       (kind == DraftKind::selection && facts.stage != control::PendingStage::confirm && facts.stage != control::PendingStage::think))
+      return control::PendingCode::invalid;
+    if(facts.stage == control::PendingStage::confirm) {
+      auto confirmed = pending_.transition({key(scope_, kind), draft_->request, draft_->token, control::PendingEvent::confirm, 0});
+      if(confirmed.code != control::PendingCode::ok) return confirmed.code;
+      if(confirmed.stage != control::PendingStage::think || !confirmed.confirmed) return control::PendingCode::invalid;
+    }
+    auto begun = pending_.transition({key(scope_, kind), draft_->request, draft_->token, control::PendingEvent::begin, 0});
+    if(begun.code != control::PendingCode::ok) return begun.code;
+    if(begun.stage != control::PendingStage::executing) return control::PendingCode::invalid;
+    return discard(kind);
+  }
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   HumanReply refresh_models(DialogueOwner& owner, DialogueJoiner& joiner) {
     if(!refresh_source_) return HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable};
@@ -281,33 +332,41 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   }
   m::budget::Limits limits() const { return {0, 0, 0, options_.context_margin, 0, 0, false, false, false, true}; }
 
-  std::optional<DialogueFault> clear_reset(DialogueOwner& owner) {
-    reset_confirmation_.reset();
-    return owner.cancel_reset_offer();
-  }
+  std::optional<DialogueFault> clear_reset(DialogueOwner& owner) { return owner.cancel_reset_offer(); }
   HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
-    confirmation_.reset();
+    if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
     if(args.empty()) {
       auto offered = owner.offer_reset();
       if(auto* rejected = std::get_if<DialogueFault>(&offered)) return HumanResetRefused{std::move(*rejected)};
       auto offer = std::get<DialogueResetOffer>(offered);
-      if(!reset_confirmation_ || reset_confirmation_->ticket != offer.ticket) {
+      if(!draft_ || draft_->ticket != offer.ticket) {
+        if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
         auto id = identifier();
         if(!id) {
           auto cleanup = clear_reset(owner);
           return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
         }
-        reset_confirmation_.emplace(PendingReset{"reset_" + std::move(*id), offer.ticket});
+        auto code = publish(DraftKind::reset, "reset_" + std::move(*id), offer.ticket, control::PendingStage::waiting);
+        if(code != control::PendingCode::ok) {
+          if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup), code};
+          return pending_failure(code);
+        }
       }
-      return HumanResetOffered{reset_confirmation_->request, offer.sequence};
+      auto facts = observe(DraftKind::reset);
+      if(facts.code != control::PendingCode::ok || facts.stage != control::PendingStage::waiting)
+        return pending_failure(facts.code == control::PendingCode::ok ? control::PendingCode::invalid : facts.code);
+      return HumanResetOffered{draft_->request, offer.sequence};
     }
     if(args.size() != 2) return HumanRefused{HumanRefusal::unknown_command};
     for(auto& ch : args[0])
       if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
     if(args[0] != "confirm") return HumanRefused{HumanRefusal::unknown_command};
-    if(!reset_confirmation_ || reset_confirmation_->request != args[1]) return HumanRefused{HumanRefusal::no_confirmation};
-    auto permit = std::move(*reset_confirmation_);
-    reset_confirmation_.reset();
+    auto facts = observe(DraftKind::reset);
+    if(facts.code == control::PendingCode::missing) return HumanRefused{HumanRefusal::no_confirmation};
+    if(facts.code != control::PendingCode::ok) return pending_failure(facts.code);
+    if(draft_->request != args[1]) return HumanRefused{HumanRefusal::no_confirmation};
+    auto permit = *draft_;
+    if(auto code = consume_draft(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
     // Validate the next cold prompt before accepting a destructive context
     // change. A warm epoch may still use its existing committed profile.
     auto profile = identity_->read(joiner);
@@ -327,23 +386,25 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   }
 
   HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
-    if(!confirmation_) return HumanRefused{HumanRefusal::no_confirmation};
-    DialogueConfirmSelection confirmed{confirmation_->first, std::move(now)};
-    if(confirmation_->second) {
+    auto facts = observe(DraftKind::selection);
+    if(facts.code == control::PendingCode::missing) return HumanRefused{HumanRefusal::no_confirmation};
+    if(facts.code != control::PendingCode::ok) return pending_failure(facts.code);
+    DialogueConfirmSelection confirmed{draft_->ticket, std::move(now)};
+    if(facts.stage == control::PendingStage::confirm) {
       auto id = identifier();
       if(!id) return HumanFailed{HumanError::handoff_prepare};
       std::optional<std::vector<prompt::EpochContribution>> successor;
       if(identity_->persisted()) {
         auto profile = identity_->read(joiner);
         if(!profile) {
-          confirmation_.reset();
+          if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
           return HumanRefused{HumanRefusal::identity_profile};
         }
         successor = persisted_authors(*profile);
       }
       confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms, std::move(successor)});
     }
-    confirmation_.reset();
+    if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
     auto step = joiner.finish(owner, owner.control(std::move(confirmed)));
     if(!step) return HumanFailed{HumanError::selection_wait};
     if(auto* report = std::get_if<DialogueHandoffReport>(&*step)) {
@@ -433,9 +494,14 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->assessment || assessed->assessment->code != m::budget::Code::ok)
       return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
     auto& result = *exchange.receipt;
-    if((result.confirmable || result.compact_confirmable) && !result.confirmation_refusal) confirmation_.emplace(result.ticket, result.compact_confirmable);
-    auto direct = result.confirmable && bool(confirmation_);
-    auto compact = result.compact_confirmable && bool(confirmation_);
+    const bool available = (result.confirmable || result.compact_confirmable) && !result.confirmation_refusal;
+    if(available) {
+      auto code = publish(DraftKind::selection, std::to_string(result.ticket.sequence), result.ticket,
+                          result.compact_confirmable ? control::PendingStage::confirm : control::PendingStage::think);
+      if(code != control::PendingCode::ok) return pending_failure(code);
+    }
+    auto direct = result.confirmable && available;
+    auto compact = result.compact_confirmable && available;
     return HumanAdvice{std::move(result), direct, compact};
   }
 
@@ -480,8 +546,9 @@ public:
     if(phase_.state() == S::Closed) return true;
     if(identity_ && !identity_->close()) return false;
     if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
-    confirmation_.reset();
-    reset_confirmation_.reset();
+    auto retired = pending_.invalidate(true);
+    if(retired.code != control::PendingCode::ok || (draft_ ? retired.tokens != std::vector{draft_->token} : !retired.tokens.empty())) return false;
+    draft_.reset();
     mount_ = generation_ = scope_ = 0;
     identity_.reset();
     refresh_source_.reset();
@@ -548,17 +615,17 @@ public:
 private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
     if(!input.scope) return HumanFailed{HumanError::invalid_input};
-    // Both kinds of pending confirmation belong to one admitted human
-    // scope. Changing scope retires them before any command is classified.
+    // A pending confirmation belongs to one admitted human scope.
+    // Changing scope retires it before any command is classified.
     // Do not forward scope to the History or Model owner.
     if(input.scope != scope_) {
-      confirmation_.reset();
+      if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);
       if(scope_)
         if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       scope_ = input.scope;
     }
     if(input.text.size() > 1024 * 1024 || !ir::valid_utf8(input.text) || input.text.find('\0') != input.text.npos) {
-      confirmation_.reset();
+      if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return HumanFailed{HumanError::invalid_input};
     }
@@ -570,15 +637,16 @@ private:
       auto& args = command.arguments;
       auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
       if(pin.code != execution::GateCode::ok || pin.mount != mount_) {
-        confirmation_.reset();
+        if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);
         if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
         return HumanRefused{HumanRefusal::unknown_command};
       }
       auto kind = static_cast<Command>(pin.slot);
       if(kind == Command::reset) return reset_control(owner, joiner, std::move(args));
+      if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
-      confirmation_.reset();
+      if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
       switch(kind) {
       case Command::btw: {
         if(auto text = side_question(std::move(command.raw))) return run_text(owner, joiner, std::move(*text), std::move(*now), true);
@@ -635,7 +703,7 @@ private:
       }
       return HumanRefused{HumanRefusal::unknown_command};
     }
-    confirmation_.reset();
+    if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);
     if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
     return run_text(owner, joiner, std::move(input.text), std::move(*now), false);
   }

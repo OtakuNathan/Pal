@@ -564,6 +564,20 @@ void human_session(std::string directory, m::MountInput config) {
   check(session.activate(generation) && !session.activate(generation));
   auto proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
   check(proposal.direct && !proposal.compact);
+  // A new explicit reset draft displaces the model selection. An invalid
+  // reset id cannot consume that draft, and a new model proposal displaces it.
+  auto reset = take<b::HumanResetOffered>(call("/reset"));
+  auto repeated = take<b::HumanResetOffered>(call("/reset"));
+  check(reset.request_id == repeated.request_id && reset.sequence == repeated.sequence);
+  check(take<b::HumanRefused>(call("/reset confirm wrong")).reason == b::HumanRefusal::no_confirmation);
+  check(take<b::HumanResetOffered>(call("/reset")).request_id == reset.request_id);
+  check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
+  proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
+  check(proposal.direct && !proposal.compact);
+  check(take<b::HumanRefused>(call("/reset confirm " + reset.request_id)).reason == b::HumanRefusal::no_confirmation);
+  check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
+  proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
+  check(proposal.direct && !proposal.compact);
   auto different = session.consume(owner, joiner, {"/confirm", 2});
   check(take<b::HumanRefused>(std::move(different)).reason == b::HumanRefusal::no_confirmation);
   check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
@@ -1438,10 +1452,12 @@ void composed_human_host(std::string root, std::string manifest) {
   auto confirm = "/reset confirm " + offer.request_id;
   check(take<b::HumanRefused>(submit({2, 1}, confirm)).reason == b::HumanRefusal::no_confirmation);
   check(take<b::HumanRefused>(submit({1, 3}, confirm)).reason == b::HumanRefusal::no_confirmation);
+  auto fresh = take<b::HumanResetOffered>(submit({1, 4}, "/reset"));
+  check(fresh.request_id != offer.request_id);
   auto closed = first.host->close();
   check(closed.controls_closed && closed.dialogue.closed && first.host->close().dialogue.closed);
   check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner)));
-  check(take<b::HumanFailed>(submit({1, 4}, "no further input")).stage == b::HumanError::not_ready);
+  check(take<b::HumanFailed>(submit({1, 5}, "no further input")).stage == b::HumanError::not_ready);
   joiner.host = nullptr;
   auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(second.restored.restored && second.restored.sequence == 1);

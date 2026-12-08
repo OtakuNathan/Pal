@@ -928,6 +928,8 @@ std::string_view error_stage(HumanError value) noexcept {
     return "reset_wait";
   case HumanError::refresh_wait:
     return "refresh_wait";
+  case HumanError::pending_control:
+    return "pending_control";
   }
   std::terminate();
 }
@@ -955,8 +957,10 @@ DisplayResult present(EventSink const& output, HumanReply value) {
           return rendered(render_control_fault(output, item.evidence) && output(DisplayKind::failure, std::move(refusal)));
         } else if constexpr(std::is_same_v<T, HumanFailed>) {
           if(item.stage != HumanError::selection_commit && !render_control_fault(output, item.control)) return DisplayResult::failed;
-          if(item.fault) output(DisplayKind::failure, {{"event", "error"}, {"stage", error_stage(item.stage)}, {"fault", fault_json(item.fault)}});
-          else output(DisplayKind::failure, {{"event", "error"}, {"stage", error_stage(item.stage)}});
+          Json failure{{"event", "error"}, {"stage", error_stage(item.stage)}};
+          if(item.fault) failure["fault"] = fault_json(item.fault);
+          if(item.pending) failure["pending_code"] = static_cast<unsigned>(*item.pending);
+          output(DisplayKind::failure, std::move(failure));
           return DisplayResult::failed;
         } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
           return rendered(output(DisplayKind::failure, {{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));

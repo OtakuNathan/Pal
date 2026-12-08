@@ -6,6 +6,9 @@
 #include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
 
+namespace pal::native_v1::control {
+enum class PendingCode : unsigned;
+}
 namespace pal::native_v1::bootstrap {
 // The trusted human ingress adapter supplies this value. No model output,
 // tool result or general event can enter this command namespace.
@@ -47,7 +50,8 @@ enum class HumanError {
   reset_prepare,
   reset_wait,
   refresh_wait,
-  status
+  status,
+  pending_control
 };
 struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
@@ -61,6 +65,7 @@ struct HumanFailed {
   HumanError stage;
   HumanControlEvidence control{};
   std::optional<DialogueFault> fault{};
+  std::optional<control::PendingCode> pending{};
 };
 struct HumanCompactRefused {
   DialogueFault fault;
