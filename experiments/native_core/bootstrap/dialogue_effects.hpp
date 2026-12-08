@@ -13,6 +13,7 @@ struct DialogueTextRecipe {
   std::vector<prompt::EpochContribution> cold, warm;
   std::uint32_t timeout_ms = 30000;
   bool stream = false;
+  std::uint32_t compact_timeout_ms = 30000;
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;
@@ -79,6 +80,9 @@ struct IdentityPromptWake {
   IdentityPromptWait wait;
   int system = 0;
 };
+using AutoProfileInput = std::variant<IdentityPromptRead, IdentityPromptWake>;
+using AutoProfileResult = std::variant<std::vector<prompt::EpochContribution>, IdentityPromptWait, DialogueFault>;
+using AutoProfilePort = std::function<AutoProfileResult(AutoProfileInput)>;
 struct ResetOfferRequest {
   bool fresh;
 };
@@ -143,6 +147,8 @@ public:
   void quiesce(std::function<void()> joined) noexcept;
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;
+  [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
+  bool supports_compaction() const noexcept override;
   Enqueue submit(Effect) noexcept override;
   void cancel_generation(Ticket const&) noexcept override;
 };

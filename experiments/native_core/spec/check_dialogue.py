@@ -23,6 +23,7 @@ def main() -> int:
     parser.add_argument("--resident-control-only", action="store_true", help="Check only the common human model-control transaction and guards")
     parser.add_argument("--cold-roster-only", action="store_true", help="Check only the explicit cold passive roster introduction guards")
     parser.add_argument("--active-tail-only", action="store_true", help="Check the active-tail compact token and archive debt guards")
+    parser.add_argument("--auto-compact-only", action="store_true", help="Check the generated automatic compact lifecycle and receipt guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -46,6 +47,26 @@ def main() -> int:
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
+
+    def check_auto_compact(work):
+        model = SPEC / "DialogueAutoCompactSafety.tla"
+        check(model, "dialogue_auto_compact", True)
+        for name, before, after, invariant in (
+            ("auto_without_budget", r'/\ state="Preparing" /\ budget /\ ~resumed', r'/\ state="Preparing" /\ ~resumed', "RealBudget"),
+            ("auto_without_profile", r"/\ needed /\ profile /\ ~stopped", r"/\ needed /\ ~stopped", "BoundProfile"),
+            ("auto_retire_right", "right'=right", "right'=0", "SameRight"),
+            ("auto_early_resume", r'/\ state="CompactReconciling" /\ reconciled /\ durable', r'/\ state="CompactReconciling" /\ durable', "ResumedAfterArchive"),
+            ("auto_submit_after_stop", r"/\ (~needed \/ resumed) /\ ~stopped", r"/\ (~needed \/ resumed)", "NoEarlySubmit"),
+        ):
+            source = model.read_text()
+            assert source.count(before) == 1, name
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / model.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
 
     def check_active_tail(work):
         model = SPEC / "ActiveTailCompactSafety.tla"
@@ -269,6 +290,14 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
+        if args.auto_compact_only:
+            emitter = work / "auto-phase"
+            run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+                '-DSM_DEF="dialogue_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+            run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check", "--terminals", '{"Closed"}')
+            check(phase, "auto_phase")
+            check_auto_compact(work)
+            return 0
         if args.active_tail_only:
             check_active_tail(work)
             return 0
@@ -696,6 +725,7 @@ def main() -> int:
             check(module, name, [ingress_phase, outbox_phase], invariant)
         check_cold_roster(work)
         check_active_tail(work)
+        check_auto_compact(work)
         check_local_text(work)
         check_resident_control(work)
         human_phase = SPEC / "HumanSessionPhase.tla"

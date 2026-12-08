@@ -740,12 +740,22 @@ public:
                          std::move(cold),
                          configured_authors(false),
                          options_.request_ms,
-                         options_.stream && route->supports_streaming},
+                         options_.stream && route->supports_streaming,
+                         options_.compact_ms},
                         std::move(epoch)};
   }
   PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
     return text_from_route(std::move(exchange), transient ? owner.side_epoch() : owner.epoch());
+  }
+  AutoProfileResult auto_profile(AutoProfileInput input) {
+    if(!on_owner() || phase_.state() != S::Ready || !identity_) return DialogueFault{DialogueCode::busy};
+    auto reply = std::holds_alternative<IdentityPromptRead>(input) ? identity_->begin_prompt() : identity_->resume_prompt(std::get<IdentityPromptWake>(input));
+    if(auto* wait = std::get_if<IdentityPromptWait>(&reply)) return *wait;
+    if(auto* profile = std::get_if<identity::PromptText>(&reply))
+      return identity_->persisted() ? persisted_authors(*profile) : IdentitySource::contributions(*profile, true);
+    auto error = std::get<HumanIdentityEvidence>(std::move(reply));
+    return error.transport && !error.transport->ok() ? DialogueFault{DialogueCode::storage, *error.transport} : DialogueFault{DialogueCode::prompt};
   }
   HumanTextRecipe prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
@@ -1225,6 +1235,7 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
   return impl_->consume(owner, joiner, std::move(input), configuration);
 }
 HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
+AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
 HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
 HumanResidentStep HumanDialogueSession::resume_resident_control(HumanResidentContinuation next, CatalogueControlResult result, DialogueEpochResult observed) {
   return impl_->resume_resident_control(std::move(next), std::move(result), std::move(observed));

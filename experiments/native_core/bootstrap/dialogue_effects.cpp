@@ -1,3 +1,4 @@
+#include <openssl/rand.h>
 #include "dialogue_effects.hpp"
 #include "pal_native/static_flow.hpp"
 #include <openssl/crypto.h>
@@ -138,7 +139,8 @@ std::optional<AcceptedText> answer(ir::ResponseRef value) {
 }
 class DialogueTextEffects::Impl {
   struct NoRecord {};
-  using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueTurn>;
+  using Boundary =
+      std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
   struct Active {
     Lease lease;
     std::string binding, message;
@@ -159,6 +161,8 @@ class DialogueTextEffects::Impl {
   std::optional<Effect> pending_;
   std::optional<DialogueWait> waiting_;
   std::optional<IdentityPromptWait> identity_wait_;
+  AutoProfilePort auto_profile_;
+  bool auto_cancelled_ = false;
   struct Side {
     std::string binding, message;
     DialogueSideDone done;
@@ -273,7 +277,7 @@ class DialogueTextEffects::Impl {
     }
     if(identity_wait_ && identity_wait_->fd == fd) {
       auto wait = std::exchange(identity_wait_, {});
-      return control_result(IdentityPromptWake{*wait, status});
+      return profile_wake(IdentityPromptWake{*wait, status});
     }
     io_fault(status);
   }
@@ -318,7 +322,7 @@ class DialogueTextEffects::Impl {
       if(status) return self.watch_failed(fd, status);
       if(self.identity_wait_ && self.identity_wait_->fd == fd) {
         auto wait = std::exchange(self.identity_wait_, {});
-        return self.control_result(IdentityPromptWake{*wait});
+        return self.profile_wake(IdentityPromptWake{*wait});
       }
       if(self.side_wait_ && self.side_wait_->fd == fd) {
         auto wait = std::exchange(self.side_wait_, {});
@@ -337,6 +341,7 @@ class DialogueTextEffects::Impl {
     else if(auto* draft = std::get_if<DialogueDraft>(&step)) active_->boundary = std::move(*draft);
     else if(auto* closing = std::get_if<DialogueCloseReady>(&step)) active_->boundary = std::move(*closing);
     else if(auto* terminal = std::get_if<DialogueTurn>(&step)) active_->boundary = std::move(*terminal);
+    else if(auto* needed = std::get_if<DialogueNeedsCompact>(&step)) active_->boundary = std::move(*needed);
   }
   Fault stopped_or_failed(DialogueStep step, Extent effect) {
     if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
@@ -412,6 +417,11 @@ class DialogueTextEffects::Impl {
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
       return consume(owner_->preflight(ticket));
     }
+    if(auto* needed = std::get_if<DialogueNeedsCompact>(&active_->boundary)) {
+      auto ticket = needed->ticket;
+      if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
+      return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+    }
     if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) {
       auto ticket = prepared->ticket;
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
@@ -457,11 +467,28 @@ class DialogueTextEffects::Impl {
       return fail_step<Open>(std::move(step), applied ? Extent::applied : Extent::not_applied);
     }
     if(std::holds_alternative<Request<Preflight>>(*pending_)) {
+      if(auto* needed = std::get_if<DialogueNeedsCompact>(&step)) {
+        auto budget = NeedsCompaction{needed->target, needed->reserved};
+        active_->boundary = *needed;
+        return complete<Preflight>(Preflight::Result{budget});
+      }
       if(auto* prepared = std::get_if<DialoguePrepared>(&step)) {
         active_->boundary = *prepared;
         return complete<Preflight>(Preflight::Result{Prepared{}});
       }
       return fail_step<Preflight>(std::move(step), Extent::not_applied);
+    }
+    if(std::holds_alternative<Request<Compact>>(*pending_)) {
+      if(auto* compacted = std::get_if<DialogueActiveCompact>(&step)) {
+        if(auto* opened = std::get_if<DialogueOpened>(&compacted->next)) {
+          active_->boundary = *opened;
+          return complete<Compact>(Compact::Result{CompactionInstalled{}});
+        }
+        auto observed = extent(compacted->report.extent);
+        auto terminal = std::visit([](auto value) -> DialogueStep { return std::move(value); }, std::move(compacted->next));
+        return fail_step<Compact>(std::move(terminal), observed);
+      }
+      return fail_step<Compact>(std::move(step), Extent::not_applied);
     }
     if(std::holds_alternative<Request<Generate>>(*pending_)) {
       if(auto* draft = std::get_if<DialogueDraft>(&step)) {
@@ -502,6 +529,31 @@ class DialogueTextEffects::Impl {
     }
     fault_pending({FaultKind::unsupported, Extent::not_applied, "not a native human text effect"});
   }
+  void profile_wake(IdentityPromptWake wake) {
+    if(pending_ && std::holds_alternative<Request<Compact>>(*pending_)) return auto_profile_step(auto_profile_(wake));
+    control_result(wake);
+  }
+  void auto_profile_step(AutoProfileResult value) {
+    auto* needed = active_ ? std::get_if<DialogueNeedsCompact>(&active_->boundary) : nullptr;
+    if(!needed || !pending_ || !std::holds_alternative<Request<Compact>>(*pending_)) return io_fault(UV_EINVAL);
+    if(auto* wait = std::get_if<IdentityPromptWait>(&value)) {
+      identity_wait_ = *wait;
+      return watch_fd(wait->fd);
+    }
+    auto ticket = needed->ticket;
+    if(auto_cancelled_) {
+      if(auto error = owner_->stop(ticket)) return fault_pending(failure(*error, Extent::not_applied));
+      return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+    }
+    if(auto* error = std::get_if<DialogueFault>(&value)) return consume(owner_->refuse_active_compact(ticket, std::move(*error)));
+    auto now = dialogue_timestamp();
+    persistence::Hash random{};
+    if(!now || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
+      return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+    consume(
+        owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), "UTC", recipe_->policy.generation, recipe_->policy.request,
+                                        recipe_->limits, recipe_->compact_timeout_ms, std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
+  }
   void begin(Request<Open> const& request) {
     auto user = request.input.opening;
     auto lease = request.ticket.owner;
@@ -527,10 +579,16 @@ class DialogueTextEffects::Impl {
     auto response = turn + "-assistant";
     consume(owner_->begin({std::move(turn), std::move(user.message_id), std::move(*user.text), std::move(*now), std::move(response), "resident-human-text",
                            std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), recipe_->surface,
-                           recipe_->limits, recipe_->timeout_ms, recipe_->stream}));
+                           recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_)}));
   }
 
 public:
+  bool bind_auto_profile(AutoProfilePort port) {
+    if(!on_owner() || auto_profile_ || !port || active_ || pending_) return false;
+    auto_profile_ = std::move(port);
+    return true;
+  }
+  bool supports_compaction() const noexcept { return bool(auto_profile_); }
   bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
               std::unique_ptr<DialogueTextSink> sink) noexcept {
     if(owner_ || !owner || !sink || !generation ||
@@ -691,6 +749,16 @@ public:
       auto* opened = std::get_if<DialogueOpened>(&active_->boundary);
       if(opened && preflight->input.mode == RoundMode::ordinary) consume(owner_->preflight(opened->ticket));
       else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening"});
+    } else if(auto* compact = std::get_if<Request<Compact>>(&*pending_)) {
+      auto* needed = std::get_if<DialogueNeedsCompact>(&active_->boundary);
+      if(!needed || !auto_profile_ || !recipe_ || needed->target != compact->input.budget.target_input_budget ||
+         needed->reserved != compact->input.budget.reserved_output_tokens)
+        return fault_pending({FaultKind::stale, Extent::not_applied, "no exact native compact admission"}), Enqueue::queued;
+      if(compact->input.limit_reached) consume(owner_->refuse_active_compact(needed->ticket, DialogueFault{DialogueCode::exhausted}));
+      else {
+        auto_cancelled_ = false;
+        auto_profile_step(auto_profile_(IdentityPromptRead{}));
+      }
     } else if(auto* generate = std::get_if<Request<Generate>>(&*pending_)) {
       auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary);
       if(prepared && generate->input.mode == RoundMode::ordinary) consume(owner_->submit(prepared->ticket));
@@ -724,7 +792,12 @@ public:
     return Enqueue::queued;
   }
   void cancel_generation(Ticket const& ticket) noexcept {
-    if(!on_owner() || !pending_ || !waiting_) return;
+    if(!on_owner() || !pending_) return;
+    if(auto* work = std::get_if<Request<Compact>>(&*pending_); work && same(work->ticket, ticket)) {
+      if(identity_wait_) auto_cancelled_ = true;
+      return;
+    }
+    if(!waiting_) return;
     auto* work = std::get_if<Request<Generate>>(&*pending_);
     if(work && same(work->ticket, ticket))
       if(auto error = owner_->stop(waiting_->ticket)) diagnose(std::move(*error));
@@ -784,6 +857,8 @@ bool DialogueTextEffects::stop_side(std::string binding, std::string message) no
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
+bool DialogueTextEffects::bind_auto_profile(AutoProfilePort port) { return impl_->bind_auto_profile(std::move(port)); }
+bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }
 void DialogueTextEffects::cancel_generation(Ticket const& ticket) noexcept { impl_->cancel_generation(ticket); }
 }

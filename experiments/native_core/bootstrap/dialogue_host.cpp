@@ -307,6 +307,10 @@ bool HumanDialogueHost::join_text_graph(std::uint64_t ticket, DialogueClose valu
   impl_->text_close = std::move(value);
   return true;
 }
+AutoProfileResult HumanDialogueHost::text_auto_profile(std::uint64_t ticket, AutoProfileInput input) {
+  if(!impl_->text_admitted(ticket)) return DialogueFault{DialogueCode::stale};
+  return impl_->human->auto_profile(std::move(input));
+}
 HumanResidentStep HumanDialogueHost::begin_text_control(std::uint64_t ticket, HumanLine line) {
   if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
   return impl_->human->begin_resident_control(std::move(line));

@@ -1929,6 +1929,32 @@ failure; the existing outbox reconciles only the archived L. If the
 process exits after the durable compact but before reconciliation,
 normal authenticated active-record repair closes the preserved R as
 interrupted and joins its checkpoint before archive recovery. The
-current independent dialogue control remains idle-only; this is the
-Memory/History prerequisite for the enclosing automatic Compact turn
-effect, not yet its invocation policy or active-turn lifecycle.
+manual compact and handoff controls remain idle-only. The default
+common TurnProgram now uses this transaction for automatic semantic
+compaction at a real context-budget boundary, as described below.
+
+
+### Budget-driven native semantic Compact
+
+The common TurnProgram consumes the actual native preflight budget
+decision. A measured `compact_required` admission creates a typed
+active compact ticket, not a generation or Python compatibility request.
+The existing identity lane supplies fresh authors for the prospective
+compact epoch. The compact request uses the old frozen L and old fixed
+preamble; the new preamble is installed only with a validated candidate.
+The active R is retained exactly. After the new checkpoint and archive
+join, the generated lifecycle returns to preflight for the same turn.
+The kernel's bounded compact limit remains authoritative.
+
+A profile or candidate failure closes the active turn with the actual
+failure and submission extent; no ordinary request is sent. An interrupt
+while an already-submitted compact round joins prevents the ensuing
+ordinary request, and the retained right record closes as interrupted.
+An unhealthy durable transaction faults rather than concealing the
+outstanding evidence. Independent diagnostic dialogue recipes do not
+enable this effect automatically.
+
+Active opaque provider compaction still needs its successor projection
+contract; it is not silently converted to semantic compaction. This
+entry describes the ordinary common resident, not production-wide
+extension or execution admission.

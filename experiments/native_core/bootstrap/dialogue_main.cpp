@@ -1616,6 +1616,7 @@ public:
       return false;
     }
     attached_ = true;
+    if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, std::move(input)); })) return false;
     configuration_loop_ = &loop;
     stop_ = ingress.stop;
     for(std::size_t i = 0; i < signals_.size(); ++i) {

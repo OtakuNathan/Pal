@@ -9837,3 +9837,42 @@ turn must still hold its logical suspension boundary during the physical
 storage joins. The automatic preflight Compact effect is still to be
 wired into the common TurnProgram, and the full production graph is
 not admitted. No activation, remote CI or push.
+
+
+### Automatic semantic compact on the actual common TurnProgram
+
+The actual default common resident now consumes a real native
+`compact_required` budget decision as a typed active ticket, rather
+than terminating generation preparation at that boundary. The native
+identity lane obtains the next fixed authors through the retained host
+loan. The existing native model/Memory/FF semantic compact owner
+receives only the frozen L with its old preamble. The validated
+successor is installed, the durable checkpoint and calendar archive
+join, and the same active R resumes through ordinary preflight on the
+new epoch. The kernel still bounds the number of compactions per turn.
+
+The actual common socket fixture checks successful compaction, an
+invalid summary, a failed identity profile without provider submission,
+and an interruption while a provider compact round is physically held.
+The successful path measures three requests (initial, L compact,
+retained-R generation); the failed/interrupt paths submit no subsequent
+generation. A successful checkpoint after the interrupt retains the
+new summary and durably closes R as interrupted. Existing manual
+compact and diagnostic control boundaries are unchanged.
+
+The generated Jacquard relation now includes the active need,
+activation, resume and abort paths. TLC passed DialoguePhase,
+DialogueAutoCompactSafety and its five expected mutants, and the
+existing DialogueSafety, DialogueCompactSafety and
+DialogueEffectBindingSafety models.
+
+Active provider-opaque compact remains explicitly unadmitted pending
+the native successor projection contract. The full production
+extension graph remains unadmitted; no Python fallback, production
+activation or push.
+
+The direct exception-disabled Lease-checked Release build passed.
+All 25 bundle cases and 16 focused dialogue compact/reset/handoff/
+common-control cases passed. All four automatic-compact cases ran again
+under Valgrind with zero definite, indirect or possible losses and
+zero reported memory errors.

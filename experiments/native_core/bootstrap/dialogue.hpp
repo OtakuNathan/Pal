@@ -81,7 +81,8 @@ enum class DialogueOperation {
   preflight,
   save_opening,
   save_round,
-  restore_save
+  restore_save,
+  auto_compact
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -111,6 +112,10 @@ struct DialogueOpened {
 // Only the same owner's explicit submit() consumes this exact receipt.
 struct DialoguePrepared {
   DialogueTicket ticket;
+};
+struct DialogueNeedsCompact {
+  DialogueTicket ticket;
+  std::uint64_t target, reserved;
 };
 // Joined text-only response, still private to the round owner.
 struct DialogueDraft {
@@ -246,8 +251,13 @@ struct DialogueResetReport {
   std::optional<DialogueFault> failure;
   std::optional<persistence::ResetStorageReceipt> storage;
 };
-using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
-                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened>;
+struct DialogueActiveCompact {
+  DialogueCompactReport report;
+  std::variant<DialogueOpened, DialogueCloseReady, DialogueTurn, DialogueFault> next;
+};
+using DialogueStep =
+    std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport, DialogueHandoffReport,
+                 DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened, DialogueNeedsCompact, DialogueActiveCompact>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -259,6 +269,7 @@ struct DialogueInput {
   std::uint32_t timeout_ms = 30000;
   bool stream = false;
   bool transient = false;
+  bool automatic_compact = false;
 };
 struct DialogueClarification {
   std::string message, text, timestamp;
@@ -302,6 +313,8 @@ public:
   [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
+  [[nodiscard]] DialogueStep compact_active(DialogueTicket, DialogueCompactInput);
+  [[nodiscard]] DialogueStep refuse_active_compact(DialogueTicket, DialogueFault);
   [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();
   [[nodiscard]] std::optional<DialogueFault> cancel_reset_offer();
   [[nodiscard]] DialogueStep reset(DialogueResetInput);

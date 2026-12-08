@@ -52,17 +52,40 @@ def _run(executable, root, text="", expected=0, extra=(), entry="dialogue"):
 
 
 @pytest.fixture
-def provider():
+def compact_gate():
+    entered, release = threading.Event(), threading.Event()
+    try:
+        yield entered, release
+    finally:
+        release.set()
+
+
+@pytest.fixture
+def provider(request, compact_gate):
     seen = []
+    mode = getattr(request, "param", None)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
+            text = f"answer {len(seen)}"
+            if "Produce a bounded continuity checkpoint" in json.dumps(body):
+                text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                                   "summary": {"summary": "Private left summary."},
+                                   "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                                   "retained_result_refs": []})
+                if mode == "bad_compact":
+                    text = "invalid checkpoint fixture"
+                elif mode == "held_compact":
+                    entered, release = compact_gate
+                    entered.set()
+                    assert release.wait(20), "compact fixture was not released"
+            prompt_tokens = len(json.dumps(body)) // 4 if "private left marker" in json.dumps(body) or "private right marker" in json.dumps(body) else 20
             answer = {"id": f"fixture-{len(seen)}", "model": body["model"],
-                      "choices": [{"index": 0, "message": {"role": "assistant", "content": f"answer {len(seen)}"},
+                      "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                                    "finish_reason": "stop"}],
-                      "usage": {"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24}}
+                      "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 4, "total_tokens": prompt_tokens + 4}}
             data = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -825,3 +848,123 @@ def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_p
     assert "private left question" not in wire and "new fixed prompt" in wire and "old fixed prompt" not in wire
     final = open_resident_journal(root, read_only=True).read()
     assert final["sequence"] == 6 and final["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 1
+
+
+@pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact"], indirect=True)
+def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, provider, compact_gate, request):
+    import asyncio
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+    from tests.isolated_demo.developer.test_native_dialogue import update_identity_profile
+
+    executable = _build() / "pal-native"
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET context_window=2400")
+    (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
+    mode = request.node.callspec.params["provider"]
+    valid = mode == "valid"
+    held = mode == "held_compact"
+    if held:
+        config = root / "config.toml"
+        config.write_text(config.read_text().replace("compaction_timeout_seconds=3", "compaction_timeout_seconds=20"))
+    left = "private left marker " + "alpha " * 650
+    right = "private right marker " + "beta " * 1000
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"] and not ready["restored"], ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"auto-compact-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                frames = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in frames)
+                return frames
+            first = await send(left)
+            assert first[-1]["type"] == "llm_done", first
+            assert len(seen) == 1
+            if mode == "bad_profile":
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE pal_personas SET core_policy='invalid'")
+            else:
+                update_identity_profile(db)
+            if held:
+                entered, release = compact_gate
+                pending = asyncio.create_task(send(right))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 15)
+                    observer_reader, observer_writer = await asyncio.open_unix_connection(root / "pal.sock")
+                    observer = SocketSession(observer_reader, observer_writer, read_socket_message, lambda: f"auto-observer-{next(ids)}")
+                    try:
+                        interrupt_id = await observer.send("/interrupt")
+                        async def collect_interrupt():
+                            return [frame async for frame in observer.stream_response(interrupt_id)]
+                        interrupt = await asyncio.wait_for(collect_interrupt(), 15)
+                        assert interrupt[-1]["type"] == "done" and "Interrupt requested" in interrupt[0]["text"]
+                    finally:
+                        await observer.aclose()
+                finally:
+                    release.set()
+                second = await pending
+            else:
+                second = await send(right)
+            if valid:
+                assert second[-1]["type"] == "llm_done" and "answer 3" in json.dumps(second), (second, len(seen))
+                assert len(seen) == 3
+            elif held:
+                assert second[-1]["type"] == "llm_done" and second[-1]["finish_reason"] == "interrupted", second
+                assert len(seen) == 2
+            else:
+                assert second[-1]["type"] == "error" and len(seen) == (1 if mode == "bad_profile" else 2), (second, len(seen))
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
+                assert "ERROR SUMMARY: 0 errors" in stderr
+    asyncio.run(run())
+    first, *remaining = (json.dumps(body) for body in seen)
+    assert "private left marker" in first and "Original Pal" in first
+    if mode == "bad_profile":
+        assert not remaining
+        successor = []
+    else:
+        compact, *successor = remaining
+        assert "Produce a bounded continuity checkpoint" in compact and "private left marker" in compact
+        assert "private right marker" not in compact and "Original Pal" in compact
+    if valid:
+        (final,) = successor
+        assert "private right marker" in final and "private left marker" not in final
+        assert "Private left summary." in final and "Updated Pal" in final and "Original Pal" not in final
+    else:
+        assert not successor
+    assert all(not body.get("tools") for body in seen)
+    snapshot = open_resident_journal(root, read_only=True).read()
+    assert snapshot["sequence"] == (7 if valid else 6 if held else 5)
+    if not valid:
+        records = snapshot["modules"]["memory"]["payload"]["l1_turns"]
+        assert len(records) == 2 and records[-1]["state"] == ("interrupted" if held else "aborted")
+        if held:
+            assert records[0]["turn_id"] == "compact-summary"
+    assert snapshot["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 2

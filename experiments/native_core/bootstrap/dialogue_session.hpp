@@ -256,6 +256,7 @@ public:
   // every scoped join, including in-flight ordinary human generation.
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
   [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
+  [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
   [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_resident_control();

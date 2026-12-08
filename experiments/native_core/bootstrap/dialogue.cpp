@@ -599,6 +599,18 @@ class DialogueOwner::Impl {
       // user input has changed R; no provider generation was submitted.
       return schedule_measure();
     }
+    if(turn.input.automatic_compact && value.admission.code == m::HostCatalogCode::ok && value.admission.storage && value.admission.replay_pin &&
+       value.admission.result.decision.code == m::policy::Code::ok && !value.failure && value.prepared) {
+      auto const& plan = value.prepared->budget.count.plan;
+      if(plan.measured && plan.policy.count == m::budget::CountAction::local && plan.policy.admission && plan.policy.admission->compact_required) {
+        auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
+        if(!current) return fail_before_stream(history_fault(current));
+        if(!available_ticket() || !phase_.dispatch<E::BudgetCompact>()) return fail_before_stream(fault(DialogueCode::exhausted));
+        DialogueTicket ticket{session_, next_++, DialogueOperation::auto_compact};
+        turn.completion = ticket;
+        return DialogueNeedsCompact{ticket, plan.policy.admission->basis.generation_target, plan.policy.admission->basis.reserved_output};
+      }
+    }
     auto bound = memory_->write(
         [&](ColdMemory& state) { return turn.projection->bind_catalogue(*state.records, std::move(value), turn.input.timeout_ms, turn.input.stream); });
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
@@ -719,6 +731,35 @@ class DialogueOwner::Impl {
       if(complete) return reassess_handoff();
       return finish_handoff(healthy && handoff_->report.compact->ready, fault(DialogueCode::history));
     }
+    if(turn_ && current.source.active_tail) {
+      const bool installed = report.ready && report.installed && report.checkpoint && report.checkpoint->transport.ok() &&
+                             report.checkpoint->reply.failure.ok() && report.reconciliation && archive_complete(*report.reconciliation) && !report.failure &&
+                             !report.candidate_failure;
+      auto result = std::move(report);
+      compact_.reset();
+      auto& turn = *turn_;
+      if(installed) {
+        auto next_epoch = memory_->write([](ColdMemory& state) { return pr::observe_epoch(*state.records, *state.cut); });
+        if(auto* epoch = std::get_if<pr::EpochObservation>(&next_epoch); epoch && !epoch->cold() && available_ticket() && phase_.dispatch<E::ResumeActive>()) {
+          turn.input.epoch = std::move(*epoch);
+          turn.input.contributions.clear();
+          turn.input.surface.request_instructions.clear();
+          turn.projection.reset();
+          DialogueTicket ticket{session_, next_++, DialogueOperation::preflight};
+          turn.completion = ticket;
+          return DialogueActiveCompact{std::move(result), DialogueOpened{ticket}};
+        }
+        healthy = false;
+        result.ready = false;
+        result.failure = fault(DialogueCode::invariant);
+      }
+      turn.report.failure = result.failure ? *result.failure : fault(DialogueCode::history);
+      if(result.cancelled || turn.stop) turn.report.cancelled = true;
+      auto terminal = healthy && result.ready && !result.installed ? request_close<E::AbortActive>() : report_terminal(false);
+      if(auto* closing = std::get_if<DialogueCloseReady>(&terminal)) return DialogueActiveCompact{std::move(result), std::move(*closing)};
+      if(auto* done = std::get_if<DialogueTurn>(&terminal)) return DialogueActiveCompact{std::move(result), std::move(*done)};
+      return DialogueActiveCompact{std::move(result), fault(DialogueCode::invariant)};
+    }
     if(!(report.ready ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>())) return fault(DialogueCode::invariant);
     auto result = std::move(report);
     compact_.reset();
@@ -728,6 +769,9 @@ class DialogueOwner::Impl {
     auto& current = *compact_;
     auto& input = current.input;
     if(selected.code != m::HostCatalogCode::ok || !selected.binding) return finish_compact(true, fault(DialogueCode::model, std::move(selected)));
+    if(current.source.active_tail && (!turn_ || selected.binding->endpoint != turn_->input.policy.endpoint ||
+                                      selected.binding->digest != turn_->input.policy.digest || selected.binding->generation != turn_->input.policy.generation))
+      return finish_compact(true, fault(DialogueCode::stale));
     m::HostGenerationPolicyQuery policy{selected.binding->endpoint, selected.binding->digest, input.generation, input.policy, {}, false, input.timestamp};
     m::HostCataloguePreparation preparation;
     if(handoff_ && selected.binding->endpoint != handoff_->proposal.expected_active.value_or("")) return finish_compact(true, fault(DialogueCode::stale));
@@ -1411,6 +1455,28 @@ public:
     if(auto* error = std::get_if<DialogueFault>(&source)) return std::move(*error);
     return start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(source)));
   }
+  DialogueStep refuse_active_compact(DialogueTicket ticket, DialogueFault error) {
+    if(!on_owner() || !exact_completion(ticket, S::NeedsCompact)) return fault(DialogueCode::stale);
+    turn_->completion.reset();
+    return fail_before_stream(std::move(error));
+  }
+  DialogueStep compact_active(DialogueTicket ticket, DialogueCompactInput input) {
+    if(!on_owner() || !exact_completion(ticket, S::NeedsCompact)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    if(side_.busy() || side_.faulted() || turn.stop || input.generation != turn.input.policy.generation || !input.next_authors || !valid_identity(input.run) ||
+       input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms)
+      return refuse_active_compact(ticket, fault(DialogueCode::invalid));
+    auto captured = memory_->write([&](ColdMemory& state) {
+      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(input.next_authors),
+                                            h::TurnKey{turn.input.turn, turn.active.value});
+    });
+    if(auto* error = std::get_if<h::TableOutcome>(&captured)) return refuse_active_compact(ticket, history_fault(*error));
+    if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return refuse_active_compact(ticket, fault(DialogueCode::prompt, *error));
+    turn.completion.reset();
+    auto step = start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(captured)));
+    if(auto* error = std::get_if<DialogueFault>(&step)) return fail_before_stream(std::move(*error));
+    return step;
+  }
   DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
     input.policy.level.reset();
     input.policy.selection = ir::ThinkingSelection::configured;
@@ -1623,11 +1689,12 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.owns(ticket)) return side_.stop(ticket);
     if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled) &&
-       !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord) && !exact_completion(ticket, S::RoundSettled))
+       !exact_completion(ticket, S::NeedsCompact) && !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord) &&
+       !exact_completion(ticket, S::RoundSettled))
       return fault(DialogueCode::stale);
     auto phase = phase_.state();
-    if(!turn_ || (phase != S::OpenedRecord && phase != S::SavingOpening && phase != S::OpeningSettled && phase != S::Preparing && phase != S::Prepared &&
-                  phase != S::Opening && phase != S::Observing && phase != S::Joining && phase != S::Draft))
+    if(!turn_ || (phase != S::OpenedRecord && phase != S::SavingOpening && phase != S::OpeningSettled && phase != S::Preparing && phase != S::NeedsCompact &&
+                  phase != S::Prepared && phase != S::Opening && phase != S::Observing && phase != S::Joining && phase != S::Draft))
       return fault(DialogueCode::busy);
     turn_->stop = true;
     return {};
@@ -2097,6 +2164,8 @@ std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { retur
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::side_epoch() { return impl_->side_epoch(); }
 std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() { return impl_->capture_compact(); }
 DialogueStep DialogueOwner::compact(DialogueCompactInput input) { return impl_->compact(std::move(input)); }
+DialogueStep DialogueOwner::compact_active(DialogueTicket ticket, DialogueCompactInput input) { return impl_->compact_active(ticket, std::move(input)); }
+DialogueStep DialogueOwner::refuse_active_compact(DialogueTicket ticket, DialogueFault error) { return impl_->refuse_active_compact(ticket, std::move(error)); }
 std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { return impl_->offer_reset(); }
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
