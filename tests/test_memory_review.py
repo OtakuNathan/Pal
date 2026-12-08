@@ -35,7 +35,7 @@ def setup_review(tmp_path, request):
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
         if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 1
-                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 1):
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 2):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
         options["review_state_policy"] = NativeReviewStatePolicy(module)

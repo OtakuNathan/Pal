@@ -31,6 +31,18 @@ int main() {
   assert(edit->value.at("drafts").at(0).at("content").at("topics").dump() == R"(["a","中文","b"])");
   auto again = apply(edited.state, {"3", "accept", "c1", ""});
   auto marked = apply(again.state, {"4", "skip", "c2", ""});
+  auto projected = requests(marked.state, "");
+  assert(projected.code == Code::ok);
+  auto rows = parsed(projected.state);
+  assert(rows && rows->size() == 1 && rows->at(0).at("mutation_id") == "batch:c1");
+  assert(rows->at(0).at("scope") == "system" && rows->at(0).at("task_id").is_null());
+  assert(rows->at(0).at("payload").at("user_edited") == true);
+  assert(requests(marked.state, "false-binding").code == Code::malformed);
+  OwnerIdentity owner{true, "local", "chat", "", "user", true};
+  OwnerIdentity other{true, "local", "chat", "", "other", true};
+  auto pending = select_pending({owner, {{true, owner}, {false, other}, {false, owner}}});
+  assert(pending.code == Code::ok && pending.state == "2");
+  assert(select_pending({owner, {{true, owner}, {false, other}}}).code == Code::refused);
   auto prepared = apply(marked.state, {"5", "submit", "", ""});
   assert(prepared.code == Code::ok && prepared.submit && prepared.state == marked.state);
   std::string digest(64, 'a');

@@ -11,7 +11,7 @@ from pal.control.contracts import (ControlRoute, InteractionButtonSpec, Interact
 from pal.control.interactions import delivery_for_interaction, delivery_for_reply
 from pal.foundation import utc_now
 from pal.foundation.diagnostics import diagnostic_reason
-from pal.memory.contracts import L3BatchCommitRequest, L3CommitRequest
+from pal.memory.contracts import L3BatchCommitRequest
 from pal.memory.mutations import content_hash
 from pal.memory.proposals import MemoryProposalBatch, STAR_FIELDS
 from pal.memory.review_store import ReviewRecord
@@ -87,18 +87,7 @@ class MemoryReviewService:
         with self.lock, self.store.transaction() as db:
             if not batch_id:
                 states = [json.loads(row.state_json) for row in db.list()]
-                state = None
-                for item in states:
-                    if item["status"] == "completed":
-                        continue
-                    try:
-                        self._check_owner(item, route)
-                    except ValueError:
-                        continue
-                    state = item
-                    break
-                if state is None:
-                    raise ValueError("No pending memory proposals.")
+                state = self.state_policy.select_pending(states, route)
             else:
                 state = self._read(db, batch_id)
             self._check_owner(state, route)
@@ -109,25 +98,7 @@ class MemoryReviewService:
             return state
 
     def _requests(self, state):
-        source = state["source"]
-        task_id = str(source.get("task_id") or "") or None
-        if source.get("source_kind") == "bunshin" and not task_id:
-            raise ValueError("Bunshin proposal has no authoritative Task binding.")
-        requests = []
-        for draft in state["drafts"]:
-            if draft["decision"] != "accepted":
-                continue
-            item = draft["content"]
-            star = item.get("star") or {}
-            bound_task = task_id or item.get("task_id") or None
-            requests.append(L3CommitRequest(kind=item["kind"], title=item["title"], summary=item["summary"],
-                search_text=item["search_text"], topics=list(item["topics"]), scope="task" if bound_task else "system",
-                task_id=bound_task, canonical_key=item.get("canonical_key"),
-                mutation_id=f"{state['batch_id']}:{draft['candidate_id']}",
-                payload={"memory_candidate_source": "approval", "source": source,
-                    "source_excerpt": item["source_excerpt"], "user_edited": draft["edited"], **star},
-                **{f"{key}_text": star.get(key, "") for key in STAR_FIELDS}))
-        return tuple(requests)
+        return self.state_policy.requests(state)
 
     def _reconcile(self, state):
         if state["status"] == "completed" or not state.get("authorization"):

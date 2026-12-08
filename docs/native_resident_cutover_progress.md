@@ -6318,3 +6318,41 @@ construction/call sites; independent binary exposes check-checkpoint,
 check-config, check-restore, dialogue, dialogue-socket and identity,
 not the full production run entry. This change retires a real review
 state authority within mixed composition, not the whole resident cutover.
+
+
+### Native Memory review pending selection and provider request projection
+
+The actual Memory Review state policy now requires Portal contract v2.
+Native selects the first non-completed record matching the normalized
+human owner identity in durable list order; the adapter returns the
+selected existing record, not a duplicate review table. Native projects
+accepted drafts into provider-neutral L3 commit requests, with the
+authoritative source Task binding taking precedence over candidate scope,
+stable batch/candidate mutation IDs, STAR fields, edited provenance and
+exact source contents. Missing authoritative Bunshin Task binding remains
+a refusal; malformed normalized candidate fields do not produce requests.
+The original portable projection remains the independent behavioral
+oracle, not a native failure fallback. Provider-facing dataclass
+conversion and canonical JSON hashing remain at the language edge to
+preserve existing authorization and durable provider receipt bytes.
+Actual provider calls, receipt reconciliation, forgetting, source
+validation and transaction coordination are unchanged.
+
+The five seeded review sequences now also compare projected request
+values throughout the 1,200 operations. Additional tests compare
+canonical provider digests and cross-profile authorization, including
+Unicode, small floats, signed zero and legacy source identity values.
+Pending order and mismatched identities, missing source Task binding and
+malformed candidate content are covered independently. The focused rich
+profile suite passed **181 tests**, including both real private local-HTTP
+dialogue/restore cases and real memory review provider mutations. Standalone
+exception-disabled CTest and Valgrind passed (0 definite/indirect/possible
+losses, 0 errors; 200 bytes still reachable in the Lease registry).
+Generated relation and actual TLC rerun passed two positive models and
+seven expected counterexamples; no phase topology changed. The two
+changed state policy modules pass mypy. The independent portable focused
+run passed 18 tests. Architecture checks passed 13/14; the existing
+file_edit -> native_file_text -> native_logical_state -> native_file_async
+-> file_edit import cycle fails identically in a freshly archived exact
+parent checkout. This known remaining gate is not changed or waived here.
+No remote CI or live activation.

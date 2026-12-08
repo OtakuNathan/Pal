@@ -23,7 +23,7 @@ DIGEST = "a" * 64
 
 @pytest.fixture
 def native_policy(native_module):
-    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 1:
+    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 2:
         pytest.skip("native review state requires the full history image")
     return NativeReviewStatePolicy(native_module)
 
@@ -118,6 +118,7 @@ def test_native_review_state_matches_legacy_sequence(native_policy, seed):
                 right = native_policy.submit(right, args, accepted, digest)
         assert left == right
         assert json.dumps(left, ensure_ascii=False) == json.dumps(right, ensure_ascii=False)
+        assert legacy.requests(left) == native_policy.requests(right)
 
 
 def test_native_review_exact_submission_guard_and_malformed_state(native_policy):
@@ -144,3 +145,67 @@ def test_native_review_exact_submission_guard_and_malformed_state(native_policy)
         native_policy.finish(state, ["fact:1"])
     with pytest.raises(RuntimeError, match="invalid durable"):
         native_policy.apply({**state, "revision": "not-an-integer"}, args)
+
+
+@pytest.mark.parametrize("source", [
+    {},
+    {"task_id": "master", "source_kind": "bunshin", "source_label": "中文🌈"},
+    {"task_id": "", "source_kind": "compact"},
+    {"task_id": 17, "weight": 1e-7, "other": [-0.0, True, None, 0.1]},
+    {"task_id": True},
+])
+def test_native_review_request_projection_retains_provider_digest(native_policy, source):
+    from dataclasses import asdict
+    from pal.memory.mutations import content_hash
+
+    portable = PortableReviewStatePolicy()
+    state = stage(portable, source, [
+        {**FACT, "task_id": "candidate-task", "canonical_key": "key", "topics": ["one", "二"]},
+        CASE, {**FACT, "title": "skip"}, {**FACT, "title": "pending"},
+    ])
+    for draft in state["drafts"][:2]:
+        draft["decision"] = "accepted"
+    state["drafts"][0]["edited"] = True
+    state["drafts"][2]["decision"] = "skipped"
+    expected = portable.requests(state)
+    actual = native_policy.requests(state)
+    assert actual == expected
+    assert content_hash([asdict(row) for row in actual]) == content_hash([asdict(row) for row in expected])
+    assert [row.mutation_id for row in actual] == ["batch:c1", "batch:c2"]
+    # Both owners must accept a persisted authorization created by the other.
+    state["drafts"][3]["decision"] = "skipped"
+    args = {"revision": 1, "decision": "submit"}
+    digest = content_hash([asdict(row) for row in actual])
+    for author, reader in ((portable, native_policy), (native_policy, portable)):
+        authorized = author.submit(copy.deepcopy(state), args, len(actual), digest)
+        reader.check_submission(authorized, content_hash([asdict(row) for row in reader.requests(authorized)]))
+
+
+def test_native_review_request_missing_authoritative_task_refused(native_policy):
+    state = stage(PortableReviewStatePolicy(), {"source_kind": "bunshin"}, [{**FACT, "task_id": "candidate-task"}])
+    state["drafts"][0]["decision"] = "accepted"
+    with pytest.raises(ValueError, match="no authoritative Task binding"):
+        native_policy.requests(state)
+    state["source"]["task_id"] = "authoritative"
+    state["drafts"][0]["content"]["canonical_key"] = {"invalid": True}
+    with pytest.raises(RuntimeError, match="invalid durable"):
+        native_policy.requests(state)
+
+
+def test_native_review_pending_selection_preserves_durable_order(native_policy):
+    portable = PortableReviewStatePolicy()
+    candidates = [stage(portable) for _ in range(5)]
+    for i, state in enumerate(candidates):
+        state["batch_id"] = str(i)
+    candidates[0]["status"] = "completed"
+    candidates[1]["route"]["endpoint_id"] = "other"
+    candidates[2]["route"]["reply_target"]["user_id"] = "other"
+    for order in (candidates, candidates[::-1], candidates[1:3] + candidates[:1]):
+        for incoming in (ROUTE, None, ControlRoute("other", "socket", ROUTE.reply_target)):
+            try:
+                expected = portable.select_pending(order, incoming)
+            except ValueError:
+                with pytest.raises(ValueError, match="No pending memory proposals"):
+                    native_policy.select_pending(order, incoming)
+            else:
+                assert native_policy.select_pending(order, incoming) is expected

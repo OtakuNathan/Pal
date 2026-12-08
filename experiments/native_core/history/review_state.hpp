@@ -2,6 +2,7 @@
 #include "memory_proposals.hpp"
 #include <limits>
 #include <set>
+#include <vector>
 #define SM_DEF "review_state_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -23,6 +24,14 @@ struct OwnerIdentity {
 };
 struct OwnerCheck {
   OwnerIdentity saved, incoming;
+};
+struct PendingCandidate {
+  bool completed;
+  OwnerIdentity owner;
+};
+struct PendingQuery {
+  OwnerIdentity incoming;
+  std::vector<PendingCandidate> candidates;
 };
 struct Action {
   std::string revision, operation, candidate, field;
@@ -128,6 +137,73 @@ inline Reply check_owner(OwnerCheck value) {
      (value.saved.user_bound && value.saved.user != value.incoming.user))
     return refused("This review belongs to a different user or conversation.");
   return {};
+}
+inline Reply select_pending(PendingQuery query) {
+  for(std::size_t i = 0; i < query.candidates.size(); ++i) {
+    auto candidate = std::move(query.candidates[i]);
+    if(!candidate.completed && check_owner({std::move(candidate.owner), query.incoming}).code == Code::ok) return {Code::ok, {}, std::to_string(i)};
+  }
+  return refused("No pending memory proposals.");
+}
+// Only the normalized human Task identity crosses the language boundary.
+// Accepted-draft selection, scope and mutation identity are owned here.
+inline Reply requests(std::string raw, std::string source_task) {
+  auto state = decode(std::move(raw));
+  if(!state) return malformed();
+  auto const& source = state->value.at("source");
+  auto task = source.find("task_id");
+  if(task == source.end() || !proposal::truthy(*task)) {
+    if(!source_task.empty()) return malformed();
+  } else if(source_task.empty() || (task->is_string() && *task != source_task)) return malformed();
+  if(auto kind = source.find("source_kind"); kind != source.end() && *kind == "bunshin" && source_task.empty())
+    return refused("Bunshin proposal has no authoritative Task binding.");
+  Json rows = Json::array();
+  auto batch = state->value.at("batch_id").get<std::string>();
+  for(auto const& draft : state->value.at("drafts")) {
+    if(draft.at("decision") != "accepted") continue;
+    auto const& content = draft.at("content");
+    Json task_id = nullptr, canonical = nullptr;
+    if(!source_task.empty()) task_id = source_task;
+    else if(auto item = content.find("task_id"); item != content.end() && !item->is_null()) {
+      if(!item->is_string()) return malformed();
+      if(!item->get<std::string>().empty()) task_id = *item;
+    }
+    if(auto item = content.find("canonical_key"); item != content.end()) {
+      if(!item->is_null() && !item->is_string()) return malformed();
+      canonical = *item;
+    }
+    Json payload{
+        {"memory_candidate_source", "approval"}, {"source", source}, {"source_excerpt", content.at("source_excerpt")}, {"user_edited", draft.at("edited")}};
+    Json row{{"kind", content.at("kind")},
+             {"mutation_id", batch + ":" + draft.at("candidate_id").get<std::string>()},
+             {"title", content.at("title")},
+             {"summary", content.at("summary")},
+             {"search_text", content.at("search_text")},
+             {"scope", task_id.is_null() ? "system" : "task"},
+             {"task_id", std::move(task_id)},
+             {"canonical_key", std::move(canonical)},
+             {"dedupe_fingerprint", nullptr},
+             {"topics", content.at("topics")}};
+    auto star = content.find("star");
+    if(star != content.end() && !star->is_null() && !(star->is_string() && *star == "")) {
+      if(!star->is_object()) return malformed();
+      for(auto it = star->begin(); it != star->end(); ++it)
+        if(!std::ranges::any_of(proposal::star_fields, [&](auto key) { return it.key() == key; }) || !it->is_string()) return malformed();
+    }
+    for(auto key : proposal::star_fields) {
+      Json field = "";
+      if(star != content.end() && star->is_object()) {
+        if(auto value = star->find(key); value != star->end()) {
+          field = *value;
+          payload[key] = field;
+        }
+      }
+      row[std::string(key) + "_text"] = std::move(field);
+    }
+    row["payload"] = std::move(payload);
+    rows.push_back(std::move(row));
+  }
+  return {Code::ok, {}, rows.dump()};
 }
 inline std::size_t line_break(std::string_view value) noexcept {
   if(value.empty()) return 0;

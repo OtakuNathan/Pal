@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
 from pal.control.contracts import ControlRoute
+from pal.memory.contracts import L3CommitRequest
 from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryCandidateNormalizer, STAR_FIELDS
 
 
@@ -21,6 +22,8 @@ class ReviewStatePolicy(Protocol):
     def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
                candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState: ...
     def check_owner(self, state: ReviewState, route: ControlRoute | None) -> None: ...
+    def select_pending(self, states: list[ReviewState], route: ControlRoute | None) -> ReviewState: ...
+    def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]: ...
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState: ...
     def apply(self, state: ReviewState, args: dict[str, Any]) -> ReviewAction: ...
     def submit(self, state: ReviewState, args: dict[str, Any], requests: int, digest: str) -> ReviewState: ...
@@ -57,6 +60,38 @@ class PortableReviewStatePolicy:
                 continue
             if str(old.get(key) or "") != str(route.reply_target.get(key) or ""):
                 raise ValueError("This review belongs to a different user or conversation.")
+
+    def select_pending(self, states: list[ReviewState], route: ControlRoute | None) -> ReviewState:
+        for item in states:
+            if item["status"] == "completed":
+                continue
+            try:
+                self.check_owner(item, route)
+            except ValueError:
+                continue
+            return item
+        raise ValueError("No pending memory proposals.")
+
+    def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]:
+        source = state["source"]
+        task_id = str(source.get("task_id") or "") or None
+        if source.get("source_kind") == "bunshin" and not task_id:
+            raise ValueError("Bunshin proposal has no authoritative Task binding.")
+        requests = []
+        for draft in state["drafts"]:
+            if draft["decision"] != "accepted":
+                continue
+            item = draft["content"]
+            star = item.get("star") or {}
+            bound_task = task_id or item.get("task_id") or None
+            requests.append(L3CommitRequest(kind=item["kind"], title=item["title"], summary=item["summary"],
+                search_text=item["search_text"], topics=list(item["topics"]), scope="task" if bound_task else "system",
+                task_id=bound_task, canonical_key=item.get("canonical_key"),
+                mutation_id=f"{state['batch_id']}:{draft['candidate_id']}",
+                payload={"memory_candidate_source": "approval", "source": source,
+                    "source_excerpt": item["source_excerpt"], "user_edited": draft["edited"], **star},
+                **{f"{key}_text": star.get(key, "") for key in STAR_FIELDS}))
+        return tuple(requests)
 
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
         state["route"] = asdict(route)

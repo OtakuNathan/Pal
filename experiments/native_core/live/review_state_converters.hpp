@@ -23,6 +23,27 @@ template <> struct py_backend::converter<::pal::native_v1::memory::review_state:
     return Value{std::move(*saved), std::move(*incoming)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::memory::review_state::PendingQuery> {
+  using Value = ::pal::native_v1::memory::review_state::PendingQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto incoming = review_state_py::identity(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* rows = PyTuple_GET_ITEM(raw, 1);
+    if(!incoming || !PyTuple_Check(rows)) return {};
+    Value value{std::move(*incoming), {}};
+    auto count = PyTuple_GET_SIZE(rows);
+    value.candidates.reserve(static_cast<std::size_t>(count));
+    for(Py_ssize_t i = 0; i < count; ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!catalog_py_detail::tuple(row, 2)) return {};
+      auto* completed = PyTuple_GET_ITEM(row, 0);
+      auto owner = review_state_py::identity(ctx, PyTuple_GET_ITEM(row, 1));
+      if(!PyBool_Check(completed) || !owner) return {};
+      value.candidates.push_back({completed == Py_True, std::move(*owner)});
+    }
+    return value;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::memory::review_state::Action> {
   using Value = ::pal::native_v1::memory::review_state::Action;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

@@ -136,12 +136,17 @@ Native review state uses a detached typed reducer on the durable review
 record. It creates normalized drafts, compares the channel-neutral owner
 identity facts, validates revision, applies the edit and decision,
 clears stale authorization, and publishes the authorized/completed/failed
-state using its Jacquard phase relation. The canonical provider request
-bytes and digest keep the original cross-version contract; the Native
-submission gate checks the exact supplied digest and authorized phase.
-Actual provider mutation, external receipt reconciliation and forgetting
-remain separate domain operations. The existing review facade still
-coordinates those callbacks and the storage transaction.
+state using its Jacquard phase relation. Pending selection consumes the
+durable listing order and normalized owner facts. Accepted requests are
+projected natively, including source Task precedence, scope, stable
+mutation identity, STAR fields and edited provenance; skipped/pending
+drafts never enter the provider batch. The provider-facing dataclass and
+canonical JSON encoder retain the original cross-version digest contract;
+the Native submission gate checks the exact supplied digest and
+authorized phase. Actual provider mutation, external receipt
+reconciliation and forgetting remain separate domain operations. The
+existing review facade still coordinates those callbacks and the storage
+transaction.
 
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and
