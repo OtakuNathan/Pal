@@ -8032,3 +8032,41 @@ bootstrap's pre-initialization fence operation; address that alongside
 native generation import/publication, not by silently selecting a
 portable owner. Full independent resident and 20 production old-owner
 call sites remain open. No deployment or remote CI.
+
+
+### Native initial generation population and publication
+
+The admitted Portal surface now owns the initial generation data copy and
+publication, rather than Python constructing Peewee row lists, binding the
+rows, sorting reprs and executing the publication SQL. Native import uses a
+fixed table/column contract, one read-only source snapshot (including WAL
+contents), prepared statements, explicit missing-column defaults, binary
+value comparison in key order and a destination transaction. Canonical
+documents, topics, mutation/revision/batch receipts and vectors with known
+space provenance are copied; unproven vectors and metadata are discarded.
+The original source is never rebound. The existing provider prepares its
+private SQLite schema and rebuilds its lexical FTS index through its
+existing repository interface, while initial sealing and catalogue CAS
+publication are native. The candidate locks refuse concurrent readers and
+writers; the catalogue write transaction refuses an already published
+head. Candidate seal checks SQLite integrity and embedding space, clears
+the change log transactionally, checkpoints and fsyncs before publishing
+the generation, binding, head and legacy migration source. Candidate and
+catalogue extents are distinct; failures are not reported as successful.
+The startup catalogue receipt distinguishes a valid unpublished catalogue
+from a published head requiring fence recovery. Existing interrupted
+imports can retry through the same initial-generation path.
+
+The actual Portal extension and exception-disabled driver built. 154
+focused generation/catalogue/fence/bootstrap/resource cases passed, with
+pinned 27874658 portable migration comparisons (including known and unknown
+embedding spaces), rollback, lock contention, invalid/mixed space and
+partial first-start recovery. Four driver cases ran under Memcheck with no
+definite/indirect/possible loss or memory errors. 23 boundary and source
+audit cases passed; contract and strict binding mypy passed. The unchanged
+MemoryBackendSwap and MemorySwapRecovery TLC positives and LateWriter
+negative passed. No added dynamic access (the existing 30 unreviewed
+accesses still fail the repository-wide check). The provider schema/index
+facet, later generation maintenance, independent resident runtime and 20
+old production source sites remain migration work. No new FSM, no
+deployment, no remote CI.

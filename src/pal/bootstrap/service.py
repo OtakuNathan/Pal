@@ -161,15 +161,20 @@ def compose_runtime(
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root,
-                                   catalogue_initializer=passive.memory_catalogue if passive is not None else None)
-    if memory_storage.catalog_path.exists():
-        if passive is not None:
+                                   catalogue_initializer=passive.memory_catalogue if passive is not None else None,
+                                   generation_owner=passive.memory_generation if passive is not None else None)
+    # Reconcile the memory owner before optional plugins can launch workers.
+    # The native catalogue also distinguishes an interrupted first publication
+    # (no head and no orphan fence) from a published generation to recover.
+    if passive is not None:
+        if memory_storage.initialize() is not None:
             passive.memory_fence.recover(registration.runtime.runtime_root)
         else:
+            memory_storage.migrate(registration.runtime.db_path)
+    else:
+        if memory_storage.catalog_path.exists():
             memory_storage.recover_abandoned_fence()
-    # Reconcile the memory owner before optional plugins can launch workers.
-    # In particular, Bunshin must never race the initial generation migration.
-    memory_storage.migrate(registration.runtime.db_path)
+        memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
     identity_service: IdentityServicePort = (
@@ -339,6 +344,7 @@ def compose_runtime(
         plugin_services["checklist_state_factory"] = passive.checklist_factory
         plugin_services["memory_fence_recovery"] = passive.memory_fence
         plugin_services["memory_catalogue_initializer"] = passive.memory_catalogue
+        plugin_services["memory_generation_owner"] = passive.memory_generation
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,

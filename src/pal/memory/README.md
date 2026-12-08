@@ -292,8 +292,22 @@ backfill resources as compiled C++ constants. It creates/reconciles the
 catalogue in one SQLite transaction and returns its admitted published
 head (or explicit absence). The portable owner consumes the same SQL
 resources independently. Existing generation migration/attachment reuses
-the native receipt rather than reading head through Python; legacy data
-copy and generation publication remain separate migration work.
+the native receipt rather than reading head through Python. On first
+startup, the same admitted generation owner streams the fixed legacy
+content tables from a read-only SQLite snapshot into the unpublished
+candidate, supplies schema defaults and compares the copied values before
+commit. The provider prepares its schema and rebuilds its lexical index;
+Native then verifies embedding provenance, integrity-checks the candidate,
+clears its change log, checkpoints and fsyncs it before publishing the
+catalogue head, provider binding and migration source in one transaction.
+Unknown embedding provenance still discards vectors and metadata, not
+canonical content. A catalogue without a head and without an orphan fence
+is an explicit resumable first-start condition, not a portable fallback.
+Separate candidate and catalogue extents identify failures before or after
+either commit. The existing initialization lock covers the whole sequence;
+the native operations also refuse a published head or a busy candidate.
+The provider-specific schema/index preparation and later generation swap
+remain separate ownership boundaries.
 
 On Native startup and built-in SQLite L3 attachment, abandoned generation
 fence recovery uses the same admitted C++/Portal operation. It takes the

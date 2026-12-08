@@ -24,6 +24,7 @@ from pal.foundation.sqlite_database import OwnedSqliteDatabase
 from pal.memory.repository import MemoryDurableRepository
 from pal.memory.embedding_space import read_space, verify_space
 from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+from pal.memory.native_generation import NativeMemoryGeneration
 
 
 CATALOG_SCHEMA = (
@@ -44,11 +45,13 @@ def serialized_initialization(method):
 
 class MemoryStorage:
     def __init__(self, runtime_root: Path, *, read_only=False,
-                 catalogue_initializer: NativeMemoryCatalogueInitialization | None = None):
+                 catalogue_initializer: NativeMemoryCatalogueInitialization | None = None,
+                 generation_owner: NativeMemoryGeneration | None = None):
         self.root = Path(runtime_root) / "memory"
         self.catalog_path = self.root / "archive.sqlite3"
         self.read_only = read_only
         self.catalogue_initializer = catalogue_initializer
+        self.generation_owner = generation_owner
         self.deletion_source: MemoryStorage | None = None
 
     def initialize(self) -> str | None:
@@ -223,6 +226,9 @@ class MemoryStorage:
             return head
         generation = "initial"
         repo = self.open(generation)
+        if self.generation_owner is not None:
+            repo.close()
+            return self.generation_owner.publish_initial(self.root.parent, generation)
         try:
             self.seal(repo)
         finally:
@@ -241,6 +247,12 @@ class MemoryStorage:
             return head
         generation = "migrated"
         destination = self.open(generation)
+        if self.generation_owner is not None:
+            destination.close()
+            self.generation_owner.import_legacy(self.root.parent, legacy_path)
+            with closing(self.open(generation)) as destination:
+                destination.rebuild_fts_indexes()
+            return self.generation_owner.publish_initial(self.root.parent, generation, legacy_path)
         source = sqlite3.connect(f"file:{Path(legacy_path)}?mode=ro", uri=True)
         try:
             with destination.database.atomic():

@@ -1231,6 +1231,14 @@ BEGIN_CLASS(pal_live, L3Directory)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(import_memory_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_memory_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(initialize_memory_catalogue)
     DECL_CALLABLE(::pal::native_v1::memory::catalogue::Receipt, std::string)
 END_CALLABLE_GROUP
