@@ -2,7 +2,6 @@
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
 #include "../identity/service.hpp"
-#include <cmath>
 #include <ctime>
 #include <openssl/rand.h>
 #include <thread>
@@ -131,19 +130,13 @@ class HumanDialogueSession::Impl {
     return {std::move(value), {}, advice ? "" : "pal:resident", "", ""};
   }
   m::budget::Limits limits() const { return {0, 0, 0, options_.context_margin, 0, 0, false, false, false, true}; }
-  std::optional<std::uint32_t> compact_ms() const {
-    auto value = options_.compact_seconds * 1000;
-    if(!std::isfinite(value) || value < 1 || value > UINT32_MAX) return {};
-    return static_cast<std::uint32_t>(value);
-  }
 
   HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
     if(!confirmation_) return HumanRefused{HumanRefusal::no_confirmation};
     DialogueConfirmSelection confirmed{confirmation_->first, std::move(now)};
     if(confirmation_->second) {
       auto id = identifier();
-      auto timeout = compact_ms();
-      if(!id || !timeout) return HumanFailed{HumanError::handoff_prepare};
+      if(!id) return HumanFailed{HumanError::handoff_prepare};
       std::optional<std::vector<prompt::EpochContribution>> successor;
       if(identity_->persisted()) {
         auto profile = identity_->read();
@@ -153,7 +146,7 @@ class HumanDialogueSession::Impl {
         }
         successor = IdentitySource::contributions(*profile, true);
       }
-      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", *timeout, std::move(successor)});
+      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", options_.compact_ms, std::move(successor)});
     }
     confirmation_.reset();
     auto step = joiner.finish(owner, owner.control(std::move(confirmed)));
@@ -176,14 +169,13 @@ class HumanDialogueSession::Impl {
 
   HumanReply compact(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::string timezone) {
     auto id = identifier();
-    auto timeout = compact_ms();
-    if(!id || !timeout) return HumanFailed{HumanError::compact_prepare};
+    if(!id) return HumanFailed{HumanError::compact_prepare};
     auto profile = identity_->read();
     if(!profile) return HumanRefused{HumanRefusal::identity_profile};
     std::optional<std::vector<prompt::EpochContribution>> successor;
     if(identity_->persisted()) successor = IdentitySource::contributions(*profile, true);
-    auto step = joiner.finish(
-        owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(), *timeout, std::move(successor)}));
+    auto step = joiner.finish(owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(), options_.compact_ms,
+                                                    std::move(successor)}));
     if(!step) return HumanFailed{HumanError::compact_wait};
     if(auto* refused = std::get_if<DialogueFault>(&*step)) return HumanCompactRefused{std::move(*refused)};
     if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
@@ -255,7 +247,8 @@ public:
     return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold) && phase_.dispatch<E::Initialize>();
   }
   bool activate(std::uint64_t generation) {
-    if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.fallback_output) return false;
+    if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.compact_ms || !options_.fallback_output)
+      return false;
     using K = control::RouteKind;
     auto mounted = routes_.install({"native.human.dialogue",
                                     {{K::command, "confirm", static_cast<std::uint64_t>(Command::confirm)},

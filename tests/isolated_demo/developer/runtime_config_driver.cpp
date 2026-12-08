@@ -44,4 +44,52 @@ int main() {
     return 5;
   Owner second(path);
   if(second.read().code != LoadCode::malformed || second.value().max_lines_to_read != 2000) return 6;
+  auto default_receipt = Owner("").dialogue();
+  auto* default_config = std::get_if<DialogueConfig>(&default_receipt);
+  if(!default_config || default_config->source != LoadCode::missing || default_config->request_ms != 600000 || default_config->compact_ms != 180000 ||
+     default_config->fallback_output != 4096)
+    return 7;
+  auto original = owner.dialogue();
+  auto* original_failure = std::get_if<DialogueConfigFailure>(&original);
+  if(!original_failure || original_failure->code != DialogueConfigCode::field_diagnostics || original_failure->source != LoadCode::loaded ||
+     original_failure->diagnostics.size() != 2)
+    return 8;
+  auto malformed = second.dialogue();
+  auto* malformed_failure = std::get_if<DialogueConfigFailure>(&malformed);
+  if(!malformed_failure || malformed_failure->code != DialogueConfigCode::load || malformed_failure->source != LoadCode::malformed || !malformed_failure->line)
+    return 9;
+  auto refused = [&](std::string config, DialogueConfigCode expected) {
+    {
+      std::ofstream output(path);
+      output << config;
+    }
+    auto receipt = Owner(path).dialogue();
+    auto* failure = std::get_if<DialogueConfigFailure>(&receipt);
+    return failure && failure->source == LoadCode::loaded && failure->code == expected;
+  };
+  if(!refused("[llm]\nrequest_timeout_seconds=0.0009\n", DialogueConfigCode::request_timeout) ||
+     !refused("[llm]\ncompaction_timeout_seconds=4294968\n", DialogueConfigCode::compact_timeout) ||
+     !refused("[llm]\ncompaction_timeout_seconds=0\n", DialogueConfigCode::compact_timeout) ||
+     !refused("[llm]\nmax_output_recovery_attempts=-1\n", DialogueConfigCode::recovery_attempts) ||
+     !refused("[budget]\ncontext_margin_min=-1\n", DialogueConfigCode::context_margin) ||
+     !refused("[budget]\nfallback_max_output_tokens=0\n", DialogueConfigCode::fallback_output))
+    return 10;
+  {
+    std::ofstream output(path);
+    output << "[budget]\ncontext_margin_min=0\nfallback_max_output_tokens=1\n"
+              "[llm]\nrequest_timeout_seconds=0.001\ncompaction_timeout_seconds=4294967\nmax_output_recovery_attempts=0\n";
+  }
+  Owner valid_owner(path);
+  auto admitted = valid_owner.dialogue();
+  auto* config = std::get_if<DialogueConfig>(&admitted);
+  if(!config || config->source != LoadCode::loaded || config->request_ms != 1 || config->compact_ms != 4294967000U || config->context_margin != 0 ||
+     config->fallback_output != 1 || config->recovery_attempts != 0)
+    return 11;
+  {
+    std::ofstream output(path);
+    output << "[llm]\ncompaction_timeout_seconds=-1\n";
+  }
+  auto unchanged = valid_owner.dialogue();
+  auto* unchanged_config = std::get_if<DialogueConfig>(&unchanged);
+  if(!unchanged_config || unchanged_config->compact_ms != 4294967000U) return 12;
 }

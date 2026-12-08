@@ -3,7 +3,6 @@
 #include "dialogue_session.hpp"
 #include "../persistence/runtime_key.hpp"
 #include "pal_native/runtime_config.hpp"
-#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fcntl.h>
@@ -413,21 +412,28 @@ int run_dialogue(std::string root, std::string manifest) {
   auto spec = deployment(std::move(manifest));
   if(!spec) return error("deployment");
   config::Owner config_owner(root + "/config.toml");
-  auto loaded = config_owner.read();
-  auto const& cfg = loaded.value;
-  auto milliseconds = cfg.llm_request_timeout_seconds * 1000;
-  if((loaded.code != config::LoadCode::loaded && loaded.code != config::LoadCode::missing) || !loaded.diagnostics.empty() || !std::isfinite(milliseconds) ||
-     milliseconds < 1 || milliseconds > UINT32_MAX || cfg.context_margin_min < 0 || cfg.fallback_max_output_tokens <= 0 ||
-     cfg.llm_max_output_recovery_attempts < 0)
-    return error("configuration");
+  auto configuration = config_owner.dialogue();
+  auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
+  if(!cfg) {
+    auto failure = std::get<config::DialogueConfigFailure>(std::move(configuration));
+    Json fields = Json::array();
+    for(auto const& item : failure.diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});
+    emit({{"event", "error"},
+          {"stage", "configuration"},
+          {"config_code", static_cast<int>(failure.code)},
+          {"load_code", static_cast<int>(failure.source)},
+          {"line", failure.line},
+          {"column", failure.column},
+          {"fields", std::move(fields)}});
+    return 1;
+  }
   auto* user = getpwuid(getuid());
   char hostname[256]{};
   if(!user || !user->pw_name || gethostname(hostname, sizeof(hostname)) || hostname[sizeof(hostname) - 1]) return error("identity");
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
-  HumanDialogueSession human({static_cast<std::uint64_t>(cfg.fallback_max_output_tokens), static_cast<std::uint64_t>(cfg.context_margin_min),
-                              static_cast<std::uint32_t>(milliseconds), cfg.llm_compaction_timeout_seconds});
+  HumanDialogueSession human({cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms});
   if(!human.configure_identity(db, std::move(spec->system))) return error("identity_profile");
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return error("key");
@@ -451,7 +457,7 @@ int run_dialogue(std::string root, std::string manifest) {
     if(!closed || !std::holds_alternative<m::Joined>(*closed)) return error("secret_store");
     auto settings = consumer.control(owner, m::settings::Configure{std::move(db)});
     if(!settings || !std::holds_alternative<m::settings::Reply>(settings->value) || !std::get<m::settings::Reply>(settings->value)) return error("settings");
-    spec->query.default_recovery_attempts = static_cast<std::uint64_t>(cfg.llm_max_output_recovery_attempts);
+    spec->query.default_recovery_attempts = cfg->recovery_attempts;
     auto committed = owner.configure_persisted({0, std::move(spec->query)});
     auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&committed);
     auto* published = catalogue ? std::get_if<m::HostCatalogReceipt>(catalogue) : nullptr;

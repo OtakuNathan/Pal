@@ -54,8 +54,7 @@ using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed
 
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;
-  std::uint32_t request_ms;
-  double compact_seconds;
+  std::uint32_t request_ms, compact_ms;
 };
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape

@@ -407,7 +407,18 @@ def test_native_dialogue_owner(mode, tmp_path):
             manifest.write_text(json.dumps(spec))
             valid_config = configuration.read_text()
             configuration.write_text("[llm\n")
-            assert invoke("", 1)[-1] == {"event": "error", "stage": "configuration"}
+            rejected = invoke("", 1)[-1]
+            assert rejected["event"] == "error" and rejected["stage"] == "configuration"
+            assert rejected["config_code"] == 0 and rejected["load_code"] == 3 and rejected["line"] > 0
+            configuration.write_text(valid_config + "compaction_timeout_seconds=0\n")
+            before = {str(path.relative_to(tmp_path)): path.read_bytes()
+                      for path in tmp_path.rglob("*") if path.is_file()}
+            rejected = invoke("first question\n", 1)
+            assert rejected == [{"event": "error", "stage": "configuration", "config_code": 3,
+                                 "load_code": 0, "line": 0, "column": 0, "fields": []}]
+            assert not seen
+            assert before == {str(path.relative_to(tmp_path)): path.read_bytes()
+                              for path in tmp_path.rglob("*") if path.is_file()}
             configuration.write_text(valid_config)
             first = invoke("/model mirror-offline low\n/unknown\n/confirm\n/think high\nfirst question\n/model mirror-offline low\n/confirm\n/confirm\n/quit\n")
             assert [event["event"] for event in first] == ["ready", "advice", "refused", "refused", "effort", "reply", "advice", "selected", "refused", "closed"], first

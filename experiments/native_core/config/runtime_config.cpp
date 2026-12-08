@@ -245,4 +245,31 @@ LoadReceipt load_runtime_config(std::string path) noexcept {
 Owner::Owner(std::string path) noexcept : receipt_(load_runtime_config(std::move(path))) {}
 LoadReceipt Owner::read() const { return receipt_; }
 RuntimeConfig Owner::value() const { return receipt_.value; }
+DialogueConfigReceipt Owner::dialogue() const {
+  auto failure = [&](DialogueConfigCode code) -> DialogueConfigReceipt {
+    return DialogueConfigFailure{code, receipt_.code, receipt_.line, receipt_.column, receipt_.diagnostics};
+  };
+  if(receipt_.code != LoadCode::loaded && receipt_.code != LoadCode::missing) return failure(DialogueConfigCode::load);
+  if(!receipt_.diagnostics.empty()) return failure(DialogueConfigCode::field_diagnostics);
+  auto milliseconds = [](double seconds) -> std::optional<std::uint32_t> {
+    auto value = seconds * 1000;
+    if(!std::isfinite(value) || value < 1 || value > UINT32_MAX) return {};
+    return static_cast<std::uint32_t>(value);
+  };
+  auto const& cfg = receipt_.value;
+  auto request = milliseconds(cfg.llm_request_timeout_seconds);
+  auto compact = milliseconds(cfg.llm_compaction_timeout_seconds);
+  if(!request) return failure(DialogueConfigCode::request_timeout);
+  if(!compact) return failure(DialogueConfigCode::compact_timeout);
+  if(cfg.context_margin_min < 0) return failure(DialogueConfigCode::context_margin);
+  if(cfg.fallback_max_output_tokens <= 0) return failure(DialogueConfigCode::fallback_output);
+  if(cfg.llm_max_output_recovery_attempts < 0) return failure(DialogueConfigCode::recovery_attempts);
+  return DialogueConfig{receipt_.code,
+                        static_cast<std::uint64_t>(cfg.fallback_max_output_tokens),
+                        static_cast<std::uint64_t>(cfg.context_margin_min),
+                        static_cast<std::uint64_t>(cfg.llm_max_output_recovery_attempts),
+                        *request,
+                        *compact};
+}
+
 }

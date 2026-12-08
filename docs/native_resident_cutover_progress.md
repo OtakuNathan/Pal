@@ -4663,3 +4663,16 @@ literal slash-looking model output that remains an ordinary assistant
 response. No additional model tool surface or plugin control path
 was introduced. The production channel/extension composition and
 release gates remain independently open.
+
+## 2026-12-08 — Typed cold ordinary-session configuration
+
+The independent composition now consumes the existing native TOML
+Owner's validated dialogue configuration receipt rather than reading
+its raw configuration into the CLI and independently converting the
+Compact deadline in the human control session. Validation occurs
+before key provisioning, native graph startup or provider submission.
+An invalid Compact deadline therefore rejects startup, rather than
+failing an otherwise admitted manual Compact/handoff later. The
+general loader, external TOML schema and production Python path are
+unchanged. This is part of the configuration/Bootstrap ownership
+cutover, not completion of the production composition.

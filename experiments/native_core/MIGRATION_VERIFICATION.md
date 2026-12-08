@@ -9245,3 +9245,25 @@ SONAME 129 (additive native port symbols).
   Host ABI 139 and IR ABI 32 unchanged; no libpython dependency.
 - This verifies the independent ordinary human session, not production
   channel composition or full native cutover. No live activation.
+
+### Typed cold dialogue configuration admission
+
+- Immutable native configuration receipt checks load and parse evidence,
+  numeric ranges and conversion to integer milliseconds for both ordinary
+  and Compact deadlines. The actual CLI rejects invalid configuration
+  before model or durable-storage startup. The private CLI fixture checks
+  zero provider submissions and byte-identical runtime-root files after
+  a refused zero Compact deadline, then continues normal dialogue.
+- Actual independent exception-disabled Release: 22 dialogue pytest and
+  11 focused CTest passed. The configuration driver covers missing
+  defaults, retained immutable evidence, malformed/field diagnostics,
+  each scalar refusal, millisecond boundary and zero recovery/margin.
+  A broader preliminary CTest selection included three unbuilt drivers
+  (identity projection, memory metadata, resident noexcept); these were
+  not run and are not part of the 11 reported passes. No new transition
+  topology; existing generated relations unchanged.
+- Unsuppressed Memcheck: configuration driver plus seven CLI processes,
+  zero definite, indirect or possible lost bytes and zero memory access
+  errors. CLI SHA256
+  0ee8d889dd00596675bc86fd00ebb62ef10244017f4f2ab14490b35e4b77389c.
+  No live activation or full production acceptance.

@@ -335,7 +335,7 @@ void human_session(std::string directory, m::MountInput config) {
   check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
   auto observed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
   check(observed.code == m::HostCatalogCode::ok && observed.setting.view && observed.setting.view->active == "endpoint-a");
-  b::HumanDialogueSession session({64, 16, 3000, 3});
+  b::HumanDialogueSession session({64, 16, 3000, 3000});
   // A non-CLI adapter consumes the same typed native session. Attempted
   // recursive entry while waiting for the actual physical receipt is
   // refused before any mutation or route withdrawal.

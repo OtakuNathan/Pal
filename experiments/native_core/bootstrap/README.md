@@ -621,3 +621,17 @@ assistant response without any effect on the actual selected effort.
 This is the ordinary human control/session boundary of the independent
 native composition. It is not the production channel adapter, plugin
 route-registration lifecycle or general model/tool dispatch.
+
+### Cold ordinary-dialogue configuration admission
+
+The existing immutable local TOML Owner now exposes a typed
+`dialogue()` receipt. It admits the five ordinary-session scalars
+(output fallback, minimum margin, output-recovery limit, request and
+compact deadlines) once, before identity, key provisioning or graph
+construction. Deadlines are finite positive uint32 millisecond values;
+the session receives them in that unit and does not re-read or
+reinterpret configuration on Compact or handoff. Missing TOML retains
+the explicit default policy. Malformed, unreadable and invalid values
+retain their distinct refusal reasons; the CLI reports only field
+identifiers, code and syntax coordinates, not configuration contents.
+The legacy general configuration loader and its defaults are unchanged.

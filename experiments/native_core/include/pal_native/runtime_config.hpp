@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <variant>
 
 namespace pal::native_v1::config {
 struct RuntimeConfig {
@@ -29,6 +30,21 @@ struct LoadReceipt {
   RuntimeConfig value;
   std::vector<FieldDiagnostic> diagnostics;
 };
+// Validated cold inputs for the independent ordinary human session.
+// Protocol and provider-specific policy remain with their actual owners.
+struct DialogueConfig {
+  LoadCode source;
+  std::uint64_t fallback_output, context_margin, recovery_attempts;
+  std::uint32_t request_ms, compact_ms;
+};
+enum class DialogueConfigCode { load, field_diagnostics, request_timeout, compact_timeout, context_margin, fallback_output, recovery_attempts };
+struct DialogueConfigFailure {
+  DialogueConfigCode code;
+  LoadCode source;
+  std::uint32_t line, column;
+  std::vector<FieldDiagnostic> diagnostics;
+};
+using DialogueConfigReceipt = std::variant<DialogueConfig, DialogueConfigFailure>;
 // Cold startup operation. No provider access, runtime execution or Python
 // objects are required. Missing and malformed files are distinguishable
 // even though the legacy configuration policy uses defaults for both.
@@ -42,5 +58,6 @@ public:
   explicit Owner(std::string path) noexcept;
   [[nodiscard]] LoadReceipt read() const;
   [[nodiscard]] RuntimeConfig value() const;
+  [[nodiscard]] DialogueConfigReceipt dialogue() const;
 };
 }
