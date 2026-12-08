@@ -123,9 +123,15 @@ these declarations to construct the bound native catalogue.
 The actual `read_endpoint_policies` port consumes those declarations
 on the Model lane. The cold deployment supplies explicit registered
 shape/assembly/common-strategy artifacts (logical identity, trusted path
-and revision) and endpoint selections; a persisted image declaration
-must agree with its registration. No DB-derived path or implicit
-assembly fallback is used. The actual selected assembly's existing
+and revision). Host SO ABI 140 additionally admits the explicitly
+declaration-authoritative query mode: the trusted deployment supplies
+one CA/direct transport policy and no endpoint selections. Every enabled
+row must contain an explicit logical image declaration, and the shape,
+assembly and strategy identities must be present in those registries.
+In the original explicit-selection mode, a persisted image declaration
+must agree with the selected registration. The modes cannot be mixed.
+No DB-derived path or implicit assembly fallback is used. Both forms
+compile to exactly the same policy/replay digest for equivalent input. The actual selected assembly's existing
 strict `describe_binding` and typed descriptor validation produce
 the policy. The loaded image descriptor's identity must equal the
 registered logical assembly identity before construction. Its real route capacity and effort vocabulary are checked

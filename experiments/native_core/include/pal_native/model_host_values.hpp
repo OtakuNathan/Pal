@@ -333,11 +333,19 @@ struct ColdEndpointSelection {
   std::string ca;
   bool direct = false;
 };
+// Explicit declaration-authoritative deployment mode. SQLite supplies
+// logical image names only; transport policy and executable paths remain
+// in the trusted deployment. It is exclusive with per-endpoint selections.
+struct ColdDeclaredTransport {
+  std::string ca;
+  bool direct = false;
+};
 struct HostEndpointPolicyQuery {
   endpoints::Query inventory;
   std::vector<ColdImageArtifact> shapes, assemblies, strategies;
   std::vector<ColdEndpointSelection> selections;
   std::uint64_t minimum = 1024, threshold = 1024, default_recovery_attempts = 3;
+  std::optional<ColdDeclaredTransport> declared_transport;
 };
 struct HostEndpointPolicyRecord {
   endpoints::Declaration declaration;

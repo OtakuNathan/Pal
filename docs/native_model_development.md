@@ -246,6 +246,18 @@ python experiments/native_core/spec/check_model_registry.py \
 6. detached candidate 失败不能改 active mapping，不能自动 mount Python/裸 shape 兜底。replay contract 不兼容时要求已有 offline handoff/compact fence。
 7. 验证实际运行的 generation/registry 和新旧重叠 stream，而不是仅凭编译或文件mtime 宣称热加载完成。
 
+### Native 冷启动声明（Host ABI 140）
+
+独立 Native Host 的 `pal.native.dialogue.v4` deployment 只声明可信
+shape/assembly/strategy 镜像清单、模块 roster 和统一的 `transport:{ca,direct}`。
+每一个启用的 DB endpoint 由自身已有的 `native_model` 逻辑声明选择
+assembly/common_strategy；Model Owner 在同一次 catalogue preparation 中解析，
+并由真实 SO 校验。manifest 不再重复每个 endpoint 的模型策略。无声明、
+未注册镜像、混合选择方式均明确拒绝；不按 provider 名称猜策略、不回退默认
+assembly、不从 DB 推导可执行路径。原显式选择 manifest 保留给旧配置及不同
+CA/direct 策略。等价声明的两种绑定方式具有相同 replay/configuration digest；
+为旧 endpoint 新增 replay contract 属于显式配置变更，启动不自动修改历史或 DB。
+
 ### 当前可操作的热加载路径
 
 Python 冷 facade 的 `src/pal/llm/native_model_service.py::NativeModelHost._image` 将可信 identity 限定为 `[a-z0-9_]{1,64}`，解析同一 image root 里的 `pal_model_<identity>.so`，不允许越出 root。 `_encode_mount_config` 传入三个明确路径， `prepare_endpoint_plan` 构建 native binding pin。实际 endpoint 更新通过已有 endpoint repository/refresh owner，`LLMRuntime.refresh_llm_endpoints()` 处理相容性；不是直接修改 resident registry 内存。

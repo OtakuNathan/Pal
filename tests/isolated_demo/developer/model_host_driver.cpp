@@ -308,7 +308,12 @@ int main(int argc, char** argv) {
     if(mode == "duplicate") query.shapes.push_back(query.shapes.front());
     if(mode == "wrong-image") query.assemblies[0].path = query.shapes[0].path;
     if(mode == "wrong-assembly-name") query.assemblies[0].path = query.assemblies[1].path;
-    if(mode == "catalogue") {
+    if(mode.starts_with("declared")) {
+      query.declared_transport = m::ColdDeclaredTransport{mode == "declared-bad-transport" ? " " : "", false};
+      if(mode != "declared-ambiguous") query.selections.clear();
+      if(mode == "declared-wrong-image") query.assemblies[0].path = query.shapes[0].path;
+    }
+    if(mode == "catalogue" || mode == "declared-catalogue") {
       auto published = host.configure_persisted_catalogue({0, query});
       check(std::holds_alternative<m::HostCatalogReceipt>(published));
       auto first = std::get<m::HostCatalogReceipt>(std::move(published));

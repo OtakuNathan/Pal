@@ -279,17 +279,18 @@ CAS remain authoritative.
 The operator-provided, trusted deployment manifest is a strict JSON
 object (up to 1 MiB):
 
-- `schema`: `pal.native.dialogue.v3` for an explicit passive module
-  roster and persisted identity. Version 2 remains the original
-  Memory-only persisted-identity schema. The existing `pal_personas`
+- `schema`: `pal.native.dialogue.v4` for persisted endpoint image
+  declarations, an explicit passive module roster and persisted identity.
+  Version 3 retains the explicit endpoint-selection manifest; version 2
+  remains the original Memory-only persisted-identity schema. The existing `pal_personas`
   and `user_preferences` tables are read by the native Identity
   repository/projection. A missing or invalid persona
   is a typed startup refusal, not a synthetic default.
 - The original private fixture schema `pal.native.dialogue.v1` still
-  accepts an explicit nonempty `system` literal. Versions 2 and 3 forbid
+  accepts an explicit nonempty `system` literal. Versions 2 through 4 forbid
   that field: identity has one persisted source. No schema rewrites a
   committed frozen preamble.
-- `modules` (required only in v3): `["memory"]` or
+- `modules` (required in v3 and v4): `["memory"]` or
   `["memory", "checklist"]`. Memory is mandatory, Checklist optional,
   and duplicates, unknown names and non-string entries are refused
   at deployment admission. The trusted startup declaration selects the
@@ -297,7 +298,7 @@ object (up to 1 MiB):
   order are fixed by those native owners (Memory 6 / 100, Checklist 1 /
   150); input order is irrelevant. Restoring a checkpoint with extra
   modules is a refusal, never a silent deletion. Explicitly selecting
-  Checklist in v3 can use the existing authenticated Checklist-addition
+  Checklist in v3 or v4 can use the existing authenticated Checklist-addition
   upgrade from a matching Memory-only checkpoint; a successful next
   checkpoint persists the new exact manifest. Earlier Memory schemas
   need the separately supported cold migration path. The Checklist here
@@ -315,9 +316,22 @@ object (up to 1 MiB):
   `{identity,path,revision}` records. Paths are absolute and the actual
   Model registry validates descriptor identities and ABI. Never derive
   executable paths from stored endpoint data or untrusted manifests.
-- `selections`: array of `{endpoint,assembly,strategy,ca,direct}` records
-  binding each stored endpoint to those deployment identities. The actual
-  selected assembly owns model-specific policy and credential references.
+- `selections` (v1–v3): array of `{endpoint,assembly,strategy,ca,direct}`
+  records binding each stored endpoint to those deployment identities.
+- `transport` (v4): exact `{ca,direct}` object, replacing `selections`.
+  Each enabled endpoint must already declare its logical `native_model`
+  assembly/common_strategy and replay contract in persisted capabilities.
+  The Model Owner resolves those names only through the trusted artifact
+  registries. It rejects undeclared or unregistered images; there is no
+  provider-name guessing or implicit fallback. The two selection modes
+  are mutually exclusive. A v4 manifest cannot contain `selections`.
+  This mode uses one explicit deployment-wide transport policy; use the
+  earlier explicit form for differing per-endpoint CA/direct policy.
+  The actual selected assembly owns model-specific policy and credential
+  references in both modes. Moving equivalent declared endpoints from
+  v3 to v4 does not change the actual native binding or replay digest.
+  Adding a new replay contract to a previously undeclared endpoint is a
+  separate deliberate model/configuration change, not performed by startup.
 
 The executable reads typed configuration, existing runtime key/secret
 owners and stored endpoints, publishes a complete catalogue, captures

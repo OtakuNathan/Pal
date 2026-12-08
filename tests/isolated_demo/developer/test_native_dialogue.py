@@ -32,14 +32,14 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
@@ -159,8 +159,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -184,7 +184,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -197,7 +197,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
                                     "strategy": "common_strategies", "ca": "", "direct": True}
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
-            if mode in ("cli-profile", "cli-guidance-upgrade", "cli-reset") or mode.startswith("cli-passive"):
+            if mode in ("cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-reset") or mode.startswith("cli-passive"):
                 create_identity_profile(db)
                 spec["schema"] = "pal.native.dialogue.v2"
                 del spec["system"]
@@ -649,6 +649,47 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert all(not body.get("tools") and "Original Pal" in json.dumps(body) for _, body in seen)
                 assert all(json.dumps(body).count(REPOSITORY_WORK_GUIDANCE) == 1 for _, body in seen)
                 assert "private checklist note" not in str(seen) and "second note" not in str(seen)
+                return
+            if mode == "cli-declared-models":
+                # No provider-specific strategy inference in the bootstrap.
+                # A legacy row without a trusted logical declaration is
+                # refused even though all default images exist on disk.
+                declared_spec = {key: value for key, value in spec.items() if key != "selections"}
+                declared_spec.update(schema="pal.native.dialogue.v4", modules=["memory"],
+                                     transport={"ca": "", "direct": True})
+                manifest.write_text(json.dumps(declared_spec))
+                rejected = invoke("", 1)
+                assert rejected[-1]["stage"] == "catalogue" and rejected[-1]["policy_code"] == 4
+                assert not seen
+                declaration = {"native_model": {"assembly": "default_assembly", "common_strategy": "common_strategies",
+                                                "replay_contract": "fixture:declared", "options": {}}}
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=?", (json.dumps(declaration),))
+                # A logical identity which is not present in the trusted
+                # registry cannot become an executable path or default.
+                unknown = {"native_model": {**declaration["native_model"], "assembly": "unregistered_assembly"}}
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id='mirror-offline'", (json.dumps(unknown),))
+                refused = invoke("", 1)
+                assert refused[-1]["policy_code"] == 4 and refused[-1]["refused"] == "mirror-offline"
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=?", (json.dumps(declaration),))
+                # Mixing explicit and declared authority is never a fallback.
+                manifest.write_text(json.dumps({**declared_spec, "selections": spec["selections"]}))
+                assert invoke("", 1)[-1] == {"event": "error", "stage": "deployment"}
+                # Warm checkpoint made with the existing explicit mode.
+                manifest.write_text(json.dumps(spec))
+                first = invoke("first question\n/quit\n")
+                assert first[1]["event"] == "reply" and first[1]["checkpoint"] == 1
+                manifest.write_text(json.dumps(declared_spec))
+                resumed = invoke("second question\n/model mirror-offline low\n/confirm\n/think high\nthird question\n/quit\n")
+                assert resumed[0]["restored"] and resumed[0]["checkpoint"] == 1
+                assert [event["event"] for event in resumed] == ["ready", "reply", "advice", "selected", "effort", "reply", "closed"], resumed
+                assert resumed[3]["endpoint"] == "mirror-offline" and resumed[4]["level"] == "high"
+                assert resumed[5]["checkpoint"] == 3
+                assert len(seen) == 3 and seen[0][1]["messages"][0] == seen[1][1]["messages"][0]
+                assert "first question" in json.dumps(seen[1]) and "third question" in json.dumps(seen[2])
+                assert seen[2][1]["reasoning_effort"] == "high"
                 return
             if mode == "cli-guidance-upgrade":
                 # Produce an actual warm checkpoint without the newly

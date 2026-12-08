@@ -95,6 +95,44 @@ database.close()
     assert actual["rows"][0]["cold_options"]["compact"] is True
     assert "cache_affinity" not in actual["rows"][2]["cold_options"]
 
+    # The new boot mode has one exact authority for logical model image
+    # identity. It never guesses one for an older row without a declaration.
+    absent = read("declared")
+    assert absent["code"] == 4 and absent["rows"] == []
+    assert "declaration required" in absent["diagnostic"]
+    for mode in ("declared-ambiguous", "declared-bad-transport"):
+        refused = read(mode)
+        assert refused["code"] == 3 and not refused["rows"]
+
+    # Populate explicit logical declarations on this private DB. The
+    # selected SO and native digest must agree byte-for-byte with the
+    # independently compiled manual deployment for every shape.
+    with sqlite3.connect(db) as connection:
+        original_caps = dict(connection.execute("SELECT endpoint_id,capabilities_blob FROM llm_endpoints"))
+        for row in actual["rows"]:
+            endpoint = row["endpoint_id"]
+            cap = json.loads(original_caps[endpoint])
+            if not cap.get("native_model"):
+                cap["native_model"] = {"assembly": row["assembly"], "common_strategy": row["strategy"],
+                                       "replay_contract": "fixture:declared", "options": {}}
+                connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?", (json.dumps(cap), endpoint))
+    explicit = read()
+    declared = read("declared")
+    assert declared == explicit and declared["code"] == 0
+    assert read("declared-catalogue")["generation"] == 2
+    assert read("declared-wrong-image")["code"] == 5
+    with sqlite3.connect(db) as connection:
+        endpoint = declared["rows"][0]["endpoint_id"]
+        saved = connection.execute("SELECT capabilities_blob FROM llm_endpoints WHERE endpoint_id=?", (endpoint,)).fetchone()[0]
+        changed = json.loads(saved)
+        changed["native_model"]["assembly"] = "unregistered_assembly"
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?", (json.dumps(changed), endpoint))
+    refused = read("declared")
+    assert (refused["code"], refused["refused"], refused["rows"]) == (4, endpoint, [])
+    with sqlite3.connect(db) as connection:
+        connection.executemany("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               [(value, endpoint) for endpoint, value in original_caps.items()])
+
     revised = read("revision")
     assert revised["code"] == 0
     assert [row["origin"] for row in revised["rows"]] == [row["origin"] for row in actual["rows"]]

@@ -132,6 +132,9 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
   }
   auto shapes = registry(std::move(query.shapes)), assemblies = registry(std::move(query.assemblies)), strategies = registry(std::move(query.strategies));
   if(!shapes || !assemblies || !strategies) return refuse(HostEndpointPolicyCode::deployment, "", "invalid native deployment image registry");
+  if(query.declared_transport &&
+     (!query.selections.empty() || (!query.declared_transport->ca.empty() && !endpoints::declarations::exact_nonempty(query.declared_transport->ca))))
+    return refuse(HostEndpointPolicyCode::deployment, "", "invalid declaration-authoritative transport policy");
   std::map<std::string, ColdEndpointSelection, std::less<>> selections;
   for(auto& selected : query.selections) {
     auto key = selected.endpoint;
@@ -143,15 +146,25 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
   result.rows.reserve(declarations.rows.size());
   for(auto& declaration : declarations.rows) {
     auto const& row = declaration.persisted;
-    auto selected = selections.find(row.endpoint_id);
     auto shape = shapes->find(row.wire_shape);
-    if(selected == selections.end() || shape == shapes->end())
-      return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint image registration missing");
-    auto const& selection = selected->second;
-    if(declaration.image && (declaration.image->assembly != selection.assembly || declaration.image->common_strategy != selection.strategy))
-      return refuse(HostEndpointPolicyCode::deployment, row.endpoint_id, "persisted image declaration conflicts with deployment selection");
-    auto const& assembly = assemblies->find(selection.assembly)->second;
-    auto const& strategy = strategies->find(selection.strategy)->second;
+    if(shape == shapes->end()) return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint shape registration missing");
+    ColdEndpointSelection selection;
+    if(query.declared_transport) {
+      if(!declaration.image) return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint image declaration required");
+      selection = {row.endpoint_id, declaration.image->assembly, declaration.image->common_strategy, query.declared_transport->ca,
+                   query.declared_transport->direct};
+    } else {
+      auto selected = selections.find(row.endpoint_id);
+      if(selected == selections.end()) return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint image registration missing");
+      selection = selected->second;
+      if(declaration.image && (declaration.image->assembly != selection.assembly || declaration.image->common_strategy != selection.strategy))
+        return refuse(HostEndpointPolicyCode::deployment, row.endpoint_id, "persisted image declaration conflicts with deployment selection");
+    }
+    auto registered_assembly = assemblies->find(selection.assembly), registered_strategy = strategies->find(selection.strategy);
+    if(registered_assembly == assemblies->end() || registered_strategy == strategies->end())
+      return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint declared image not registered");
+    auto const& assembly = registered_assembly->second;
+    auto const& strategy = registered_strategy->second;
     auto checked = validate(shape->second, strategy);
     if(!checked) {
       auto rejected = refuse(HostEndpointPolicyCode::assembly_refused, row.endpoint_id, "native shape or strategy image refused");

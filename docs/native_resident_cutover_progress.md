@@ -5174,3 +5174,45 @@ reports three errors in two unchanged execution facade files
 it is not a passing aggregate gate. This is fixed author placement in
 the independent human graph, not proof of complete production
 dynamic-source roster compatibility. No release or runtime change.
+
+### Native persisted image declaration is the cold binding authority
+
+The actual independent bootstrap accepts `pal.native.dialogue.v4`.
+Its deployment specifies trusted artifact identities/absolute paths/
+revisions, the passive module roster and an explicit common transport
+policy. Enabled DB endpoint rows select their own logical
+`native_model` assembly and common strategy. The Model lane resolves
+them through that registry within the existing persisted catalogue
+preparation, then calls the actual selected SO's strict descriptor
+admission. No provider-name inference, default assembly fallback,
+DB-derived executable path, or second DB read/selection transaction
+is introduced. The previous explicit deployment mode remains available
+for older undeclared rows and differing endpoint transport policies.
+The two policy modes are explicit and mutually exclusive. Opening a
+v4 deployment never writes declarations or creates replay contracts.
+
+The owning HostEndpointPolicyQuery gains a typed optional declared
+transport and Host SO ABI 140. Shape/assembly/strategy image ABI and
+catalogue publication topology are unchanged. Actual Model Host
+inventory tests populate explicitly declared fixture rows across all
+four shapes and compare the entire returned policy receipts, including
+exact replay/configuration/declaration digests, with the manual mode.
+The actual catalogue publication/refusal/stale-generation checks run
+in declared mode too. Missing declaration, ambiguous mode, malformed
+transport, unregistered assembly and wrong image are explicit failures
+with no partial inventory. Private CLI validation restores a real
+warm checkpoint from the equivalent explicit mode, proves unchanged
+first-message bytes, then switches model, changes effort and generates
+through the new deployment without Python.
+
+Exception-disabled independent ABI 140 build and linked rich Portal
+extension build passed (the existing isolated File-async exclusions
+are unchanged). Endpoint declaration/policy and all independent
+ordinary dialogue tests 34/34; rich actual model Portal
+generation/submission test 1/1; bootstrap config/checkpoint/relocated
+bundle CTest 3/3. The five actual CLI refusal/startup/restart processes
+under Memcheck report zero definite, indirect or possible losses and
+zero memory errors (200–2,676 bytes still reachable). No new state
+machine or production activation. This removes duplicate model-image
+selection from a declared native deployment, not the remaining full
+production plugin/Turn/Channel/Bunshin composition.

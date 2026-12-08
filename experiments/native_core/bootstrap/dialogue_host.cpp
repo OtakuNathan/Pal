@@ -90,8 +90,10 @@ std::optional<Deployment> deployment(std::string path) {
     if(!system || prompt::trim_render_text(*system).empty()) return {};
   } else if(schema == "pal.native.dialogue.v2") {
     if(!exact(*value, {"schema", "shapes", "assemblies", "strategies", "selections"})) return {};
-  } else if(schema == "pal.native.dialogue.v3") {
-    if(!exact(*value, {"schema", "modules", "shapes", "assemblies", "strategies", "selections"})) return {};
+  } else if(schema == "pal.native.dialogue.v3" || schema == "pal.native.dialogue.v4") {
+    if(schema == "pal.native.dialogue.v3") {
+      if(!exact(*value, {"schema", "modules", "shapes", "assemblies", "strategies", "selections"})) return {};
+    } else if(!exact(*value, {"schema", "modules", "shapes", "assemblies", "strategies", "transport"})) return {};
     auto roster = passive_roster((*value)["modules"]);
     if(!roster) return {};
     modules = std::move(*roster);
@@ -110,6 +112,14 @@ std::optional<Deployment> deployment(std::string path) {
   };
   if(!artifacts("shapes", result.query.shapes) || !artifacts("assemblies", result.query.assemblies) || !artifacts("strategies", result.query.strategies))
     return {};
+  if(schema == "pal.native.dialogue.v4") {
+    auto const& transport = (*value)["transport"];
+    if(!exact(transport, {"ca", "direct"}) || !transport["direct"].is_boolean()) return {};
+    auto ca = field(transport, "ca");
+    if(!ca) return {};
+    result.query.declared_transport = m::ColdDeclaredTransport{std::move(*ca), transport["direct"].get<bool>()};
+    return result;
+  }
   auto const& selections = (*value)["selections"];
   if(!selections.is_array() || selections.empty()) return {};
   for(auto const& item : selections) {
