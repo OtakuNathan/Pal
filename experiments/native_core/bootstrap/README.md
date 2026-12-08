@@ -1714,3 +1714,26 @@ admission. This does not yet make the existing independent human
 socket/host use the common port, and is not admission of production
 `run`. The actual channel composition, remaining domain surfaces and
 complete production cutover gates remain open.
+
+### Nonblocking local channel retirement
+
+The physical ingress, outbox and framed listener owners now expose
+separate close initiation and join observation. A peer that reaches EOF,
+fails setup or finishes a refused delivery is moved into its original
+bounded retiring slot; it cannot be reused until both physical
+ingress/outbox close callbacks join and its fd is released. The listener
+can continue serving other peers without reentering libuv. The close
+wake callback is only a scheduling signal and cannot destroy the
+notifying owner inline.
+
+The human hub now withdraws publication before calling
+`begin_close()`, returns a pending `LocalHubCloseReceipt` while the
+listener/peer callbacks own work, and completes logical retirement
+only in `poll_close()` after actual physical join. An unconsumed
+accepted delivery remains a failed physical retirement, even if the
+OS handles join; repeated observation preserves that failure.
+The configuration transport uses the same physical split. The old
+synchronous `close()` wrappers remain for detached standalone owners
+only; they must not be used from the running shared Resident loop.
+This removes the nested-loop requirement from peer retirement and is
+the close contract required by the common local channel composition.

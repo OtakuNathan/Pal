@@ -106,6 +106,89 @@ void attached_and_retired() {
   assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
   assert(!::close(fd));
 }
+void asynchronous_close_and_reuse() {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  assert(!owner.start(root.path()));
+  unsigned wakes = 0;
+  assert(owner.close_wakeup([&] { ++wakes; }));
+  auto first = send_human(root.socket());
+  auto request = opening(&loop.loop, owner);
+  auto route = request.envelope.route;
+  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
+  for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    if(auto receipt = owner.take_delivery()) assert(receipt->code == b::LocalDeliveryCode::ok);
+  }
+  assert(!owner.output_pending());
+  assert(!::close(first));
+  // Exercise peer EOF retirement from an actual libuv callback. A nested
+  // uv_run would re-enter the same check while it owns the socket.
+  struct Pump {
+    b::LocalHumanSocket* owner;
+    bool active = false;
+    unsigned scans = 0;
+  } pump{&owner};
+  uv_check_t check{};
+  assert(!uv_check_init(&loop.loop, &check));
+  check.data = &pump;
+  assert(!uv_check_start(&check, [](uv_check_t* handle) {
+    auto* state = static_cast<Pump*>(handle->data);
+    assert(!state->active);
+    state->active = true;
+    if(state->owner->ready()) {
+      auto result = state->owner->take();
+      assert(!std::holds_alternative<b::LocalSocketMessage>(result));
+      ++state->scans;
+    }
+    state->active = false;
+  }));
+  for(unsigned i = 0; i < 1000 && (!wakes || !pump.scans); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
+  assert(wakes && pump.scans);
+  assert(!uv_check_stop(&check));
+  bool check_joined = false;
+  check.data = &check_joined;
+  uv_close(reinterpret_cast<uv_handle_t*>(&check), [](uv_handle_t* handle) { *static_cast<bool*>(handle->data) = true; });
+  while(!check_joined) uv_run(&loop.loop, UV_RUN_NOWAIT);
+  auto second = send_human(root.socket());
+  auto successor = opening(&loop.loop, owner);
+  assert(successor.envelope.route.scope != route.scope);
+  assert(owner.deliver(successor.envelope.route, "fixture", {{{"type", "message_end"}}}).accepted());
+  for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    if(auto receipt = owner.take_delivery()) assert(receipt->code == b::LocalDeliveryCode::ok);
+  }
+  assert(!owner.output_pending());
+  struct Closing {
+    b::LocalHumanSocket* owner;
+    bool called = false, joined = false;
+  } closing{&owner};
+  uv_async_t initiate{};
+  assert(!uv_async_init(&loop.loop, &initiate, [](uv_async_t* handle) {
+    auto* state = static_cast<Closing*>(handle->data);
+    auto begun = state->owner->begin_close();
+    assert(!begun.ready && !begun.failure);
+    auto facts = state->owner->lifecycle();
+    assert(facts.value.state == c::HubState::Transitioning && !facts.value.published && facts.value.transport);
+    auto early = state->owner->poll_close();
+    assert(!early.ready && !early.failure);
+    state->called = true;
+    uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) { static_cast<Closing*>(closed->data)->joined = true; });
+  }));
+  initiate.data = &closing;
+  assert(!uv_async_send(&initiate));
+  auto before = wakes;
+  b::LocalHubCloseReceipt receipt;
+  for(unsigned i = 0; i < 1000 && (!receipt.ready || !closing.joined); ++i) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    if(closing.called) receipt = owner.poll_close();
+  }
+  assert(closing.called && closing.joined && receipt.ready && !receipt.failure && wakes > before);
+  assert(owner.lifecycle().value == c::HubSnapshot{} && !std::filesystem::exists(root.socket()));
+  assert(owner.poll_close().ready && !owner.poll_close().failure && !owner.close());
+  assert(!::close(second));
+}
 void refused_bind() {
   Root root;
   Loop loop;
@@ -133,8 +216,14 @@ void unresolved_delivery() {
   // The accepted batch still owns a physical delivery receipt. Losing it
   // cannot produce a successful retirement, even if handles are joined.
   assert(owner.output_pending());
-  auto refused = owner.close();
-  assert(refused && refused->stage == b::LocalHubStage::transport_cleanup);
+  auto closing = owner.begin_close();
+  assert(!closing.ready && !closing.failure);
+  for(unsigned trial = 0; !closing.ready && trial < 1000; ++trial) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    closing = owner.poll_close();
+  }
+  assert(closing.ready && closing.failure && closing.failure->stage == b::LocalHubStage::transport_cleanup);
+  auto refused = closing.failure;
   auto facts = owner.lifecycle();
   assert(facts.code == c::HubCode::ok && facts.value.state == c::HubState::Degraded && !facts.value.published && !facts.value.intent);
   assert(owner.close()->stage == refused->stage);
@@ -145,6 +234,7 @@ void unresolved_delivery() {
 }
 int main() {
   attached_and_retired();
+  asynchronous_close_and_reuse();
   refused_bind();
   unresolved_delivery();
 }

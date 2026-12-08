@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_host.hpp"
+#include <functional>
 #include <uv.h>
 
 namespace pal::native_v1::channel {
@@ -41,6 +42,11 @@ struct LocalHubFailure {
   LocalHubStage stage;
   std::optional<channel::HubCode> hub{}, compensation{};
 };
+// A pending physical close is not a successful hub retirement.
+struct LocalHubCloseReceipt {
+  bool ready = false;
+  std::optional<LocalHubFailure> failure;
+};
 class LocalFramedSocket;
 class LocalHumanSocket final {
   class Impl;
@@ -66,6 +72,11 @@ public:
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;
+  // The same owner loop receives wake notifications when physical
+  // retirement is ready to join; callbacks only schedule observation.
+  [[nodiscard]] bool close_wakeup(std::function<void()>) noexcept;
+  [[nodiscard]] LocalHubCloseReceipt begin_close() noexcept;
+  [[nodiscard]] LocalHubCloseReceipt poll_close() noexcept;
   [[nodiscard]] std::optional<LocalHubFailure> close() noexcept;
 };
 // The separate local configuration protocol has no human-message or
@@ -90,6 +101,9 @@ public:
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, ir::Json response);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;
+  void close_wakeup(std::function<void()>);
+  void begin_close() noexcept;
+  [[nodiscard]] std::optional<bool> poll_close() noexcept;
   [[nodiscard]] bool close() noexcept;
 };
 }

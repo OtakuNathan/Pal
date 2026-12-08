@@ -441,6 +441,23 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, outbox_phase, invariant)
+        peer = SPEC / "LocalPeerRetirementSafety.tla"
+        check(peer, "peer_retirement", [ingress_phase, outbox_phase])
+        for name, before, after, invariant in (
+            ("peer_input_early_join", r'/\ ih=0 /\ I!Next', r'/\ I!Next', "InputPhysicallyJoined"),
+            ("peer_output_early_join", r'/\ oh=0 /\ O!Next', r'/\ O!Next', "OutputPhysicallyJoined"),
+            ("peer_early_reap", r'/\ retiring /\ i="Closed" /\ o="Closed"', r'/\ retiring', "SlotRetained"),
+            ("peer_early_hub_retire", r'/\ lh=0 /\ slot=0 /\ L!Next', r'/\ lh=0 /\ L!Next', "HubAfterPhysical"),
+        ):
+            source = peer.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / peer.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, [ingress_phase, outbox_phase], invariant)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

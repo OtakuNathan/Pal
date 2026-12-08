@@ -8972,3 +8972,41 @@ The actual existing private human socket and host still need to use
 this common effect port rather than their independent dialogue driver;
 the full business graph and release gates remain open. No deployment,
 push or remote CI.
+
+### Retire actual local socket owners without nested libuv execution
+
+Actual peer retirement used to synchronously run the same libuv loop
+from `LocalFramedSocket::retire`, including during ordinary EOF and
+failed output handling. That path cannot be composed inside the
+common Resident callback. The same physical ingress, outbox, peer
+and listener owners now split close admission from actual join.
+The retired peer remains uniquely owned in its bounded original slot
+until both ingress/outbox physical callbacks join; only then is its
+fd released and the slot reusable. No peer-retirement hot path calls
+`uv_run`. The logical local hub withdraws publication first and
+returns a pending `LocalHubCloseReceipt` until the physical
+listener/peers join, then performs the existing generated hub
+retirement. A failure stays explicit across repeated observation.
+The configuration transport shares the same physical contract.
+Standalone synchronous wrappers remain only for detached callers;
+the common loop must use begin/poll with close wake notification.
+
+The real local hub driver now observes EOF/peer retirement inside an
+actual libuv check callback (rejects nested reentrancy), successive
+client scopes, and listener close initiated from an actual async
+callback with pending logical Transitioning and live physical
+transport. It proves final retirement only on joined handles,
+and pending output remains a failed retirement with no false success.
+Rebuilt actual native socket/stream/interrupt/mailbox/configuration
+and direct Resident regressions: 10 passed; native Resident and local
+hub CTests passed. Unsuppressed local hub Memcheck freed all heap
+blocks, left exactly three standard fds and reported zero errors;
+the real private CLI socket Memcheck had zero definite, indirect
+or possible loss and zero errors (2,676 still-reachable dependency
+bytes). Full affected TLC: 31 safe models, 105 expected mutant
+counterexamples, including a new composed ingress/outbox/listener
+retirement model which detects early input join, early output join,
+premature slot reuse and premature hub retirement.
+This removes a concrete shared-loop correctness blocker; the actual
+human host/socket still must be composed with the common
+`DialogueTextEffects` port. No deployment, push or remote CI.

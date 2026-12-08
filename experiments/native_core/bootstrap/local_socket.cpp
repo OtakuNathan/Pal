@@ -64,6 +64,8 @@ class SocketReplyOutbox {
   uv_timer_t timer_{};
   bool poll_init_ = false, timer_init_ = false, polling_ = false, timing_ = false;
   unsigned joined_ = 0;
+  bool close_ok_ = true;
+  std::function<void()> close_wake_;
   WireBatch bytes_;
   std::size_t offset_ = 0;
   HumanReplyRoute route_{};
@@ -200,19 +202,36 @@ public:
     bytes_.clear();
     return receipt;
   }
-  bool close() noexcept {
-    if(phase_.state() == S::Closed) return true;
-    bool ok = !pending();
+  void begin_close(std::function<void()> wake = {}) noexcept {
+    if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
+    close_wake_ = std::move(wake);
+    close_ok_ = !pending();
     move<E::Close>();
-    if(disarm()) ok = false;
-    auto closed = [](uv_handle_t* handle) { ++static_cast<SocketReplyOutbox*>(handle->data)->joined_; };
+    if(disarm()) close_ok_ = false;
+    auto closed = [](uv_handle_t* handle) {
+      auto* self = static_cast<SocketReplyOutbox*>(handle->data);
+      ++self->joined_;
+      if(self->close_ready() && self->close_wake_) self->close_wake_();
+    };
     if(poll_init_) uv_close(reinterpret_cast<uv_handle_t*>(&poll_), closed);
     if(timer_init_) uv_close(reinterpret_cast<uv_handle_t*>(&timer_), closed);
-    auto target = unsigned(poll_init_) + unsigned(timer_init_);
-    while(joined_ != target)
-      if(!uv_run(loop_, UV_RUN_ONCE) && joined_ != target) std::terminate();
+  }
+  [[nodiscard]] bool close_ready() const noexcept {
+    return phase_.state() == S::Closed || (phase_.state() == S::Closing && joined_ == unsigned(poll_init_) + unsigned(timer_init_));
+  }
+  [[nodiscard]] std::optional<bool> finish_close() noexcept {
+    if(phase_.state() == S::Closed) return close_ok_;
+    if(!close_ready()) return {};
     move<E::Joined>();
-    return ok;
+    close_wake_ = {};
+    return close_ok_;
+  }
+  bool close() noexcept {
+    begin_close();
+    for(;;) {
+      if(auto joined = finish_close()) return *joined;
+      if(!uv_run(loop_, UV_RUN_ONCE) && !close_ready()) std::terminate();
+    }
   }
 };
 struct Request {
@@ -309,15 +328,33 @@ struct Peer {
   std::optional<Parsed> deferred;
   std::optional<HumanImmediateControl> deferred_control;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
-  [[nodiscard]] bool close() noexcept {
-    bool ok = outbox.close();
-    ok = ingress.close() && ok;
+  void begin_close(std::function<void()> wake = {}) noexcept {
+    outbox.begin_close(wake);
+    ingress.begin_close(std::move(wake));
+  }
+  [[nodiscard]] bool close_ready() const noexcept { return outbox.close_ready() && ingress.close_ready(); }
+  [[nodiscard]] std::optional<bool> finish_close() noexcept {
+    if(closed_) return closed_;
+    auto output = outbox.finish_close();
+    auto input = ingress.finish_close();
+    if(!output || !input) return {};
+    bool ok = *output && *input;
     if(fd >= 0) {
       if(::close(fd)) ok = false;
       fd = -1;
     }
-    return ok;
+    closed_ = ok;
+    return closed_;
   }
+  [[nodiscard]] bool close() noexcept {
+    begin_close();
+    // Only detached/legacy destruction may drive the input loop here.
+    bool ok = outbox.close();
+    ok = ingress.close() && ok;
+    auto joined = finish_close();
+    return joined && *joined && ok;
+  }
+  std::optional<bool> closed_;
   ~Peer() {
     if(!close()) std::fputs("native socket peer cleanup failed\n", stderr);
   }
@@ -345,7 +382,9 @@ class LocalFramedSocket {
   bool path_owned_ = false, cleanup_ok_ = true;
   std::string path_;
   struct stat bound_{};
-  std::array<std::unique_ptr<Peer>, max_peers> peers_{};
+  std::array<std::unique_ptr<Peer>, max_peers> peers_{}, retiring_{};
+  std::function<void()> close_wake_;
+  bool close_ok_ = true;
   std::size_t cursor_ = 0;
   std::uint64_t scope_ = 0, request_ = 0;
   std::optional<HumanReplyRoute> outstanding_;
@@ -373,10 +412,35 @@ class LocalFramedSocket {
        }))
       fail();
   }
+  [[nodiscard]] bool vacant() const noexcept {
+    for(std::size_t i = 0; i < peers_.size(); ++i)
+      if(!peers_[i] && !retiring_[i]) return true;
+    return false;
+  }
+  [[nodiscard]] bool retired_ready() const noexcept {
+    return std::ranges::any_of(retiring_, [](auto const& peer) { return peer && peer->close_ready(); });
+  }
+  void notify_close() noexcept {
+    if(close_wake_) close_wake_();
+  }
+  void reap() noexcept {
+    for(auto& peer : retiring_) {
+      if(!peer) continue;
+      auto receipt = peer->finish_close();
+      if(!receipt) continue;
+      if(!*receipt) {
+        cleanup_ok_ = false;
+        std::fputs("native socket peer cleanup failed\n", stderr);
+      }
+      peer.reset();
+    }
+  }
   void accept_ready() {
     if(phase_.state() != S::Paused) return;
-    for(auto& slot : peers_) {
-      if(slot) continue;
+    reap();
+    for(std::size_t i = 0; i < peers_.size(); ++i) {
+      auto& slot = peers_[i];
+      if(slot || retiring_[i]) continue;
       int fd;
       do { fd = ::accept(fd_, nullptr, nullptr); } while(fd < 0 && errno == EINTR);
       if(fd < 0) {
@@ -401,7 +465,8 @@ class LocalFramedSocket {
       auto peer = std::make_unique<Peer>(loop_, fd, scope_);
       if(!peer->ingress.start(fd) || !peer->outbox.start()) {
         std::fputs("native socket peer ingress/outbox refused\n", stderr);
-        cleanup_ok_ = peer->close() && cleanup_ok_;
+        slot = std::move(peer);
+        retire(i);
         continue;
       }
       slot = std::move(peer);
@@ -411,11 +476,12 @@ class LocalFramedSocket {
     return profile_ == SocketProfile::human ? parse_human_frame(std::move(bytes)) : parse_configuration_frame(std::move(bytes));
   }
   void retire(std::size_t index) noexcept {
-    if(peers_[index] && !peers_[index]->close()) {
-      cleanup_ok_ = false;
-      std::fputs("native socket peer cleanup failed\n", stderr);
-    }
-    peers_[index].reset();
+    if(!peers_[index]) return;
+    if(retiring_[index]) std::terminate();
+    retiring_[index] = std::move(peers_[index]);
+    retiring_[index]->begin_close([this] { notify_close(); });
+    // Immediate refusals may have no initialized handles.
+    reap();
   }
 
 public:
@@ -481,6 +547,7 @@ public:
     return phase_.state() == S::Reading;
   }
   std::optional<LocalDeliveryReceipt> take_delivery() {
+    reap();
     for(std::size_t index = 0; index < max_peers; ++index) {
       auto& peer = peers_[index];
       if(!peer) continue;
@@ -615,12 +682,13 @@ public:
   }
   bool ready() const noexcept {
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return true;
-    if(phase_.state() == S::Paused && std::ranges::any_of(peers_, [](auto const& peer) { return !peer; })) return true;
+    if(retired_ready() || (phase_.state() == S::Paused && vacant())) return true;
     return std::ranges::any_of(peers_, [](auto const& peer) {
       return peer && (peer->outbox.receipt_ready() || (peer->outbox.available() && (peer->deferred || peer->ingress.frame_ready())));
     });
   }
   SocketInput take() {
+    reap();
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
     if(outstanding_ || immediate_route_ || side_route_) return LocalSocketError::listener_failed;
@@ -697,7 +765,7 @@ public:
     accept_ready();
     if(auto receipt = take_delivery()) return std::move(*receipt);
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
-    if(phase_.state() == S::Paused && std::ranges::any_of(peers_, [](auto const& peer) { return !peer; })) again = true;
+    if(phase_.state() == S::Paused && vacant()) again = true;
     return again || ready() ? LocalSocketError::again : LocalSocketError::pending;
   }
   LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
@@ -718,31 +786,53 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route};
   }
-  bool close() noexcept {
-    if(phase_.state() == S::Closed) return true;
+  void close_wakeup(std::function<void()> wake) { close_wake_ = std::move(wake); }
+  [[nodiscard]] bool close_started() const noexcept { return phase_.state() == S::Closing || phase_.state() == S::Closed; }
+  void begin_close() noexcept {
+    if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
     move<E::Close>();
     if(initialized_) {
       if(uv_poll_stop(&poll_)) cleanup_ok_ = false;
-      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) { static_cast<LocalFramedSocket*>(handle->data)->joined_ = true; });
-      while(!joined_)
-        if(!uv_run(loop_, UV_RUN_ONCE) && !joined_) std::terminate();
+      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) {
+        auto* self = static_cast<LocalFramedSocket*>(handle->data);
+        self->joined_ = true;
+        self->notify_close();
+      });
     }
     for(std::size_t index = 0; index < peers_.size(); ++index) retire(index);
-    bool ok = !outstanding_ && !immediate_route_ && !side_route_ && cleanup_ok_;
+  }
+  [[nodiscard]] bool close_ready() const noexcept {
+    return phase_.state() == S::Closed || (phase_.state() == S::Closing && (!initialized_ || joined_) &&
+                                           std::ranges::all_of(retiring_, [](auto const& peer) { return !peer || peer->close_ready(); }));
+  }
+  [[nodiscard]] std::optional<bool> finish_close() noexcept {
+    if(phase_.state() == S::Closed) return close_ok_;
+    if(phase_.state() != S::Closing) return {};
+    reap();
+    if(!close_ready()) return {};
+    close_ok_ = !outstanding_ && !immediate_route_ && !side_route_ && cleanup_ok_;
     if(fd_ >= 0) {
-      if(::close(fd_)) ok = false;
+      if(::close(fd_)) close_ok_ = false;
       fd_ = -1;
     }
     if(path_owned_) {
       struct stat current{};
       if(::lstat(path_.c_str(), &current)) {
-        if(errno != ENOENT) ok = false;
-      } else if(current.st_dev != bound_.st_dev || current.st_ino != bound_.st_ino || !S_ISSOCK(current.st_mode)) ok = false;
-      else if(::unlink(path_.c_str())) ok = false;
+        if(errno != ENOENT) close_ok_ = false;
+      } else if(current.st_dev != bound_.st_dev || current.st_ino != bound_.st_ino || !S_ISSOCK(current.st_mode)) close_ok_ = false;
+      else if(::unlink(path_.c_str())) close_ok_ = false;
       path_owned_ = false;
     }
     move<E::Joined>();
-    return ok;
+    close_wake_ = {};
+    return close_ok_;
+  }
+  bool close() noexcept {
+    begin_close();
+    for(;;) {
+      if(auto receipt = finish_close()) return *receipt;
+      if(!uv_run(loop_, UV_RUN_ONCE) && !close_ready()) std::terminate();
+    }
   }
 };
 // Logical endpoint membership and transport readiness are distinct.
@@ -777,34 +867,52 @@ class LocalHumanSocket::Impl {
     if(!committed.row || committed.row->lifecycle.ticket) return LocalHubFailure{stage, C::unavailable};
     return {};
   }
-  std::optional<LocalHubFailure> cleanup() {
-    if(!on_owner()) return LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner};
-    if(close_failure_) return close_failure_;
+  LocalHubCloseReceipt refused(LocalHubFailure value) {
+    if(on_owner()) close_failure_ = value;
+    return {true, std::move(value)};
+  }
+  LocalHubCloseReceipt begin_cleanup() {
+    if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
+    if(close_failure_) return {true, close_failure_};
+    if(transport.close_started()) return poll_cleanup();
     auto observed = lifecycle();
-    if(observed.code != C::ok || observed.ticket) return LocalHubFailure{LocalHubStage::withdraw, observed.code == C::ok ? C::busy : observed.code};
+    if(observed.code != C::ok || observed.ticket) return refused({LocalHubStage::withdraw, observed.code == C::ok ? C::busy : observed.code});
     if(pin_ && (observed.value.published || observed.value.intent))
-      if(auto fault = step(LocalHubStage::withdraw, A::Withdraw)) return fault;
-    // The logical generation is no longer admitted. Only after the
-    // actual physical close receipt may it lose its transport/identity.
+      if(auto fault = step(LocalHubStage::withdraw, A::Withdraw)) return refused(std::move(*fault));
     if(pin_ && observed.value.transport)
-      if(auto fault = step(LocalHubStage::withdraw, A::BeginTransition)) return fault;
-    if(!transport.close()) {
+      if(auto fault = step(LocalHubStage::withdraw, A::BeginTransition)) return refused(std::move(*fault));
+    transport.begin_close();
+    return poll_cleanup();
+  }
+  LocalHubCloseReceipt poll_cleanup() {
+    if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
+    if(close_failure_) return {true, close_failure_};
+    if(!transport.close_started()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::stale}};
+    auto joined = transport.finish_close();
+    if(!joined) return {};
+    if(!*joined) {
       auto fault = LocalHubFailure{LocalHubStage::transport_cleanup};
       if(pin_ && lifecycle().value.state == S::Transitioning)
         if(auto transition = step(LocalHubStage::transport_cleanup, A::TransitionFailed)) fault.compensation = transition->hub;
-      // A second close must not erase a failed physical receipt.
-      close_failure_ = fault;
-      return fault;
+      return refused(std::move(fault));
     }
-    if(!pin_) return {};
+    if(!pin_) return {true, {}};
     if(lifecycle().value.transport)
-      if(auto fault = step(LocalHubStage::retire, A::TransportRemoved)) return fault;
-    if(auto fault = step(LocalHubStage::retire, A::BeginRemove)) return fault;
-    if(auto fault = step(LocalHubStage::retire, A::RemoveComplete)) return fault;
+      if(auto fault = step(LocalHubStage::retire, A::TransportRemoved)) return refused(std::move(*fault));
+    if(auto fault = step(LocalHubStage::retire, A::BeginRemove)) return refused(std::move(*fault));
+    if(auto fault = step(LocalHubStage::retire, A::RemoveComplete)) return refused(std::move(*fault));
     auto erased = directory_.erase(*pin_);
-    if(erased.code != C::ok) return LocalHubFailure{LocalHubStage::retire, erased.code};
+    if(erased.code != C::ok) return refused({LocalHubStage::retire, erased.code});
     pin_.reset();
-    return {};
+    return {true, {}};
+  }
+  std::optional<LocalHubFailure> cleanup() {
+    auto begun = begin_cleanup();
+    if(begun.ready) return begun.failure;
+    // Standalone caller only. A shared Resident loop instead schedules
+    // poll_cleanup() after the physical close wake.
+    (void)transport.close();
+    return poll_cleanup().failure;
   }
 
 public:
@@ -882,6 +990,13 @@ std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() {
   return impl_->transport.take_delivery();
 }
 bool LocalHumanSocket::output_pending() const noexcept { return impl_->lifecycle().code == channel::HubCode::ok && impl_->transport.output_pending(); }
+bool LocalHumanSocket::close_wakeup(std::function<void()> wake) noexcept {
+  if(!impl_->on_owner()) return false;
+  impl_->transport.close_wakeup(std::move(wake));
+  return true;
+}
+LocalHubCloseReceipt LocalHumanSocket::begin_close() noexcept { return impl_->begin_cleanup(); }
+LocalHubCloseReceipt LocalHumanSocket::poll_close() noexcept { return impl_->poll_cleanup(); }
 std::optional<LocalHubFailure> LocalHumanSocket::close() noexcept { return impl_->close(); }
 LocalConfigurationSocket::LocalConfigurationSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::configuration)) {}
 LocalConfigurationSocket::~LocalConfigurationSocket() = default;
@@ -900,5 +1015,8 @@ LocalDeliveryAdmission LocalConfigurationSocket::deliver(HumanReplyRoute route, 
 }
 std::optional<LocalDeliveryReceipt> LocalConfigurationSocket::take_delivery() { return impl_->take_delivery(); }
 bool LocalConfigurationSocket::output_pending() const noexcept { return impl_->output_pending(); }
+void LocalConfigurationSocket::close_wakeup(std::function<void()> wake) { impl_->close_wakeup(std::move(wake)); }
+void LocalConfigurationSocket::begin_close() noexcept { impl_->begin_close(); }
+std::optional<bool> LocalConfigurationSocket::poll_close() noexcept { return impl_->finish_close(); }
 bool LocalConfigurationSocket::close() noexcept { return impl_->close(); }
 }

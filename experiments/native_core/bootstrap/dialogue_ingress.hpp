@@ -5,6 +5,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
+#include <functional>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <uv.h>
@@ -34,6 +36,8 @@ class DialogueIngress final {
   uv_loop_t* loop_;
   int fd_ = -1, flags_ = -1;
   bool file_ = false, poll_initialized_ = false, poll_joined_ = false, file_pending_ = false, stopped_ = false;
+  bool close_ok_ = true;
+  std::function<void()> close_wake_;
   uv_poll_t poll_{};
   uv_fs_t read_{};
   static constexpr std::size_t chunk_size = 8192;
@@ -88,6 +92,9 @@ class DialogueIngress final {
     bytes_.append(scratch_.data(), size);
     if(!room()) pause();
   }
+  void notify_close() noexcept {
+    if(phase_.state() == S::Closing && close_ready() && close_wake_) close_wake_();
+  }
   void issue_file() noexcept {
     if(file_pending_ || phase_.state() != S::Reading) return;
     if(!room()) {
@@ -101,7 +108,11 @@ class DialogueIngress final {
       auto count = request->result;
       uv_fs_req_cleanup(request);
       self->file_pending_ = false;
-      if(self->phase_.state() == S::Closing || self->phase_.state() == S::Failed) return;
+      if(self->phase_.state() == S::Closing) {
+        self->notify_close();
+        return;
+      }
+      if(self->phase_.state() == S::Failed) return;
       if(count > 0) {
         self->received(static_cast<std::size_t>(count));
         self->issue_file();
@@ -273,29 +284,47 @@ public:
     resume();
     return value;
   }
-  [[nodiscard]] bool close() noexcept {
-    if(phase_.state() == S::Closed) return true;
+  // Begin and join are owner-loop operations. The wake callback only
+  // schedules observation; it must not destroy the ingress inline.
+  void begin_close(std::function<void()> wake = {}) noexcept {
+    if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
+    close_wake_ = std::move(wake);
     move_phase<E::Close>();
     stop_poll();
     if(poll_initialized_)
-      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) { static_cast<DialogueIngress*>(handle->data)->poll_joined_ = true; });
-    // A pending regular-file read may already be executing. Cancel is
-    // only a request; the physical callback must still join.
+      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) {
+        auto* self = static_cast<DialogueIngress*>(handle->data);
+        self->poll_joined_ = true;
+        self->notify_close();
+      });
     if(file_pending_) (void)uv_cancel(reinterpret_cast<uv_req_t*>(&read_));
-    while((poll_initialized_ && !poll_joined_) || file_pending_) {
-      if(!uv_run(loop_, UV_RUN_ONCE) && ((poll_initialized_ && !poll_joined_) || file_pending_)) {
+  }
+  [[nodiscard]] bool close_ready() const noexcept {
+    return phase_.state() == S::Closed || (phase_.state() == S::Closing && (!poll_initialized_ || poll_joined_) && !file_pending_);
+  }
+  [[nodiscard]] std::optional<bool> finish_close() noexcept {
+    if(phase_.state() == S::Closed) return close_ok_;
+    if(!close_ready()) return {};
+    if(fd_ >= 0) {
+      if(flags_ >= 0 && ::fcntl(fd_, F_SETFL, flags_) < 0) close_ok_ = false;
+      if(::close(fd_)) close_ok_ = false;
+      fd_ = -1;
+    }
+    move_phase<E::Joined>();
+    close_wake_ = {};
+    return close_ok_;
+  }
+  // Standalone cold adapters may drive their own loop. A Resident's
+  // running loop must use the split begin/finish contract above.
+  [[nodiscard]] bool close() noexcept {
+    begin_close();
+    for(;;) {
+      if(auto joined = finish_close()) return *joined;
+      if(!uv_run(loop_, UV_RUN_ONCE) && !close_ready()) {
         std::fputs("native dialogue ingress unjoined close\n", stderr);
         std::terminate();
       }
     }
-    bool ok = true;
-    if(fd_ >= 0) {
-      if(flags_ >= 0 && ::fcntl(fd_, F_SETFL, flags_) < 0) ok = false;
-      if(::close(fd_)) ok = false;
-      fd_ = -1;
-    }
-    move_phase<E::Joined>();
-    return ok;
   }
 };
 }
