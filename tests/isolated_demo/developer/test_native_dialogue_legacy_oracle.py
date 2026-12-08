@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import select
 import subprocess
 import sys
 import threading
@@ -13,7 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
-def test_ordinary_dialogue_legacy_oracle(tmp_path):
+@pytest.mark.parametrize("control", ["effort", "model", "handoff"])
+def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not legacy or not build:
@@ -28,6 +30,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
     ).strip()
     oracle = Path(__file__).with_name("legacy_dialogue_oracle.py")
     requests = []
+    compact_summary = "The first private exchange was summarized."
     answers = {"first private question": "first private answer",
                "second private question": "second private answer",
                "third private question": "third private answer"}
@@ -45,11 +48,20 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
             assert self.path == "/v1/chat/completions"
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(body)
-            assert body.get("model") == "offline"
-            text = content(body["messages"][-1]["content"])
-            answer = next(answer for question, answer in answers.items() if question in text)
+            assert body.get("model") in {"offline", "offline-mirror"}
+            if control == "handoff" and len(requests) == 2:
+                raw = json.dumps(body)
+                assert "pal.compaction.continuity.v1" in raw and "first private question" in raw
+                assert body["model"] == "offline"
+                answer = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                                     "summary": {"summary": compact_summary},
+                                     "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                                     "retained_result_refs": []})
+            else:
+                text = content(body["messages"][-1]["content"])
+                answer = next(answer for question, answer in answers.items() if question in text)
             response = json.dumps({
-                "id": f"fixture-{len(requests)}", "object": "chat.completion", "model": "offline",
+                "id": f"fixture-{len(requests)}", "object": "chat.completion", "model": body["model"],
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": answer},
                              "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 35, "completion_tokens": 5, "total_tokens": 40},
@@ -78,7 +90,8 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
         result = subprocess.run([sys.executable, str(oracle), mode, str(old_root), *extra],
                                 input=None if lines is None else json.dumps(lines),
                                 text=True, capture_output=True, timeout=75, env=env, cwd=legacy)
-        assert result.returncode == 0, (result.stdout, result.stderr)
+        if result.returncode != 0:
+            pytest.fail(result.stdout + "\n" + result.stderr)
         if mode == "dialogue":
             marker = next(line for line in result.stdout.splitlines() if line.startswith("PAL_ORACLE_RESULT="))
             return json.loads(marker.split("=", 1)[1])
@@ -86,7 +99,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
     def settings(root):
         with sqlite3.connect(root / "pal.sqlite3") as db:
             return dict(db.execute("SELECT setting_key, setting_value FROM pal_runtime_settings WHERE setting_key IN "
-                                   "('active_llm_endpoint_id','think_level:fixture-offline')"))
+                                   "('active_llm_endpoint_id','think_level:fixture-offline','think_level:fixture-offline-mirror','think_level:mirror-offline')"))
 
     def transcript(request):
         # Compare only the human-authored/visible assistant dialogue. The
@@ -118,13 +131,17 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
             "schema": "pal.native.dialogue.v2",
             "shapes": [artifact("openai_completion")], "assemblies": [artifact("default_assembly")],
             "strategies": [artifact("common_strategies")],
-            "selections": [{"endpoint": "fixture-offline", "assembly": "default_assembly",
-                            "strategy": "common_strategies", "ca": "", "direct": True}],
+            "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
+                            "strategy": "common_strategies", "ca": "", "direct": True}
+                           for endpoint in ("fixture-offline", "mirror-offline", "fixture-offline-mirror")],
         }))
 
         # The explicit settings command must not generate. Both runtimes
         # then close and reopen the same private storage.
-        lines = ["first private question", "/think high", "second private question"]
+        target = "fixture-offline-mirror" if control == "handoff" else "mirror-offline"
+        lines = ["first private question",
+                 "/think high" if control == "effort" else f"/model {target}",
+                 "second private question"]
         legacy_first = old("dialogue", lines)
         legacy_second = old("dialogue", ["third private question"])
         assert legacy_first["checkpoint"] == legacy_second["checkpoint"] == "l1_saved"
@@ -133,37 +150,109 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path):
                                (legacy_second["frames"][0], "third private answer")]:
             assert answer in json.dumps(frames), frames
         legacy_requests = list(requests)
-        assert len(legacy_requests) == 3
+        assert len(legacy_requests) == (4 if control == "handoff" else 3)
         # The legacy full resident exposes its fixed tool schema even
         # for this endpoint. The local provider returns only text; the
         # independent native ordinary-dialogue composition has no tools.
-        assert all(body.get("tools") for body in legacy_requests)
+        assert all(body.get("tools") for i, body in enumerate(legacy_requests) if control != "handoff" or i != 1)
         requests.clear()
 
+        native_command = [str(cli), "dialogue", "--runtime-root", str(new_root),
+                          "--deployment", str(manifest)]
+        native_env = {**env, "PAL_HOME": str(new_root),
+                      "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python"}
+
         def native(lines):
-            result = subprocess.run([str(cli), "dialogue", "--runtime-root", str(new_root),
-                                     "--deployment", str(manifest)],
-                                    input="\n".join([*lines, "/quit", ""]), text=True,
-                                    capture_output=True, timeout=30,
-                                    env={**env, "PAL_HOME": str(new_root),
-                                         "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python"})
+            result = subprocess.run(native_command, input="\n".join([*lines, "/quit", ""]),
+                                    text=True, capture_output=True, timeout=30, env=native_env)
             assert result.returncode == 0, (result.stdout, result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
 
-        first = native(lines)
+        def native_switch():
+            # Observe the actual durable settings between advice and
+            # confirmation on the same live private process.
+            process = subprocess.Popen(native_command, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, bufsize=1, env=native_env)
+            events = []
+            try:
+                def receive(kind):
+                    assert select.select([process.stdout], [], [], 15)[0], kind
+                    event = json.loads(process.stdout.readline())
+                    assert event["event"] == kind, event
+                    events.append(event)
+                    return event
+
+                def send(line):
+                    process.stdin.write(line + "\n")
+                    process.stdin.flush()
+
+                receive("ready")
+                send(lines[0])
+                receive("reply")
+                send(f"/model {target} high")
+                advice = receive("advice")
+                if control == "handoff":
+                    assert advice["compact_required"] and advice["compact_confirmable"] and not advice["confirmable"], advice
+                else:
+                    assert advice["confirmable"] and not advice["compact_required"], advice
+                assert len(requests) == 1
+                assert settings(new_root) == {"active_llm_endpoint_id": "fixture-offline",
+                                             "think_level:fixture-offline": "off",
+                                             "think_level:fixture-offline-mirror": "off",
+                                             "think_level:mirror-offline": "off"}
+                send("/confirm")
+                if control == "handoff":
+                    assert receive("selected") == {"event": "selected", "endpoint": target,
+                                                   "effort": "high", "compact_checkpoint": 2}
+                    assert len(requests) == 2
+                else:
+                    assert receive("selected") == {"event": "selected", "endpoint": target, "effort": "high"}
+                    assert len(requests) == 1
+                assert settings(new_root)["active_llm_endpoint_id"] == target
+                assert settings(new_root)[f"think_level:{target}"] == "high"
+                send(lines[2])
+                receive("reply")
+                send("/quit")
+                out, err = process.communicate(timeout=30)
+                assert process.returncode == 0, (out, err)
+                events.extend(json.loads(line) for line in out.splitlines())
+                return events
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+
+        first = native(lines) if control == "effort" else native_switch()
         second = native(["third private question"])
         assert [event["text"] for event in first + second if event["event"] == "reply"] == list(answers.values())
         assert first[-1]["event"] == second[-1]["event"] == "closed"
-        assert second[0]["restored"] and second[0]["checkpoint"] == 2
-        assert len(requests) == 3 and all(not body.get("tools") for body in requests)
+        assert second[0]["restored"] and second[0]["checkpoint"] == (3 if control == "handoff" else 2)
+        expected_models = ["offline", "offline", "offline-mirror", "offline-mirror"] if control == "handoff" else ["offline"] * 3
+        assert len(requests) == len(expected_models) and all(not body.get("tools") for body in requests)
+        assert [body["model"] for body in legacy_requests] == [body["model"] for body in requests] == expected_models
         assert settings(old_root) == settings(new_root) == {
-            "active_llm_endpoint_id": "fixture-offline", "think_level:fixture-offline": "high"}
-        for previous, current in zip(legacy_requests, requests, strict=True):
+            "active_llm_endpoint_id": "fixture-offline" if control == "effort" else target,
+            "think_level:fixture-offline": "high" if control == "effort" else "off",
+            "think_level:mirror-offline": "high" if control == "model" else "off",
+            "think_level:fixture-offline-mirror": "high" if control == "handoff" else "off"}
+        for i, (previous, current) in enumerate(zip(legacy_requests, requests, strict=True)):
+            if control == "handoff" and i == 1:
+                continue  # different, explicitly compared compaction prompt shapes
             assert transcript(previous) == transcript(current)
-        assert transcript(requests[-1]) == [
-            ("user", "first private question"), ("assistant", "first private answer"),
-            ("user", "second private question"), ("assistant", "second private answer"),
-            ("user", "third private question")]
+        if control == "handoff":
+            for body in (legacy_requests[-2], legacy_requests[-1], requests[-2], requests[-1]):
+                assert compact_summary in json.dumps(body)
+                assert "first private question" not in json.dumps(body)
+            assert transcript(requests[-1]) == [
+                ("user", "second private question"), ("assistant", "second private answer"),
+                ("user", "third private question")]
+        else:
+            assert transcript(requests[-1]) == [
+                ("user", "first private question"), ("assistant", "first private answer"),
+                ("user", "second private question"), ("assistant", "second private answer"),
+                ("user", "third private question")]
+
     finally:
         server.shutdown()
         server.server_close()

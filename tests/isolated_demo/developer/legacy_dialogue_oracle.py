@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import sys
+import traceback
 from uuid import uuid4
 from urllib.parse import urlsplit
 
@@ -28,19 +30,26 @@ def provision(root: Path, url: str) -> None:
         for endpoint in repository.list_enabled():
             endpoint.enabled = False
             endpoint.save()
-        repository.upsert(
-            endpoint_id="fixture-offline", provider="fixture", model_id="offline",
-            display_name="Offline fixture", wire_shape="openai_completion",
-            transport="http", base_url=url, auth_kind="api_key_ref",
-            credential_ref="PAL_DIALOGUE_ORACLE_KEY", context_window=65536,
-            max_output_tokens=64, thinking_levels_blob=["off", "low", "high"],
-            default_thinking_level="off", supports_tools=False, supports_streaming=False,
-            supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"],
-            priority=0, enabled=True, capabilities_blob={"prompt_cache": {"enabled": False}},
-        )
+        for endpoint_id, provider, model_id in (
+            ("fixture-offline", "fixture", "offline"),
+            ("mirror-offline", "mirror", "offline"),
+            ("fixture-offline-mirror", "fixture", "offline-mirror"),
+        ):
+            repository.upsert(
+                endpoint_id=endpoint_id, provider=provider, model_id=model_id,
+                display_name=model_id, wire_shape="openai_completion",
+                transport="http", base_url=url, auth_kind="api_key_ref",
+                credential_ref="PAL_DIALOGUE_ORACLE_KEY", context_window=65536,
+                max_output_tokens=64, thinking_levels_blob=["off", "low", "high"],
+                default_thinking_level="off", supports_tools=False, supports_streaming=False,
+                supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"],
+                priority=0, enabled=True, capabilities_blob={"prompt_cache": {"enabled": False}},
+            )
         settings = RuntimeSettingRepository()
         settings.set_active_llm_endpoint_id("fixture-offline")
         settings.set_think_level("fixture-offline", "off")
+        settings.set_think_level("fixture-offline-mirror", "off")
+        settings.set_think_level("mirror-offline", "off")
     finally:
         runtime.database.close()
 
@@ -49,6 +58,7 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
     from pal.bootstrap import compose_runtime
     from pal.channel.endpoints.socket_protocol import read_socket_message
     from pal.runtime_app import PalRuntimeApp
+    from pal.llm import RuntimeSettingRepository
     from pal.tty.session import SocketSession
     from pal.wizard import WizardService
 
@@ -69,27 +79,64 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
                 await asyncio.sleep(.02)
         reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
         session = SocketSession(reader, writer, read_socket_message, lambda: str(uuid4()))
-        for line in lines:
+        async def command(line, response_to=None):
             request = await session.send(line)
-            async with asyncio.timeout(20):
-                frames = [frame async for frame in session.stream_response(request)]
-                while handle.core.state.active_turns:
-                    if task.done():
-                        task.result()
-                    await asyncio.sleep(.01)
+            frames = []
+            try:
+                async with asyncio.timeout(20):
+                    async for frame in session.stream_response(response_to or request):
+                        frames.append(frame)
+                    while handle.core.state.active_turns:
+                        if task.done():
+                            task.result()
+                        await asyncio.sleep(.01)
+            except TimeoutError as exc:
+                raise AssertionError(
+                    f"Private oracle timeout: {line.split()[0]}, frames={[f.get('type') for f in frames]}"
+                ) from exc
             assert not any(frame.get("type") in {"error", "llm_error"} for frame in frames), frames
+            return request, frames
+
+        settings = RuntimeSettingRepository()
+        for line in lines:
+            panel_request, frames = await command(line)
+            if line in ("/model mirror-offline", "/model fixture-offline-mirror"):
+                # Only these predefined human control sequences. The legacy
+                # protocol supplies the one-use request token in its panel.
+                target = line.split()[1]
+                assert settings.get_active_llm_endpoint_id() == "fixture-offline"
+                assert settings.get_think_level(target) == "off"
+                panels = [frame["interaction"] for frame in frames if frame["type"] == "interactive_update"]
+                assert len(panels) == 1, frames
+                token, separator, stage = panels[0]["revision"].partition(":")
+                assert separator and re.fullmatch(r"model_[0-9a-f]{12}", token), frames
+                if target == "fixture-offline-mirror":
+                    assert stage == "confirm" and "must Compact" in panels[0]["text"], frames
+                    # Legacy panel continuation is delivered to the
+                    # original panel route, not the confirm request.
+                    _, continuation = await command(f"/model confirm {token}", response_to=panel_request)
+                    frames.extend(continuation)
+                    assert any(frame.get("interaction", {}).get("revision") == f"{token}:think"
+                               for frame in continuation), continuation
+                    assert settings.get_active_llm_endpoint_id() == "fixture-offline"
+                else:
+                    assert stage == "think" and "Compact is not required" in panels[0]["text"], frames
+                _, selected = await command(f"/model think {token} high")
+                frames.extend(selected)
+                assert settings.get_active_llm_endpoint_id() == target, frames
+                assert settings.get_think_level(target) == "high"
             results.append(frames)
         complete = True
+    except BaseException:
+        traceback.print_exc(file=sys.stderr)
+        raise
     finally:
         if session is not None:
             await session.aclose()
         if not task.done():
-            if complete:
-                # Only this private oracle subprocess; use its real normal
-                # shutdown path to persist the actual old-core checkpoint.
-                os.kill(os.getpid(), signal.SIGTERM)
-            else:
-                task.cancel()
+            # Only this private oracle subprocess; use its real normal
+            # shutdown path to persist the actual old-core checkpoint.
+            os.kill(os.getpid(), signal.SIGTERM)
         try:
             await asyncio.wait_for(asyncio.shield(task), 25)
         except asyncio.CancelledError:
@@ -110,6 +157,8 @@ def main() -> None:
         assert mode == "dialogue" and not args
         lines = json.load(sys.stdin)
         assert lines in (["first private question", "/think high", "second private question"],
+                         ["first private question", "/model mirror-offline", "second private question"],
+                         ["first private question", "/model fixture-offline-mirror", "second private question"],
                          ["third private question"])
         result = asyncio.run(dialogue(Path(root), lines))
         print("PAL_ORACLE_RESULT=" + json.dumps(result))

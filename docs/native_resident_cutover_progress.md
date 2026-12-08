@@ -4732,3 +4732,26 @@ native ordinary-dialogue host supplies none. No tool is invoked.
 This fixture explicitly does not assert identical system/context/tool
 surface, total wire bytes, cross-shape selection, tool rounds or full
 production graph parity. Those broader original-plan gates remain open.
+
+### Independent legacy model-control and compact handoff comparison
+
+Extended the actual two-process oracle to cover both compatible
+same-model endpoint selection and a distinct-model handoff. The legacy
+fixture follows its real panel revision/one-use confirmation protocol
+(including a confirm continuation delivered on the original panel
+route). The native fixture keeps one real CLI alive while reading its
+SQLite state after advice and before explicit confirmation.
+
+Both implementations retain active selection during advice. Selection
+between endpoints with the same model identity requires no Compact and
+makes no extra provider request. Distinct model IDs with closed history
+require Compact in both, even within the same shape; after explicit
+confirmation exactly one local generation runs on the source model
+and the target becomes active only after the compact result is accepted.
+The next two generations, including actual process restart, use the
+new model, contain the same continuity summary and do not carry the
+discarded source exchange. Native reports the durable compact
+checkpoint at sequence 2 and restores sequence 3 after the subsequent
+turn. Both implementations agree on visible text, ordered exact
+authored text parts, actual model sequence and durable selection/effort.
+The legacy/native full prompt and tool surface are still distinct.

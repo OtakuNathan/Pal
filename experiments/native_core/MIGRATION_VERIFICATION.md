@@ -9341,3 +9341,26 @@ SONAME 129 (additive native port symbols).
   returns only text. No tool behavior, whole prompt byte parity,
   full production service equivalence or latency/RSS comparison claimed.
   No runtime activation.
+
+### Independent legacy model-control and portable compact handoff
+
+- Extended the pinned full legacy socket / actual native CLI oracle to
+  three focused cases. Same-model endpoint alias uses the legacy panel
+  revision and native explicit advice/confirm during a live process;
+  observed original active selection and effort before confirm,
+  three ordinary submissions on each implementation. Distinct model
+  IDs under the same completion shape require Compact after history;
+  observed legacy confirm/think panel sequence and native compact
+  advice/confirm, exactly four provider requests on each:
+  source generation, source Compact, target generation, target
+  generation after restart. Native successful selection receipt
+  proves compact checkpoint 2; restart restores sequence 3.
+- All three cases passed, no skips. Advice-only and compatible
+  selection do not submit to the provider. Actual provider wire
+  confirms correct model IDs and unchanged user/assistant text in
+  ordinary generation; after handoff the accepted same continuity
+  summary replaces the discarded first exchange. Both independently
+  persist active endpoint and selected effort. The distinct-model
+  compact comparison covers the common local semantic contract, not
+  full compact prompt byte identity or cross-shape/opaque parity.
+  No tool calls or live activation.
