@@ -219,8 +219,10 @@ def compose_runtime(
     from pal.core.module_publication import ModulePublications
     from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry
     from pal.shared.ports import PortRegistry
+    from pal.control.configuration_registry import ConfigurationRoster
     context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout,
                           port_registry=passive.ports if passive is not None else PortRegistry(),
+                          configuration_operations=passive.configuration_operations if passive is not None else ConfigurationRoster(),
                           module_registry=passive.modules if passive is not None else ModuleRegistry(),
                           module_publications=passive.publications if passive is not None else ModulePublications(),
                           lifecycle_owner_registry=passive.lifecycles if passive is not None else ModuleLifecycleOwnerRegistry(),

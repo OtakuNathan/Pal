@@ -15,6 +15,7 @@ from pal.channel.native_buffer import NativeDeliveryBuffer, native_delivery_buff
 from pal.channel.native_hub import NativeHubDirectory
 from pal.channel.native_user_route import NativeUserRoute
 from pal.checklist.native_service import NativeChecklistService, native_checklist_factory
+from pal.control.configuration_registry import ConfigurationRoster
 from pal.core.native_module_lifecycle import NativeLifecycleDirectory
 from pal.core.native_module_publication import NativeModulePublications
 from pal.core.native_module_roster import NativeModuleRegistry
@@ -31,6 +32,7 @@ class NativePassiveOwners:
     configuration: NativeRuntimeConfiguration
     identity: NativeIdentityService
     ports: NativePortRegistry
+    configuration_operations: ConfigurationRoster
     modules: NativeModuleRegistry
     publications: NativeModulePublications
     lifecycles: NativeLifecycleDirectory
@@ -48,6 +50,7 @@ class NativePassiveOwners:
         # existing identity repository. Failure cannot start a provider
         # or reach configuration/storage migration.
         ports = NativePortRegistry(module)
+        configuration_operations = ConfigurationRoster(NativePortRegistry(module))
         modules = NativeModuleRegistry(module)
         publications = NativeModulePublications(module)
         lifecycles = NativeLifecycleDirectory(module)
@@ -60,6 +63,6 @@ class NativePassiveOwners:
         configuration = NativeRuntimeConfiguration(module, str(root / "config.toml"))
         user_route = NativeUserRoute(module, str(root))
         identity = NativeIdentityService(module, database)
-        return cls(configuration, identity, ports, modules, publications, lifecycles,
+        return cls(configuration, identity, ports, configuration_operations, modules, publications, lifecycles,
                    prompt_fragments, hubs, buffer_factory, user_route, memory_metadata,
                    memory_candidates, checklist_factory)

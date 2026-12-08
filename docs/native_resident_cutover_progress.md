@@ -7579,3 +7579,37 @@ Contract mypy passed all 120 files. This is a pure value relation, not
 a lifecycle state-machine change. No performance or whole-process leak
 claim, no production activation, no remote CI. The production source
 gate still identifies 20 old Python construction/call sites.
+
+### Native roster for human configuration publication
+
+The actual Native-profile bootstrap now binds a separate instance of the
+existing native PortRoster for configuration operation names and exact
+opaque binding identities. MainContext's old authoritative Python dict
+is replaced by the typed mapping facade; CoreConfigurationService consumes
+that same instance. Module handles retain one detached publication record
+before publishing a batch, allowing exact rollback after a missing
+publication receipt. A retired generation cannot remove a replacement
+even if it reuses the same module ID and Python callback object. Publish
+requires every name vacant, serialized through the existing port adapter
+binding lock; no new lock or native relation was introduced. The native
+roster owns membership and publication receipts, while Python retains the
+configuration callbacks and existing human RPC/lifecycle boundary. No
+operation, dispatch authority, or authorization policy was added.
+
+Focused actual-native, portable configuration, module/port lifecycle,
+architecture and private runtime tests: 90 passed, plus one focused
+lost-publication-receipt rollback test. The actual native bootstrap
+regression queues an ordinary read-only configuration request, withdraws
+and replaces its generation with the same callback, and confirms the
+queued old binding refuses without invoking the replacement. Concurrent
+passive publication claims admit exactly one binding; colliding batches
+leave no partial names. Both contract mypy (120 files) and focused strict
+mypy (three files) pass.
+
+Rebuilt the existing exception-disabled PortRoster driver; CTest passed.
+The unchanged generated PortNameRelation and PortRosterSafety were
+checked with the pinned TLC jar, and all three expected counterexamples
+(ExactWithdraw, BatchAtomic, ContractStable) were reproduced. These prove
+the stated membership relation, not arbitrary callback semantics. No
+native state-machine changes, live activation or remote CI. Independent
+production Resident and the old Python source gate remain outstanding.

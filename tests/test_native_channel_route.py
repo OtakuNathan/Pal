@@ -131,6 +131,13 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert runtime.native_user_route is bundle.user_route
             assert handle.memory_service.metadata_state is bundle.memory_metadata
             assert handle.core.context.port_registry is bundle.ports
+            assert handle.core.context.configuration_operations is bundle.configuration_operations
+            assert handle.configuration_service.operations is bundle.configuration_operations
+            configuration = bundle.configuration_operations
+            binding = configuration["identity.inspect"]
+            assert configuration["identity.inspect"] is binding
+            assert binding[0] == "identity"
+            assert "control.inspect" in configuration
             assert handle.core.context.module_registry is bundle.modules
             assert handle.core.context.module_publications is bundle.publications
             assert handle.core.context.lifecycle_owner_registry is bundle.lifecycles

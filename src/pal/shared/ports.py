@@ -111,6 +111,20 @@ class PortRegistry(MutableMapping[str, object]):
                 if ref is not None:
                     ref._value = value
 
+    def publish_if_absent(self, values: Mapping[str, object]) -> str | None:
+        """Publish one batch if every name is vacant; return its first collision.
+
+        Reuse the existing adapter binding lock. The native specialization
+        evaluates membership through its owner, not a Python name index.
+        """
+        with self._lock:
+            candidate = dict(values)
+            for name in candidate:
+                if name in self:
+                    return name
+            self.publish(candidate)
+            return None
+
     def withdraw(self, values: Mapping[str, object]) -> None:
         """A retired owner cannot withdraw its replacement's publication."""
         with self._lock:

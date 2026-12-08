@@ -12,7 +12,7 @@ from pal.shared.registration import OwnerRelation, OwnershipEvent, owner_relatio
 
 if TYPE_CHECKING:
     from pal.core.module_publication import ModulePublicationObserver
-    from pal.control.configuration_contracts import ConfigurationHandler
+    from pal.control.configuration_contracts import ConfigurationHandler, ConfigurationPublication
     from pal.control.contracts import ControlCommandSpec, ControlCommandLease, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec, ControlObserver
     from pal.core.runtime_state import RuntimeStatePort
@@ -45,6 +45,7 @@ class ModuleHandle:
     module_observer: ModulePublicationObserver | None = None
     timer_scope: TimerScopePort | None = None
     control_published: bool = field(default=False, init=False, repr=False)
+    configuration_publication: ConfigurationPublication | None = field(default=None, init=False, repr=False, compare=False)
     control_command_lease: ControlCommandLease | None = field(default=None, init=False, repr=False)
     native_control_mount: int | None = field(default=None, init=False, repr=False)
     provider_refs: list[str] = field(default_factory=list)

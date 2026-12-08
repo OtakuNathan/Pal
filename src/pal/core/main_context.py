@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Callable, TypeVar, overload
 from pal.core.event_handler_registry import EventHandlerRegistry
 from pal.core.event_source_registry import EventSourceRegistry
 from pal.core.control_action_registry import ControlActionHandlerRegistry
+from pal.control.configuration_contracts import ConfigurationPublication
+from pal.control.configuration_registry import ConfigurationRoster
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry, ModuleLifecycleOwnerRegistryPort
 from pal.core.module_registry import ModuleHandle, ModuleRegistry, ModuleRegistryPort
 from pal.core.module_publication import ModulePublications, ModulePublicationsPort
@@ -20,7 +22,6 @@ from pal.shared.ports import PortKey, PortRegistry
 T = TypeVar("T")
 
 if TYPE_CHECKING:
-    from pal.control.configuration_contracts import ConfigurationHandler
     from pal.control.contracts import ControlPlanePort
     from pal.control.native_routes import NativeControlRoutes
 
@@ -39,7 +40,7 @@ class MainContext:
     turn_event_bus: TurnEventBus = field(default_factory=TurnEventBus)
     introspection_registry: dict[str, IntrospectionPort] = field(default_factory=dict)
     port_registry: PortRegistry = field(default_factory=PortRegistry)
-    configuration_operations: dict[str, tuple[str, ConfigurationHandler]] = field(default_factory=dict)
+    configuration_operations: ConfigurationRoster = field(default_factory=ConfigurationRoster)
     native_model_service: bool = False
     native_control_routes: NativeControlRoutes | None = field(default=None, repr=False)
     _command_router: ControlPlanePort | None = field(default=None, init=False, repr=False)
@@ -250,10 +251,12 @@ class MainContext:
                     self.control_action_registry.register(handle.module_id, kind, spec)
                 else:
                     self.control_action_registry.validate(handle.module_id, kind, spec)
-            for name, operation in handle.configuration_handlers.items():
-                if name in self.configuration_operations:
-                    raise ValueError(f"configuration operation already registered: {name}")
-                self.configuration_operations[name] = (handle.module_id, operation)
+            if handle.configuration_handlers:
+                # Retain the proposed exact bindings before publication so
+                # rollback also covers a lost publication receipt.
+                publication = ConfigurationPublication.prepare(handle.module_id, handle.configuration_handlers)
+                handle.configuration_publication = publication
+                self.configuration_operations.publish(publication)
             if handle.control_status_provider is not None:
                 self.control_action_registry.status_providers[handle.module_id] = handle.control_status_provider
             for topic, callback in handle.control_observers.items():
@@ -280,10 +283,9 @@ class MainContext:
                 self.native_control_routes.notify_catalog()
         if handle.timer_scope is not None:
             handle.timer_scope.close()
-        for name, operation in handle.configuration_handlers.items():
-            current = self.configuration_operations.get(name)
-            if current is not None and current[0] == handle.module_id and current[1] is operation:
-                self.configuration_operations.pop(name)
+        if handle.configuration_publication is not None:
+            self.configuration_operations.withdraw(handle.configuration_publication)
+            handle.configuration_publication = None
         if handle.control_command_lease is not None:
             handle.control_command_lease.close()
             handle.control_command_lease = None

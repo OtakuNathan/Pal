@@ -60,6 +60,14 @@ ISO strings only when rendering UI. Renewal and execution update their timers.
 `ModuleHandle.configuration_handlers` contributes owner-specific async
 configuration operations to the resident RPC router. They publish and withdraw
 with the module generation; Control only routes operation names and awaits the owner’s complete RPC result.
+The Native-profile configuration roster is a separate instance of the
+existing native PortRoster, bound at cold composition. A module publication
+retains the exact opaque callback tuples supplied to that roster. Claims
+are batch-atomic under the existing adapter binding boundary; rollback
+and withdrawal consume those same tuple identities, even if a successor
+reuses the same callback object. The human RPC service observes the live
+roster and revalidates the exact binding under its existing lifecycle
+gate. This does not change RPC admission, callbacks or permissions.
 Configuration-service shutdown owns its drain task through caller cancellation;
 already-started owner operations finish before their dependencies can close.
 Identity, Memory, Control and optional modules use this same path.

@@ -25,7 +25,8 @@ module contributes its own operations.
 
 Native-profile cold composition binds the required passive owner bundle
 (`NativePassiveOwners`) before memory storage reconciliation. Configuration,
-identity, channel directory and route, registries, and passive memory state
+identity, channel directory and route, registries (including a separate
+native roster for configuration operations), and passive memory state
 are transferred as the same object identities into their consuming facades.
 Checklist and hub buffer factories retain the admitted constructor rather
 than probing the module again on future creation. This is a passive ABI
