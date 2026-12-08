@@ -161,9 +161,10 @@ The actual exception-disabled `pal_native_dialogue` library owns one
 ordinary-dialogue graph (`DialogueOwner`), including ModelHostPort,
 MemoryCheckpoint and the uniquely owned native History/Memory graph.
 Startup consumes the existing authenticated read receipt. Absence creates
-native identities and an empty graph; existing result references or
-unresolved active history require their actual enclosing owner contracts
-and are explicitly refused by this composition.
+native identities and an empty graph. Existing result references require
+their actual enclosing retention owner and are explicitly refused. Active
+records without such references undergo restart interruption through the
+native History owner; no old model or tool work is resumed.
 
 The resident-affine embedding supplies explicit authored text,
 contribution values, catalogue policy identity and timeout. The owner
@@ -1658,9 +1659,23 @@ channel outbox receipt.
 
 The independent closure-only human fixture does not yet execute the
 common Resident TurnProgram. Direct Reply/CloseTurn ordering and
-composition are still open. The active-checkpoint decode is working,
-but the independent dialogue startup currently explicitly refuses
-active records rather than converting them to restart-interrupted
-context. Native crash-recovery closure must be implemented before
-enabling the persistent TurnProgram path; an in-flight response or
-provider call must never be resumed by guessing from the journal.
+composition are still open.
+
+### Restart-interrupted active record recovery
+
+Cold decoding already validates and normalizes persisted records.
+The dialogue owner now closes each active record on the detached
+History graph using the existing typed interrupt operation and
+`resident process restart` reason. Accepted response bytes survive
+unchanged; the existing cold record repair retains discarded drafts as
+private diagnostics. Passive checkpoint modules are validated before
+mutation. The closed prefix is promoted under the normal cut contract.
+The owner admits a single `restart_recovery` save of the complete
+repaired graph, waits for its exact physical receipt, and only then
+reconciles archive membership bound to the new authenticated sequence.
+Archive membership cannot be taken against the old active checkpoint.
+The generated startup phase forbids Ready before both joins.
+An unsuccessful or uncertain save faults startup without retry. A known
+stale, not-applied save leaves the newer head untouched. Reopening an
+already recovered record does not create
+another repair checkpoint. No restored in-flight request is submitted.

@@ -80,7 +80,8 @@ enum class DialogueOperation {
   close_record,
   preflight,
   save_opening,
-  save_round
+  save_round,
+  restore_save
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -137,6 +138,7 @@ struct DialogueStarted {
   std::uint64_t sequence;
   bool restored;
   std::optional<MemoryArchiveReconcileJoin> reconciliation{};
+  std::size_t interrupted_turns = 0;
 };
 struct DialogueTurn {
   std::string turn;

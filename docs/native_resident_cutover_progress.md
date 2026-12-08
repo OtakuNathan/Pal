@@ -8889,3 +8889,38 @@ also make native restart-interrupted closure a mandatory before-cutover
 gate: currently the independent dialogue startup refuses active history
 rather than repairing it, although active records decode correctly.
 No deployment, push or remote CI.
+
+### Recover active durable admission/round records before reopening ingress
+
+The normal detached native cold restore now interrupts active records
+through the typed History close operation using the restart reason.
+It validates the passive owners first, preserves accepted messages,
+promotes the closed prefix, and submits one real `restart_recovery`
+checkpoint. After the actual save joins with its new sequence, it
+reconciles archive membership against that exact new authenticated
+head. The old active checkpoint cannot authorize archive membership.
+Ready is published only after both operations join; uncertain or
+stale failure faults startup without an automatic retry. No restored
+model submission, draft or tool continuation is replayed. An already
+closed recovered record needs no second repair save.
+
+The actual private driver now forks a producer that abruptly exits
+after either the admission point or joined accepted round point. The
+separate recovery process proves the authentic interrupted record,
+byte-equivalent accepted message IR, and subsequent successful model
+round. Provider capture confirms one request after admission-only
+crash and two total after round crash, with prior accepted text
+retained only in the latter case. A separate independent writer
+conflict between the physical restore read and repair write verifies
+startup faults, with the newer authenticated record untouched.
+The active CTest observes the generated recovery-save and reconcile
+waits, rejects ingress while starting, and verifies idempotent reopen.
+Seven targeted native dialogue tests and three CTests passed; two
+gracefully joined recovery/conflict Memchecks report zero definite,
+indirect or possible loss, zero errors, 528 still-reachable bytes
+each. Abrupt exit fixtures intentionally do not undergo graceful
+process leak assertions. Full affected generated relation and TLC:
+29 safe models, 98 expected mutant counterexamples, including
+reconciliation without recovery save and premature Ready.
+The direct common Resident TurnProgram and actual Reply/CloseTurn
+adapter remain outstanding; no deployment, push or remote CI.

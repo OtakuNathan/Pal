@@ -13,6 +13,8 @@
 #include <source_location>
 #include <thread>
 #include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <sqlite3.h>
 #include <uv.h>
 
@@ -1694,13 +1696,131 @@ int main(int argc, char** argv) {
     auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(created.failure.ok() && created.key);
     private_head(directory, true);
-    b::DialogueOwner owner(directory, std::move(*created.key), descriptors(), 4);
-    auto rejected = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
-    check(rejected.code == b::DialogueCode::active_history && owner.close().closed);
-    auto original = b::read_cold_restore(directory, descriptors());
-    check(original.code == b::ColdRestoreCode::prepared && original.sequence == 1 && original.memory && original.memory->records->is_active("unfinished").seen);
+    {
+      b::DialogueOwner owner(directory, std::move(*created.key), descriptors(), 4);
+      auto restore = take<b::DialogueWait>(owner.start());
+      auto saving = take<b::DialogueWait>(consumer.next(owner, restore));
+      check(saving.ticket.operation == b::DialogueOperation::restore_save);
+      auto status = take<b::DialogueStatus>(owner.status());
+      check(status.activity == "starting" && owner.close_refusal());
+      check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy);
+      auto reconcile = take<b::DialogueWait>(consumer.next(owner, saving));
+      check(reconcile.ticket.operation == b::DialogueOperation::restore_reconcile);
+      auto recovered = take<b::DialogueStarted>(consumer.next(owner, reconcile));
+      check(recovered.restored && recovered.sequence == 2 && recovered.interrupted_turns == 1 && recovered.reconciliation);
+      check(owner.close().closed);
+    }
+    auto recovered = b::read_cold_restore(directory, descriptors());
+    check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 2 && recovered.memory &&
+          !recovered.memory->records->is_active("unfinished").seen);
+    auto row = recovered.memory->records->read_base("unfinished", recovered.memory->records->lookup("unfinished").token);
+    check(bool(row.outcome));
+    auto record = take<ir::Json>(ir::parse_json(row.payload));
+    check(record["state"] == "interrupted" && record["metadata"]["settlement_reason"] == "resident process restart");
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner again(directory, std::move(*key.key), descriptors(), 4);
+    auto unchanged = take<b::DialogueStarted>(consumer.finish(again, again.start()));
+    check(unchanged.sequence == 2 && unchanged.interrupted_turns == 0 && unchanged.reconciliation && again.close().closed);
     std::filesystem::remove_all(directory, ec);
     check(!ec);
+    return 0;
+  }
+  if(mode == "restore-conflict") {
+    auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(created.failure.ok() && created.key);
+    private_head(directory, true);
+    b::DialogueOwner owner(directory, std::move(*created.key), descriptors(), 4);
+    auto restore = take<b::DialogueWait>(owner.start());
+    // Ensure the owner's physical read of sequence one has completed.
+    check(wait_identity_fixture(restore.fd) == 0);
+    {
+      auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+      check(key.failure.ok() && key.key);
+      b::MemoryCheckpoint independent(directory, std::move(*key.key), descriptors());
+      auto read = independent.begin_restore();
+      check(read.code == b::MemoryCheckpointCode::ok && wait_identity_fixture(read.fd) == 0);
+      auto joined = independent.take_restore(read.ticket);
+      check(joined.ready && joined.transport.ok() && joined.recovery && joined.recovery->sequence == 1 && joined.recovery->memory);
+      auto memory = std::move(joined.recovery->memory);
+      h::CloseAction action{h::CloseKind::interrupt};
+      action.reason = "independent recovery";
+      auto closure = memory->records->prepare_record_action("unfinished", std::move(action), false);
+      check(closure.outcome && closure.changed && memory->records->publish(closure.ticket));
+      auto prefix = b::promote_closed_prefix(*memory);
+      check(prefix.history && prefix.cut == h::Status::ok);
+      auto saving = independent.begin_save(*memory, "restart_recovery");
+      check(saving.code == b::MemoryCheckpointCode::ok && wait_identity_fixture(saving.fd) == 0);
+      auto saved = independent.take_save(saving.ticket);
+      check(saved.ready && saved.transport.ok() && saved.reply.failure.ok() && saved.reply.sequence == 2 && independent.close().ok());
+    }
+    auto recovery = take<b::DialogueWait>(consumer.next(owner, restore));
+    check(recovery.ticket.operation == b::DialogueOperation::restore_save);
+    auto failed = take<b::DialogueFault>(consumer.next(owner, recovery));
+    check(failed.code == b::DialogueCode::storage && std::get<p::Failure>(failed.evidence).code == p::Code::stale &&
+          take<b::DialogueStatus>(owner.status()).activity == "faulted" && owner.close().closed);
+    auto durable = b::read_cold_restore(directory, descriptors());
+    check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == 2 && durable.memory);
+    auto row = durable.memory->records->read_base("unfinished", durable.memory->records->lookup("unfinished").token);
+    check(bool(row.outcome) && take<ir::Json>(ir::parse_json(row.payload))["metadata"]["settlement_reason"] == "independent recovery");
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
+  if(mode == "admission-crash" || mode == "round-crash") {
+    // Child exits immediately after a true durable boundary, with no close
+    // operation or host cleanup. A separate process owns the recovery graph.
+    bool round = mode == "round-crash";
+    auto child = ::fork();
+    check(child >= 0);
+    if(!child) {
+      Consumer producer;
+      auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+      check(key.failure.ok() && key.key);
+      b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+      check(take<b::DialogueStarted>(producer.finish(owner, owner.start())).sequence == 0);
+      auto generation = configure(owner, mount(argv[1], argv[2]));
+      auto opened = take<b::DialogueOpened>(owner.begin(input(owner, generation, "crashed", "user before restart", false)));
+      auto saving = take<b::DialogueWait>(owner.checkpoint_opening(opened.ticket));
+      auto admitted = take<b::DialogueOpened>(producer.next(owner, saving));
+      check(admitted.point && take<b::DialogueCheckpoint>(*admitted.point).sequence == 1);
+      if(round) {
+        auto draft = producer.draft(owner, owner.preflight(admitted.ticket));
+        auto accepted = take<b::DialogueCloseReady>(owner.accept(draft.ticket));
+        auto sealed = take<b::DialogueCloseReady>(producer.next(owner, take<b::DialogueWait>(owner.seal_round(accepted.ticket))));
+        check(sealed.round_point && take<b::DialogueCheckpoint>(*sealed.round_point).sequence == 2);
+      }
+      ::_exit(0);
+    }
+    int status = 0;
+    check(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    auto old = b::read_cold_restore(directory, descriptors());
+    auto old_sequence = round ? 2u : 1u;
+    check(old.code == b::ColdRestoreCode::prepared && old.sequence == old_sequence && old.memory && old.memory->records->is_active("crashed").seen);
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto restored = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    check(restored.restored && restored.sequence == old_sequence + 1 && restored.interrupted_turns == 1 && restored.reconciliation);
+    auto durable = b::read_cold_restore(directory, descriptors());
+    check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == restored.sequence && durable.memory &&
+          !durable.memory->records->is_active("crashed").seen);
+    auto before = take<h::MessageSeries>(old.memory->records->read_messages("crashed", old.memory->records->lookup("crashed").token));
+    auto after = take<h::MessageSeries>(durable.memory->records->read_messages("crashed", durable.memory->records->lookup("crashed").token));
+    check(before && after && before->size() == after->size());
+    for(std::size_t i = 0; i < before->size(); ++i) {
+      auto prior = ir::encode_message((*before)[i]);
+      auto recovered = ir::encode_message((*after)[i]);
+      check(take<ir::Json>(std::move(prior)) == take<ir::Json>(std::move(recovered)));
+    }
+    auto generation = configure(owner, mount(argv[1], argv[2]));
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "resumed", "user after restart", false)))), old_sequence + 2,
+               round ? "private second answer" : "private first answer");
+    check(owner.close().closed);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
     return 0;
   }
   if(mode == "opening-checkpoint" || mode == "opening-conflict" || mode == "opening-continue") {

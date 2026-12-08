@@ -315,6 +315,7 @@ class DialogueOwner::Impl {
   Phase phase_;
   SideOwner side_;
   std::unique_ptr<MemoryCheckpoint> journal_;
+  std::string repair_root_;
   std::unique_ptr<m::ModelHostPort> model_;
   std::unique_ptr<execution::OwnerCell<ColdMemory>> memory_;
   // Startup plan and the published state-only graph are distinct owners.
@@ -1063,6 +1064,28 @@ class DialogueOwner::Impl {
     if(!archive_complete(receipt)) return finish_compact(false, fault(DialogueCode::storage));
     return finish_compact(true);
   }
+  DialogueStep restore_fault(DialogueFault error) {
+    starting_.reset();
+    if(pending_ || !phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+    return error;
+  }
+  DialogueStep reconcile_restored() {
+    if(!starting_ || !available_ticket()) return restore_fault(fault(DialogueCode::exhausted));
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state); });
+    auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return restore_fault(std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep restored_active_saved(MemorySaveJoin value) {
+    if(!starting_ || !starting_->interrupted_turns) return restore_fault(fault(DialogueCode::invariant));
+    if(!value.transport.ok() || !value.reply.failure.ok())
+      return restore_fault(fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport));
+    if(!value.reply.changed || value.reply.sequence != starting_->sequence + 1) return restore_fault(fault(DialogueCode::invariant));
+    starting_->sequence = value.reply.sequence;
+    // Archive membership requires closed records and the exact durable cut.
+    // Reconcile only the newly authenticated recovery checkpoint.
+    return reconcile_restored();
+  }
   DialogueStep restored(MemoryRestoreJoin value) {
     if(!value.transport.ok() || !value.recovery) {
       if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
@@ -1081,37 +1104,49 @@ class DialogueOwner::Impl {
       }
       memory = std::get<std::unique_ptr<ColdMemory>>(std::move(empty));
     }
-    auto reject = [&](DialogueFault error) -> DialogueStep {
-      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
-      return error;
-    };
-    if(!memory || !memory->records || !memory->cut || !memory->metadata) return reject(fault(DialogueCode::recovery, recovery_evidence(result)));
-    if(!memory->references.outcome || !memory->references.references.empty() || memory->references.legacy) return reject(fault(DialogueCode::reference_owner));
+    if(!memory || !memory->records || !memory->cut || !memory->metadata) return restore_fault(fault(DialogueCode::recovery, recovery_evidence(result)));
+    if(!memory->references.outcome || !memory->references.references.empty() || memory->references.legacy)
+      return restore_fault(fault(DialogueCode::reference_owner));
     auto index = memory->records->index();
-    if(!index.outcome) return reject(history_fault(index.outcome));
+    if(!index.outcome) return restore_fault(history_fault(index.outcome));
+    if(!passive_plan_) return restore_fault(fault(DialogueCode::invariant));
+    auto modules = passive_plan_->restore(std::move(result.module_shell), existed);
+    if(auto* failed = std::get_if<PassiveModuleFault>(&modules)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
+    // The detached graph does not confer permission to resume an old request.
+    // Close active records as interrupted with the normal History repair rules.
+    std::size_t interrupted = 0;
     for(auto const& key : index.keys) {
       auto active = memory->records->is_active(key.id);
-      if(!active.outcome) return reject(history_fault(active.outcome));
-      if(active.seen) return reject(fault(DialogueCode::active_history));
+      if(!active.outcome) return restore_fault(history_fault(active.outcome));
+      if(!active.seen) continue;
+      h::CloseAction action{h::CloseKind::interrupt};
+      action.reason = "resident process restart";
+      action.repair_root = repair_root_;
+      auto prepared = memory->records->prepare_record_action(key.id, std::move(action), false);
+      if(!prepared.outcome) return restore_fault(history_fault(prepared.outcome));
+      if(!prepared.changed) return restore_fault(fault(DialogueCode::invariant));
+      auto published = memory->records->publish(prepared.ticket);
+      if(!published) return restore_fault(history_fault(published)); // detached graph is discarded
+      ++interrupted;
     }
-    if(!passive_plan_) return reject(fault(DialogueCode::invariant));
-    auto modules = passive_plan_->restore(std::move(result.module_shell), existed);
-    if(auto* failed = std::get_if<PassiveModuleFault>(&modules)) return reject(fault(DialogueCode::module_state, std::move(*failed)));
-    // Both owners are detached and validated. Publish only the complete
-    // graph; the resident phase still fences ingress until reconciliation.
+    if(interrupted) {
+      auto promoted = promote_closed_prefix(*memory);
+      if(!promoted.history || promoted.cut != h::Status::ok) return restore_fault(fault(DialogueCode::history, std::move(promoted)));
+    }
     memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
     passive_modules_ = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(modules));
-    // Keep the immutable plan for explicitly confirmed fresh graphs.
-    // A validated current native checkpoint can settle crash-left archive
-    // debt before admitting any new user request. Legacy/synthesized cut
-    // migration has its own explicitly selected cold path.
-    if(existed && result.persisted_cut && !result.upgraded) {
-      if(!available_ticket()) return reject(fault(DialogueCode::exhausted));
-      auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state); });
-      auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
-      if(auto* error = std::get_if<DialogueFault>(&operation)) return reject(std::move(*error));
-      starting_.emplace(DialogueStarted{result.sequence, true});
+    if(interrupted) {
+      if(!available_ticket()) return restore_fault(fault(DialogueCode::exhausted));
+      starting_.emplace(DialogueStarted{result.sequence, existed, {}, interrupted});
+      auto operation = begin_point_save<E::RecoverActive>(DialogueOperation::restore_save, "restart_recovery");
+      if(auto* error = std::get_if<DialogueFault>(&operation)) return restore_fault(std::move(*error));
       return std::get<DialogueWait>(std::move(operation));
+    }
+    // Existing current checkpoint: settle crash-left archive debt before
+    // admitting ingress. The synthesized legacy cut remains a cold path.
+    if(existed && result.persisted_cut && !result.upgraded) {
+      starting_.emplace(DialogueStarted{result.sequence, true});
+      return reconcile_restored();
     }
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
     return DialogueStarted{result.sequence, existed};
@@ -1164,7 +1199,7 @@ class DialogueOwner::Impl {
   }
 
 public:
-  Impl(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity) {
+  Impl(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity) : repair_root_(descriptors.repair_root) {
     auto bound = PassiveCheckpointPlan::bind(descriptors.descriptors.current);
     if(auto* failed = std::get_if<PassiveModuleFault>(&bound)) {
       graph_fault_ = fault(DialogueCode::module_state, std::move(*failed));
@@ -1182,7 +1217,7 @@ public:
     else if(phase == S::Ready) activity = side_.busy() ? "in_turn (processing a side question)" : "idle";
     else if(phase == S::Faulted) activity = "faulted";
     else if(phase == S::Closed) activity = "closed";
-    else if(phase == S::Boot || phase == S::Restoring || phase == S::RestoreReconciling) activity = "starting";
+    else if(phase == S::Boot || phase == S::Restoring || phase == S::RestoreSaving || phase == S::RestoreReconciling) activity = "starting";
     else if(phase == S::Saving || phase == S::ClosingRecord || phase == S::SealingRound || phase == S::RoundSettled) activity = "finalizing (finishing a turn)";
     else if(turn_) activity = "in_turn (processing a turn)";
     else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
@@ -1860,6 +1895,12 @@ public:
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return restored(std::move(value));
+      }
+      if(ticket.operation == DialogueOperation::restore_save) {
+        auto value = journal_->take_save(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return restored_active_saved(std::move(value));
       }
       if(ticket.operation == DialogueOperation::restore_reconcile) {
         auto value = journal_->take_archive_reconcile(*local);
