@@ -23,6 +23,9 @@ struct LocalStatusFacts {
   std::size_t queued;
 };
 using LocalStatusPort = std::function<std::vector<ir::Json>(LocalStatusFacts)>;
+// Only the unanswered-route settlement takes this path. Consume the
+// actual domain receipt into detached frames; never invent Reply success.
+using LocalTurnSettlementRender = std::function<std::vector<ir::Json>(DialogueTurn, std::string)>;
 // Terminal rendering is synchronous: it consumes the exact accepted
 // preview prefix and returns detached wire frames, not a provider pin.
 // The configuration adapter owns only local route identity and typed
@@ -44,7 +47,7 @@ public:
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
   [[nodiscard]] bool start(uv_loop_s&, std::string root, HumanLoopIngress, LocalCataloguePort, LocalHumanBoundary, LocalStatusPort, LocalSidePort,
-                           LocalConfigurationPort) noexcept;
+                           LocalConfigurationPort, LocalTurnSettlementRender) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;

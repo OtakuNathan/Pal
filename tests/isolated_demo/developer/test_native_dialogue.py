@@ -692,7 +692,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert seen[1][1]["reasoning_effort"] == "high"
                             failure = await send(second, "failing question")
                             assert failure[-1]["type"] == "error"
-                            diagnostic = json.loads(failure[-1]["error_text"])
+                            diagnostic = json.loads(failure[-1]["error_text"])[0]
                             assert diagnostic["failure"]["http_status"] == 429 and diagnostic["failure"]["model_extent"] == 2
                             advice = await send(second, "/model mirror-offline low")
                             assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]

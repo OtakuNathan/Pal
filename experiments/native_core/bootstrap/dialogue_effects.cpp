@@ -188,8 +188,9 @@ class DialogueTextEffects::Impl {
     }
     return {Persistence::saved};
   }
-  void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic = {}) {
-    if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic)});
+  void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic = {},
+                   std::optional<DialogueTurn> terminal = {}) {
+    if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic), std::move(terminal)});
   }
   void fault_pending(Fault value) {
     if(!pending_) return;
@@ -390,9 +391,10 @@ class DialogueTextEffects::Impl {
       diagnostic.emplace(CloseDiagnostic{mapped.kind, mapped.diagnostic});
       diagnose(std::move(error));
     }
-    settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind,
-                value.memory_closed || !value.history_opened ? MemoryStatus::closed : MemoryStatus::unconfirmed, persisted, diagnostic);
-    if(value.memory_closed || !value.history_opened) active_.reset();
+    auto closed_memory = value.memory_closed || !value.history_opened;
+    settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, closed_memory ? MemoryStatus::closed : MemoryStatus::unconfirmed, persisted, diagnostic,
+                std::move(value));
+    if(closed_memory) active_.reset();
     complete<CloseTurn>({std::move(memory), persisted, std::move(diagnostic)});
   }
   void continue_close() {

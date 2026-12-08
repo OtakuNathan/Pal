@@ -9478,3 +9478,70 @@ The common standalone human dialogue/control/configuration graph is
 now connected on the same owner loop. That is not the full production
 graph: remaining production startup/owner composition, extension gates
 and end-to-end legacy acceptance still require work.
+
+### Direct checkout build and four-shape common Resident oracle
+
+The first actual common-loop four-shape regression revealed a real
+presentation drift: malformed generation returned the detached fault
+object alone, rather than the native ordinary turn receipt with extent,
+closure/checkpoint and failure/cleanup evidence. The common sink now
+consumes the actual domain settlement synchronously through the same
+terminal formatter as the independent path. An unanswered route cannot
+fabricate a successful Reply from an otherwise complete domain
+settlement. Domain failure/cancellation remains distinct from the
+already admitted Reply and never duplicates a successful terminal.
+DSO-backed receipt values are consumed on the owner loop and not
+retained by the local adapter. No transition topology changed.
+
+Built from the actual development checkout, not the earlier excluded
+source overlay: `build/native-resident-cutover-direct`,
+GCC 14.2 Release -O3, `PAL_NATIVE_BUILD_BOOTSTRAP=ON`,
+`PAL_NATIVE_BUILD_RESIDENT_OWNER=ON`, IR/HTTP/tests ON,
+`PAL_NATIVE_MODEL_NOEXCEPT=ON`, `PAL_NATIVE_LEASE_CHECKING=ON`,
+APP/LIVE OFF. The build uses the pinned actual FF, Jacquard, Lease,
+CCTZ and clean Portal archives; compared all 63 FF, six Jacquard,
+seven Lease and 46 Portal tracked headers against their named commits.
+The standalone executable, model host and shape/assembly images
+built without the Portal Python extension or the incomplete File
+async overlay. ELF dependencies contain no libpython; actual private
+process maps during all four shape stream tests show their real shape,
+model host and IR images and no libpython. Host ABI 148, IR ABI 32.
+Artifact SHA-256 inventory saved to
+`build/native-resident-cutover-direct/common-dialogue-artifacts.sha256`;
+executable digest
+`2a165d371c91ae703d3dfc7483d854ebbe93762b9d3d44400e51244a183a8559`.
+
+Direct-build evidence:
+
+- All 63 independent dialogue-owner regressions passed, with no skips.
+  The refresh fixture actually adds the DeepSeek assembly and
+  Anthropic shape; its first direct-build run lacked the assembly
+  artifact, so the missing target was built and the full suite rerun.
+- All 19 four-shape human-stream regressions passed, now including
+  both common and independent socket hosts. Tests hold actual SSE
+  fragments, exercise provider-heartbeat/invalid-terminal behavior,
+  side-question isolation and stateful Gemini continuation, then
+  restart and verify authenticated checkpoints. Common ordinary
+  opening/round/close receipts intentionally create more incremental
+  durable points than the independent one-point diagnostic.
+- All 401 recorded SDK/independent shape protocol/actual loaded
+  image corpus cases and five native shape CTests passed, no skips.
+- Seven additional independent Python legacy versus common Resident
+  end-to-end oracles passed: effort, compatible model selection,
+  incompatible Compact handoff, Responses/Anthropic/Gemini cross-shape
+  handoff, reset. They compare actual visible text, ordered human
+  semantic history, durable selection, request models/counts, and
+  control/confirmation outcomes across independent run/restart. This
+  is ordinary human dialogue parity, not the unmounted production tool
+  or plugin graph.
+- Five actual common socket Memcheck scenarios (ten real native
+  processes, all four shape images and stateful Gemini side) passed
+  with zero definite/indirect/possible lost bytes and zero memory
+  access errors. No suppressions.
+
+The original production source gate still reports 18 old construction/
+effect sites and no admitted production `run` command. The direct
+build and ordinary dialogue results close this independent graph's
+validation gap; they do not certify the full production composition,
+Bunshin, plugin execution, or release acceptance. No production start,
+deployment, remote CI or push.

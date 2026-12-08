@@ -20,13 +20,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
-@pytest.mark.parametrize("control", [
-    "effort", "model", "handoff", "responses", "anthropic", "gemini", "reset", "migration",
-    pytest.param("benchmark", marks=pytest.mark.skipif(
+CONTROL_ORACLES = ("effort", "model", "handoff", "responses", "anthropic", "gemini", "reset")
+
+
+@pytest.mark.parametrize("control,common", [
+    *(pytest.param(control, False, id=control) for control in (*CONTROL_ORACLES, "migration")),
+    *(pytest.param(control, True, id=f"{control}-common") for control in CONTROL_ORACLES),
+    pytest.param("benchmark", False, id="benchmark", marks=pytest.mark.skipif(
         os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
         reason="explicit Linux ordinary-dialogue performance run")),
 ])
-def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
+def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
     legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not legacy or not build:
@@ -517,8 +521,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         requests.clear()
         count_requests.clear()
 
-        native_command = [str(cli), "dialogue", "--runtime-root", str(new_root),
+        native_command = [str(cli), "dialogue-resident-socket" if common else "dialogue", "--runtime-root", str(new_root),
                           "--deployment", str(manifest)]
+        if common:
+            new_root.chmod(0o700)
         memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
         if memcheck:
             native_command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
@@ -598,14 +604,114 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
                     process.kill()
                     process.wait(timeout=5)
 
-        first = native(lines) if control == "effort" else native_switch()
-        second = native(["third private question"])
+        async def native_common(inputs, *, switch=False):
+            import asyncio
+            from itertools import count
+            from pal.channel.endpoints.socket_protocol import read_socket_message
+            from pal.tty.session import SocketSession
+
+            proc = await asyncio.create_subprocess_exec(*native_command, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, env=native_env)
+            errors = asyncio.create_task(proc.stderr.read())
+            session = None
+            observations = []
+            try:
+                ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                assert ready["event"] == "ready" and ready["common_resident"], ready
+                observations.append(ready)
+                reader, writer = await asyncio.open_unix_connection(new_root / "pal.sock")
+                ids = count()
+                session = SocketSession(reader, writer, read_socket_message, lambda: f"oracle-{next(ids)}")
+
+                async def send(line):
+                    request = await session.send(line)
+                    async def collect():
+                        return [frame async for frame in session.stream_response(request)]
+                    frames = await asyncio.wait_for(collect(), 30)
+                    assert all(frame["request_id"] == request for frame in frames)
+                    assert sum(frame["type"] in ("done", "llm_done", "error") for frame in frames) == 1
+                    assert frames[-1]["type"] in ("done", "llm_done"), frames
+                    return frames
+
+                async def answer(line):
+                    frames = await send(line)
+                    assert frames[-1]["type"] == "llm_done" and frames[-1]["finish_reason"] == "stop"
+                    text = "".join(frame.get("text", "") for frame in frames if frame["type"] == "text_delta")
+                    # Normalize only the observable human text for the
+                    # shared transcript comparison; no synthesized domain
+                    # receipt, checkpoint or provider submission evidence.
+                    observations.append({"event": "reply", "text": text})
+                    maps = Path(f"/proc/{proc.pid}/maps")
+                    if maps.is_file():
+                        assert "libpython" not in maps.read_text()
+
+                if switch:
+                    await answer(inputs[0])
+                    if control == "reset":
+                        offered = await send("/reset")
+                        confirmation = offered[0]["text"].splitlines()[-1]
+                        assert confirmation.startswith("/reset confirm ") and len(requests) == 1
+                        assert settings(new_root) == expected_settings("fixture-offline", "off")
+                        result = json.loads((await send(confirmation))[0]["text"])
+                        assert result["event"] == "reset" and result["ready"] and result["published"] and result["checkpoint"] == 4
+                        assert len(requests) == 1 and settings(new_root) == expected_settings("fixture-offline", "off")
+                    else:
+                        advised = await send(f"/model {target} high")
+                        advice = json.loads(advised[0]["text"].splitlines()[0])
+                        assert advice["event"] == "advice"
+                        if compacting:
+                            assert advice["compact_required"] and advice["compact_confirmable"] and not advice["confirmable"], advice
+                        else:
+                            assert advice["confirmable"] and not advice["compact_required"], advice
+                        assert len(requests) == 1 and settings(new_root) == expected_settings("fixture-offline", "off")
+                        confirmation = await send("/confirm")
+                        selected = json.loads(confirmation[0]["text"])
+                        assert selected == {"event": "selected", "endpoint": target, "effort": "high",
+                                            **({"compact_checkpoint": 4} if compacting else {})}
+                        assert len(requests) == (2 if compacting else 1)
+                        assert settings(new_root)["active_llm_endpoint_id"] == target
+                        assert settings(new_root)[f"think_level:{target}"] == "high"
+                    await answer(inputs[2])
+                else:
+                    for line in inputs:
+                        if line.startswith("/"):
+                            frames = await send(line)
+                            assert frames[-1]["type"] == "done"
+                            if line == "/think high":
+                                assert json.loads(frames[0]["text"])["level"] == "high"
+                        else:
+                            await answer(line)
+                assert (await send("/quit"))[-1]["type"] == "done"
+                closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                assert closed["event"] == "closed" and closed["configuration_closed"], closed
+                assert not closed["delivery_failed"] and not closed["configuration_failed"]
+                observations.append(closed)
+                assert await asyncio.wait_for(proc.wait(), 30) == 0
+                return observations
+            finally:
+                if session:
+                    await session.aclose()
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                stderr = await errors
+                if memcheck or proc.returncode:
+                    print(stderr.decode(errors="replace"))
+
+        if common:
+            import asyncio
+            first = asyncio.run(native_common(lines, switch=control != "effort"))
+            second = asyncio.run(native_common(["third private question"]))
+        else:
+            first = native(lines) if control == "effort" else native_switch()
+            second = native(["third private question"])
         # The migration fixture also declares fourth/fifth answers, but
         # this comparison sends only its own explicit human inputs.
         expected_replies = [answers[line] for line in (*lines, "third private question") if line in answers]
         assert [event["text"] for event in first + second if event["event"] == "reply"] == expected_replies
         assert first[-1]["event"] == second[-1]["event"] == "closed"
-        assert second[0]["restored"] and second[0]["checkpoint"] == (3 if compacting or control == "reset" else 2)
+        expected_checkpoint = (7 if compacting or control == "reset" else 6) if common else (3 if compacting or control == "reset" else 2)
+        assert second[0]["restored"] and second[0]["checkpoint"] == expected_checkpoint
         expected_models = ["offline", "offline", target_model, target_model] if compacting else ["offline"] * 3
         assert len(requests) == len(expected_models) and all(not body.get("tools") for body in requests)
         assert [body["model"] for body in legacy_requests] == [body["model"] for body in requests] == expected_models

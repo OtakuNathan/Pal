@@ -40,7 +40,9 @@ std::string failure_text(DialogueTextDiagnostic const& value) {
   if(value.checkpoint) fault["checkpoint_code"] = static_cast<int>(*value.checkpoint);
   if(value.history) fault["history_code"] = static_cast<int>(*value.history);
   if(value.cut) fault["cut_code"] = static_cast<int>(*value.cut);
-  return Json{{"event", "turn_failed"}, {"failure", std::move(fault)}}.dump();
+  Json record{{"event", "turn_failed"}, {"failure", std::move(fault)}};
+  if(value.submission) record["extent"] = static_cast<int>(*value.submission);
+  return Json::array({std::move(record)}).dump();
 }
 std::vector<Json> interrupted_reply() {
   return {{{"type", "llm_error"}, {"error_text", "interrupted"}}, {{"type", "llm_done"}, {"finish_reason", "interrupted"}}};
@@ -100,6 +102,7 @@ class LocalResidentTextChannel::Impl {
   LocalCataloguePort catalogue_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
+  LocalTurnSettlementRender terminal_render_;
   uv_check_t* check_ = nullptr;
   uv_async_t* wake_ = nullptr;
   LocalResidentChannelReport report_;
@@ -339,6 +342,7 @@ class LocalResidentTextChannel::Impl {
     status_ = {};
     side_port_ = {};
     configuration_port_ = {};
+    terminal_render_ = {};
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -412,9 +416,9 @@ class LocalResidentTextChannel::Impl {
 
 public:
   bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
-             LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port) noexcept {
+             LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port) {
+       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -430,6 +434,7 @@ public:
     status_ = std::move(status);
     side_port_ = std::move(side_port);
     configuration_port_ = std::move(configuration_port);
+    terminal_render_ = std::move(terminal_render);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -510,10 +515,14 @@ public:
     if(!on_owner() || !pending_ || value.binding != pending_->binding || value.message != pending_->message) return;
     if(!pending_->terminal) {
       collect_deliveries();
-      auto description = pending_->diagnostic ? failure_text(*pending_->diagnostic)
-                         : value.diagnostic   ? value.diagnostic->diagnostic
-                                              : "Native human request did not produce a reply.";
-      auto frames = value.kind == ExitKind::interrupted && value.memory == MemoryStatus::closed ? interrupted_reply() : error_reply(std::move(description));
+      std::vector<Json> frames;
+      if(value.terminal) frames = terminal_render_(std::move(*value.terminal), std::move(pending_->preview_prefix));
+      else {
+        auto description = pending_->diagnostic ? failure_text(*pending_->diagnostic)
+                           : value.diagnostic   ? value.diagnostic->diagnostic
+                                                : "Native human request did not produce a reply.";
+        frames = value.kind == ExitKind::interrupted && value.memory == MemoryStatus::closed ? interrupted_reply() : error_reply(std::move(description));
+      }
       admission(socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames)));
     }
     pending_.reset();
@@ -560,9 +569,9 @@ LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Im
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
-                                     LocalConfigurationPort configuration_port) noexcept {
+                                     LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
   return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port),
-                      std::move(configuration_port));
+                      std::move(configuration_port), std::move(terminal_render));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

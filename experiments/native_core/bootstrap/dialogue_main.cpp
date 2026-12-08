@@ -1398,6 +1398,23 @@ class CommonTextService final : public LoopService {
   std::array<bool, 2> signal_initialized_{};
   DialogueClose dialogue_{true, {}};
 
+  static std::vector<Json> terminal_frames(DialogueTurn value, std::string prefix) {
+    std::vector<DisplayEvent> events;
+    auto shown = present(
+        [&events](DisplayKind kind, Json event) {
+          // An unanswered common route may be terminated by the actual
+          // domain settlement, not by re-materializing a successful answer
+          // that the common Reply effect never admitted.
+          if(kind == DisplayKind::reply) {
+            events.push_back({DisplayKind::failure, {{"event", "native_reply_effect_missing"}, {"checkpoint", std::move(event["checkpoint"])}}});
+            return false;
+          }
+          events.push_back({kind, std::move(event)});
+          return true;
+        },
+        HumanReply{std::move(value)});
+    return socket_frames(std::move(events), shown, std::move(prefix));
+  }
   static std::vector<Json> control_frames(HumanResidentReply value) {
     std::vector<DisplayEvent> events;
     auto output = [&events](DisplayKind kind, Json body) {
@@ -1616,7 +1633,8 @@ public:
                          [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
            [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool idle, LocalConfigurationDone done) {
              return configuration(query, std::move(patch), idle, std::move(done));
-           })) {
+           },
+           terminal_frames)) {
       emit({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }

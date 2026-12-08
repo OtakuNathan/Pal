@@ -39,6 +39,9 @@ struct DialogueTextSettlement {
   MemoryStatus memory;
   ClosePoint checkpoint;
   std::optional<CloseDiagnostic> diagnostic;
+  // The real domain settlement. Consumed synchronously on this same
+  // owner loop; a presentation adapter must not retain its model pins.
+  std::optional<DialogueTurn> terminal;
 };
 // Local acceptance is a separate owner effect, not proof of transmission.
 class DialogueTextSink {

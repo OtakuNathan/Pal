@@ -104,10 +104,11 @@ def prepare(root: Path, shape: str, url: str, build: Path, *, stateful=False) ->
     return manifest
 
 
+@pytest.mark.parametrize("composition", ["dialogue-socket", "dialogue-resident-socket"])
 @pytest.mark.parametrize("shape,side_questions,stateful",
     [(shape, side, False) for shape in ROUTES for side in (False, True)] +
     [pytest.param("gemini_interactions", True, True, id="gemini-stateful-side")])
-def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_questions, stateful):
+def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_questions, stateful, composition):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
         pytest.skip("native model build not supplied")
@@ -152,7 +153,7 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
         env = {"PATH": os.environ["PATH"], "HOME": str(home),
                "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python",
                "PAL_SYNTHETIC_HOST_KEY": "private-shape-fixture", "LANG": "C.UTF-8"}
-        command = [str(cli), "dialogue-socket", "--runtime-root", str(tmp_path),
+        command = [str(cli), composition, "--runtime-root", str(tmp_path),
                    "--deployment", str(manifest)]
         memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
         if memcheck:
@@ -167,8 +168,12 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
             try:
                 ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                 assert ready["event"] == "ready" and ready["restored"] == restored, ready
+                common = composition == "dialogue-resident-socket"
+                if common:
+                    assert ready["common_resident"]
                 if restored:
-                    assert ready["checkpoint"] == (2 if stateful else 1 if side_questions else 3)
+                    expected = (6 if stateful else 3 if side_questions else 8) if common else (2 if stateful else 1 if side_questions else 3)
+                    assert ready["checkpoint"] == expected, ready
                 reader, writer = await asyncio.open_unix_connection(tmp_path / "pal.sock")
                 ids = count()
                 session = SocketSession(reader, writer, read_socket_message, lambda: f"fixture-{next(ids)}")
@@ -179,6 +184,12 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
                     assert preview == {"type": "text_delta", "request_id": request,
                                        "text": f"answer-{number} "}, preview
                     assert sent[number - 1].is_set() and not release[number - 1].is_set()
+                    maps = Path(f"/proc/{proc.pid}/maps")
+                    if maps.is_file():
+                        images = maps.read_text()
+                        assert "libpython" not in images
+                        assert f"pal_model_{shape}.so" in images
+                        assert "libpal_native_model_host.so" in images and "libpal_native_ir.so" in images
                     release[number - 1].set()
                     async def collect():
                         return [frame async for frame in iterator]
@@ -192,7 +203,7 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
                         if side_questions:
                             assert "checkpoint" not in fault
                         else:
-                            assert fault["checkpoint"] == 2 and fault["failure"]
+                            assert fault["checkpoint"] == (5 if common else 2) and fault["failure"]
                         assert not any(frame["type"] == "llm_done" for frame in tail)
                     else:
                         assert tail[-1] == {"type": "llm_done", "request_id": request, "finish_reason": "stop"}
@@ -202,7 +213,11 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
                 async def terminal():
                     return [frame async for frame in session.stream_response(request)]
                 assert (await asyncio.wait_for(terminal(), 30))[-1]["type"] == "done"
-                assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                assert closed["event"] == "closed"
+                if common:
+                    assert closed["configuration_closed"] and closed["preview_accepted"] == closed["preview_delivered"]
+                    assert not closed["delivery_failed"] and not closed["configuration_failed"]
                 assert await asyncio.wait_for(proc.wait(), 30) == 0
             finally:
                 # Release held local provider fragments even on an assertion
@@ -241,7 +256,8 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
             assert "question-3" not in json.dumps(seen[3], ensure_ascii=False)
         checkpoint = subprocess.check_output([str(cli), "check-checkpoint", "--runtime-root", str(tmp_path)],
                                              text=True, env=env)
-        assert checkpoint == f"checkpoint: authenticated\nsequence: {2 if side_questions else 4}\n"
+        expected = (6 if side_questions else 11) if composition == "dialogue-resident-socket" else (2 if side_questions else 4)
+        assert checkpoint == f"checkpoint: authenticated\nsequence: {expected}\n"
     finally:
         for event in release:
             event.set()
