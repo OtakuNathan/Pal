@@ -9425,3 +9425,56 @@ reported zero definite, indirect or possible loss and zero errors,
 
 The private common-loop Configuration Socket and wider production
 composition/acceptance remain open. No live activation or push.
+
+### Actual local configuration socket on the common Resident
+
+The common private resident now publishes the same separate
+`data/control/config.sock` protocol as the independent native host.
+All seven closed method contracts use the existing retained native
+ConfigurationDirectory and exact module-work Lease. Identity inspect
+and refresh use the existing Identity FF read lane; passive Memory
+provider/inventory reads use the existing native inventory lane; control
+inspection projects the actual RouteRegistry; cache inspection and patch
+commit join the same native DialogueOwner/model control with the
+unchanged generation recipe. No Python business owner, arbitrary
+configuration dispatch, duplicated repository, or model request is
+involved. The two local listener profiles remain distinct.
+
+The common loop reserves one exact configuration route through its
+physical receipt and lease settlement. Only an active prompt-capture
+transaction excludes identity reads on their shared lane; an identity
+refresh during a later compact provider receipt does not change the
+captured candidate. Cache mutation/inspection requires the true
+idle boundary. New human work cannot overtake a pending configuration
+receipt. Both listener outboxes and physical closures must join before
+host loan return and root release, including during shutdown. Parser
+refusals now publish their actual outbox admission credit as well.
+
+The existing identity/configuration fixture runs unchanged against both
+native compositions, including actual native and pinned legacy CLI
+oracles, all seven typed methods, persisted cache fields/errors,
+configuration parser/profile separation, Memory read-lock conflict and
+unchanged storage, concurrent requests during a held ordinary stream,
+SQLite busy and invalid profile, wide-value refusal and prompt-cache
+stability. The new common mode additionally refreshes identity during
+a held Compact model request and proves that the already captured epoch
+remains fixed; holds the real cache writer across SIGTERM and verifies
+its commit and exact physical route join; refuses and preserves an
+occupied config socket path. Both listener paths are gone before the
+runtime lock becomes available.
+
+Exception-disabled build passed. Eleven focused dialogue regressions
+passed, with a final four-fixture rerun covering the additional held
+Compact behavior. Generated LocalResidentTextPhase conformance, five
+focused safe models and 27 expected mutants; the independent existing
+ConfigurationDirectory safety/guard checker adds one safe model and
+three expected mutants. No new hand-authored transition topology.
+Final real common configuration process Memcheck: zero definite,
+indirect or possible losses and zero errors (3,532 dependency bytes
+still reachable); native CLI children passed their strict Memcheck exit
+gate. No deployment/push.
+
+The common standalone human dialogue/control/configuration graph is
+now connected on the same owner loop. That is not the full production
+graph: remaining production startup/owner composition, extension gates
+and end-to-end legacy acceptance still require work.

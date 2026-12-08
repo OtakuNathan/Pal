@@ -61,8 +61,9 @@ using DialogueSideDone = std::function<void(DialogueSideReceipt)>;
 // Closed native human model-control surface, not a general domain port.
 // A single admitted local control may continue across several exact
 // owner receipts (route, advice, confirmation, recipe binding).
-using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
-                                           model::HostCatalogueRouteQuery, DialogueSwitchRequest, DialogueConfirmSelection, DialogueCatalogueRefreshRequest>;
+using CatalogueControlInput =
+    std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, model::HostCatalogueRouteQuery,
+                 DialogueSwitchRequest, DialogueConfirmSelection, DialogueCatalogueRefreshRequest, model::cache_configuration::Command>;
 // The profile belongs to the retained Identity owner. The common loop
 // merely starts the reserved continuation and observes its exact wake.
 struct IdentityPromptRead {};

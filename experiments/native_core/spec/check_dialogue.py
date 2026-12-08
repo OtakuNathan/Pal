@@ -114,6 +114,28 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, local_text_phase, invariant)
 
+        configuration = SPEC / "LocalResidentConfigurationSafety.tla"
+        check(configuration, "local_text_configuration", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_configuration_without_pin", r"route'=next /\ pin'=next", r"route'=next /\ pin'=0", "PinUntilReceipt"),
+            ("local_configuration_wrong_ticket", r"ticket=route /\ observed'=ticket", r"observed'=ticket", "ExactReceipt"),
+            ("local_configuration_cache_overlap", r"""(kind'="cache" => main="none")""", r"TRUE", "CacheExclusive"),
+            ("local_configuration_identity_overlap", r"""(kind'="identity" => main#"profile")""", r"TRUE", "IdentityExclusive"),
+            ("local_configuration_human_overtake", r'/\ state="Serving" /\ main="none" /\ route=0', r'/\ state="Serving" /\ main="none"', "NoHumanOvertake"),
+            ("local_configuration_early_settle", r'/\ route#0 /\ ~pending /\ pin=route', r'/\ route#0 /\ pin=route', "SettleAfterReceipt"),
+            ("local_configuration_close_before_output", r'/\ pin=0 /\ output={} /\ Next', r'/\ pin=0 /\ Next', "DrainBeforeClose"),
+            ("local_configuration_root_before_socket", r'/\ humanJoined /\ configJoined /\ Next', r'/\ humanJoined /\ Next', "RootAfterBothJoined"),
+        ):
+            source = configuration.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / configuration.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
+
     def check_resident_control(work):
         phase = SPEC / "HumanResidentControlPhase.tla"
         emitter = work / "resident-control-phase"

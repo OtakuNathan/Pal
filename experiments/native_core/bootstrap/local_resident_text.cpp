@@ -79,6 +79,9 @@ class LocalResidentTextChannel::Impl {
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
+  std::unique_ptr<LocalConfigurationSocket> configuration_;
+  std::optional<LocalHubCloseReceipt> human_close_;
+  std::optional<bool> configuration_close_;
   std::optional<HumanLoopIngress> ingress_;
   std::string session_;
   std::optional<Pending> pending_;
@@ -92,7 +95,8 @@ class LocalResidentTextChannel::Impl {
     HumanReplyRoute route;
     std::string external;
   };
-  std::optional<ControlRoute> control_route_;
+  std::optional<ControlRoute> control_route_, configuration_route_;
+  LocalConfigurationPort configuration_port_;
   LocalCataloguePort catalogue_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
@@ -135,6 +139,66 @@ class LocalResidentTextChannel::Impl {
       if(!receipt) break;
       delivery(std::move(*receipt));
       if(i + 1 == budget) wake();
+    }
+  }
+  void configuration_failure() noexcept {
+    report_.configuration_failure = true;
+    ++report_.configuration_failed;
+    if(phase_.state() == S::Serving) {
+      stop_admission();
+      ingress_->stop();
+    }
+  }
+  void configuration_admission(LocalDeliveryAdmission value) noexcept {
+    if(value.accepted()) ++report_.configuration_accepted;
+    else configuration_failure();
+  }
+  void configuration_delivery(LocalDeliveryReceipt value) noexcept {
+    if(value.code == LocalDeliveryCode::ok) ++report_.configuration_delivered;
+    else configuration_failure();
+  }
+  void collect_configuration() noexcept {
+    if(!configuration_) return;
+    constexpr unsigned budget = 16;
+    for(unsigned i = 0; i < budget; ++i) {
+      auto receipt = configuration_->take_delivery();
+      if(!receipt) break;
+      configuration_delivery(std::move(*receipt));
+      if(i + 1 == budget) wake();
+    }
+  }
+  void configuration_reply(HumanReplyRoute route, Json response) {
+    if(!on_owner() || !configuration_ || !configuration_route_ || configuration_route_->route != route) return;
+    auto exact = std::exchange(configuration_route_, {});
+    configuration_admission(configuration_->deliver(route, std::move(exact->external), std::move(response)));
+    wake();
+  }
+  void pump_configuration() {
+    if(!configuration_ || configuration_route_ || phase_.state() != S::Serving) return;
+    constexpr unsigned budget = 8;
+    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !configuration_route_ && configuration_->ready(); ++i) {
+      auto input = configuration_->take();
+      if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
+        auto route = request->route;
+        configuration_route_.emplace(ControlRoute{route, std::move(request->request_id)});
+        auto facts = ingress_->view();
+        bool cache_idle = !pending_ && !side_route_ && !control_route_ && facts.serving && std::holds_alternative<Idle>(facts.phase) && !facts.pending_users;
+        auto admitted = configuration_port_(request->query, std::move(request->cache), cache_idle,
+                                            [this, route](Json response) { configuration_reply(route, std::move(response)); });
+        if(admitted != Enqueue::queued)
+          configuration_reply(route,
+                              {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", "Native configuration admission refused"}}}});
+      } else if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&input)) configuration_delivery(std::move(*receipt));
+      else if(auto* admission = std::get_if<LocalDeliveryAdmission>(&input)) configuration_admission(std::move(*admission));
+      else {
+        auto code = std::get<LocalSocketError>(input);
+        if(code == LocalSocketError::pending) break;
+        if(code != LocalSocketError::again) {
+          configuration_failure();
+          break;
+        }
+      }
+      if(i + 1 == budget && configuration_->ready()) wake();
     }
   }
   std::string identity(HumanReplyRoute route) const { return "local-" + session_ + "-" + std::to_string(route.scope) + "-" + std::to_string(route.request); }
@@ -257,20 +321,24 @@ class LocalResidentTextChannel::Impl {
     }
   }
   void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
-    if(!receipt.ready) return;
+    if(receipt.ready) human_close_ = std::move(receipt);
+    if(!human_close_ || (configuration_ && !configuration_close_)) return;
     // Startup failure with no physical listener still has an explicit
     // drain/join boundary. No publication is fabricated.
     stop_admission();
     if(phase_.state() == S::Draining) advance<E::Close>();
     if(phase_.state() == S::Closing) advance<E::Joined>();
-    if(receipt.failure && !report_.failure) report_.failure = std::move(receipt.failure);
-    report_.closed = !report_.failure && !report_.system;
+    if(human_close_->failure && !report_.failure) report_.failure = std::move(human_close_->failure);
+    report_.configuration_closed = !configuration_ || *configuration_close_;
+    report_.closed = !report_.failure && !report_.system && report_.configuration_closed && !report_.configuration_failure;
     socket_.reset();
+    configuration_.reset();
     ingress_.reset();
     catalogue_ = {};
     retire_advice_ = {};
     status_ = {};
     side_port_ = {};
+    configuration_port_ = {};
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -288,17 +356,28 @@ class LocalResidentTextChannel::Impl {
       done(report_);
     }
   }
+  void poll_close() noexcept {
+    if(configuration_ && !configuration_close_) configuration_close_ = configuration_->poll_close();
+    finish_shutdown(human_close_ ? *human_close_ : socket_->poll_close());
+  }
   void pump() noexcept {
     if(!on_owner() || !socket_) return;
-    if(phase_.state() == S::Closing) return finish_shutdown(socket_->poll_close());
+    if(phase_.state() == S::Closing) return poll_close();
     constexpr unsigned budget = 16;
     collect_deliveries();
+    collect_configuration();
     if(phase_.state() == S::Draining) {
-      if(pending_ || control_route_ || side_route_ || socket_->output_pending()) return; // exact route or physical output wakes the loop
+      if(pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
+        return;
       advance<E::Close>();
-      finish_shutdown(socket_->begin_close());
+      if(configuration_) configuration_->begin_close();
+      auto human = socket_->begin_close();
+      if(configuration_) configuration_close_ = configuration_->poll_close();
+      finish_shutdown(std::move(human));
       return;
     }
+    if(phase_.state() != S::Serving) return;
+    pump_configuration();
     if(phase_.state() != S::Serving) return;
     if(pending_ || control_route_ || side_route_) {
       auto current = ingress_->current();
@@ -312,7 +391,7 @@ class LocalResidentTextChannel::Impl {
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
-    if(!facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
+    if(configuration_route_ || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
     for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
       if(auto* request = std::get_if<LocalSocketMessage>(&item)) ordinary(std::move(*request));
@@ -333,9 +412,9 @@ class LocalResidentTextChannel::Impl {
 
 public:
   bool start(uv_loop_t& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
-             LocalStatusPort status, LocalSidePort side_port) noexcept {
+             LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt) {
+       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -350,6 +429,7 @@ public:
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
     side_port_ = std::move(side_port);
+    configuration_port_ = std::move(configuration_port);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -376,8 +456,14 @@ public:
     }
     socket_ = std::make_unique<LocalHumanSocket>(&loop);
     if(!socket_->close_wakeup([this] { wake(); })) return false;
-    if(auto failure = socket_->start(std::move(root))) {
+    if(auto failure = socket_->start(root)) {
       report_.failure = failure;
+      return false;
+    }
+    configuration_ = std::make_unique<LocalConfigurationSocket>(&loop);
+    configuration_->close_wakeup([this] { wake(); });
+    if(!configuration_->start(std::move(root))) {
+      report_.configuration_failure = true;
       return false;
     }
     advance<E::Start>();
@@ -473,8 +559,10 @@ public:
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, HumanLoopIngress ingress, LocalCataloguePort catalogue,
-                                     LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port) noexcept {
-  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port));
+                                     LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
+                                     LocalConfigurationPort configuration_port) noexcept {
+  return impl_->start(loop, std::move(root), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port),
+                      std::move(configuration_port));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

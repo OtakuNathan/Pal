@@ -99,6 +99,10 @@ public:
   [[nodiscard]] HumanResidentStep resume_text_control(std::uint64_t ticket, HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_text_control(std::uint64_t ticket);
   [[nodiscard]] bool retire_text_advice(std::uint64_t ticket, std::uint64_t scope);
+  [[nodiscard]] ConfigurationStep begin_text_configuration(std::uint64_t ticket, ConfigurationQuery, std::optional<model::cache_configuration::Patch>,
+                                                           bool cache_idle);
+  [[nodiscard]] ConfigurationStep resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake);
+  [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
   [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;

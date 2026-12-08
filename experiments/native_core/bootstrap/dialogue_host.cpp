@@ -199,6 +199,46 @@ public:
   std::optional<std::uint64_t> text_loan;
   std::optional<DialogueClose> text_close;
   std::unique_ptr<configuration::Directory> configuration_routes;
+  std::optional<configuration::Lease> configuration_lease;
+  std::optional<ConfigurationReadWait> configuration_wait;
+  ConfigurationReply settle_configuration(ConfigurationReply value) {
+    if(!configuration_lease) return ConfigurationUnavailable{};
+    if(auto fault = configuration_routes->settle(std::move(*configuration_lease))) return *fault;
+    configuration_lease.reset();
+    configuration_wait.reset();
+    return value;
+  }
+  ConfigurationStep publish_configuration_step(ConfigurationStep step) {
+    if(auto* reply = std::get_if<ConfigurationReply>(&step)) return settle_configuration(std::move(*reply));
+    if(auto* wait = std::get_if<ConfigurationReadWait>(&step)) configuration_wait = *wait;
+    return step;
+  }
+  ConfigurationStep begin_memory_read(ConfigurationQuery query) {
+    namespace l3 = memory::l3_inventory;
+    auto failure = [query](persistence::Failure value) -> ConfigurationStep {
+      return ConfigurationReply{MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}}};
+    };
+    auto directory = guard.directory();
+    if(!directory.valid()) return failure({persistence::Code::io, errno});
+    auto admission = memory_inspection->submit({root, std::move(directory), storage_configuration,
+                                                query == ConfigurationQuery::memory_providers ? l3::InspectionKind::providers : l3::InspectionKind::inventory});
+    if(!admission.failure.ok()) return failure(admission.failure);
+    return ConfigurationReadWait{query, admission.ticket.value, memory_inspection->wake_fd()};
+  }
+  ConfigurationStep resume_memory_read(ConfigurationReadWake wake) {
+    namespace l3 = memory::l3_inventory;
+    auto ticket = persistence::JournalNumber{wake.wait.sequence};
+    auto query = wake.wait.query;
+    auto failure = [query](l3::InspectionFailure value) -> ConfigurationStep { return ConfigurationReply{MemoryInspectionReceipt{query, std::move(value)}}; };
+    if(wake.system) return failure(memory_inspection->failed_wait(ticket, wake.system));
+    auto received = memory_inspection->take(ticket);
+    if(received.ready) {
+      if(!received.transport.ok()) return failure({received.transport, std::move(received.reply)});
+      return ConfigurationReply{MemoryInspectionReceipt{query, std::move(received.reply)}};
+    }
+    if(!received.transport.ok()) return failure(memory_inspection->failed_wait(ticket, received.transport.system ? received.transport.system : UV_EIO));
+    return wake.wait;
+  }
   bool admitted() { return on_owner() && owner && human && configuration_routes && configuration_routes->admitted(); }
   bool text_admitted(std::uint64_t ticket) const noexcept { return on_owner() && human && text_loan == ticket && !owner && !text_close; }
   HumanHostClose close() {
@@ -264,7 +304,7 @@ HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner& joi
   return HumanHostTextGraph{ticket, generation, std::move(impl_->owner), std::move(recipe)};
 }
 bool HumanDialogueHost::join_text_graph(std::uint64_t ticket, DialogueClose value) {
-  if(!impl_->on_owner() || !impl_->text_loan || *impl_->text_loan != ticket || impl_->owner || impl_->text_close) return false;
+  if(!impl_->on_owner() || !impl_->text_loan || *impl_->text_loan != ticket || impl_->owner || impl_->text_close || impl_->configuration_lease) return false;
   impl_->text_loan.reset();
   impl_->text_close = std::move(value);
   return true;
@@ -281,6 +321,58 @@ HumanResidentStep HumanDialogueHost::resume_text_control(std::uint64_t ticket, H
 bool HumanDialogueHost::abandon_text_control(std::uint64_t ticket) { return impl_->text_admitted(ticket) && impl_->human->abandon_resident_control(); }
 bool HumanDialogueHost::retire_text_advice(std::uint64_t ticket, std::uint64_t scope) {
   return impl_->text_admitted(ticket) && impl_->human->retire_resident_advice(scope);
+}
+ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t ticket, ConfigurationQuery query,
+                                                              std::optional<m::cache_configuration::Patch> patch, bool cache_idle) {
+  if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease) return ConfigurationReply{ConfigurationUnavailable{}};
+  auto route = impl_->configuration_routes->acquire(query);
+  if(auto* fault = std::get_if<configuration::Fault>(&route)) return ConfigurationReply{*fault};
+  impl_->configuration_lease.emplace(std::get<configuration::Lease>(std::move(route)));
+  auto domain = impl_->configuration_lease->domain();
+  auto work = [&]() -> ConfigurationStep {
+    switch(domain) {
+    case configuration::Domain::identity:
+    case configuration::Domain::control:
+      if(patch) return ConfigurationReply{ConfigurationUnavailable{}};
+      return impl_->human->begin_configuration(query);
+    case configuration::Domain::memory:
+      if(patch || !impl_->memory_inspection) return ConfigurationReply{ConfigurationUnavailable{}};
+      return impl_->begin_memory_read(query);
+    case configuration::Domain::model:
+      if(!patch || (query == ConfigurationQuery::cache_inspect) != patch->empty()) return ConfigurationReply{ConfigurationUnavailable{}};
+      if(!cache_idle || impl_->human->consuming()) return ConfigurationReply{m::cache_configuration::Receipt{{m::settings::Code::busy}}};
+      auto now = patch->empty() ? std::optional<std::string>("") : dialogue_timestamp();
+      if(!now) return ConfigurationReply{ConfigurationUnavailable{}};
+      return m::cache_configuration::Command{std::move(*patch), std::move(*now)};
+    }
+    return ConfigurationReply{ConfigurationUnavailable{}};
+  };
+  return impl_->publish_configuration_step(work());
+}
+ConfigurationStep HumanDialogueHost::resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake wake) {
+  if(!impl_->text_admitted(ticket) || !impl_->configuration_lease || !impl_->configuration_wait || *impl_->configuration_wait != wake.wait ||
+     impl_->configuration_lease->query() != wake.wait.query)
+    return ConfigurationReply{ConfigurationUnavailable{}};
+  auto step =
+      impl_->configuration_lease->domain() == configuration::Domain::identity ? impl_->human->resume_configuration(wake) : impl_->resume_memory_read(wake);
+  return impl_->publish_configuration_step(std::move(step));
+}
+ConfigurationReply HumanDialogueHost::finish_text_cache(std::uint64_t ticket, CatalogueControlResult result) {
+  if(!impl_->text_admitted(ticket) || !impl_->configuration_lease || impl_->configuration_wait ||
+     impl_->configuration_lease->domain() != configuration::Domain::model)
+    return ConfigurationUnavailable{};
+  auto receipt = [&]() -> ConfigurationReply {
+    if(auto* step = std::get_if<DialogueStep>(&result)) {
+      if(auto* control = std::get_if<DialogueControlReceipt>(step))
+        if(auto* value = std::get_if<m::cache_configuration::Receipt>(&control->value)) return std::move(*value);
+      if(auto* fault = std::get_if<DialogueFault>(step))
+        return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
+    }
+    auto extent = m::settings::Extent::unknown;
+    if(auto* fault = std::get_if<Fault>(&result); fault && fault->extent == Extent::not_applied) extent = m::settings::Extent::not_applied;
+    return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, extent}};
+  };
+  return impl_->settle_configuration(receipt());
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {

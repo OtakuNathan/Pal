@@ -178,6 +178,17 @@ struct MemoryInspectionReceipt {
 };
 using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus,
                                         model::cache_configuration::Receipt, MemoryInspectionReceipt, configuration::Fault>;
+struct ConfigurationReadWait {
+  ConfigurationQuery query;
+  std::uint64_t sequence;
+  int fd;
+  bool operator==(ConfigurationReadWait const&) const = default;
+};
+struct ConfigurationReadWake {
+  ConfigurationReadWait wait;
+  int system = 0;
+};
+using ConfigurationStep = std::variant<ConfigurationReply, ConfigurationReadWait, model::cache_configuration::Command>;
 class IdentityReceiptJoiner {
 public:
   virtual ~IdentityReceiptJoiner() = default;
@@ -238,6 +249,8 @@ public:
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] bool close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&);
+  [[nodiscard]] ConfigurationStep begin_configuration(ConfigurationQuery);
+  [[nodiscard]] ConfigurationStep resume_configuration(ConfigurationReadWake);
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
   // The actual host composition supplies its full ConfigurationPort for
   // every scoped join, including in-flight ordinary human generation.

@@ -732,11 +732,10 @@ public:
             frames.push_back({{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(refused->message)}}}});
           else frames.push_back({{"type", "error"}, {"error_text", "unsupported local human request"}, {"finish_reason", "error"}});
           auto admitted = enqueue(*peer, route, std::move(refused->id), std::move(frames));
-          if(!admitted.accepted()) {
-            retire(index);
-            return admitted;
-          }
-          break;
+          if(!admitted.accepted()) retire(index);
+          // A parser-level refusal still consumes one exact physical
+          // outbox credit. Publish its admission just like a domain reply.
+          return admitted;
         }
         if(auto* configuration = std::get_if<ConfigurationRequest>(&parsed)) {
           if(++request_ == 0) {

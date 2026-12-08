@@ -1382,6 +1382,15 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<HumanDialogueHost> host_;
   std::optional<std::uint64_t> ticket_;
   std::optional<HumanResidentContinuation> continuation_;
+  struct ConfigurationWatch {
+    uv_poll_t handle{};
+    CommonTextService* owner;
+    int fd;
+  };
+  uv_loop_t* configuration_loop_ = nullptr;
+  std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
+  std::optional<ConfigurationReadWait> configuration_wait_;
+  LocalConfigurationDone configuration_done_;
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   std::function<void()> stop_;
@@ -1449,6 +1458,63 @@ class CommonTextService final : public LoopService {
       // channel applies its own accepted prefix to these detached events.
       done([events = std::move(events), shown](std::string prefix) mutable { return socket_frames(std::move(events), shown, std::move(prefix)); });
     });
+  }
+  void finish_configuration(ConfigurationReply reply) {
+    configuration_wait_.reset();
+    auto done = std::exchange(configuration_done_, {});
+    if(done) done(configuration_response(std::move(reply)));
+  }
+  void configuration_wake(ConfigurationReadWake wake) {
+    if(!configuration_wait_ || *configuration_wait_ != wake.wait || !host_ || !ticket_) return;
+    configuration_wait_.reset();
+    advance_configuration(host_->resume_text_configuration(*ticket_, wake));
+  }
+  void watch_configuration(ConfigurationReadWait wait) {
+    configuration_wait_ = wait;
+    auto slot =
+        std::find_if(configuration_watches_.begin(), configuration_watches_.end(), [fd = wait.fd](auto const& value) { return value && value->fd == fd; });
+    if(slot == configuration_watches_.end()) {
+      slot = std::find_if(configuration_watches_.begin(), configuration_watches_.end(), [](auto const& value) { return !value; });
+      if(slot == configuration_watches_.end()) return configuration_wake({wait, UV_ENOSPC});
+      auto watch = std::unique_ptr<ConfigurationWatch>(new(std::nothrow) ConfigurationWatch);
+      if(!watch) return configuration_wake({wait, UV_ENOMEM});
+      watch->owner = this;
+      watch->fd = wait.fd;
+      if(auto status = uv_poll_init(configuration_loop_, &watch->handle, wait.fd)) return configuration_wake({wait, status});
+      watch->handle.data = watch.get();
+      *slot = std::move(watch);
+    }
+    auto status = uv_poll_start(&(*slot)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+      auto* watch = static_cast<ConfigurationWatch*>(handle->data);
+      auto* owner = watch->owner;
+      auto stopped = uv_poll_stop(handle);
+      if(owner->configuration_wait_ && owner->configuration_wait_->fd == watch->fd)
+        owner->configuration_wake({*owner->configuration_wait_, stopped ? stopped : status});
+    });
+    if(status) configuration_wake({wait, status});
+  }
+  void advance_configuration(ConfigurationStep step) {
+    if(auto* reply = std::get_if<ConfigurationReply>(&step)) return finish_configuration(std::move(*reply));
+    if(auto* wait = std::get_if<ConfigurationReadWait>(&step)) return watch_configuration(*wait);
+    auto command = std::get<m::cache_configuration::Command>(std::move(step));
+    auto admitted =
+        effects_.catalogue(CatalogueControlInput{std::move(command)}, [this](CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
+          auto reply = host_->finish_text_cache(*ticket_, std::move(result));
+          // Cache settings are on-start policy; no model recipe change.
+          return DialogueControlPublication{KeepDialogueRecipe{}, {}, [this, reply = std::move(reply)](std::optional<DialogueCode> failed) mutable {
+                                              if(failed) finish_configuration(ConfigurationUnavailable{});
+                                              else finish_configuration(std::move(reply));
+                                            }};
+        });
+    if(admitted != Enqueue::queued)
+      finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
+  }
+  Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool cache_idle, LocalConfigurationDone done) noexcept {
+    if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
+    if(configuration_done_) return Enqueue::full;
+    configuration_done_ = std::move(done);
+    advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle));
+    return Enqueue::queued;
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
@@ -1533,6 +1599,7 @@ public:
       return false;
     }
     attached_ = true;
+    configuration_loop_ = &loop;
     stop_ = ingress.stop;
     for(std::size_t i = 0; i < signals_.size(); ++i) {
       auto status = uv_signal_init(&loop, &signals_[i]);
@@ -1546,8 +1613,11 @@ public:
            [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
            [this](LocalStatusFacts facts) { return status(facts); },
            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
-                         [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }})) {
-      emit({{"event", "error"}, {"stage", "common_socket_start"}});
+                         [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
+           [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool idle, LocalConfigurationDone done) {
+             return configuration(query, std::move(patch), idle, std::move(done));
+           })) {
+      emit({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
     return emit({{"event", "ready"},
@@ -1559,6 +1629,13 @@ public:
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {
     channel_close = std::move(receipt);
+    for(auto& watch : configuration_watches_) {
+      if(!watch) continue;
+      if(auto status = uv_poll_stop(&watch->handle)) signal_cleanup = status;
+      auto* retired = watch.release();
+      uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
+    }
+    configuration_loop_ = nullptr;
     if(host_) {
       if(ticket_ && !host_->join_text_graph(*ticket_, std::move(dialogue_))) {
         host_close = {false, {false, DialogueFault{DialogueCode::stale}}};
@@ -1620,6 +1697,8 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment)
           {"stage", "common_resident_close"},
           {"drain_clean", drained.clean},
           {"channel_closed", service.channel_close.closed},
+          {"configuration_closed", service.channel_close.configuration_closed},
+          {"configuration_failure", service.channel_close.configuration_failure},
           {"signal_cleanup", service.signal_cleanup},
           {"unresolved_control", service.unresolved_control ? Json(static_cast<int>(*service.unresolved_control)) : Json(nullptr)}});
     return 1;
@@ -1633,7 +1712,11 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment)
                {"preview_accepted", service.channel_close.preview_accepted},
                {"preview_delivered", service.channel_close.preview_delivered},
                {"preview_failed", service.channel_close.preview_failed},
-               {"preview_refused", service.channel_close.preview_refused}})
+               {"preview_refused", service.channel_close.preview_refused},
+               {"configuration_closed", service.channel_close.configuration_closed},
+               {"configuration_accepted", service.channel_close.configuration_accepted},
+               {"configuration_delivered", service.channel_close.configuration_delivered},
+               {"configuration_failed", service.channel_close.configuration_failed}})
              ? 0
              : 1;
 }

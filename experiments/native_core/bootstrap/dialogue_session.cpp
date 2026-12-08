@@ -113,6 +113,27 @@ public:
     auto result = perform(refresh ? identity::ReadOperation::refresh : identity::ReadOperation::inspect, joiner);
     return std::visit([](auto value) -> ConfigurationReply { return value; }, std::move(result));
   }
+  ConfigurationStep begin_configuration(ConfigurationQuery query) {
+    if(!owner_) return ConfigurationReply{identity::ServiceReply{{identity::StorageCode::unavailable}}};
+    if(query != ConfigurationQuery::identity_inspect && query != ConfigurationQuery::identity_refresh) return ConfigurationReply{ConfigurationUnavailable{}};
+    auto admitted = owner_->submit(query == ConfigurationQuery::identity_refresh ? identity::ReadOperation::refresh : identity::ReadOperation::inspect);
+    if(!admitted.failure.ok()) return ConfigurationReply{identity::ReadFailure{admitted.failure}};
+    return ConfigurationReadWait{query, admitted.ticket.value, owner_->wake_fd()};
+  }
+  ConfigurationStep resume_configuration(ConfigurationReadWake wake) {
+    if(!owner_ || wake.wait.fd != owner_->wake_fd() || !wake.wait.sequence ||
+       (wake.wait.query != ConfigurationQuery::identity_inspect && wake.wait.query != ConfigurationQuery::identity_refresh))
+      return ConfigurationReply{identity::ReadFailure{persistence::Failure{persistence::Code::stale}}};
+    auto ticket = persistence::JournalNumber{wake.wait.sequence};
+    if(wake.system) return ConfigurationReply{owner_->failed_wait(ticket, wake.system)};
+    auto received = owner_->take(ticket);
+    if(received.ready) {
+      if(!received.transport.ok()) return ConfigurationReply{identity::ReadFailure{received.transport, std::move(received.reply.storage)}};
+      return ConfigurationReply{std::move(received.reply)};
+    }
+    if(!received.transport.ok()) return ConfigurationReply{owner_->failed_wait(ticket, received.transport.system ? received.transport.system : UV_EIO)};
+    return wake.wait;
+  }
   bool close() { return !owner_ || owner_->close().ok(); }
   void install_reset(identity::PromptText value) { current_ = std::move(value); }
   void retire_cold() {
@@ -682,6 +703,19 @@ public:
     }
     return ConfigurationUnavailable{};
   }
+  ConfigurationStep begin_configuration(ConfigurationQuery query) {
+    if(!on_owner() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !generation_ || !mount_ || !identity_)
+      return ConfigurationReply{ConfigurationUnavailable{}};
+    if(query == ConfigurationQuery::control_inspect) return ConfigurationReply{routes_.status()};
+    // Prompt capture for a mutable human control owns the same read lane.
+    // Never let an unrelated refresh overtake its exact receipt.
+    if(resident_phase_.state() == RS::Profile) return ConfigurationReply{identity::ReadFailure{persistence::Failure{persistence::Code::busy}}};
+    return identity_->begin_configuration(query);
+  }
+  ConfigurationStep resume_configuration(ConfigurationReadWake wake) {
+    if(!on_owner() || !identity_) return ConfigurationReply{ConfigurationUnavailable{}};
+    return identity_->resume_configuration(wake);
+  }
   ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner&) override {
     // The session's scoped join only services configuration while a human
     // operation is in flight. Never reenter the dialogue/control ticket.
@@ -1182,6 +1216,8 @@ bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSo
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
 bool HumanDialogueSession::close() { return impl_->close(); }
 ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return impl_->configuration(query, joiner); }
+ConfigurationStep HumanDialogueSession::begin_configuration(ConfigurationQuery query) { return impl_->begin_configuration(query); }
+ConfigurationStep HumanDialogueSession::resume_configuration(ConfigurationReadWake wake) { return impl_->resume_configuration(wake); }
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
   return impl_->consume(owner, joiner, std::move(input), *impl_);
 }

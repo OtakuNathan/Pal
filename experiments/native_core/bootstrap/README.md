@@ -1122,7 +1122,7 @@ catalogue composition remains a separate integration requirement.
 
 ### Existing local resident configuration protocol
 
-The independent `dialogue-socket` host now publishes the existing
+The independent `dialogue-socket` and common `dialogue-resident-socket` hosts publish the existing
 `data/control/config.sock` protocol inside the private owner-only
 runtime directory. The retained `pal identity show/refresh` and
 `pal control status` CLIs select this endpoint through the shared
@@ -1838,7 +1838,21 @@ mutable control waits until the side receipt has joined. Shutdown
 stops admission, latches a side stop and waits for the actual side
 terminal before domain and physical output retirement.
 
-The independent `dialogue-socket` remains a diagnostic comparison
-path, including the remaining configuration operations. Missing capabilities are explicitly refused, not
-silently redirected to Python. This is not a production `run`
-selection.
+The local configuration socket is now mounted on the common Resident's
+same libuv loop. It uses the actual retained configuration directory and
+one exact work Lease through submission, lane wake and settlement.
+Identity inspection/refresh and passive Memory inventory use their
+native owner receipts; the closed cache patch uses the same native model
+control receipt without changing the generation recipe. The human
+session's exact prompt capture has exclusive use of the shared identity
+read lane, but a later refresh during a held Compact model receipt may
+publish a new identity projection without changing the already captured
+candidate. Cache configuration refuses while a human operation is active.
+The local adapter delays a new ordinary route while an accepted
+configuration receipt is pending and drains both listeners and all their
+physical output credits before returning the host/root loan.
+Parser refusals also publish their actual physical admission credit.
+
+The independent `dialogue-socket` remains a diagnostic comparison path.
+Missing production capabilities are explicitly refused, not silently
+redirected to Python. This is not a production `run` selection.
