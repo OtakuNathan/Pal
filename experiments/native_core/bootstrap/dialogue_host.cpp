@@ -163,7 +163,7 @@ class HumanDialogueHost::Impl {
 public:
   const std::thread::id thread = std::this_thread::get_id();
   bool on_owner() const noexcept { return std::this_thread::get_id() == thread; }
-  Descriptor guard;
+  RuntimeRootLease guard;
   std::unique_ptr<HumanDialogueSession> human;
   std::unique_ptr<DialogueOwner> owner;
   HumanHostClose close() {
@@ -175,18 +175,14 @@ public:
       owner.reset();
     }
     human.reset();
-    // Release the runtime-root lock only after both owners closed.
-    if(guard.fd >= 0) {
-      ::close(guard.fd);
-      guard.fd = -1;
-    }
-    return {};
+    // Release both host/offline fences only after the physical owner join.
+    return {true, {true, {}}, guard.close()};
   }
 };
 HumanDialogueHost::HumanDialogueHost() : impl_(std::make_unique<Impl>()) {}
 HumanDialogueHost::~HumanDialogueHost() {
   auto result = impl_->close();
-  if(!result.controls_closed || !result.dialogue.closed) std::fputs("native human host cleanup failed\n", stderr);
+  if(!result.controls_closed || !result.dialogue.closed || !result.lease.ok()) std::fputs("native human host cleanup failed\n", stderr);
 }
 HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope input) {
   auto route = input.route;
@@ -206,8 +202,9 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   std::error_code ec;
   root = std::filesystem::canonical(root, ec).string();
   if(ec || !std::filesystem::is_directory(root, ec) || ec) return fail(Stage::root);
-  impl.guard.fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if(impl.guard.fd < 0 || flock(impl.guard.fd, LOCK_EX | LOCK_NB)) return fail(Stage::root_lock);
+  auto lease = RuntimeRootLease::acquire(root);
+  if(auto* failure = std::get_if<RuntimeLeaseFailure>(&lease)) return fail(Stage::root_lock, std::move(*failure));
+  impl.guard = std::get<RuntimeRootLease>(std::move(lease));
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   manifest = std::filesystem::absolute(manifest, ec).lexically_normal().string();

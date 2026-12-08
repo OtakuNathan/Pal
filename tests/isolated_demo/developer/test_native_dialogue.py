@@ -346,6 +346,12 @@ def test_native_dialogue_owner(mode, tmp_path):
                         ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                         assert ready["event"] == "ready", ready
                         assert socket_path.stat().st_mode & 0o777 == 0o600
+                        # A running Native host must also exclude the
+                        # portable host and every offline configuration CLI.
+                        from pal.packages.process import PackageError, runtime_lease
+                        with pytest.raises(PackageError, match="Pal is running"):
+                            with runtime_lease(tmp_path):
+                                pytest.fail("offline lease was acquired under a live native host")
                         first = await connect()
                         if mode == "cli-socket-interrupt":
                             idle = await send(first, "/interrupt")
@@ -608,6 +614,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                             print(stderr.decode(errors="replace"))
 
                 asyncio.run(exercise())
+                from pal.packages.process import runtime_lease
+                with runtime_lease(tmp_path):
+                    assert (tmp_path / "packages" / ".runtime.lock").is_file()
                 # Never remove an existing path, even a regular file, on bind refusal.
                 socket_path.write_text("do not replace")
                 blocked = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
@@ -1555,3 +1564,58 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_native_bootstrap_uses_legacy_exclusive_runtime_lease(tmp_path):
+    """Refusal occurs before deployment, key, provider or checkpoint work."""
+    import fcntl
+    from pal.packages.process import runtime_lease
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root or not (Path(root) / "pal-native").is_file():
+        pytest.skip("independent native bootstrap not built")
+    cli = Path(root) / "pal-native"
+    db = tmp_path / "pal.sqlite3"
+    db.touch()
+    command = [str(cli), "dialogue", "--runtime-root", str(tmp_path),
+               "--deployment", str(tmp_path / "missing-deployment.json")]
+
+    def attempt(stage):
+        proc = subprocess.run(command, input="", capture_output=True, text=True, timeout=10)
+        assert proc.returncode == 1, proc.stderr
+        reply = json.loads(proc.stdout.splitlines()[0])
+        assert reply["event"] == "error" and reply["stage"] == stage, reply
+        assert db.stat().st_size == 0 and not (tmp_path / "data").exists()
+        return reply
+
+    with runtime_lease(tmp_path):
+        # The native host must observe the exact legacy lease, not its
+        # separate native directory fence.
+        blocked = attempt("root_lock")
+        assert blocked["lease_code"] == 5  # legacy_busy
+        assert not blocked["directory_cleanup"] and not blocked["package_cleanup"] and not blocked["root_cleanup"]
+    path = tmp_path / "packages" / ".runtime.lock"
+    identity = path.stat().st_ino
+    attempt("deployment")
+    with runtime_lease(tmp_path):
+        assert path.stat().st_ino == identity
+    # Older native hosts use the root-directory lease. Keep that exclusion.
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert attempt("root_lock")["lease_code"] == 1  # native_busy
+    finally:
+        os.close(fd)
+    # Unexpected non-regular or symlink lock targets must never be used.
+    path.unlink()
+    victim = tmp_path / "unrelated"
+    victim.write_text("unchanged")
+    path.symlink_to(victim)
+    assert attempt("root_lock")["lease_code"] == 3  # lock_open
+    assert path.is_symlink() and victim.read_text() == "unchanged"
+    path.unlink()
+    os.mkfifo(path)
+    assert attempt("root_lock")["lease_code"] in (3, 4)
+    path.unlink()
+    attempt("deployment")
+    assert path.is_file()

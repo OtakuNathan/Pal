@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_session.hpp"
+#include "runtime_root_lease.hpp"
 #include "pal_native/runtime_config.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -26,10 +27,11 @@ enum class HumanStartupStage {
   control_routes
 };
 using HumanStartupEvidence = std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt,
-                                          model::CloseResult, model::HostPersistedCatalogueReceipt>;
+                                          model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure>;
 struct HumanHostClose {
   bool controls_closed = true;
   DialogueClose dialogue{true, {}};
+  RuntimeLeaseCleanup lease{};
 };
 struct HumanStartupFailure {
   HumanStartupStage stage;

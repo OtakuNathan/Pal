@@ -6392,3 +6392,45 @@ positive models and all seven expected counterexamples again. No new
 state machine or phase topology. No remote CI or live activation.
 Memory Review's remaining Python lifetime/transaction coordination is
 not counted as a native executable cutover; the full plan remains open.
+
+
+### Independent Native host adopts the existing runtime ownership fence
+
+The previous independent executable acquired only a directory flock;
+the actual portable host and all offline configuration/package CLIs
+instead acquire packages/.runtime.lock. Those two locks did not exclude
+one another. Native HumanDialogueHost now acquires both the compatibility
+directory fence and the exact portable file lease before reading the
+deployment or opening business owners. The new move-only root lease
+owns both descriptors for the full host lifetime. Lock acquisition is a
+synchronous nonblocking OS resource operation, not a new business state
+machine. It checks the named inodes without following an unexpected
+symlink or waiting on a FIFO, reports the precise refusal/errno and
+cleanup evidence, and never unlinks the lock file. Release happens after
+the physical control and dialogue join; a close error cannot be emitted
+as a successful closed receipt. The older directory fence is retained
+so preexisting independent Native executables also remain excluded.
+
+The actual portable runtime_lease function is source-identical to the
+pinned independent legacy baseline 27874658. A private cross-process
+test now holds that real lease while invoking the standalone executable,
+proves refusal before deployment, key and checkpoint work, then proves
+reacquisition after failure. It covers the old directory lock,
+symlink/FIFO refusal and stable lock inode on release. The actual
+socket-host fixtures test the reverse direction: the portable lease
+is refused while the Native host is ready, and becomes available after
+process shutdown. The existing late-deployment startup-refusal and
+restore/restart cases also exercise both locks. No runtime files or
+credentials from a live runtime were touched.
+
+Focused independent run: 10 passed (including real local socket and
+human dialogue/control/restore). Native bootstrap config, checkpoint,
+restore, relocated bundle and two Dialogue recovery CTests: 6 passed.
+Three real private host cases under Valgrind passed; across four
+instrumented processes, zero definite/indirect/possible bytes lost
+and zero errors (only linked-library reachable allocations).
+Separate refusal and missing-deployment FD checks show exactly the
+three standard descriptors open at exit. No state relation changed;
+no remote CI or live activation. This repairs a real independent
+bootstrap cutover boundary, but does not turn the private human host
+into the full production Native Resident or complete the overall plan.

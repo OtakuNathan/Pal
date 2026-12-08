@@ -290,10 +290,18 @@ driver or CPython. The root must be an existing **private/offline** runtime
 directory with `pal.sqlite3` and optionally `config.toml`. It is not the
 production Pal entrypoint: it supports the declared Memory-only or
 Memory-and-Checklist passive state graph, not the full plugin graph.
-The native directory lock excludes other instances of this executable,
-not older Python processes; never run it against a live runtime root.
-Authenticated presence/absence and the existing durable checkpoint
-CAS remain authoritative.
+The native host acquires the root-directory lock (older native hosts)
+and the exact portable `packages/.runtime.lock` file lease before
+opening any business owner, checkpoint or model deployment. The latter
+excludes the Python host and offline package/configuration operations
+using the existing runtime lease. The named entries must be real
+directory/regular-file inodes; symlink and non-regular targets are
+refused without following or waiting on them. Both descriptors remain
+owned through physical shutdown, and failure releases any partial
+acquisition with explicit evidence. Release never unlinks the lease
+file. This does not make the private human composition production-ready;
+use only an isolated, offline runtime root. Authenticated presence/absence
+and the existing durable checkpoint CAS remain authoritative.
 
 The operator-provided, trusted deployment manifest is a strict JSON
 object (up to 1 MiB):

@@ -726,7 +726,13 @@ int startup_error(HumanStartupFailure failure) {
                                                 "key",       "restore_wait", "restore",       "epoch",      "secret_store",  "settings", "catalogue",
                                                 "timestamp", "selection",    "control_routes"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
-  if(auto* cfg = std::get_if<config::DialogueConfigFailure>(&failure.evidence)) {
+  if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
+    diagnostic["lease_code"] = static_cast<int>(lock->code);
+    diagnostic["system"] = lock->system;
+    diagnostic["directory_cleanup"] = lock->directory_cleanup;
+    diagnostic["package_cleanup"] = lock->cleanup.package;
+    diagnostic["root_cleanup"] = lock->cleanup.root;
+  } else if(auto* cfg = std::get_if<config::DialogueConfigFailure>(&failure.evidence)) {
     Json fields = Json::array();
     for(auto const& item : cfg->diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});
     diagnostic["config_code"] = static_cast<int>(cfg->code);
@@ -750,6 +756,8 @@ int startup_error(HumanStartupFailure failure) {
   }
   emit(std::move(diagnostic));
   if(!failure.cleanup.controls_closed) error("control_close");
+  if(!failure.cleanup.lease.ok())
+    emit({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", failure.cleanup.lease.package}, {"root_cleanup", failure.cleanup.lease.root}});
   if(!failure.cleanup.dialogue.closed) emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(failure.cleanup.dialogue.failure)}});
   return 1;
 }
@@ -826,6 +834,10 @@ int run_dialogue(std::string root, std::string manifest, bool socket) {
   if(!closed.controls_closed) return error("control_close");
   if(!closed.dialogue.closed) {
     emit({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(closed.dialogue.failure)}});
+    return 1;
+  }
+  if(!closed.lease.ok()) {
+    emit({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", closed.lease.package}, {"root_cleanup", closed.lease.root}});
     return 1;
   }
   if(!input_closed) return error(socket ? "socket_close" : "stdin_close");
