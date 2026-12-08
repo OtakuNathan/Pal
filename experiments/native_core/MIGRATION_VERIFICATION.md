@@ -9364,3 +9364,25 @@ SONAME 129 (additive native port symbols).
   compact comparison covers the common local semantic contract, not
   full compact prompt byte identity or cross-shape/opaque parity.
   No tool calls or live activation.
+
+### Actual cross-shape legacy/native ordinary handoff comparison
+
+- Pinned independent legacy runtime versus native host ABI 139 / IR 32:
+  six actual ordinary-control scenarios passed, including all three
+  Completion-to-Responses/Anthropic/Gemini-full transitions. Each
+  cross-shape scenario has exactly four generations on both cores,
+  zero read-only provider count requests, and the native actual
+  SQLite observation before confirmation proves no selection change.
+  Actual endpoint paths, distinct model ID, exact authored text
+  parts, summary publication, discarded old source and durable
+  selection/effort all agree through restart.
+- Rebuilt actual shape image offline driver and ran official-SDK,
+  independent wire-recording and actual four DSO stream corpus
+  regressions: 401 passed, no skips. These decode recorded values
+  without executing tool calls.
+- Unsuppressed Memcheck on the actual native three cross-shape
+  scenarios: 3 pytest, 6 native processes (handoff and restart),
+  zero definite/indirect/possible lost bytes, zero access errors.
+  No production activation. Gemini fixture selects full history,
+  not the stateful parent-book assembly; no claim of complete
+  stateful/opaque provider strategy or production tool parity.

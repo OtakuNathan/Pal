@@ -17,7 +17,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 
-def provision(root: Path, url: str) -> None:
+def provision(root: Path, url: str, target_shape: str = "") -> None:
     target = urlsplit(url)
     assert (target.scheme, target.hostname, target.path) == ("http", "127.0.0.1", "/v1")
     assert target.port and not target.username and not target.password and not target.query and not target.fragment
@@ -30,26 +30,34 @@ def provision(root: Path, url: str) -> None:
         for endpoint in repository.list_enabled():
             endpoint.enabled = False
             endpoint.save()
-        for endpoint_id, provider, model_id in (
-            ("fixture-offline", "fixture", "offline"),
-            ("mirror-offline", "mirror", "offline"),
-            ("fixture-offline-mirror", "fixture", "offline-mirror"),
-        ):
+        definitions = [
+            ("fixture-offline", "fixture", "offline", "openai_completion"),
+            ("mirror-offline", "mirror", "offline", "openai_completion"),
+            ("fixture-offline-mirror", "fixture", "offline-mirror", "openai_completion"),
+        ]
+        cross_shapes = {"openai_response": "offline-response", "anthropic_messages": "offline-anthropic",
+                        "gemini_interactions": "offline-gemini"}
+        if target_shape:
+            model = cross_shapes[target_shape]
+            definitions.append((f"fixture-{model}", "fixture", model, target_shape))
+        for endpoint_id, provider, model_id, shape in definitions:
+            caps = {"prompt_cache": {"enabled": False}}
+            if shape == "gemini_interactions":
+                caps["continuation_mode"] = "full"
             repository.upsert(
                 endpoint_id=endpoint_id, provider=provider, model_id=model_id,
-                display_name=model_id, wire_shape="openai_completion",
+                display_name=model_id, wire_shape=shape,
                 transport="http", base_url=url, auth_kind="api_key_ref",
                 credential_ref="PAL_DIALOGUE_ORACLE_KEY", context_window=65536,
                 max_output_tokens=64, thinking_levels_blob=["off", "low", "high"],
                 default_thinking_level="off", supports_tools=False, supports_streaming=False,
                 supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"],
-                priority=0, enabled=True, capabilities_blob={"prompt_cache": {"enabled": False}},
+                priority=0, enabled=True, capabilities_blob=caps,
             )
         settings = RuntimeSettingRepository()
         settings.set_active_llm_endpoint_id("fixture-offline")
-        settings.set_think_level("fixture-offline", "off")
-        settings.set_think_level("fixture-offline-mirror", "off")
-        settings.set_think_level("mirror-offline", "off")
+        for endpoint_id, *_ in definitions:
+            settings.set_think_level(endpoint_id, "off")
     finally:
         runtime.database.close()
 
@@ -100,7 +108,9 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
         settings = RuntimeSettingRepository()
         for line in lines:
             panel_request, frames = await command(line)
-            if line in ("/model mirror-offline", "/model fixture-offline-mirror"):
+            if line in ("/model mirror-offline", "/model fixture-offline-mirror",
+                        "/model fixture-offline-response", "/model fixture-offline-anthropic",
+                        "/model fixture-offline-gemini"):
                 # Only these predefined human control sequences. The legacy
                 # protocol supplies the one-use request token in its panel.
                 target = line.split()[1]
@@ -110,7 +120,7 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
                 assert len(panels) == 1, frames
                 token, separator, stage = panels[0]["revision"].partition(":")
                 assert separator and re.fullmatch(r"model_[0-9a-f]{12}", token), frames
-                if target == "fixture-offline-mirror":
+                if target != "mirror-offline":
                     assert stage == "confirm" and "must Compact" in panels[0]["text"], frames
                     # Legacy panel continuation is delivered to the
                     # original panel route, not the confirm request.
@@ -152,13 +162,16 @@ def main() -> None:
     assert Path(pal.__file__).resolve().is_relative_to(legacy_source), pal.__file__
     mode, root, *args = sys.argv[1:]
     if mode == "prepare":
-        provision(Path(root), args[0])
+        provision(Path(root), args[0], *args[1:])
     else:
         assert mode == "dialogue" and not args
         lines = json.load(sys.stdin)
         assert lines in (["first private question", "/think high", "second private question"],
                          ["first private question", "/model mirror-offline", "second private question"],
                          ["first private question", "/model fixture-offline-mirror", "second private question"],
+                         ["first private question", "/model fixture-offline-response", "second private question"],
+                         ["first private question", "/model fixture-offline-anthropic", "second private question"],
+                         ["first private question", "/model fixture-offline-gemini", "second private question"],
                          ["third private question"])
         result = asyncio.run(dialogue(Path(root), lines))
         print("PAL_ORACLE_RESULT=" + json.dumps(result))

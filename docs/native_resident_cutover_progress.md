@@ -4755,3 +4755,25 @@ checkpoint at sequence 2 and restores sequence 3 after the subsequent
 turn. Both implementations agree on visible text, ordered exact
 authored text parts, actual model sequence and durable selection/effort.
 The legacy/native full prompt and tool surface are still distinct.
+
+### Independent cross-shape handoff oracle
+
+The actual pinned legacy socket and native CLI comparison now covers
+six cases, including handoff from OpenAI Completion to each of
+Responses, Anthropic Messages and Gemini Interactions (explicit full
+history mode). All endpoint URLs are private loopback. For each of the
+three cross-shape cases both runtimes perform exactly four actual
+generations: source dialogue, source Compact, target dialogue and
+target dialogue after process restart. No budget count requests were
+observed in this synthetic configuration. The native advice step
+retains original persisted settings and submits nothing; the target
+selection includes the durable Compact checkpoint sequence 2, and
+restart restores sequence 3. The actual selected shape's wire
+vocabulary is decoded only to compare exact human/assistant text parts,
+the accepted continuity summary, absence of discarded source history
+and selected model/effort. The legacy and native system prompts and
+tool declarations are not asserted identical; no tool call occurs.
+Gemini full mode uses the default assembly deliberately; its
+stateful continuation assembly is not appropriate to full mode.
+This completes the described ordinary cross-shape comparison, not
+all stateful/opaque provider strategies or full production graph parity.
