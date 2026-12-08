@@ -1703,6 +1703,65 @@ int main(int argc, char** argv) {
     check(!ec);
     return 0;
   }
+  if(mode == "opening-checkpoint" || mode == "opening-conflict" || mode == "opening-continue") {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto generation = configure(owner, mount(argv[1], argv[2]));
+    bool conflict = mode == "opening-conflict";
+    bool proceed = mode == "opening-continue";
+    if(conflict) private_head(directory, false);
+    auto opened = take<b::DialogueOpened>(owner.begin(input(owner, generation, "admitted", "private admission", false)));
+    check(!opened.point);
+    auto bad = opened.ticket;
+    ++bad.session;
+    check(take<b::DialogueFault>(owner.checkpoint_opening(bad)).code == b::DialogueCode::stale);
+    std::thread other([&] { check(take<b::DialogueFault>(owner.checkpoint_opening(opened.ticket)).code == b::DialogueCode::wrong_owner); });
+    other.join();
+    auto saving = take<b::DialogueWait>(owner.checkpoint_opening(opened.ticket));
+    check(saving.ticket.operation == b::DialogueOperation::save_opening);
+    check(take<b::DialogueFault>(owner.checkpoint_opening(opened.ticket)).code == b::DialogueCode::stale);
+    check(take<b::DialogueFault>(owner.preflight(opened.ticket)).code == b::DialogueCode::stale);
+    check(take<b::DialogueFault>(owner.preflight(saving.ticket)).code == b::DialogueCode::stale);
+    if(!proceed) check(!owner.stop(saving.ticket));
+    auto persisted = take<b::DialogueOpened>(consumer.next(owner, saving));
+    check(persisted.point && persisted.ticket != opened.ticket && persisted.ticket.operation == b::DialogueOperation::preflight);
+    check(take<b::DialogueFault>(owner.checkpoint_opening(persisted.ticket)).code == b::DialogueCode::stale);
+    auto durable = b::read_cold_restore(directory, descriptors());
+    check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == 1 && durable.memory);
+    if(conflict) {
+      auto degraded = take<b::DialogueFault>(*persisted.point);
+      check(degraded.code == b::DialogueCode::storage && std::get<p::Failure>(degraded.evidence).code == p::Code::stale);
+      check(durable.memory->records->index().keys.empty());
+    } else {
+      auto point = take<b::DialogueCheckpoint>(*persisted.point);
+      check(point.sequence == 1 && point.changed && durable.memory->records->is_active("admitted").seen);
+    }
+    if(proceed) {
+      auto clarified = take<b::DialogueClarified>(
+          owner.clarify(persisted.ticket, {{"admission-followup", "clarification after admission", "2026-12-07T00:00:00+00:00"}}, "2026-12-07T00:00:00+00:00"));
+      check(clarified.changed);
+      successful(take<b::DialogueTurn>(consumer.finish(owner, owner.preflight(persisted.ticket))), 2, "private first answer");
+    } else {
+      auto closing = take<b::DialogueCloseReady>(owner.preflight(persisted.ticket));
+      check(!closing.accepted);
+      auto report = take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(closing.ticket)));
+      if(conflict) {
+        check(report.cancelled && report.memory_closed && !report.history_accepted && report.persistence && !report.checkpoint);
+      } else {
+        rejected(std::move(report), 2, true, m::Extent::not_submitted);
+      }
+    }
+    check(owner.close().closed);
+    auto final = b::read_cold_restore(directory, descriptors());
+    check(final.code == b::ColdRestoreCode::prepared && final.sequence == (conflict ? 1 : 2) && final.memory &&
+          !final.memory->records->is_active("admitted").seen);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
   if(mode == "storage-conflict") {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(key.failure.ok() && key.key);

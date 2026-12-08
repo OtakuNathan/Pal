@@ -55,7 +55,7 @@ UserTurn ==
   /\ permit'=0 /\ revision'=revision+1 /\ last'="turn"
   /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permitRevision,authorization,claimed>>
 TurnStep ==
-  /\ Next /\ event'\in {"RecordOpened","PrepareRecord"} /\ last'="turn-step"
+  /\ Next /\ event'\in {"RecordOpened","SaveOpening","OpeningSaveJoined","OpeningSaveRefused","PrepareRecord"} /\ last'="turn-step"
   /\ UNCHANGED <<next,pending,kind,ready,eligible,target,active,observed,permit,permitRevision,revision,authorization,claimed>>
 TurnFinish ==
   /\ state="Preparing" /\ Next /\ event'="Finish" /\ last'="turn-finish"

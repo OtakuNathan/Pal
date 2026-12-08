@@ -1632,10 +1632,18 @@ request. The cold cancellation path requires no fabricated fixed
 preamble. Failure and stale/foreign receipt handling use the same
 existing closure and Jacquard ownership contracts.
 
-The opening receipt describes RAM publication, not a durable
-admission checkpoint. The common kernel's persistent Open effect
-currently requires an honest saved/degraded Point, and its separate
-SealRound/Reply/CloseTurn ordering must be preserved in the eventual
-direct port composition. The independent human dialogue currently
-checkpoints closure; these are unresolved integration obligations,
-not a reason to emit a synthetic persistence receipt.
+The initial opening receipt describes RAM publication, not durability.
+The persistent Open effect can now explicitly consume it via
+`checkpoint_opening(ticket)` before preflight. This captures the actual
+active history/cut and passive owner contributions into the native
+journal with the existing admission stage. It joins the physical save
+receipt and returns a fresh opening ticket with a typed
+`DialogueOpeningPoint`: a real sequence/change receipt or the actual
+storage or capture failure. A local refusal never invents an FF wait.
+The settled phase cannot be used to checkpoint admission twice.
+Interrupt during the save is latched until the real join and closes
+the record without model work. The independent closure-only human
+fixture can still consume the RAM boundary directly; the common
+persistent Resident effect must select the actual admission point.
+SealRound/Reply/CloseTurn ordering and direct Resident composition
+are still separate integration obligations.

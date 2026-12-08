@@ -19,12 +19,12 @@ MainBegin ==
   /\ M!Next /\ mainEvent'="Begin" /\ last'="main-begin"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 MainBoundary ==
-  /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'\in {"RecordOpened","PrepareRecord","Prepared","DraftReady","AcceptDraft","CloseRecord"}
+  /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'\in {"RecordOpened","OpeningSaveJoined","OpeningSaveRefused","PrepareRecord","Prepared","DraftReady","AcceptDraft","CloseRecord"}
   /\ last'="main-boundary"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 MainArm ==
   /\ mainCredit=NoTicket /\ nextMain<=Limit /\ M!Next
-  /\ mainEvent'\in {"Measure","Open","Observe","Join","Save"}
+  /\ mainEvent'\in {"SaveOpening","Measure","Open","Observe","Join","Save"}
   /\ mainCredit' = <<"main",nextMain>> /\ nextMain'=nextMain+1 /\ last'="main-arm"
   /\ UNCHANGED <<side,sideEvent,sideCredit,nextSide,claimed,checkpoint>>
 MainTake ==
@@ -32,7 +32,7 @@ MainTake ==
   /\ \E ticket \in {"main","side"} \X (1..Limit):
        /\ ticket=mainCredit /\ claimed'=ticket
   /\ mainCredit'=NoTicket /\ last'="main-take"
-  /\ checkpoint'=IF main="Saving" THEN checkpoint+1 ELSE checkpoint
+  /\ checkpoint'=IF main\in {"SavingOpening","Saving"} THEN checkpoint+1 ELSE checkpoint
   /\ UNCHANGED <<main,mainEvent,side,sideEvent,sideCredit,nextMain,nextSide>>
 MainFinish ==
   /\ mainCredit=NoTicket /\ M!Next /\ mainEvent'="Finish"
@@ -43,7 +43,7 @@ Exclusive ==
   /\ M!Next /\ mainEvent'="Control" /\ last'="exclusive"
   /\ UNCHANGED <<side,sideEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideBegin ==
-  /\ main\in {"Ready","OpenedRecord","Preparing","Prepared","Opening","Observing","Joining","Draft","ClosingRecord","Saving"}
+  /\ main\in {"Ready","OpenedRecord","SavingOpening","OpeningSettled","Preparing","Prepared","Opening","Observing","Joining","Draft","ClosingRecord","Saving"}
   /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'="Begin" /\ last'="side-begin"
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideArm ==

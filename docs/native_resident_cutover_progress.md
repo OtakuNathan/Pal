@@ -8827,3 +8827,34 @@ not checkpoint durability; the common persistent Resident Open,
 SealRound and Reply/CloseTurn ordering must still be implemented against
 actual storage receipts before direct TurnProgram composition.
 No deployment, push or remote CI.
+
+### Join a real persistent admission point before preflight
+
+The native ordinary owner now exposes `checkpoint_opening(ticket)` as
+the actual persistent Open operation after RAM publication. It captures
+active history/cut and passive owner state via the existing
+MemoryCheckpoint FF journal lane with stage `admission`. The exact
+opening credit is consumed before admission; the real join returns a new
+one-use opening credit and a typed saved or degraded result with the
+original failure evidence. A local refusal cannot create a wait; the
+settled state cannot checkpoint admission again. A stop during the
+physical save is latched and observed only after joining, before prompt
+work or model submission.
+
+Three new real private-owner fixtures verify active L1 cold decoding at
+the saved admission sequence, exact foreign/stale/pending rejection,
+an independent writer conflict with authentic degraded evidence,
+stop-before-preflight (zero model requests), and successful continuation
+with clarification after the join (one model request and a later closure
+checkpoint). Six focused actual dialogue tests and the three active
+restore/passive owner CTests passed on the rebuilt exception-disabled
+candidate. The three new cases each passed unsuppressed Valgrind Memcheck
+with zero definite, indirect or possible loss and zero memory-access
+errors (528 still-reachable bytes apiece). Full affected generated
+relation/TLC checks: 29 safe models and 95 expected mutant
+counterexamples; DialogueSafety explored 10,365 distinct states.
+The common persistent Resident effect still needs to consume this
+operation; the independent human fixture retains its closure-only
+driver. Separate SealRound checkpoint, actual Reply/CloseTurn order,
+and direct common TurnProgram graph composition remain open. No
+deployment, push or remote CI.

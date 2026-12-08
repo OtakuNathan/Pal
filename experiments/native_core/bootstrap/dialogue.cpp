@@ -1128,6 +1128,17 @@ class DialogueOwner::Impl {
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
     return started;
   }
+  template <E Event> DialogueStep opening_point(DialogueOpeningPoint point) {
+    if(pending_ || !turn_ || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
+    DialogueTicket ticket{session_, next_++, DialogueOperation::preflight};
+    turn_->completion = ticket;
+    return DialogueOpened{ticket, std::move(point)};
+  }
+  DialogueStep opening_saved(MemorySaveJoin value) {
+    if(!value.transport.ok() || !value.reply.failure.ok())
+      return opening_point<E::OpeningSaveJoined>(fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport));
+    return opening_point<E::OpeningSaveJoined>(DialogueCheckpoint{value.reply.sequence, value.reply.changed});
+  }
   DialogueStep saved(MemorySaveJoin value) {
     auto& report = turn_->report;
     if(!value.transport.ok() || !value.reply.failure.ok()) {
@@ -1360,8 +1371,9 @@ public:
   [[nodiscard]] bool side_available() const noexcept {
     auto phase = phase_.state();
     return model_ && memory_ && !side_.faulted() &&
-           (phase == S::Ready || phase == S::OpenedRecord || phase == S::Preparing || phase == S::Prepared || phase == S::Opening || phase == S::Observing ||
-            phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord || phase == S::Saving);
+           (phase == S::Ready || phase == S::OpenedRecord || phase == S::SavingOpening || phase == S::OpeningSettled || phase == S::Preparing ||
+            phase == S::Prepared || phase == S::Opening || phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord ||
+            phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
@@ -1447,9 +1459,26 @@ public:
     turn.completion = ticket;
     return DialogueOpened{ticket};
   }
-  DialogueStep preflight(DialogueTicket ticket) {
+  DialogueStep checkpoint_opening(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact_completion(ticket, S::OpenedRecord)) return fault(DialogueCode::stale);
+    // Reserve both the actual storage wait and its successor opening receipt.
+    if(!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1) return fault(DialogueCode::exhausted);
+    turn_->completion.reset();
+    auto modules = capture_modules();
+    if(auto* failed = std::get_if<DialogueFault>(&modules)) return opening_point<E::OpeningSaveRefused>(std::move(*failed));
+    auto receipt =
+        memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, "admission", std::get<PassiveContributions>(std::move(modules))); });
+    auto operation = storage_operation<E::SaveOpening>(DialogueOperation::save_opening, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      return opening_point<E::OpeningSaveRefused>(std::move(*error));
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep preflight(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
     turn.completion.reset();
     if(turn.stop || turn.report.cleanup) return request_close();
@@ -1484,8 +1513,10 @@ public:
   DialogueStep close_turn(DialogueTicket ticket) { return settle_ready(ticket); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord)) return fault(DialogueCode::stale);
-    if((phase_.state() != S::OpenedRecord && phase_.state() != S::Preparing && phase_.state() != S::Prepared) || !turn_ || turn_->stop)
+    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled))
+      return fault(DialogueCode::stale);
+    if((phase_.state() != S::OpenedRecord && phase_.state() != S::OpeningSettled && phase_.state() != S::Preparing && phase_.state() != S::Prepared) ||
+       !turn_ || turn_->stop)
       return fault(DialogueCode::busy);
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
     h::InterjectionAppend input{{}, false, std::move(timestamp), turn_->input.turn};
@@ -1516,12 +1547,12 @@ public:
   std::optional<DialogueFault> stop(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.owns(ticket)) return side_.stop(ticket);
-    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::Draft) &&
-       !exact_completion(ticket, S::ClosingRecord))
+    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled) &&
+       !exact_completion(ticket, S::Draft) && !exact_completion(ticket, S::ClosingRecord))
       return fault(DialogueCode::stale);
     auto phase = phase_.state();
-    if(!turn_ || (phase != S::OpenedRecord && phase != S::Preparing && phase != S::Prepared && phase != S::Opening && phase != S::Observing &&
-                  phase != S::Joining && phase != S::Draft))
+    if(!turn_ || (phase != S::OpenedRecord && phase != S::SavingOpening && phase != S::OpeningSettled && phase != S::Preparing && phase != S::Prepared &&
+                  phase != S::Opening && phase != S::Observing && phase != S::Joining && phase != S::Draft))
       return fault(DialogueCode::busy);
     turn_->stop = true;
     return {};
@@ -1830,6 +1861,12 @@ public:
         pending_.reset();
         return compact_reconciled(std::move(value));
       }
+      if(ticket.operation == DialogueOperation::save_opening) {
+        auto value = journal_->take_save(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return opening_saved(std::move(value));
+      }
       if(ticket.operation == DialogueOperation::save) {
         auto value = journal_->take_save(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
@@ -1977,6 +2014,7 @@ std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { r
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
+DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return impl_->checkpoint_opening(ticket); }
 DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->preflight(ticket); }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
 DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
