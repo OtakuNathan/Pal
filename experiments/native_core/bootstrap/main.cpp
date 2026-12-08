@@ -1,6 +1,10 @@
 #include "checkpoint.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cstdio>
+#include <cmath>
+#include <cstdlib>
+#include <cerrno>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -11,9 +15,7 @@ int check_restore(std::string root, std::string descriptor_path);
 #endif
 
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
-namespace pal::native_v1::bootstrap {
-int inspect_identity(std::string root, bool json);
-}
+#include "configuration_client.hpp"
 #endif
 
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
@@ -45,7 +47,8 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
                          "       pal-native dialogue-socket --runtime-root <private-directory> --deployment <manifest.json>\n"
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
-                         "       pal-native identity show --runtime-root <directory> [--json]\n"
+                         "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+                         "       pal-native control status --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
                          "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
@@ -114,9 +117,37 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::run_dialogue(argv[3], argv[5], std::string_view(argv[1]) == "dialogue-socket");
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
-  if((argc == 5 || (argc == 6 && std::string_view(argv[5]) == "--json")) && std::string_view(argv[1]) == "identity" && std::string_view(argv[2]) == "show" &&
-     std::string_view(argv[3]) == "--runtime-root" && argv[4][0])
-    return pal::native_v1::bootstrap::inspect_identity(argv[4], argc == 6);
+  if(argc >= 3) {
+    using namespace pal::native_v1::bootstrap;
+    std::optional<ConfigurationQuery> query;
+    auto group = std::string_view(argv[1]), operation = std::string_view(argv[2]);
+    if(group == "identity" && operation == "show") query = ConfigurationQuery::identity_inspect;
+    else if(group == "identity" && operation == "refresh") query = ConfigurationQuery::identity_refresh;
+    else if(group == "control" && operation == "status") query = ConfigurationQuery::control_inspect;
+    if(query) {
+      std::string root;
+      bool json = false, timeout_set = false, valid = true;
+      std::uint32_t timeout_ms = 30000;
+      for(int i = 3; i < argc && valid; ++i) {
+        auto flag = std::string_view(argv[i]);
+        if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
+        else if(flag == "--json" && !json) json = true;
+        else if(flag == "--timeout-seconds" && !timeout_set && i + 1 < argc) {
+          auto* raw = argv[++i];
+          char* end = nullptr;
+          errno = 0;
+          double seconds = std::strtod(raw, &end);
+          if(errno || end == raw || *end || !std::isfinite(seconds) || seconds <= 0 || seconds > std::numeric_limits<std::uint32_t>::max() / 1000.0)
+            valid = false;
+          else {
+            timeout_ms = static_cast<std::uint32_t>(std::ceil(seconds * 1000));
+            timeout_set = true;
+          }
+        } else valid = false;
+      }
+      if(valid && !root.empty()) return configuration_cli(std::move(root), *query, json, timeout_ms);
+    }
+  }
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
   if(argc >= 3 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "list") {

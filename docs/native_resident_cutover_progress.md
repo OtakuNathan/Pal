@@ -6896,3 +6896,43 @@ not changed. Contract mypy reports three pre-existing diagnostics in
 native_logical_state and native_file_registry, neither modified by
 this change. No production activation, remote CI or full release
 claim.
+
+### Independent human configuration CLI consumes the resident's actual owner port
+
+The native executable now implements the complete existing identity
+show/refresh and control status command subset, without importing
+Python or reconstructing the resident projection. A closed
+ConfigurationQuery declaration supplies both the listener's exact
+allowed method set and the independent human CLI's request method.
+Offline identity show obtains the exact runtime lease, consumes the
+existing read-only native identity owner and emits the legacy parsed
+JSON contract (including losslessly preserved wide numbers). Offline
+refresh and control status refuse. A true busy lease permits only the
+private same-user Unix socket; an absent, untrusted or failed socket
+does not fall back to persisted inspection. Neither the model-facing
+tool surface nor resident execution dispatch is involved.
+
+The client is a one-shot external human process, not a new resident
+scheduler. It uses one monotonic deadline for the byte exchange,
+bounded MessagePack frames and exact correlated typed response.
+Missing or malformed terminal receipt after submission is explicitly
+unknown; no retry or storage fallback. Known owner error details
+(including projection-available evidence) survive the CLI boundary.
+The server's existing FF identity lane, generated ingress/outbox and
+HumanSessionPhase topology remain unchanged.
+
+Actual independent exception-disabled native executable rebuilt;
+no CPython dynamic link. 60 broader focused endpoint/identity/control/
+human-resident cases pass, plus eight additional input/namespace
+refusals, including actual local socket CLI comparison with the
+pinned Python legacy CLI, identity refresh during a held provider
+stream, busy SQLite refusal, wide unrepresentable projection and
+Compact epoch publication. All 31 targeted identity/configuration
+cases (including actual private native socket resident dogfood) pass
+under unsuppressed Memcheck with errors-for-leak-kinds definite,
+indirect and possible. Targeted generated HumanSessionPhase
+conformance and actual TLC pass HumanSessionPhase and the existing
+IdentityConfigurationSafety (260 distinct states). Seven focused
+native bootstrap/configuration/identity/control CTests pass.
+The production public entry and remaining domain owner graph are
+still not certified; no live activation or remote CI.

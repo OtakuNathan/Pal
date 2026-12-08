@@ -264,15 +264,11 @@ Parsed parse_configuration_frame(std::string bytes) {
   if(object.size() != 4 || type == object.end() || *type != "request" || method == object.end() || !method->is_string() || params == object.end() ||
      !params->is_object())
     return Refusal{std::move(request), "Invalid configuration request"};
-  auto name = method->get<std::string>();
-  ConfigurationQuery query;
-  if(name == "identity.inspect") query = ConfigurationQuery::identity_inspect;
-  else if(name == "identity.refresh") query = ConfigurationQuery::identity_refresh;
-  else if(name == "control.inspect") query = ConfigurationQuery::control_inspect;
-  else return Refusal{std::move(request), "Unknown configuration operation"};
+  auto query = configuration_query(method->get_ref<std::string const&>());
+  if(!query) return Refusal{std::move(request), "Unknown configuration operation"};
   if(!params->empty())
-    return Refusal{std::move(request), query == ConfigurationQuery::identity_refresh ? "refresh takes no arguments" : "inspect takes no arguments"};
-  return ConfigurationRequest{std::move(request), query};
+    return Refusal{std::move(request), *query == ConfigurationQuery::identity_refresh ? "refresh takes no arguments" : "inspect takes no arguments"};
+  return ConfigurationRequest{std::move(request), *query};
 }
 using SocketInput = std::variant<LocalSocketMessage, LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 struct Peer {

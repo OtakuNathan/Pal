@@ -513,11 +513,24 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 out, err = await asyncio.wait_for(child.communicate(), 15)
                                 assert child.returncode == 0, (out, err)
                                 return json.loads(out)
+                            async def native_command(operation, group="identity", *, expect=0):
+                                command = [str(Path(root) / "pal-native"), group, operation, "--runtime-root",
+                                           str(tmp_path), "--json", "--timeout-seconds", "10"]
+                                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                                    command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                                               "--errors-for-leak-kinds=definite,indirect,possible", *command]
+                                child = await asyncio.create_subprocess_exec(*command,
+                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                                out, err = await asyncio.wait_for(child.communicate(), 30)
+                                assert child.returncode == expect, (out, err)
+                                return json.loads(out)
                             before = await legacy_command("show")
+                            assert await native_command("show") == before
                             assert before["activation"] == "live" and before["state"]["persona"]["display_name"] == "Original Pal"
                             assert before["prompt_activation"] == "next_committed_compact_epoch"
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
+                            assert await native_command("status", "control") == control_state
                             expected_commands = sorted(["control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit"])
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 0,
@@ -563,7 +576,9 @@ def test_native_dialogue_owner(mode, tmp_path):
                             # a held model stream; inspect never reads new data.
                             assert await config.request("identity.inspect", {}) == before
                             assert await config.request("control.inspect", {}) == control_state
-                            refreshed = await legacy_command("refresh")
+                            assert await native_command("show") == before
+                            refreshed = await native_command("refresh")
+                            assert await legacy_command("refresh") == refreshed
                             assert refreshed["state"]["persona"]["display_name"] == "Updated Pal"
                             assert refreshed["state"]["preferences"]["style_preference"] == "detailed"
                             assert not socket_preview_release.is_set() and len(seen) == 1
@@ -573,6 +588,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 with pytest.raises(SidecarRpcError) as busy:
                                     await asyncio.wait_for(config.request("identity.refresh", {}), 3)
                                 assert busy.value.payload["details"]["storage_code"] == 4
+                                busy_cli = await native_command("refresh", expect=2)
+                                assert busy_cli["owner_error"]["details"]["storage_code"] == 4
                             with sqlite3.connect(db) as connection:
                                 connection.execute("UPDATE pal_personas SET core_policy='invalid'")
                             with pytest.raises(SidecarRpcError, match="configuration refused"):
@@ -584,6 +601,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                             with pytest.raises(SidecarRpcError, match="cannot be represented") as wide:
                                 await config.request("identity.refresh", {})
                             assert wide.value.payload["details"]["projection_available"]
+                            wide_cli = await native_command("show", expect=2)
+                            assert wide_cli["owner_error"]["details"]["projection_available"]
                             with pytest.raises(SidecarRpcError, match="cannot be represented"):
                                 await config.request("identity.inspect", {})
                             with sqlite3.connect(db) as connection:

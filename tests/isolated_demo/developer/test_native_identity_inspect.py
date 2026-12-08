@@ -71,7 +71,7 @@ def test_native_identity_persisted_inspection(tmp_path, compare_legacy):
     db.chmod(0o600)
     assert first.returncode == 0, first.stderr
     data = json.loads(first.stdout)
-    assert data["status"] == "ok" and data["source"] == "persisted" and data["activation"] == "not_requested"
+    assert data["status"] == "ok" and data["activation"] == "on_start"
     assert data["state"]["persona"]["display_name"] == "Pal 中文"
     assert data["state"]["preferences"]["preferences_blob"]["wide"] == 123456789012345678901234567890
     assert _fingerprint(db) == before
@@ -88,7 +88,7 @@ def test_native_identity_persisted_inspection(tmp_path, compare_legacy):
         cwd=legacy, env=env, capture_output=True, text=True, timeout=15,
     )
     assert prior.returncode == 0, prior.stderr
-    assert data["state"] == json.loads(prior.stdout)["state"]
+    assert data == json.loads(prior.stdout)
     assert _fingerprint(db) == before
 
 

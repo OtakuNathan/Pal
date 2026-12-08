@@ -985,9 +985,10 @@ control; model output never enters this namespace.
 ### Read-only persisted identity inspection
 
 The independent identity-capable bootstrap accepts
-`pal-native identity show --runtime-root <dir> [--json]`. It is a
-read-only inspection of the configured database, not a live refresh
-request. The native identity repository opens with read-only authority
+`pal-native identity show --runtime-root <dir> [--json]`. When the
+exact offline runtime lease is acquired, this is a read-only inspection
+of the configured database, not a live refresh request. The native
+identity repository opens with read-only authority
 and reads a coherent pair; the existing profile decoder and owner
 prepare the detached snapshot. No default provisioning or preference
 write is permitted through this connection. The independently running
@@ -995,8 +996,11 @@ human host uses this same read-only binding for the cold candidate and
 explicit Compact. The committed prompt epoch remains History-owned.
 Missing, malformed, or invalid-UTF-8 data yields a typed refusal rather
 than partial success. The detached JSON state preserves the legacy
-profile fields and opaque preference values; the result explicitly
-labels the source and does not claim activation of a running host.
+profile fields and opaque preference values; the success result exactly
+matches the legacy offline JSON contract with activation `on_start`.
+If the lease is busy, the CLI instead requests the actual resident
+projection through the local configuration contract below; it never
+reads persisted data as a fallback for a failed live request.
 
 ### Native human command catalogue
 
@@ -1017,7 +1021,28 @@ The independent `dialogue-socket` host now publishes the existing
 `data/control/config.sock` protocol inside the private owner-only
 runtime directory. The retained `pal identity show/refresh` and
 `pal control status` CLIs select this endpoint through the shared
-runtime lease. The closed typed method set admits only the three exact,
+runtime lease. The independent executable now implements the same three
+human commands directly:
+
+```sh
+pal-native identity show --runtime-root <directory> [--json] [--timeout-seconds <seconds>]
+pal-native identity refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]
+pal-native control status --runtime-root <directory> [--json] [--timeout-seconds <seconds>]
+```
+
+It acquires the exact offline lease or observes genuine lease contention.
+Offline refresh and control inspection refuse; offline identity
+inspection uses the native storage owner. On contention, the client
+requires the private user-owned root, owned non-symlink data/control
+directories, a private Unix-domain socket and same-user peer credentials.
+The cold one-shot process has a single monotonic deadline, strict
+bounded frame and correlation validation, and consumes one exact
+response. Once any request bytes are sent, loss of the terminal receipt
+reports unknown extent; the caller must inspect owner state before
+retrying. There is no resend, database fallback, TCP path, request from
+model output or arbitrary method parameter.
+
+The closed typed method set admits only the three exact,
 argument-free operations: identity.inspect, identity.refresh and
 control.inspect. They use the same
 MessagePack length framing, physical peer/outbox join and generated

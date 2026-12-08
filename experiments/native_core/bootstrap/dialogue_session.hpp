@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
+#include "configuration_query.hpp"
 #include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
 
@@ -98,7 +99,6 @@ struct HumanSessionOptions {
 // into the input buffer or be retained by a dialogue controller.
 // Closed set of human configuration operations in this composition.
 // Each command reaches its owning domain, not a model or tool route.
-enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect };
 struct ConfigurationUnavailable {};
 using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus>;
 class IdentityReceiptJoiner {
