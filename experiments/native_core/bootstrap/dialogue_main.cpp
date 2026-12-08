@@ -1429,6 +1429,10 @@ class CommonTextService final : public LoopService {
     if(continuation_) return Enqueue::full;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
+      // A command panel consumes any pending human draft just as the
+      // ordinary control dispatcher does. Retire the domain reset offer
+      // before publishing the synchronous reply as well.
+      if(std::holds_alternative<HumanCommandCatalog>(reply->reply) && !effects_.retire_reset_offer()) reply->reply = HumanFailed{HumanError::reset_prepare};
       done(control_frames(std::move(*reply)));
       return Enqueue::queued;
     }

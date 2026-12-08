@@ -754,6 +754,24 @@ public:
   bool abandon_resident_control() {
     return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
   }
+  HumanReply command_catalogue(bool admits_side) {
+    auto snapshot = routes_.command_catalogue();
+    if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size()) return HumanFailed{HumanError::not_ready};
+    HumanCommandCatalog catalog;
+    catalog.commands.reserve(snapshot.rows.size());
+    for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {
+      auto& route = snapshot.rows[i];
+      auto declaration = human_commands[i];
+      std::vector<std::string> aliases;
+      for(auto alias : declaration.aliases)
+        if(!alias.empty()) aliases.emplace_back(alias);
+      if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name || route.aliases != aliases)
+        return HumanFailed{HumanError::not_ready};
+      if(!admits_side && declaration.command == Command::btw) continue;
+      catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
+    }
+    return catalog;
+  }
   HumanResidentStep begin_resident_control(HumanLine line) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>())
       return HumanResidentReply{HumanFailed{HumanError::not_ready}};
@@ -804,6 +822,7 @@ public:
     }
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
+    if(kind == Command::control && args.empty()) return resident_finish(command_catalogue(false));
     if((kind == Command::model && args.size() == 1 && args[0] == "refresh") || (kind == Command::refresh_model && args.empty())) {
       if(!refresh_source_) return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable});
       if(!resident_phase_.dispatch<RE::RefreshQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
@@ -1113,24 +1132,7 @@ private:
         break;
       }
       case Command::control:
-        if(args.empty()) {
-          auto snapshot = routes_.command_catalogue();
-          if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size()) return HumanFailed{HumanError::not_ready};
-          HumanCommandCatalog catalog;
-          catalog.commands.reserve(snapshot.rows.size());
-          for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {
-            auto& route = snapshot.rows[i];
-            auto declaration = human_commands[i];
-            std::vector<std::string> aliases;
-            for(auto alias : declaration.aliases)
-              if(!alias.empty()) aliases.emplace_back(alias);
-            if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name ||
-               route.aliases != aliases)
-              return HumanFailed{HumanError::not_ready};
-            catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
-          }
-          return catalog;
-        }
+        if(args.empty()) { return command_catalogue(true); }
         break;
       case Command::status:
         if(args.empty()) {

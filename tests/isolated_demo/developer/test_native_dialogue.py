@@ -33,12 +33,11 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-def assert_native_control_panel(panel):
+def assert_native_control_panel(panel, *, admits_side=True):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
-    assert [item["name"] for item in commands] == [
-        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit",
-    ]
+    expected = ["control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit"]
+    assert [item["name"] for item in commands] == (["btw"] if admits_side else []) + expected
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
@@ -649,6 +648,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                         if mode == "cli-common-resident":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             second = await connect()
+                            panel = await send(second, "/CONTROL@Pal")
+                            assert panel[-1]["type"] == "done"
+                            assert_native_control_panel(json.loads(panel[0]["text"]), admits_side=False)
+                            assert (await send(first, "/control extra"))[-1]["type"] == "error"
+                            assert not seen
                             cancelled = await first.send("cancelled question")
                             assert await asyncio.to_thread(mailbox_entered.wait, 10)
                             status = await send(second, "/status")
@@ -682,6 +686,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                             advice = await send(second, "/model mirror-offline low")
                             assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
                             assert json.loads(advice[0]["text"].splitlines()[0])["confirmable"]
+                            panel = await send(second, "/control")
+                            assert_native_control_panel(json.loads(panel[0]["text"]), admits_side=False)
+                            assert (await send(second, "/confirm"))[-1]["type"] == "error"
+                            advice = await send(second, "/model mirror-offline low")
+                            assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
                             # A different exact human scope cannot consume a
                             # pending confirmation, and invalidates that draft.
                             assert (await send(first, "/confirm"))[-1]["type"] == "error"
@@ -922,6 +931,12 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert fresh != token
                             assert (await send(first, "/confirm"))[-1]["type"] == "error"
                             assert (await send(first, "/reset confirm " + fresh))[-1]["type"] == "error"
+                            panel_token = reset_token(await send(first, "/reset"))
+                            panel = await send(first, "/control")
+                            assert panel[-1]["type"] == "done"
+                            assert_native_control_panel(json.loads(panel[0]["text"]), admits_side=False)
+                            assert (await send(first, "/reset confirm " + panel_token))[-1]["type"] == "error"
+                            assert reset_token(await send(first, "/reset")) != panel_token
                             assert not seen
                             initial = await send(first, "first question")
                             assert initial[0]["text"] == "/reset" and initial[-1]["type"] == "llm_done"

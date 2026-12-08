@@ -9362,3 +9362,23 @@ errors (2,676 bytes reachable in dependencies).
 Remaining private common-loop work: concurrent side question,
 control catalogue and the configuration socket. Wider production
 owner composition and full gates remain open. No deployment/push.
+
+### Common Resident human control catalogue
+
+The common local socket now implements `/control` using the same
+constexpr command declarations, route snapshot validation, typed
+catalogue result and socket presentation as the independent native
+human session. The common private graph omits `/btw` until its actual
+parallel side owner is connected; it does not advertise an unsupported
+capability. A panel read retires pending human selection advice and
+the actual domain reset offer before terminal delivery. Neither
+the command nor its result enters the model request or History.
+No new state machine or transition edge.
+
+The exception-disabled focused build succeeded. Four actual dialogue
+regressions passed (common resident, common reset, original native
+human session and independent socket); these check command spelling
+and alias normalization, malformed command refusal, selection and
+reset permit invalidation, and absence of provider submissions for
+the panel. The remaining private common-loop work is side question
+and configuration socket; production composition remains open.

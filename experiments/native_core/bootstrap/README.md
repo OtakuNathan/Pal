@@ -1112,7 +1112,11 @@ command's slot and do not create separate catalogue entries. This is not a
 list of model tools or a plugin discovery API.
 The existing session scope and pending-confirmation retirement semantics are
 unchanged. Both the private stdin and local socket presentation paths consume
-the typed receipt. Displaying the catalogue does not submit a model request,
+the typed receipt. The common Resident uses the same native declaration
+and validates the same route catalogue; its current private composition
+omits the not-yet-connected side question rather than advertising it.
+The synchronous panel also retires the domain reset offer before delivery.
+Displaying the catalogue does not submit a model request,
 change selection or add a message to History. Production plugin command
 catalogue composition remains a separate integration requirement.
 
