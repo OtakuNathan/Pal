@@ -56,12 +56,25 @@ public:
 // owner receipts (route, advice, confirmation, recipe binding).
 using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
                                            model::HostCatalogueRouteQuery, DialogueSwitchRequest, DialogueConfirmSelection>;
-using CatalogueControlResult = std::variant<DialogueStep, Fault>;
+// The profile belongs to the retained Identity owner. The common loop
+// merely starts the reserved continuation and observes its exact wake.
+struct IdentityPromptRead {};
+struct IdentityPromptWait {
+  std::uint64_t sequence;
+  int fd;
+  bool operator==(IdentityPromptWait const&) const = default;
+};
+struct IdentityPromptWake {
+  IdentityPromptWait wait;
+  int system = 0;
+};
+using ResidentControlWork = std::variant<CatalogueControlInput, DialogueCompactInput, IdentityPromptRead, IdentityPromptWait>;
+using CatalogueControlResult = std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake>;
 using DialogueEpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
 struct KeepDialogueRecipe {};
 struct DropDialogueRecipe {};
 using DialogueRecipeChange = std::variant<KeepDialogueRecipe, DialogueTextRecipe, DropDialogueRecipe>;
-using CatalogueControlProgress = std::variant<CatalogueControlInput, DialogueRecipeChange>;
+using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueRecipeChange>;
 using CatalogueControlDone = std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;
@@ -77,7 +90,7 @@ public:
   ~DialogueTextEffects();
   DialogueTextEffects(DialogueTextEffects const&) = delete;
   [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
-  [[nodiscard]] Enqueue catalogue(CatalogueControlInput, CatalogueControlDone) noexcept;
+  [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
   void quiesce(std::function<void()> joined) noexcept;

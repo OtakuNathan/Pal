@@ -9168,3 +9168,53 @@ socket: its asynchronous profile read still needs integration. The
 explicit compact/reset/refresh, unselected startup, configuration
 socket, preview, side question and remaining production gates are
 not claimed complete. No deployment, remote CI or push.
+
+### Persisted Identity and explicit compact on the common Resident
+
+The retained native Identity ReadLane now participates in one
+reserved human control transaction. Profile submission begins only
+after the effect reservation, using its exact owned read ticket and
+physical wake fd on the same common loop. No nested uv loop or
+blocking join on the ordinary/profile hot path. An invalid profile or
+receipt failure emits safe typed storage/transport evidence without
+submitting a provider request or changing the committed epoch.
+The actual Identity owner is still on its own FF read-only lane.
+
+Both explicit `/compact [timezone]` and compact-required human
+model confirmation use that same validated successor prompt.
+The source projection keeps its frozen identity until the actual
+compact install/checkpoint/reconcile receipts join. The common
+controller then queries the actual current route and replaces its
+recipe. A healthy uninstalled compact/handoff failure retains the
+old recipe. If compact has committed but selection is refused with
+known not-applied extent, rebind the committed epoch while reporting
+the selection failure; an uncertain or partial publication drops the
+recipe rather than silently continuing. The existing synchronous
+diagnostic shares profile projection, compact and selection terminal
+interpretation.
+
+Generated HumanResidentControlPhase now includes Profile and Compact
+states. HumanResidentProfileSafety checks exact profile receipt,
+validation before submission, no epoch mutation on bad profile, fresh
+or explicitly unavailable recipe, and no close before the pending
+profile joins. Updated generated relation conformance and TLC:
+three safe models and eight expected mutant counterexamples.
+
+The actual private persisted-profile socket fixture covers empty
+compact refusal, malformed stored identity, healthy rejected compact
+candidate and continued old frozen prompt, explicit compact success
+and updated persona visibility, failed identity during portable
+confirmation (permit retired), rejected handoff candidate and
+continued source generation, successful portable compact with later
+persona while SIGTERM waits for the actual provider receipt, and a
+successor process restoring the new selected model, epoch and
+compacted history. Commands and rejected bodies never enter the
+ordinary prompt. Fourteen focused tests passed and the final common
+socket rerun passed all three fixtures. Final persisted-profile two-process
+Memcheck: zero definite, indirect or possible loss and zero errors;
+2,676/3,532 reachable dependency bytes.
+
+Remaining common-loop work includes reset, catalogue refresh,
+unselected startup, side question, stream preview and configuration
+socket; production composition gates remain open. No production
+activation, push or remote CI.

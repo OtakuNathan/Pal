@@ -102,6 +102,7 @@ class DialogueTextEffects::Impl {
   std::optional<Active> active_;
   std::optional<Effect> pending_;
   std::optional<DialogueWait> waiting_;
+  std::optional<IdentityPromptWait> identity_wait_;
   CatalogueControlDone catalogue_done_;
   std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
@@ -152,12 +153,12 @@ class DialogueTextEffects::Impl {
   void control_result(CatalogueControlResult outcome) {
     bool failed = std::holds_alternative<Fault>(outcome);
     auto next = catalogue_done_(std::move(outcome), owner_->epoch());
-    if(auto* more = std::get_if<CatalogueControlInput>(&next)) {
+    if(auto* more = std::get_if<ResidentControlWork>(&next)) {
       if(failed) {
         poisoned_ = true;
         return finish_catalogue(DropDialogueRecipe{});
       }
-      return consume(std::visit([this](auto value) { return owner_->control(std::move(value)); }, std::move(*more)));
+      return run_control(std::move(*more));
     }
     finish_catalogue(std::get<DialogueRecipeChange>(std::move(next)));
   }
@@ -167,32 +168,45 @@ class DialogueTextEffects::Impl {
     if(catalogue_done_) return control_result(std::move(fault));
     fault_pending(std::move(fault));
   }
+  void watch_failed(int status) {
+    if(identity_wait_) {
+      auto wait = std::exchange(identity_wait_, {});
+      return control_result(IdentityPromptWake{*wait, status});
+    }
+    io_fault(status);
+  }
   void watch(DialogueWait wait) {
     waiting_ = std::move(wait);
-    auto fd = waiting_->fd;
+    watch_fd(waiting_->fd);
+  }
+  void watch_fd(int fd) {
     auto existing = std::find_if(watches_.begin(), watches_.end(), [fd](auto const& item) { return item && item->fd == fd; });
     if(existing == watches_.end()) {
       existing = std::find_if(watches_.begin(), watches_.end(), [](auto const& item) { return !item; });
-      if(existing == watches_.end()) return io_fault(UV_ENOSPC);
+      if(existing == watches_.end()) return watch_failed(UV_ENOSPC);
       auto slot = std::unique_ptr<Watch>(new(std::nothrow) Watch);
-      if(!slot) return io_fault(UV_ENOMEM);
+      if(!slot) return watch_failed(UV_ENOMEM);
       slot->owner = this;
       slot->fd = fd;
       int status = uv_poll_init(loop_, &slot->handle, fd);
-      if(status) return io_fault(status);
+      if(status) return watch_failed(status);
       slot->handle.data = slot.get();
       *existing = std::move(slot);
     }
     auto status = uv_poll_start(&(*existing)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
       auto& self = *static_cast<Watch*>(handle->data)->owner;
-      if(auto stopped = uv_poll_stop(handle); stopped) return self.io_fault(stopped);
-      if(status) return self.io_fault(status);
-      if(!self.waiting_) return self.io_fault(UV_EINVAL);
+      if(auto stopped = uv_poll_stop(handle); stopped) return self.watch_failed(stopped);
+      if(status) return self.watch_failed(status);
+      if(self.identity_wait_) {
+        auto wait = std::exchange(self.identity_wait_, {});
+        return self.control_result(IdentityPromptWake{*wait});
+      }
+      if(!self.waiting_) return self.watch_failed(UV_EINVAL);
       auto ticket = self.waiting_->ticket;
       self.waiting_.reset();
       self.consume(self.owner_->advance(ticket));
     });
-    if(status) io_fault(status);
+    if(status) watch_failed(status);
   }
   void save_boundary(DialogueStep step) {
     if(auto* opened = std::get_if<DialogueOpened>(&step)) active_->boundary = std::move(*opened);
@@ -397,20 +411,43 @@ public:
     recipe_ = std::move(recipe);
     return true;
   }
-  Enqueue catalogue(CatalogueControlInput input, CatalogueControlDone done) noexcept {
+  void run_control(ResidentControlWork input) {
+    std::visit(
+        [this](auto value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr(std::is_same_v<T, CatalogueControlInput>)
+            consume(std::visit([this](auto request) { return owner_->control(std::move(request)); }, std::move(value)));
+          else if constexpr(std::is_same_v<T, DialogueCompactInput>) consume(owner_->compact(std::move(value)));
+          else if constexpr(std::is_same_v<T, IdentityPromptRead>) control_result(value);
+          else {
+            identity_wait_ = value;
+            watch_fd(value.fd);
+          }
+        },
+        std::move(input));
+  }
+  Enqueue catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
-    if(active_ || pending_ || waiting_ || catalogue_done_) return Enqueue::full;
+    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_) return Enqueue::full;
     if(!done || !std::visit(
                     [this](auto const& value) {
-                      if constexpr(requires { value.generation; }) return value.generation == catalogue_generation_;
-                      else return true; // the domain checks the exact one-use advice ticket
+                      using T = std::decay_t<decltype(value)>;
+                      if constexpr(std::is_same_v<T, CatalogueControlInput>)
+                        return std::visit(
+                            [this](auto const& request) {
+                              if constexpr(requires { request.generation; }) return request.generation == catalogue_generation_;
+                              else return true; // domain checks exact advice
+                            },
+                            value);
+                      else if constexpr(std::is_same_v<T, DialogueCompactInput>) return value.generation == catalogue_generation_;
+                      else return std::is_same_v<T, IdentityPromptRead>; // a wait is a continuation, never initial admission
                     },
                     input))
       return Enqueue::invalid;
     // The reservation persists through every continuation. A shutdown
     // waits for the whole admitted transaction, not the first receipt.
     catalogue_done_ = std::move(done);
-    consume(std::visit([this](auto value) { return owner_->control(std::move(value)); }, std::move(input)));
+    run_control(std::move(input));
     return Enqueue::queued;
   }
   void quiesce(std::function<void()> joined) noexcept {
@@ -421,7 +458,7 @@ public:
   }
   Enqueue submit(Effect effect) noexcept {
     if(!on_owner()) return Enqueue::closed;
-    if(catalogue_done_ || pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
+    if(catalogue_done_ || identity_wait_ || pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
     auto ticket = std::visit([](auto const& request) { return request.ticket; }, effect);
     if(!ticket.sequence || !ticket.owner.generation || ticket.sequence <= last_sequence_) return Enqueue::duplicate;
     if(active_ && !same(active_->lease, ticket.owner)) return Enqueue::invalid;
@@ -481,7 +518,7 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
+    if(catalogue_done_ || identity_wait_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
     for(auto& watch : watches_) {
@@ -517,7 +554,7 @@ bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner>
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   return impl_->attach(loop, std::move(owner), std::move(recipe), std::move(sink));
 }
-Enqueue DialogueTextEffects::catalogue(CatalogueControlInput input, CatalogueControlDone done) noexcept {
+Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
   return impl_->catalogue(std::move(input), std::move(done));
 }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }

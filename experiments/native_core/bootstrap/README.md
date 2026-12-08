@@ -1776,11 +1776,20 @@ receipts; a recipe rebind failure invalidates ordinary admission and
 preserves the selection evidence. Shutdown joins the entire admitted
 control transaction, not merely its first model receipt.
 
+The private candidate now also admits explicit compact and portable
+handoff with actual persisted identity. The retained Identity ReadLane
+is started only after reservation of the control; the common loop
+watches its exact fd/ticket, and only the joined, validated projection
+may author the successor epoch. Identity changes never rewrite the
+source L. The old recipe survives a healthy, uninstalled compact
+failure; an installed epoch is rebound before ordinary admission.
+A failed profile or compact candidate remains an explicit terminal
+refusal. Shutdown joins the full identity/compact/selection/rebind
+chain before physical retirement.
+
 This private candidate still requires an already selected model at
-startup. It supports a portable compact handoff for fixture-authored
-identity, but persisted identity must gain its own nonblocking
-receipt path before that branch can be admitted. The independent
-`dialogue-socket` remains a diagnostic comparison path, including
-the remaining control, stream preview, side question and configuration
-operations. Missing capabilities are explicitly refused, not silently
-redirected to Python. This is not a production `run` selection.
+startup. The independent `dialogue-socket` remains a diagnostic
+comparison path, including remaining reset/refresh, stream preview,
+side question and configuration operations. Missing capabilities are
+explicitly refused, not silently redirected to Python. This is not a
+production `run` selection.

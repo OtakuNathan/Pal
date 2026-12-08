@@ -997,6 +997,21 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         else if constexpr(std::is_same_v<T, HumanRefused>) {
           Json refusal{{"event", "refused"}, {"reason", refusal_name(item.reason)}};
           if(item.reason == HumanRefusal::no_active_model) refusal["message"] = "No active model. Select one with /model.";
+          if(item.identity) {
+            Json facts{{"invalid_profile", item.identity->invalid_profile}};
+            if(item.identity->storage) facts["storage_code"] = static_cast<int>(*item.identity->storage);
+            if(item.identity->extent) facts["storage_extent"] = static_cast<int>(*item.identity->extent);
+            if(item.identity->sqlite) facts["sqlite_code"] = item.identity->sqlite;
+            if(item.identity->cleanup) facts["cleanup_code"] = item.identity->cleanup;
+            if(item.identity->transport) {
+              auto failure = *item.identity->transport;
+              facts["transport"] = {{"code", static_cast<int>(failure.code)},
+                                    {"extent", static_cast<int>(failure.extent)},
+                                    {"system", failure.system},
+                                    {"cleanup", failure.cleanup}};
+            }
+            refusal["identity"] = std::move(facts);
+          }
           return rendered(render_control_fault(output, item.evidence) && output(DisplayKind::failure, std::move(refusal)));
         } else if constexpr(std::is_same_v<T, HumanFailed>) {
           if(item.stage != HumanError::selection_commit && !render_control_fault(output, item.control)) return DisplayResult::failed;

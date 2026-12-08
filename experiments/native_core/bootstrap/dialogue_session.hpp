@@ -58,9 +58,17 @@ struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
   std::optional<DialogueFault> fault;
 };
+struct HumanIdentityEvidence {
+  std::optional<persistence::Failure> transport;
+  std::optional<identity::StorageCode> storage;
+  std::optional<identity::StorageExtent> extent;
+  int sqlite = 0, cleanup = 0;
+  bool invalid_profile = false;
+};
 struct HumanRefused {
   HumanRefusal reason;
   HumanControlEvidence evidence{};
+  std::optional<HumanIdentityEvidence> identity{};
 };
 struct HumanFailed {
   HumanError stage;
@@ -122,12 +130,19 @@ struct HumanSwitchRoute {
 };
 struct HumanSwitchAdvice {};
 struct HumanSwitchConfirm {};
-struct HumanSwitchRebind {
-  HumanReply selection;
+struct HumanProfileRead {
+  std::variant<DialogueConfirmSelection, DialogueCompactInput> operation;
+  std::optional<IdentityPromptWait> waiting;
 };
-using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanSwitchConfirm, HumanSwitchRebind>;
+struct HumanCompactCompletion {};
+struct HumanRecipeRebind {
+  HumanReply outcome;
+  std::optional<std::string> expected_endpoint;
+};
+using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanProfileRead, HumanSwitchConfirm,
+                                               HumanCompactCompletion, HumanRecipeRebind>;
 struct HumanResidentQuery {
-  CatalogueControlInput input;
+  ResidentControlWork input;
   HumanResidentContinuation next;
 };
 struct HumanResidentReply {

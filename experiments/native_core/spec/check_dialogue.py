@@ -99,6 +99,24 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        profile = SPEC / "HumanResidentProfileSafety.tla"
+        check(profile, "resident_profile", phase)
+        for name, before, after, invariant in (
+            ("resident_profile_wrong_receipt", r"observed=ticket /\ claimed'=observed", r"claimed'=observed", "ExactProfileReceipt"),
+            ("resident_profile_submit_without_profile", r'/\ ticket=0 /\ valid /\ claimed=expected', r'/\ TRUE', "ProfileBeforeSubmission"),
+            ("resident_profile_failure_mutates_epoch", r"""/\ UNCHANGED <<ticket,expected,claimed,serial,valid,epoch,recipeEpoch,closing>>""",
+             r"""/\ epoch'=epoch+1 /\ UNCHANGED <<ticket,expected,claimed,serial,valid,recipeEpoch,closing>>""", "RejectedProfilePreservesEpoch"),
+            ("resident_profile_stale_epoch", r"/\ recipeEpoch' \in {epoch,0}", r"/\ recipeEpoch'=recipeEpoch", "IdleRecipeEpoch"),
+        ):
+            source = profile.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / profile.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
