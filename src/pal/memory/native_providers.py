@@ -7,6 +7,8 @@ absent. The adapter lock protects exact payload association, not plugin work.
 from __future__ import annotations
 
 from threading import RLock
+from pathlib import Path
+import os
 from typing import Protocol, cast
 
 from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
@@ -26,16 +28,43 @@ class _Directory(Protocol):
     def read(self) -> View: ...
     def selection(self) -> tuple[int, str]: ...
     def adopt(self, value: tuple[str, bool]) -> tuple[int, str]: ...
+    def committed(self, facts: tuple[str, str, str, str]) -> tuple[int, bool]: ...
+    def bound(self, facts: tuple[str, str, str, bool]) -> tuple[int, bool]: ...
+
+
+class _CatalogIdentity(Protocol):
+    def observe(self, value: tuple[bytes, bool]) -> int: ...
 
 
 class _Module(Protocol):
     L3_DIRECTORY_ENABLED: int
     def L3Directory(self, version: int) -> _Directory: ...
+    def L3CatalogIdentity(self, version: int) -> _CatalogIdentity: ...
 
 
 def _check(code: int) -> None:
     if code != 0:
         raise RuntimeError(f"native L3 directory refused (code={code})")
+
+
+class NativeL3CatalogIdentity:
+    """Native scope stores filesystem identity; no Python shadow path."""
+
+    def __init__(self, owner: _CatalogIdentity) -> None:
+        self._owner = owner
+
+    def _observe(self, path: Path, *, record: bool) -> None:
+        code = self._owner.observe((os.fsencode(path), record))
+        if code == 2:
+            raise ValueError("L3 publication cannot replace the committed Memory catalog")
+        if code != 0:
+            raise RuntimeError(f"native L3 catalog identity refused (code={code})")
+
+    def validate(self, path: Path) -> None:
+        self._observe(path, record=False)
+
+    def record(self, path: Path) -> None:
+        self._observe(path, record=True)
 
 
 class NativeL3ProviderSelector(L3ProviderSelector):
@@ -60,11 +89,26 @@ class NativeL3ProviderSelector(L3ProviderSelector):
         _check(code)
 
 
+    def is_committed(self, provider_id: str, generation_id: str, *,
+                     catalog_provider: str, catalog_generation: str) -> bool:
+        code, ready = self._owner.committed((provider_id, generation_id, catalog_provider, catalog_generation))
+        _check(code)
+        return ready
+
+    def is_bound(self, provider_id: str, generation_id: str, *,
+                 repository_generation: str, backend_ready: bool) -> bool:
+        code, ready = self._owner.bound((provider_id, generation_id, repository_generation, backend_ready))
+        _check(code)
+        return ready
+
+
 class NativeL3PluginRegistry:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if getattr(native, "L3_DIRECTORY_ENABLED", 0) != 1 or not callable(getattr(native, "L3Directory", None)):
-            raise RuntimeError("native L3 directory contract unavailable")
+        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 2
+                or not all(callable(getattr(native, name, None)) for name in ("L3Directory", "L3CatalogIdentity"))):
+            raise RuntimeError("native L3 directory/catalog contract unavailable")
+        self._module = native
         self._owner = native.L3Directory(1)
         self._payloads: dict[int, L3ProviderPort] = {}
         self._next_payload = 1
@@ -72,6 +116,9 @@ class NativeL3PluginRegistry:
 
     def selector(self) -> NativeL3ProviderSelector:
         return NativeL3ProviderSelector(self._owner, self.require)
+
+    def catalog_identity(self) -> NativeL3CatalogIdentity:
+        return NativeL3CatalogIdentity(self._module.L3CatalogIdentity(1))
 
     def _resolve(self, ticket: int, payload: int) -> L3ProviderPort | None:
         if not ticket and not payload:

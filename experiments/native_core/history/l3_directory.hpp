@@ -20,6 +20,44 @@ struct ProviderSelectionReceipt {
   std::string id;
 };
 
+struct CommittedGenerationFacts {
+  std::string provider, generation, catalog_provider, catalog_generation;
+};
+struct BoundGenerationFacts {
+  std::string provider, generation, repository_generation;
+  bool backend_ready;
+};
+struct GenerationDecision {
+  ModuleCode code = ModuleCode::ok;
+  bool ready = false;
+};
+// Catalog identity is a scoped value, separate from the shared selected
+// provider. Borrowed contexts keep the same legacy per-service path scope.
+enum class CatalogCode { ok, invalid, conflict, foreign_owner };
+struct CatalogPath {
+  std::string bytes;
+  bool record = false;
+};
+struct CatalogReceipt {
+  CatalogCode code;
+};
+template <bool affine> class L3CatalogIdentity final {
+  const std::thread::id thread_ = std::this_thread::get_id();
+  std::optional<std::string> path_;
+
+public:
+  [[nodiscard]] CatalogReceipt observe(CatalogPath value) {
+    if constexpr(affine)
+      if(std::this_thread::get_id() != thread_) return {CatalogCode::foreign_owner};
+    if(value.bytes.empty() || value.bytes.find('\0') != value.bytes.npos) return {CatalogCode::invalid};
+    if(path_ && *path_ != value.bytes) return {CatalogCode::conflict};
+    if(value.record && !path_) path_ = std::move(value.bytes);
+    return {CatalogCode::ok};
+  }
+};
+using ResidentL3CatalogIdentity = L3CatalogIdentity<true>;
+using SerializedL3CatalogIdentity = L3CatalogIdentity<false>;
+
 inline bool valid_provider_id(std::string_view id) noexcept {
   auto first = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
   if(id.empty() || !first(id.front())) return false;
@@ -63,6 +101,14 @@ public:
   [[nodiscard]] ProviderSelectionReceipt selection() const {
     if(!on_owner()) return {ModuleCode::foreign_owner, {}};
     return {ModuleCode::ok, selected_};
+  }
+  [[nodiscard]] GenerationDecision committed(CommittedGenerationFacts value) const {
+    if(!on_owner()) return {ModuleCode::foreign_owner};
+    return {ModuleCode::ok, value.provider == value.catalog_provider && value.generation == value.catalog_generation};
+  }
+  [[nodiscard]] GenerationDecision bound(BoundGenerationFacts value) const {
+    if(!on_owner()) return {ModuleCode::foreign_owner};
+    return {ModuleCode::ok, value.generation == value.repository_generation && value.backend_ready && selected_ == value.provider};
   }
   [[nodiscard]] ProviderSelectionReceipt adopt(ProviderSelection value) {
     if(!on_owner()) return {ModuleCode::foreign_owner, {}};

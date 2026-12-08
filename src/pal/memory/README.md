@@ -29,8 +29,14 @@ objects keyed by the returned payload ticket; a detached inventory is not
 an alternate registration authority. A withdrawn selected provider remains
 selected but unresolved until that exact ID returns or the committed catalog
 selects another ID. Borrowed memory contexts share this directory and
-selection. Catalog transactions, repository access and concrete L3 callbacks
-retain their current contracts; they are not implemented by the directory.
+selection. The per-service native catalog identity owns the opaque filesystem
+path bytes and refuses a different catalog (validation does not claim it).
+Generation admission and readiness compare the exact catalog/provider and
+repository facts against the native selected identity. A final catalog
+claim refused after preliminary validation withdraws the candidate's exact
+registration. Catalog transactions, repository access and concrete L3
+callbacks retain their current contracts; they are not implemented by the
+directory.
 
 Exposes:
 - `MemoryQuery`

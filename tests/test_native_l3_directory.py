@@ -208,6 +208,9 @@ def test_native_l3_preserves_real_committed_catalog_binding(native_module, tmp_p
         memory.adopt_l3_generation(provider.provider_id, generation)
         assert memory.l3_selector.resolve() is provider
         assert provider.repository.generation_id == generation
+        actual_ready = provider.generation_is_bound(generation)
+        assert memory.is_l3_generation_bound(provider.provider_id, generation) == actual_ready
+        assert not memory.is_l3_generation_bound(provider.provider_id, "uncommitted")
         foreign_storage = MemoryStorage(tmp_path / "foreign")
         foreign_storage.create_initial()
         foreign = SQLiteVecL3Plugin(memory, repository=foreign_storage.open(), provider_id="foreign",
@@ -233,3 +236,90 @@ def test_native_l3_directory_accepts_existing_serialized_adapter_threads(native_
         assert all(registry.get(provider.provider_id) is provider for provider in providers)
         list(pool.map(registry.unregister, providers))
     assert not registry.plugins and not registry._payloads
+
+
+def test_native_l3_catalog_identity_preserves_per_service_scope(native_module, tmp_path):
+    from pal.memory.native_providers import NativeL3CatalogIdentity
+    from pal.memory.providers import L3CatalogIdentity
+
+    registry = NativeL3PluginRegistry(native_module)
+    legacy = L3CatalogIdentity()
+    native = registry.catalog_identity()
+    same_path = tmp_path / "a" / "." / "archive.sqlite3"
+    path = tmp_path / "a" / "archive.sqlite3"
+    other = tmp_path / "b" / "archive.sqlite3"
+    for guard in (legacy, native):
+        guard.validate(path)
+        guard.validate(other)  # observation must not bind
+        guard.record(path)
+        guard.record(same_path)
+        with pytest.raises(ValueError, match="cannot replace the committed Memory catalog"):
+            guard.validate(other)
+        with pytest.raises(ValueError, match="cannot replace the committed Memory catalog"):
+            guard.record(other)
+        guard.validate(path)
+    assert native._owner.observe((b"x\0y", True)) == 1
+    assert native_module.L3CatalogIdentity(999).observe((b"path", True)) == 1
+    memory = MemoryService(providers=registry, l2_store=None)
+    assert isinstance(memory._l3_catalog, NativeL3CatalogIdentity)
+    memory._l3_catalog.record(path)
+    borrowed = memory.borrow_context()
+    assert borrowed.providers is memory.providers and borrowed.l3_selector is memory.l3_selector
+    assert isinstance(borrowed._l3_catalog, NativeL3CatalogIdentity)
+    borrowed._l3_catalog.validate(other)  # distinct per-context scope, as in legacy
+    borrowed._l3_catalog.record(other)
+    with pytest.raises(ValueError):
+        memory._l3_catalog.validate(other)
+
+
+def test_native_l3_generation_facts_match_independent_policy(native_module):
+    from itertools import product
+    from pal.memory.swap_state import binding_ready
+
+    registry = NativeL3PluginRegistry(native_module)
+    native = registry.selector()
+    legacy = L3ProviderSelector(L3PluginRegistry().require)
+    for selected, requested, catalog_provider, requested_generation, catalog_generation in product(
+            ("one", "two"), ("one", "two"), ("one", "two"), ("g1", "g2"), ("g1", "g2")):
+        native._adopt(selected)
+        legacy._adopt(selected)
+        args = dict(catalog_provider=catalog_provider, catalog_generation=catalog_generation)
+        assert native.is_committed(requested, requested_generation, **args) == legacy.is_committed(
+            requested, requested_generation, **args) == (
+                requested == catalog_provider and requested_generation == catalog_generation)
+        for ready in (True, False):
+            args = dict(repository_generation=catalog_generation, backend_ready=ready)
+            assert native.is_bound(requested, requested_generation, **args) == legacy.is_bound(
+                requested, requested_generation, **args) == binding_ready(
+                    requested_generation == catalog_generation, ready, selected == requested)
+    invalid = native_module.L3Directory(999)
+    assert invalid.committed(("one", "g1", "one", "g1")) == (2, False)
+    assert invalid.bound(("one", "g1", "g1", True)) == (2, False)
+
+
+def test_native_l3_catalog_record_refusal_compensates_exact_registration(native_module, tmp_path, monkeypatch):
+    from pal.memory.embedding import HashingEmbedder
+    from pal.memory.storage import MemoryStorage
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    storage = MemoryStorage(tmp_path / "candidate")
+    storage.create_initial()
+    memory = MemoryService(providers=NativeL3PluginRegistry(native_module), l2_store=None)
+    candidate = SQLiteVecL3Plugin(memory, repository=storage.open(), embedder=HashingEmbedder())
+    guard = memory._l3_catalog
+    original_record = guard.record
+
+    def competing_record(path):
+        # A different catalog becomes bound after the preliminary validation.
+        original_record(tmp_path / "different" / "archive.sqlite3")
+        original_record(path)
+
+    monkeypatch.setattr(guard, "record", competing_record)
+    try:
+        with pytest.raises(ValueError, match="cannot replace the committed Memory catalog"):
+            memory.register_l3_provider(candidate)
+        assert memory.providers.get(candidate.provider_id) is None
+        assert tuple(memory.providers.plugins) == ("null_l3",)
+        assert memory.l3_selector.active_provider_id == "null_l3"
+    finally:
+        candidate.repository.close()

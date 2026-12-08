@@ -6103,3 +6103,38 @@ two real-local-HTTP dialogue/restore cases. The new facade passes focused
 mypy; changed existing files have 84 baseline diagnostics compared with
 88 on the exact parent, no new diagnostics. Core CTest registration includes
 the new suite. No activation and no remote CI.
+
+### Native L3 catalog identity and generation facts
+
+The L3 directory contract is now version 2. The actual Memory facade
+keeps a native per-service catalog identity (opaque filesystem bytes);
+there is no Python path shadow in native composition. A read-only
+validation does not claim that identity, the first accepted record does,
+and a differing catalog refuses. Borrowed scopes preserve the independent
+legacy catalog-scope behavior while sharing provider selection. A refusal
+at record time after preliminary validation withdraws the exact candidate
+registration, preserves the original error, and reports rollback failure
+if withdrawal itself fails.
+
+The C++ directory now also evaluates committed catalog generation/provider
+facts and repository binding readiness against its own selected provider.
+The storage/provider adapter obtains the real facts and performs the
+existing generation binding I/O; a mismatched source generation still
+avoids the active-provider read. It does not construct a duplicate
+selection readiness decision. No external permission, provider implementation
+or invocation changes. This is catalog identity and pure fact validation,
+not migration of the SQLite catalog transaction, full Memory owner or
+provider generation-effect settlement. There is no new phase topology.
+
+Actual native CTest and Memcheck passed in the checked exception-disabled
+build (zero bytes in use, zero errors). Independent differential cases
+cover both catalog paths and all 32 committed / 64 readiness combinations,
+and the native test exercises false validation, exact repeat, foreign
+thread/version and invalid path. Actual SQLite registration, committed
+generation binding, post-validation catalog conflict with exact rollback,
+borrowed scope and actual Native Bootstrap all pass. Final relevant
+regression suite 101 passed, including the two real-local-HTTP
+dialogue/restore cases; separate portable regression 75 passed.
+Focused registry mypy passed. Exact parent comparison for the four
+changed existing sources: 73 diagnostics vs 74, no new diagnostics.
+No live activation or remote CI.

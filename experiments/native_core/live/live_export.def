@@ -1105,11 +1105,24 @@ BEGIN_CLASS(pal_live, L3Directory)
     BEGIN_MEMBER_CALLABLE_GROUP(adopt)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::ProviderSelectionReceipt, ::pal::native_v1::memory::ProviderSelection)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(committed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::GenerationDecision, ::pal::native_v1::memory::CommittedGenerationFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(bound)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::GenerationDecision, ::pal::native_v1::memory::BoundGenerationFacts)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(lookup)
         DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleView)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, L3CatalogIdentity)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::CatalogReceipt, ::pal::native_v1::memory::CatalogPath)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pal.foundation.diagnostics import exception_report
 from pal.foundation.native_ir_pin import NativeIRPin
-from pal.memory.swap_state import binding_ready
 
 from pal.shared.result_snapshot import ResultSnapshotRef
 
@@ -69,8 +68,8 @@ from pal.memory.compact import (
     flatten_l1_context,
     normalize_l1_transcript,
 )
-from pal.memory.providers import L3PluginRegistry
-from pal.memory.native_providers import NativeL3PluginRegistry
+from pal.memory.providers import L3CatalogIdentity, L3PluginRegistry
+from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
@@ -348,7 +347,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     _conversation_turns: set[str] = field(default_factory=set, init=False, repr=False)
     _conversation_times: dict[tuple[str, str], str] = field(default_factory=dict, init=False, repr=False)
     on_generation_work: Callable[[], None] | None = field(default=None, repr=False)
-    _l3_catalog: Any = field(default=None, init=False, repr=False)
+    _l3_catalog: L3CatalogIdentity | NativeL3CatalogIdentity = field(default_factory=L3CatalogIdentity, init=False, repr=False)
     history_owner_factory: HistoryOwnerFactory | None = field(default=None, repr=False)
 
     # A role's result cites L3 identities. The resident needs no recall ledger.
@@ -392,6 +391,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return self.reviews.delivery(state, route, opening=True)
 
     def __post_init__(self) -> None:
+        if isinstance(self.providers, NativeL3PluginRegistry):
+            self._l3_catalog = self.providers.catalog_identity()
         if self.providers.get("null_l3") is None:
             self.providers.register(DetachedL3Provider())
         if self.l3_selector is None:
@@ -424,7 +425,16 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         self.providers.register(provider)
         port = provider.generation_port
         if port is not None:
-            self._l3_catalog = port.repository.catalog.catalog_path
+            try:
+                self._l3_catalog.record(port.repository.catalog.catalog_path)
+            except BaseException as primary:
+                # A changed catalog must not leave a newly published
+                # candidate behind. Withdraw only this exact registration.
+                try:
+                    self.providers.unregister(provider)
+                except BaseException as cleanup:
+                    primary.add_note(f"L3 registration rollback failed: {cleanup}")
+                raise
             generation = port.repository.generation_id if port.repository.read_only else port.repository.catalog.current()
             selector._adopt(port.repository.catalog.provider_for_generation(generation))
         else:
@@ -435,26 +445,37 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     def adopt_l3_generation(self, provider_id: str, generation_id: str) -> None:
         provider = self.providers.require(provider_id)
         port = provider.generation_port
-        if (port is None or port.repository.catalog.current() != generation_id
-                or port.repository.catalog.active_provider_id() != provider_id):
+        selector = self.l3_selector
+        if port is None or selector is None:
+            raise RuntimeError("L3 selection requires a committed memory generation")
+        catalog = port.repository.catalog
+        current = catalog.current()
+        # Preserve the original I/O short-circuit for a mismatched generation.
+        # The final decision comes from the selected identity owner.
+        active = catalog.active_provider_id() if current == generation_id else ""
+        if not selector.is_committed(provider_id, generation_id, catalog_provider=active,
+                                     catalog_generation=current):
             raise RuntimeError("L3 selection requires a committed memory generation")
         port.bind_generation(generation_id)
-        self.l3_selector._adopt(provider_id)
+        selector._adopt(provider_id)
 
     def is_l3_generation_bound(self, provider_id: str, generation_id: str) -> bool:
         provider = self.providers.get(provider_id)
         if provider is None or not provider.mounted or provider.generation_port is None:
             return False
         port = provider.generation_port
-        return binding_ready(port.repository.generation_id == generation_id,
-                             port.generation_is_bound(generation_id),
-                             self.l3_selector is not None and self.l3_selector.active_provider_id == provider_id)
+        repository_generation = port.repository.generation_id
+        backend_ready = port.generation_is_bound(generation_id)
+        selector = self.l3_selector
+        return selector is not None and selector.is_bound(
+            provider_id, generation_id, repository_generation=repository_generation,
+            backend_ready=backend_ready)
 
     def validate_l3_provider(self, provider: L3ProviderPort, *, module_id: str) -> None:
         self.providers.validate(provider, module_id=module_id)
         port = provider.generation_port
-        if port is not None and self._l3_catalog is not None and self._l3_catalog != port.repository.catalog.catalog_path:
-            raise ValueError("L3 publication cannot replace the committed Memory catalog")
+        if port is not None:
+            self._l3_catalog.validate(port.repository.catalog.catalog_path)
 
     def unregister_l3_provider(self, provider: L3ProviderPort) -> None:
         self.providers.unregister(provider)

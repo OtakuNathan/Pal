@@ -15,4 +15,48 @@ template <> struct py_backend::converter<::pal::native_v1::memory::ProviderSelec
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), converter<std::string>::to(ctx, std::move(value.id))));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::memory::CommittedGenerationFacts> {
+  using Value = ::pal::native_v1::memory::CommittedGenerationFacts;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto generation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto selected = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto committed = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!provider || !generation || !selected || !committed) return {};
+    return Value{std::move(*provider), std::move(*generation), std::move(*selected), std::move(*committed)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::memory::BoundGenerationFacts> {
+  using Value = ::pal::native_v1::memory::BoundGenerationFacts;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto generation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto repository = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto* ready = PyTuple_GET_ITEM(raw, 3);
+    if(!provider || !generation || !repository || !PyBool_Check(ready)) return {};
+    return Value{std::move(*provider), std::move(*generation), std::move(*repository), ready == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::memory::GenerationDecision> {
+  static PyObject* to(context_t&, ::pal::native_v1::memory::GenerationDecision value) {
+    return history_py_detail::checked(Py_BuildValue("(iO)", static_cast<int>(value.code), value.ready ? Py_True : Py_False));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::memory::CatalogPath> {
+  using Value = ::pal::native_v1::memory::CatalogPath;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto* bytes = PyTuple_GET_ITEM(raw, 0);
+    auto* flag = PyTuple_GET_ITEM(raw, 1);
+    if(!PyBytes_CheckExact(bytes) || !PyBool_Check(flag)) return {};
+    return Value{std::string(PyBytes_AS_STRING(bytes), static_cast<std::size_t>(PyBytes_GET_SIZE(bytes))), flag == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::memory::CatalogReceipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::memory::CatalogReceipt value) {
+    return history_py_detail::checked(PyLong_FromLong(static_cast<int>(value.code)));
+  }
+};
 }

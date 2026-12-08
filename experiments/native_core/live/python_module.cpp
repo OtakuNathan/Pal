@@ -199,6 +199,18 @@ public:
     if(!valid_) return {Code::invalid, {}};
     return access_.write([value = std::move(value)](Value& owner) mutable { return owner.adopt(std::move(value)); });
   }
+  ::pal::native_v1::memory::GenerationDecision committed(::pal::native_v1::memory::CommittedGenerationFacts value) const {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([value = std::move(value)](Value const& owner) mutable { return owner.committed(std::move(value)); });
+  }
+  ::pal::native_v1::memory::GenerationDecision bound(::pal::native_v1::memory::BoundGenerationFacts value) const {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    auto access = access_.borrow_ro();
+    return access.read([value = std::move(value)](Value const& owner) mutable { return owner.bound(std::move(value)); });
+  }
   Receipt lookup(std::string id) const {
     if(!caller()) return {Code::foreign_owner};
     if(!valid_) return {Code::invalid};
@@ -210,6 +222,29 @@ public:
     if(!valid_) return {Code::invalid};
     auto access = access_.borrow_ro();
     return access.read([](Value const& owner) { return owner.read(); });
+  }
+};
+class L3CatalogIdentity {
+  using Value = ::pal::native_v1::memory::SerializedL3CatalogIdentity;
+  using Code = ::pal::native_v1::memory::CatalogCode;
+  const std::int64_t interpreter_ = PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  const bool valid_;
+  Value value_;
+  lease::access::exclusive_access<Value, lease::access::shared> access_;
+  bool caller() const noexcept {
+#ifdef Py_GIL_DISABLED
+    return false;
+#else
+    return PyGILState_Check() && PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get())) == interpreter_;
+#endif
+  }
+
+public:
+  explicit L3CatalogIdentity(unsigned version) : valid_(version == 1), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
+  ::pal::native_v1::memory::CatalogReceipt observe(::pal::native_v1::memory::CatalogPath value) {
+    if(!caller()) return {Code::foreign_owner};
+    if(!valid_) return {Code::invalid};
+    return access_.write([value = std::move(value)](Value& owner) mutable { return owner.observe(std::move(value)); });
   }
 };
 class PortRoster {
@@ -1371,6 +1406,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::PromptFragmentRegistry::register_all(*state->context, module);
     portal::exports::ModuleRoster::register_all(*state->context, module);
     portal::exports::L3Directory::register_all(*state->context, module);
+    portal::exports::L3CatalogIdentity::register_all(*state->context, module);
     portal::exports::PortRoster::register_all(*state->context, module);
     portal::exports::ModulePublication::register_all(*state->context, module);
     portal::exports::ModuleLifecycleDirectory::register_all(*state->context, module);
@@ -1660,7 +1696,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "L3_DIRECTORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "L3_DIRECTORY_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||

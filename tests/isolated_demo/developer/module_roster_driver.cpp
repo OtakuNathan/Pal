@@ -98,4 +98,27 @@ int main() {
   assert(providers.adopt({"null_l3", false}).id == "null_l3");
   assert(providers.adopt({"null_l3", true}).id == "null_l3");
   assert(providers.adopt({"replacement", true}).id == "replacement");
+
+  using namespace pal::native_v1::memory;
+  ResidentL3CatalogIdentity catalog;
+  assert(catalog.observe({"first", false}).code == CatalogCode::ok);
+  assert(catalog.observe({"other", false}).code == CatalogCode::ok); // validation is not a claim
+  assert(catalog.observe({"first", true}).code == CatalogCode::ok);
+  assert(catalog.observe({"first", true}).code == CatalogCode::ok);
+  assert(catalog.observe({"other", false}).code == CatalogCode::conflict);
+  assert(catalog.observe({"other", true}).code == CatalogCode::conflict);
+  assert(catalog.observe({"", true}).code == CatalogCode::invalid);
+  std::thread foreign_catalog([&] { foreign = catalog.observe({"first", false}).code == CatalogCode::foreign_owner; });
+  foreign_catalog.join();
+  assert(foreign);
+  assert(catalog.observe({"first", false}).code == CatalogCode::ok);
+  assert(providers.committed({"replacement", "one", "replacement", "one"}).ready);
+  assert(!providers.committed({"replacement", "one", "replacement", "two"}).ready);
+  assert(!providers.committed({"replacement", "one", "other", "one"}).ready);
+  for(bool repository_current : {false, true})
+    for(bool backend_ready : {false, true})
+      for(bool selected : {false, true}) {
+        auto bound = providers.bound({selected ? "replacement" : "other", "one", repository_current ? "one" : "two", backend_ready});
+        assert(bound.code == ModuleCode::ok && bound.ready == (repository_current && backend_ready && selected));
+      }
 }

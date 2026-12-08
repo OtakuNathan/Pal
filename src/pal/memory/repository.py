@@ -26,6 +26,7 @@ from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
 from pal.memory.embedding_space import read_space, require_vector
 
 from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
+from pal.memory.swap_state import binding_ready
 from pal.shared.text_search import compile_jieba_fts_queries, jieba_fts_text, normalize_search_text
 
 
@@ -45,6 +46,15 @@ class L3ProviderSelector:
     def adopt_default(self, provider_id: str) -> None:
         if self.active_provider_id == "null_l3" and provider_id != "null_l3":
             self._adopt(provider_id)
+
+    def is_committed(self, provider_id: str, generation_id: str, *,
+                     catalog_provider: str, catalog_generation: str) -> bool:
+        return catalog_generation == generation_id and catalog_provider == provider_id
+
+    def is_bound(self, provider_id: str, generation_id: str, *,
+                 repository_generation: str, backend_ready: bool) -> bool:
+        return binding_ready(repository_generation == generation_id, backend_ready,
+                             self.active_provider_id == provider_id)
 
     def resolve(self) -> L3ProviderPort:
         return self.resolver(self.active_provider_id)
