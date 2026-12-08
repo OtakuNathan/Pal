@@ -21,6 +21,7 @@ def main() -> int:
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--local-text-only", action="store_true", help="Check only the local Resident channel relation and receipt guards")
     parser.add_argument("--resident-control-only", action="store_true", help="Check only the common human model-control transaction and guards")
+    parser.add_argument("--cold-roster-only", action="store_true", help="Check only the explicit cold passive roster introduction guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -44,6 +45,30 @@ def main() -> int:
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
+
+    def check_cold_roster(work):
+        roster = SPEC / "ColdRosterIntroductionSafety.tla"
+        check(roster, "cold_roster_introduction")
+        for name, before, after, invariant in (
+            ("cold_roster_wrong_fingerprint", r"/\ authenticated /\ digest=source", r"/\ authenticated", "ExactSource"),
+            ("cold_roster_untrusted_introduction", r"(source \in Prior /\ trusted)", r"(source \in Prior)", "TrustedIntroduction"),
+            ("cold_roster_unknown_module", r"(source \in Prior /\ trusted)", r"(trusted)", "TrustedIntroduction"),
+            ('cold_roster_replace_existing', 'IF accepted\' /\\ "execution" \\in source THEN priorClock ELSE 0', "IF accepted' THEN 0 ELSE 0", 'ExistingPreserved'),
+            ('cold_roster_fabricated_input', 'IF accepted\' /\\ "execution" \\in source THEN priorClock ELSE 0', 'IF accepted\' /\\ "execution" \\in source THEN priorClock ELSE 1', 'NoFabricatedHistory'),
+            ('cold_roster_unsaved_publication', '/\\ last\'="prepare"', '/\\ last\'="prepare" /\\ saved\'=TRUE', 'OnlyActualSave'),
+        ):
+            source = roster.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / roster.name
+            altered = source.replace(before, after, 1)
+            if name == "cold_roster_unsaved_publication":
+                altered = altered.replace("ordinary,durable,durableClock,saved,repairRequired,repaired>>", "ordinary,durable,durableClock,repairRequired,repaired>>", 1)
+            module.write_text(altered)
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
 
     def check_local_text(work):
         local_text_phase = SPEC / "LocalResidentTextPhase.tla"
@@ -223,6 +248,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
+        if args.cold_roster_only:
+            check_cold_roster(work)
+            return 0
         if args.local_text_only:
             check_local_text(work)
             return 0
@@ -642,6 +670,7 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [ingress_phase, outbox_phase], invariant)
+        check_cold_roster(work)
         check_local_text(work)
         check_resident_control(work)
         human_phase = SPEC / "HumanSessionPhase.tla"

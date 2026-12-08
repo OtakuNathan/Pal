@@ -107,8 +107,20 @@ alongside Memory and Checklist. A checkpoint carrying result snapshots,
 file snapshot metadata or file-result ownership requires a corresponding
 result owner and is refused before generation; this composition grants
 no tool or file access. Omitting a persisted module remains a refusal.
-The actual legacy-to-native handoff fixture now resumes ordinary dialogue
-and restarts with the complete three-module checkpoint.
+The installed bundle now declares this exact three-module roster too,
+without a private deployment override. Its explicit cold introduction
+policy recognizes only the authenticated predecessor Memory-only and
+Memory+Checklist fingerprints. The original envelope must pass the
+existing predecessor manifest admission; the detached successor
+introduces a fresh empty Execution v2 clock, not reconstructed old
+input identities or file grants. The normal next durable save rebases
+onto the complete current roster; a cold start/quit alone never writes
+the introduced snapshot. Explicit deployments retain their requested
+manifest contract and cannot borrow the installed upgrade policy.
+Existing Execution v2 state is preserved, not replaced. The actual
+legacy-to-native handoff fixture now resumes ordinary dialogue and
+restarts with the complete three-module checkpoint through the
+manifest-free common socket as well as the explicit diagnostic path.
 
 The detached diagnostic reports only a preparation/absence receipt, sequence, or refusal
 stage; it cannot certify other modules' opaque payloads or their later

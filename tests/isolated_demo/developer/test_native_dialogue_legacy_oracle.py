@@ -26,6 +26,7 @@ CONTROL_ORACLES = ("effort", "model", "handoff", "responses", "anthropic", "gemi
 @pytest.mark.parametrize("control,common", [
     *(pytest.param(control, False, id=control) for control in (*CONTROL_ORACLES, "migration")),
     *(pytest.param(control, True, id=f"{control}-common") for control in CONTROL_ORACLES),
+    pytest.param("migration", True, id="migration-common-bundle"),
     pytest.param("benchmark", False, id="benchmark", marks=pytest.mark.skipif(
         os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
         reason="explicit Linux ordinary-dialogue performance run")),
@@ -482,21 +483,82 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
             # the real HTTP fixture. No checkpoint record is edited.
             diagnostic("llm", "delete", "stub-stub-model", "--runtime-root", str(new_root))
             assert durable() == before
+            if common:
+                # This synthetic legacy endpoint fixture predates native
+                # assembly declarations. Supply its explicit current
+                # endpoint binding without editing the imported checkpoint.
+                declaration = {"assembly": "default_assembly", "common_strategy": "common_strategies",
+                               "replay_contract": "fixture:legacy-import", "options": {}}
+                with sqlite3.connect(new_root / "pal.sqlite3") as connection:
+                    for endpoint, raw in connection.execute("SELECT endpoint_id,capabilities_blob FROM llm_endpoints").fetchall():
+                        capabilities = json.loads(raw or "{}")
+                        capabilities["native_model"] = declaration
+                        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                                           (json.dumps(capabilities), endpoint))
+                manifest.unlink()
+                assert durable() == before
+
+            async def resume_common(word):
+                import asyncio
+                from itertools import count
+                from pal.channel.endpoints.socket_protocol import read_socket_message
+                from pal.tty.session import SocketSession
+
+                process = await asyncio.create_subprocess_exec(*invocation, "dialogue-resident-socket",
+                    "--runtime-root", str(new_root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=native_env)
+                errors = asyncio.create_task(process.stderr.read())
+                peer = None
+                try:
+                    ready = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+                    assert ready["event"] == "ready" and ready["restored"] and ready["common_resident"], ready
+                    reader, writer = await asyncio.open_unix_connection(new_root / "pal.sock")
+                    identities = count()
+                    peer = SocketSession(reader, writer, read_socket_message, lambda: f"import-{next(identities)}")
+                    async def send(text):
+                        identity = await peer.send(text)
+                        async def collect():
+                            return [frame async for frame in peer.stream_response(identity)]
+                        frames = await asyncio.wait_for(collect(), 30)
+                        assert all(frame["request_id"] == identity for frame in frames)
+                        return frames
+                    replies = await send(f"{word} private question")
+                    assert replies[-1]["type"] == "llm_done", replies
+                    assert "".join(frame.get("text", "") for frame in replies) == f"{word} private answer"
+                    assert (await send("/quit"))[-1]["type"] == "done"
+                    closed = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+                    assert closed["event"] == "closed" and closed["configuration_closed"]
+                    assert await asyncio.wait_for(process.wait(), 30) == 0
+                finally:
+                    if peer:
+                        await peer.aclose()
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
+                    stderr = (await errors).decode(errors="replace")
+                    if memcheck or process.returncode:
+                        print(stderr)
+                    if memcheck and process.returncode == 0:
+                        assert "ERROR SUMMARY: 0 errors" in stderr
+
             old_execution = snapshot["modules"]["execution"]["payload"]
             assert old_execution["result_snapshots"]["refs"] == []
             old_sessions = old_execution["logical_execution"]["sessions"]
             prior_clock = old_sessions.get("pal:resident", {}).get("current_user_turn", 0)
             for offset, word in enumerate(("fourth", "fifth"), 1):
-                result = subprocess.run(
-                    [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
-                    input=f"{word} private question\n/quit\n", text=True, capture_output=True, timeout=60, env=native_env)
-                if memcheck:
-                    print(result.stderr)
-                    assert "ERROR SUMMARY: 0 errors" in result.stderr
-                assert result.returncode == 0, (result.stdout, result.stderr)
-                events = [json.loads(line) for line in result.stdout.splitlines()]
-                assert any(row.get("event") == "reply" and row.get("text") == f"{word} private answer"
-                           for row in events), events
+                if common:
+                    import asyncio
+                    asyncio.run(resume_common(word))
+                else:
+                    result = subprocess.run(
+                        [*invocation, "dialogue", "--runtime-root", str(new_root), "--deployment", str(manifest)],
+                        input=f"{word} private question\n/quit\n", text=True, capture_output=True, timeout=60, env=native_env)
+                    if memcheck:
+                        print(result.stderr)
+                        assert "ERROR SUMMARY: 0 errors" in result.stderr
+                    assert result.returncode == 0, (result.stdout, result.stderr)
+                    events = [json.loads(line) for line in result.stdout.splitlines()]
+                    assert any(row.get("event") == "reply" and row.get("text") == f"{word} private answer"
+                               for row in events), events
                 restored = open_resident_journal(new_root, read_only=True).read()
                 assert restored["sequence"] > sequence
                 assert restored["modules"]["checklist"] == snapshot["modules"]["checklist"]

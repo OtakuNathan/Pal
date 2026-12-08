@@ -18,10 +18,23 @@ struct ColdMemory {
   std::vector<std::string> conversation_turns;
 };
 
+// The actual built-in passive module declaration. This is also the
+// target of the one explicit predecessor introduction below.
+inline persistence::manifest::Module memory_declaration() { return {"memory", "6", {"6"}, 100}; }
+inline persistence::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
+inline persistence::manifest::Module execution_declaration() { return {"execution", "2", {"2"}, 200}; }
+inline std::vector<persistence::manifest::Module> installed_passive_roster() {
+  return {memory_declaration(), checklist_declaration(), execution_declaration()};
+}
+// Only the installed native bootstrap declares this one-time cold
+// module introduction. Explicit deployment and detached diagnostics
+// retain their exact requested roster.
+enum class ColdRosterUpgrade { none, passive_execution_v2 };
 struct ColdRestoreInput {
   persistence::manifest::Query descriptors;
   std::vector<std::string> replay_shapes; // registered replay identities of the composition
   std::string repair_root;
+  ColdRosterUpgrade roster_upgrade = ColdRosterUpgrade::none;
 };
 
 enum class ColdRestoreCode {

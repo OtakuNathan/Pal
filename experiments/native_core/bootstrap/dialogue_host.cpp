@@ -63,8 +63,6 @@ struct Deployment {
   m::HostEndpointPolicyQuery query;
   std::vector<p::manifest::Module> modules;
 };
-p::manifest::Module memory_declaration() { return {"memory", "6", {"6"}, 100}; }
-p::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
 std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value) {
   // The trusted deployment names mounted modules. Their schemas and
   // restoration order come from the built-in native owners, not the disk.
@@ -80,7 +78,7 @@ std::optional<std::vector<p::manifest::Module>> passive_roster(Json const& value
       result.push_back(checklist_declaration());
       checklist = true;
     } else if(item == "execution" && !execution) {
-      result.push_back({"execution", "2", {"2"}, 200});
+      result.push_back(execution_declaration());
       execution = true;
     } else return {};
   }
@@ -469,7 +467,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
     if(auto* failure = std::get_if<BundleFailure>(&loaded)) return fail(Stage::deployment, std::move(*failure));
     // The built-in bundle declares its actual supported passive owners.
     // Never infer a module graph from durable checkpoint data.
-    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, {memory_declaration(), checklist_declaration()}});
+    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, installed_passive_roster()});
   }
   config::Owner config_owner(root + "/config.toml");
   auto configuration = config_owner.dialogue();
@@ -488,8 +486,12 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);
-  impl.owner = std::make_unique<DialogueOwner>(
-      root, std::move(*key.key), ColdRestoreInput{{"pal:resident", std::move(spec->modules), p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""}, 4);
+  impl.owner = std::make_unique<DialogueOwner>(root, std::move(*key.key),
+                                               ColdRestoreInput{{"pal:resident", std::move(spec->modules), p::manifest::Mode::compile, {}, {}},
+                                                                std::move(shapes),
+                                                                "",
+                                                                manifest ? ColdRosterUpgrade::none : ColdRosterUpgrade::passive_execution_v2},
+                                               4);
   auto& owner = *impl.owner;
   auto started = joiner.finish(owner, owner.start());
   if(!started) return fail(Stage::restore_wait);

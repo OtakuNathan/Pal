@@ -248,7 +248,11 @@ def test_bundle_refresh_refuses_changed_image_without_retiring_current_generatio
             backup.rename(image)
 
 
-def test_bundle_accepts_authenticated_memory_only_checkpoint_from_explicit_deployment(tmp_path, provider):
+@pytest.mark.parametrize("previous_modules", [
+    ("memory",), ("memory", "checklist"), ("memory", "execution"), ("memory", "checklist", "execution"),
+])
+def test_bundle_accepts_authenticated_previous_roster(tmp_path, provider, previous_modules):
+    from pal.memory.persistence.journal import open_resident_journal
     build = _build()
     executable = build / "pal-native"
     url, seen = provider
@@ -260,18 +264,48 @@ def test_bundle_accepts_authenticated_memory_only_checkpoint_from_explicit_deplo
                 "revision": "explicit-fixture"}
 
     manifest = root / "explicit.json"
-    manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory"],
-                                    "shapes": [artifact("openai_completion")],
-                                    "assemblies": [artifact("default_assembly")],
-                                    "strategies": [artifact("common_strategies")],
-                                    "transport": {"ca": "", "direct": True}}))
+    deployment = {"schema": "pal.native.dialogue.v4", "modules": list(previous_modules),
+                  "shapes": [artifact("openai_completion")], "assemblies": [artifact("default_assembly")],
+                  "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}
+    manifest.write_text(json.dumps(deployment))
     first = _run(executable, root, "first question\n/quit\n", extra=("--deployment", str(manifest)))
     assert first[1]["checkpoint"] == 1
+    previous = open_resident_journal(root, read_only=True).read()
+    assert set(previous["modules"]) == set(previous_modules)
+    old_execution = previous["modules"].get("execution")
+    if old_execution is None:
+        # An explicit custom graph does not acquire the built-in cold
+        # introduction policy merely by naming the same target modules.
+        manifest.write_text(json.dumps({**deployment, "modules": ["memory", "checklist", "execution"]}))
+        refused = _run(executable, root, expected=1, extra=("--deployment", str(manifest)))
+        assert refused[0]["stage"] == "restore" and refused[0]["fault"]["recovery_stage"] == "manifest"
+        assert "execution" in refused[0]["fault"]["missing_modules"]
+        assert open_resident_journal(root, read_only=True).read() == previous and len(seen) == 1
     manifest.unlink()
+    # An admitted cold start alone does not write a synthesized snapshot.
+    opened = _run(executable, root, "/quit\n")
+    assert opened[0]["restored"] and opened[0]["checkpoint"] == 1
+    assert open_resident_journal(root, read_only=True).read() == previous and len(seen) == 1
     resumed = _run(executable, root, "second question\n/quit\n")
     assert resumed[0]["restored"] and resumed[0]["checkpoint"] == 1
     assert resumed[1]["checkpoint"] == 2 and resumed[1]["text"] == "answer 2"
     assert len(seen) == 2 and "first question" in json.dumps(seen[1])
+    current = open_resident_journal(root, read_only=True).read()
+    assert set(current["modules"]) == {"memory", "checklist", "execution"}
+    if "checklist" in previous["modules"]:
+        assert current["modules"]["checklist"] == previous["modules"]["checklist"]
+    execution = current["modules"]["execution"]["payload"]
+    assert execution["result_snapshots"] == {"refs": []}
+    clock = execution["logical_execution"]["sessions"]["pal:resident"]
+    assert clock["current_user_turn"] == (2 if old_execution else 1)
+    assert not clock["snapshots"] and not clock["file_results"]
+    assert len(execution["turn_contexts"]) == (2 if old_execution else 1)
+    if old_execution:
+        assert old_execution["payload"]["turn_contexts"].items() <= execution["turn_contexts"].items()
+    else:
+        assert "first question" not in json.dumps(execution)
+    assert _run(executable, root, "/quit\n")[0]["checkpoint"] == 2
+    assert open_resident_journal(root, read_only=True).read() == current
 
 
 def test_bundle_deployment_local_socket_needs_no_manifest(tmp_path, provider):
@@ -465,3 +499,150 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
     assert seen[-1]["reasoning_effort"] == "high"
     assert subprocess.check_output([str(executable), "check-checkpoint", "--runtime-root", str(root)],
         text=True, env=_environment()) == f"checkpoint: authenticated\nsequence: {expected_checkpoint}\n"
+    from pal.memory.persistence.journal import open_resident_journal
+    checkpoint = open_resident_journal(root, read_only=True).read()
+    assert set(checkpoint["modules"]) == {"memory", "checklist", "execution"}
+    execution = checkpoint["modules"]["execution"]["payload"]
+    assert execution["result_snapshots"] == {"refs": []}
+    assert execution["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == expected_checkpoint // 3
+    assert len(execution["turn_contexts"]) == expected_checkpoint // 3
+
+
+def test_bundle_introduces_execution_while_recovering_predecessor_active_record(tmp_path):
+    """An actual abrupt predecessor exit never fabricates an old execution input."""
+    import asyncio
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+
+    entered = threading.Event()
+    release = threading.Event()
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            number = len(seen)
+            if number == 1:
+                entered.set()
+                assert release.wait(30)
+            answer = {"id": f"fixture-{number}", "model": body["model"],
+                      "choices": [{"index": 0, "message": {"role": "assistant", "content": f"answer {number}"},
+                                   "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 4}}
+            data = json.dumps(answer).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                assert number == 1
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    build = _build()
+    executable = build / "pal-native"
+    root = tmp_path / "r"
+    _seed(root, f"http://127.0.0.1:{server.server_port}/v1")
+
+    def artifact(identity):
+        return {"identity": identity, "path": str(next(build.glob(f"pal_model_{identity}.*"))), "revision": "predecessor-fixture"}
+
+    manifest = root / "predecessor.json"
+    manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist"],
+                                    "shapes": [artifact("openai_completion")], "assemblies": [artifact("default_assembly")],
+                                    "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+
+    async def exercise():
+        async def open_peer(process):
+            ready = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"], ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            return ready, SocketSession(reader, writer, read_socket_message, lambda: f"crash-{next(ids)}")
+
+        first = await asyncio.create_subprocess_exec(str(executable), "dialogue-resident-socket", "--runtime-root", str(root),
+            "--deployment", str(manifest), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(first.stderr.read())
+        peer = None
+        try:
+            ready, peer = await open_peer(first)
+            assert ready["checkpoint"] == 0
+            await peer.send("predecessor interrupted question")
+            assert await asyncio.to_thread(entered.wait, 15)
+            # Provider submission proves the actual opening checkpoint
+            # was joined, but no assistant response has arrived.
+            first.kill()
+            await first.wait()
+        finally:
+            release.set()
+            if peer:
+                await peer.aclose()
+            if first.returncode is None:
+                first.kill()
+                await first.wait()
+            await errors
+        prior = open_resident_journal(root, read_only=True).read()
+        assert prior["sequence"] == 1 and set(prior["modules"]) == {"memory", "checklist"}
+        assert prior["modules"]["memory"]["payload"]["l1_turns"][-1]["state"] == "active"
+        # Remove only the private fixture's abandoned listener paths. The
+        # installed executable still refuses to remove a preexisting path.
+        for path in (root / "pal.sock", root / "data/control/config.sock"):
+            assert path.is_socket()
+            path.unlink()
+        manifest.unlink()
+        second = await asyncio.create_subprocess_exec(str(executable), "dialogue-resident-socket", "--runtime-root", str(root),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(second.stderr.read())
+        peer = None
+        try:
+            ready, peer = await open_peer(second)
+            assert ready["restored"] and ready["checkpoint"] == 2
+            recovered = open_resident_journal(root, read_only=True).read()
+            assert recovered["sequence"] == 2 and set(recovered["modules"]) == {"memory", "checklist", "execution"}
+            execution = recovered["modules"]["execution"]["payload"]
+            assert execution == {"logical_execution": {"sessions": {}}, "turn_contexts": {}, "result_snapshots": {"refs": []}}
+            assert recovered["modules"]["memory"]["payload"]["l1_turns"][-1]["state"] == "interrupted"
+            assert len(seen) == 1
+            async def send(text):
+                identity = await peer.send(text)
+                async def collect():
+                    return [frame async for frame in peer.stream_response(identity)]
+                frames = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in frames)
+                return frames
+            response = await send("next question")
+            assert response[-1]["type"] == "llm_done" and "".join(frame.get("text", "") for frame in response) == "answer 2"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(second.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(second.wait(), 30) == 0
+        finally:
+            if peer:
+                await peer.aclose()
+            if second.returncode is None:
+                second.kill()
+                await second.wait()
+            stderr = await errors
+            if second.returncode:
+                print(stderr.decode(errors="replace"))
+        final = open_resident_journal(root, read_only=True).read()
+        assert final["sequence"] == 5
+        execution = final["modules"]["execution"]["payload"]
+        assert execution["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 1
+        assert len(execution["turn_contexts"]) == 1 and not execution["result_snapshots"]["refs"]
+        assert len(seen) == 2 and "predecessor interrupted question" in json.dumps(seen[-1])
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(5)

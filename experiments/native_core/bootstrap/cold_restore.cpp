@@ -1,5 +1,6 @@
 #include "cold_restore.hpp"
 #include "checkpoint.hpp"
+#include "../persistence/values.hpp"
 #include <algorithm>
 #include <array>
 #include <openssl/rand.h>
@@ -12,6 +13,58 @@ namespace pal::native_v1::bootstrap {
 namespace {
 using namespace history;
 using namespace persistence;
+// The old built-in native graph had no Execution owner or authority.
+// Admit only its two known authenticated manifest fingerprints. This
+// is an explicit cold module introduction, not a selection of a live
+// graph from stored data. All other manifests use exact admission.
+struct RosterAdmission {
+  manifest::Query query;
+  std::optional<manifest::Receipt> introduced;
+};
+using RosterChoice = std::variant<RosterAdmission, manifest::Receipt>;
+RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, std::string stored_digest) {
+  if(upgrade == ColdRosterUpgrade::none) return RosterAdmission{std::move(query)};
+  const auto expected = installed_passive_roster();
+  if(upgrade != ColdRosterUpgrade::passive_execution_v2 || query.host != "pal:resident" || query.mode != manifest::Mode::compile || query.current != expected ||
+     !query.stored.empty() || !query.stored_digest.empty())
+    return manifest::Receipt{manifest::Code::invalid_descriptor};
+  auto desired = manifest::plan(query);
+  if(desired.code != manifest::Code::ok) return desired;
+  auto prior = query;
+  prior.current.pop_back();
+  auto prior_manifest = manifest::plan(prior);
+  if(prior_manifest.code != manifest::Code::ok) return prior_manifest;
+  auto memory_only = prior;
+  memory_only.current.pop_back();
+  auto memory_manifest = manifest::plan(std::move(memory_only));
+  if(memory_manifest.code != manifest::Code::ok) return memory_manifest;
+  if(stored_digest == prior_manifest.digest || stored_digest == memory_manifest.digest) return RosterAdmission{std::move(prior), std::move(desired)};
+  return RosterAdmission{std::move(query)};
+}
+// The already admitted predecessor shell has detached History. Add
+// only the empty passive v2 clock; never infer old file/result grants
+// or fabricate past semantic input identities.
+manifest::RecoveryCode introduce_execution(manifest::RecoveryReceipt& receipt, manifest::Receipt target) {
+  auto decoded = decode_value(std::move(receipt.snapshot));
+  if(!decoded.failure.ok() || !decoded.value.is_object()) return manifest::RecoveryCode::invalid_header;
+  auto& shell = decoded.value;
+  auto modules = shell.find("modules");
+  if(modules == shell.end() || !modules->is_object() || modules->size() != 2 || !modules->contains("memory") || !modules->contains("checklist") ||
+     modules->contains("execution"))
+    return manifest::RecoveryCode::invalid_manifest;
+  modules->emplace(
+      "execution",
+      Json{{"schema_version", "2"},
+           {"payload",
+            {{"logical_execution", {{"sessions", Json::object()}}}, {"turn_contexts", Json::object()}, {"result_snapshots", {{"refs", Json::array()}}}}}});
+  shell["runtime_spec_hash"] = target.digest;
+  auto packed = encode_value(shell);
+  if(!packed.failure.ok()) return manifest::RecoveryCode::encode_failure;
+  receipt.snapshot = std::move(packed.value);
+  receipt.manifest = std::move(target);
+  receipt.upgraded = true;
+  return manifest::RecoveryCode::ok;
+}
 std::optional<std::string> random_identity(std::string prefix) noexcept {
   std::array<unsigned char, 6> bytes;
   if(RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1) return {};
@@ -71,9 +124,17 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
     result.code = ColdRestoreCode::absent;
     return result;
   }
-  auto admitted =
-      manifest_owner.admit_recovery({std::move(input.descriptors), journal.sequence, std::move(journal.runtime_spec_hash), std::move(journal.snapshot), true});
+  auto choice = roster_admission(std::move(input.descriptors), input.roster_upgrade, journal.runtime_spec_hash);
   result.code = ColdRestoreCode::manifest;
+  if(auto* refused = std::get_if<manifest::Receipt>(&choice)) {
+    result.manifest = std::move(*refused);
+    result.manifest_failure = manifest::RecoveryCode::invalid_manifest;
+    return result;
+  }
+  auto selected = std::get<RosterAdmission>(std::move(choice));
+  auto admitted =
+      manifest_owner.admit_recovery({std::move(selected.query), journal.sequence, std::move(journal.runtime_spec_hash), std::move(journal.snapshot), true});
+  if(admitted.code == manifest::RecoveryCode::ok && selected.introduced) admitted.code = introduce_execution(admitted, std::move(*selected.introduced));
   result.manifest_failure = admitted.code;
   result.manifest = std::move(admitted.manifest);
   if(admitted.code != manifest::RecoveryCode::ok) return result;

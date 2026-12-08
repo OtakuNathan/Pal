@@ -9582,3 +9582,30 @@ open at exit (2,760 dependency bytes reachable each).
 No production runtime, Python wheel installation, plugin invocation
 or public `run` activation was performed; the complete production
 graph remains unadmitted.
+
+### Default passive Execution clock and predecessor recovery
+
+The actual installed common Resident now declares Memory v6, Checklist
+v1 and passive Execution v2 together. A cold upgrade is admitted only
+for either authenticated built-in predecessor fingerprint (Memory or
+Memory+Checklist); the existing manifest owner still validates the
+predecessor shell and detaches History. The upgrade introduces an empty
+v2 clock without inferring prior input identities or grants. Existing
+Execution payloads remain intact. Explicit deployment manifests do not
+receive this automatic introduction. The predecessor journal stays
+unchanged until an actual checkpoint save, including an interrupted-turn
+repair; a start/quit alone does not rewrite it.
+
+Direct exception-disabled Lease-checked Release validation: 19 bundle
+regressions (18 suite cases plus the active-predecessor crash fixture),
+two independent legacy encrypted import/continuation cases, six focused
+dialogue regressions and the passive-clock driver passed. The actual
+common legacy migration Memcheck reported zero definite, indirect or
+possible losses and zero memory access errors. The cold roster guard
+companion passed TLC, including ordinary checkpoint and active-record
+repair, and six negative mutations were rejected. Generated lifecycle
+relations are unchanged.
+
+The default clock is passive accounting, not the full Execution owner:
+reference-bearing snapshots and file grants remain unadmitted. No new
+operation authority, production activation or remote push was performed.
