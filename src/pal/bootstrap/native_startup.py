@@ -1,0 +1,36 @@
+"""One cold startup selection, transferable across provisioning/composition."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from types import ModuleType
+
+from pal.bootstrap.native_persistence import NativePersistenceBindings
+from pal.core.native_backend import load_native_extension
+from pal.core.native_profile import NativeCompositionProfile, select_native_profile
+from pal.core.native_prompt_layout import NativePromptLayout
+
+
+@dataclass(frozen=True, slots=True)
+class NativeStartupSelection:
+    root: Path
+    module: ModuleType
+    profile: NativeCompositionProfile
+    persistence: NativePersistenceBindings
+    prompt_layout: NativePromptLayout | None
+
+    @classmethod
+    def bind(cls, root: Path, module: ModuleType, profile: NativeCompositionProfile) -> NativeStartupSelection:
+        canonical = root.resolve()
+        persistence = NativePersistenceBindings.bind(module, canonical, profile)
+        if profile.mode == "default" and not profile.prompt_layout:
+            raise RuntimeError("native resident requires the prompt layout contract")
+        layout = NativePromptLayout(module) if profile.prompt_layout else None
+        return cls(canonical, module, profile, persistence, layout)
+
+    @classmethod
+    def select(cls, root: Path) -> NativeStartupSelection:
+        module = load_native_extension()
+        profile = select_native_profile(module, root, os.environ)
+        return cls.bind(root, module, profile)

@@ -6,8 +6,9 @@ from enum import IntEnum
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol, cast
+from typing import Callable, Any, Iterable, Mapping, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.memory.persistence.conversation import ConversationTextJournal
 
 
@@ -53,7 +54,7 @@ class MembershipModule(Protocol):
     def verify_archive_membership(self, query: MembershipQuery) -> tuple[Receipt, bool]: ...
 
 
-def contains_published_rows(module: MembershipModule, root: Path, writer: ConversationTextJournal,
+def contains_published_rows(verify: Callable[[MembershipQuery], tuple[Receipt, bool]], root: Path, writer: ConversationTextJournal,
                             rows: Iterable[Mapping[str, Any]]) -> bool:
     """Late-case proof; the date adapter contributes only selected keys."""
     if writer.directory.resolve() != (root / "data" / "conversation-history").resolve():
@@ -64,7 +65,7 @@ def contains_published_rows(module: MembershipModule, root: Path, writer: Conver
         if any(type(value) is not str for value in key):
             raise ValueError("invalid archive membership identity")
         days.setdefault(writer.record_path(dict(row)).stem, []).append(key)
-    return accept_membership(module.verify_archive_membership((str(root), tuple((day, tuple(keys)) for day, keys in days.items()))))
+    return accept_membership(verify((str(root), tuple((day, tuple(keys)) for day, keys in days.items()))))
 
 
 def accept_membership(value: tuple[Receipt, bool]) -> bool:
@@ -134,13 +135,13 @@ class NativeArchiveBatchWriter:
     """
 
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_RANGE_ENABLED", 0) != 2
-                or not callable(getattr(module, "probe_archive_range", None))
-                or not callable(getattr(module, "probe_archive_cursor", None))
-                or not callable(getattr(module, "publish_archive_batch", None))):
-            raise RuntimeError("native archive range contract unavailable")
+        native = cast(RangeModule, module)
+        failure = "native archive range contract unavailable"
+        require_native_version(lambda: native.ARCHIVE_RANGE_ENABLED, 2, failure)
+        self._probe_range = bind_native_factory(lambda: ((), native.probe_archive_range), (), failure)
+        self._probe_cursor = bind_native_factory(lambda: ((), native.probe_archive_cursor), (), failure)
+        self._publish_batch = bind_native_factory(lambda: ((), native.publish_archive_batch), (), failure)
         self.root = root
-        self._native = cast(RangeModule, module)
         self._cursors = root / "data" / "core" / "history-archive-cursors"
 
     def layout_ready(self) -> bool:
@@ -161,7 +162,7 @@ class NativeArchiveBatchWriter:
         return _boundary(boundary)
 
     def _probe(self, day: str) -> Boundary:
-        return self._probe_receipt(self._native.probe_archive_range((str(self.root), day)))
+        return self._probe_receipt(self._probe_range((str(self.root), day)))
 
     def _cursor(self, day: str) -> Path:
         return self._cursors / (day + ".json")
@@ -188,7 +189,7 @@ class NativeArchiveBatchWriter:
                     raise ValueError("invalid daily conversation record")
 
     def _prepare_boundary(self, writer: ConversationTextJournal, day: str) -> Boundary:
-        receipt, known = self._native.probe_archive_cursor((str(self.root), day))
+        receipt, known = self._probe_cursor((str(self.root), day))
         current = self._probe_receipt(receipt)
         if not current[2]:
             raise ValueError("daily conversation has an unowned incomplete tail")
@@ -263,7 +264,7 @@ class NativeArchiveBatchWriter:
 
     def publish(self, writer: ConversationTextJournal, batch: dict[str, Any], plan: dict[str, Any]) -> None:
         commands = self.commands(writer, batch, plan)
-        self.accept_receipt(writer, commands, self._native.publish_archive_batch((str(self.root), commands)))
+        self.accept_receipt(writer, commands, self._publish_batch((str(self.root), commands)))
 
     @staticmethod
     def accept_receipt(writer: ConversationTextJournal, commands: tuple[Partition, ...], result: BatchReceipt) -> None:

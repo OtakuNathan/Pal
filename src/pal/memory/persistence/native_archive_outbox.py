@@ -10,6 +10,7 @@ from typing import Any, Iterable, Mapping, Protocol, cast
 
 
 
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.memory.persistence.native_archive_range import BatchReceipt, Proof, MembershipModule, Receipt as RangeReceipt, contains_published_rows
 from pal.memory.persistence.conversation import ConversationTextJournal
 from pal.memory.persistence.native_archive_plan import ArchiveDisposition, RecordKey
@@ -147,14 +148,17 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 11
-                or getattr(module, "ARCHIVE_MEMBERSHIP_ENABLED", 0) != 1
-                or any(not callable(getattr(module, name, None)) for name in (
-                    "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
-                    "archive_outbox_sync", "archive_outbox_retire", "verify_archive_membership"))):
-            raise RuntimeError("native archive outbox contract unavailable")
+        native = cast(OutboxModule, module)
+        failure = "native archive outbox contract unavailable"
+        require_native_version(lambda: native.ARCHIVE_OUTBOX_ENABLED, 11, failure)
+        require_native_version(lambda: native.ARCHIVE_MEMBERSHIP_ENABLED, 1, failure)
+        self._factory = bind_native_factory(lambda: ((), native.ArchiveOutbox), (), failure)
+        self._inventory = bind_native_factory(lambda: ((), native.archive_outbox_inventory), (), failure)
+        self._exists = bind_native_factory(lambda: ((), native.archive_outbox_exists), (), failure)
+        self._sync = bind_native_factory(lambda: ((), native.archive_outbox_sync), (), failure)
+        self._retire = bind_native_factory(lambda: ((), native.archive_outbox_retire), (), failure)
+        self._verify = bind_native_factory(lambda: ((), native.verify_archive_membership), (), failure)
         self.root = root.resolve()
-        self._module = cast(OutboxModule, module)
         self._binding: OutboxBinding | None = None
 
     @staticmethod
@@ -175,18 +179,18 @@ class NativeArchiveOutbox:
         return True
 
     def inventory(self) -> tuple[str, ...]:
-        receipt, names = self._module.archive_outbox_inventory(str(self.root))
+        receipt, names = self._inventory(str(self.root))
         self._check(receipt)
         return names
 
     def exists(self, name: str) -> bool:
-        return self._check(self._module.archive_outbox_exists((str(self.root), name)), missing=True)
+        return self._check(self._exists((str(self.root), name)), missing=True)
 
     def _bind(self, *, write: bool) -> OutboxBinding:
         if self._binding is None:
             # The native owner binds its key directly. No key bytes cross
             # Portal, and inspection never provisions an empty ledger.
-            owner = self._module.ArchiveOutbox(str(self.root), write)
+            owner = self._factory(str(self.root), write)
             self._check(owner.status())
             self._binding = owner
         return self._binding
@@ -294,7 +298,7 @@ class NativeArchiveOutbox:
         return Reconciliation(stage, receipt, joined, legacy, membership)
 
     def contains_published(self, writer: ConversationTextJournal, rows: Iterable[Mapping[str, Any]]) -> bool:
-        return contains_published_rows(self._module, self.root, writer, rows)
+        return contains_published_rows(self._verify, self.root, writer, rows)
 
     def promote(self, name: str, digest: str, checkpoint: Checkpoint) -> str:
         receipt, revised = self._bind(write=False).promote(((name, digest), checkpoint, int(time.time())))
@@ -310,7 +314,7 @@ class NativeArchiveOutbox:
         return self._bind(write=False).complete_calendar((operation, expected))
 
     def synchronize(self) -> None:
-        self._check(self._module.archive_outbox_sync(str(self.root)), committed=True)
+        self._check(self._sync(str(self.root)), committed=True)
 
     def retire(self, name: str) -> None:
-        self._check(self._module.archive_outbox_retire((str(self.root), name)), committed=True)
+        self._check(self._retire((str(self.root), name)), committed=True)

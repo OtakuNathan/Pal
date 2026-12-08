@@ -7718,3 +7718,41 @@ reusing its existing receipts, not a new lifecycle state machine.
 No production activation or remote CI. The production source gate
 still refuses 20 Python construction/call sites and the private
 standalone artifact still does not advertise production run.
+
+### Admit native persistence and Prompt before public provisioning
+
+The public native startup selects one immutable module/profile and binds
+its native persistence and Prompt owners before provisioning. Direct
+compose_runtime also binds them before memory recovery/migration.
+Default Native no longer chooses a Python journal on incomplete
+persistence ABI or an unmigrated legacy-only checkpoint. Such a root
+requires explicit offline migration. Required native Prompt layout and
+archive lane declarations also refuse before reconciliation. Explicit
+experimental pilot profiles retain their declared portable selection.
+
+The cold binding retains the exact journal constructor (without opening
+storage or key), manifest/transaction readers, archive planner, range
+and outbox functions, and actual reply-stream and Prompt owners.
+RuntimeApp consumes this same bundle, never selecting the profile or
+reloading these native declarations. Actual async journal construction
+validates required submission/receipt methods and joins a partially
+admitted lane on failure. Optional old direct/pilot interfaces continue
+to use their explicit mode. Existing archive and checkpoint transactions,
+control/extension authorization and business behavior are unchanged.
+
+The private legacy-format test refuses before both new and existing
+root provisioning and preserves the old bytes. Thirteen incompatible
+persistence/Prompt declarations refuse before memory reconciliation.
+Actual Native bootstrap verifies the one admitted profile and identical
+bundle reach the consumer; frozen-read tests replace private module
+attributes without affecting admitted archive readers. A claimed but
+missing async method returns a failure and a joined lane receipt.
+194 focused native journal/archive/manifest, portable recovery,
+bootstrap and architecture tests passed; the additional one-selection
+and frozen-reader regressions passed, and the final focused boundary
+suite was rerun. Contract mypy passes 120 files and focused strict mypy
+passes seven changed/new persistence files. The dynamic access inventory
+drops from 55 to 31, with zero new occurrences and no whitelist change.
+No native state machine changed. Full independent resident composition,
+20 known source sites and production run remain open; no deployment
+or remote CI.

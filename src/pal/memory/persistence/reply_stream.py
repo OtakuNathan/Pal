@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 # Turn ID, text, timestamp. A take consumes pending text and returns
 # (body, first-fragment timestamp), or the supplied terminal values.
 Input = tuple[str, str, str]
@@ -23,9 +25,9 @@ class NativeReplyStreamModule(Protocol):
 
 def native_reply_stream(module: object) -> ReplyStreamPort:
     native = cast(NativeReplyStreamModule, module)
-    if getattr(native, "REPLY_STREAM_ENABLED", 0) != 1:
-        raise RuntimeError("native resident reply stream contract unavailable")
-    return native.ReplyStream(1)
+    factory = bind_native_factory(lambda: ((native.REPLY_STREAM_ENABLED,), native.ReplyStream),
+                                  (1,), "native resident reply stream contract unavailable")
+    return factory(1)
 
 
 class PortableReplyStream:

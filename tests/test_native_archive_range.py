@@ -96,7 +96,7 @@ def test_partial_multiday_receipt_finishes_original_ranges_after_restart(tmp_pat
     data = batch("multi", "current", ["today", "tomorrow"])
     data["records"][1]["timestamp"] = "2000-01-02T12:00:00+00:00"
     owner.stage(data)
-    real = owner._range_writer._native
+    real = owner._range_writer._publish_batch
     captured = {}
     def injected(value):
         root, parts = value
@@ -105,16 +105,14 @@ def test_partial_multiday_receipt_finishes_original_ranges_after_restart(tmp_pat
         for day, base, digest, content in parts:
             assert next(item for item in persisted["ranges"] if item["day"] == day)["digest"] == digest
             captured[day] = (base, content)
-        first = real.publish_archive_batch((root, (parts[0],)))
+        first = real((root, (parts[0],)))
         assert first[0] == BatchStage.COMPLETE and len(first[4]) == 1
         day, base, digest, content = parts[1]
         assert day == "2000-01-02" and hashlib.sha256(content).hexdigest() == digest and base[0] is None
         file = owner.writer.directory / (day + ".jsonl")
         file.write_bytes(content[:71])  # exact partial receipt, no re-generation
         return (BatchStage.RANGE, 1, (2, 2, errno.EIO, 71, (None, "", False)), 0, first[4])
-    monkeypatch.setattr(owner._range_writer, "_native", SimpleNamespace(
-        probe_archive_range=real.probe_archive_range, probe_archive_cursor=real.probe_archive_cursor,
-        publish_archive_batch=injected))
+    monkeypatch.setattr(owner._range_writer, "_publish_batch", injected)
     with pytest.raises(ArchiveRangeError) as error:
         reconcile(owner, "multi")
     assert error.value.code is RangeCode.IO and owner.pending_count() == 1
@@ -276,13 +274,11 @@ def test_multiday_archive_joins_one_native_batch_receipt(tmp_path, native_module
     data["records"][1]["timestamp"] = "2000-01-02T12:00:00+00:00"
     owner.stage(data)
     calls = []
-    real = owner._range_writer._native
+    real = owner._range_writer._publish_batch
     def observed(value):
         calls.append(tuple(part[0] for part in value[1]))
-        return real.publish_archive_batch(value)
-    monkeypatch.setattr(owner._range_writer, "_native", SimpleNamespace(
-        probe_archive_range=real.probe_archive_range, probe_archive_cursor=real.probe_archive_cursor,
-        publish_archive_batch=observed))
+        return real(value)
+    monkeypatch.setattr(owner._range_writer, "_publish_batch", observed)
     reconcile(owner, "both-days")
     assert calls == [("2000-01-01", "2000-01-02")]
     assert owner.pending_count() == 0

@@ -4,6 +4,8 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import Any, Protocol, cast
 
+from pal.foundation.native_contracts import bind_native_factory
+
 
 class ArchiveDisposition(IntEnum):
     PUBLISH = 0
@@ -44,14 +46,14 @@ class ArchivePlanModule(Protocol):
 
 class NativeArchivePlanner:
     def __init__(self, module: object) -> None:
-        if (not callable(getattr(module, "plan_archive_reconciliation", None))
-                or not callable(getattr(module, "admit_archive_batch", None))
-                or not callable(getattr(module, "plan_authenticated_archive_reconciliation", None))):
-            raise RuntimeError("native archive reconciliation contract unavailable")
-        self._module = cast(ArchivePlanModule, module)
+        native = cast(ArchivePlanModule, module)
+        failure = "native archive reconciliation contract unavailable"
+        self._plan = bind_native_factory(lambda: ((), native.plan_archive_reconciliation), (), failure)
+        self._admit = bind_native_factory(lambda: ((), native.admit_archive_batch), (), failure)
+        self._authenticated_plan = bind_native_factory(lambda: ((), native.plan_authenticated_archive_reconciliation), (), failure)
 
     def admit(self, filename: str, payload: dict[str, Any]) -> BatchValue:
-        code, batch = self._module.admit_archive_batch((filename, payload))
+        code, batch = self._admit((filename, payload))
         status = ArchiveAdmissionCode(code)
         if status is ArchiveAdmissionCode.INVALID_BATCH:
             raise ValueError("invalid history outbox batch")
@@ -65,12 +67,12 @@ class NativeArchivePlanner:
 
     def plan_admitted(self, incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any],
                       commands: tuple[BatchValue, ...]) -> tuple[ArchiveDecision, ...]:
-        return self._decisions(self._module.plan_archive_reconciliation((
+        return self._decisions(self._plan((
             incarnation, tuple(live), tuple(item for item in compact_ids if isinstance(item, str)), commands)), len(commands))
 
     def plan_authenticated(self, incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any],
                            batches: tuple[tuple[str, dict[str, Any]], ...]) -> tuple[ArchiveDecision, ...]:
-        return self._decisions(self._module.plan_authenticated_archive_reconciliation((
+        return self._decisions(self._authenticated_plan((
             incarnation, tuple(live), tuple(item for item in compact_ids if isinstance(item, str)), batches)), len(batches))
 
     @staticmethod

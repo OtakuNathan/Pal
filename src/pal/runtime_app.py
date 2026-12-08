@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import contextlib
 import logging
 from copy import deepcopy
@@ -24,7 +23,6 @@ from pal.memory.persistence.checkpoint import (
 )
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptProvider
-from pal.memory.persistence.reply_stream import native_reply_stream
 from pal.core.runtime_state import (
     RuntimeSnapshotCoordinator,
     runtime_spec_hash,
@@ -55,6 +53,10 @@ def _ensure_plugin_layout(runtime_root: Path, wizard: WizardService, registratio
 
 
 def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntimeHandle:
+    startup = None
+    if native_core:
+        from pal.bootstrap.native_startup import NativeStartupSelection
+        startup = NativeStartupSelection.select(runtime_root)
     wizard = WizardService()
     db_path = runtime_root / DEFAULT_DB_FILENAME
     if db_path.exists():
@@ -80,6 +82,7 @@ def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntim
         registration=registration,
         database=database,
         native_core=native_core,
+        _native_startup=startup,
     )
 
 
@@ -110,29 +113,20 @@ class PalRuntimeApp:
         archive_planner = None
         archive_range_writer = None
         archive_outbox = None
-        profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
         if isinstance(core, NativeCoreHost):
-            from pal.core.native_backend import load_native_extension
-            from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
-            from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
-            from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
-            module = load_native_extension()
-            self._native_manifest = NativeResidentManifest(module, host=RESIDENT_LOGICAL_COROUTINE_ID)
-            reply_stream = native_reply_stream(module)
-            archive_planner = NativeArchivePlanner(module)
-            archive_range_writer = NativeArchiveBatchWriter(self._runtime_root(), module)
-            archive_outbox = NativeArchiveOutbox(self._runtime_root(), module)
-        native_persistence = (profile.persistence if profile is not None
-                              else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
-        if isinstance(core, NativeCoreHost) and native_persistence:
-            from pal.core.native_backend import load_native_extension
-            from pal.memory.persistence.native_journal import NativeMappedJournalStore
-            native_delta = (profile.history_payload if profile is not None
-                            else os.environ.get("PAL_NATIVE_HISTORY_PAYLOAD_PILOT") == "1")
-            journal_store = NativeMappedJournalStore(self._runtime_root(), load_native_extension(), history_delta=native_delta, async_mode=True)
-            native_async_store = journal_store
-            if native_delta:
-                native_history_store = journal_store
+            bindings = self.handle.native_persistence
+            if bindings is None:
+                raise RuntimeError("native resident persistence was not bound at startup")
+            self._native_manifest = bindings.manifest
+            reply_stream = bindings.reply_stream
+            archive_planner = bindings.archive_planner
+            archive_range_writer = bindings.archive_range_writer
+            archive_outbox = bindings.archive_outbox
+            if bindings.journal is not None:
+                journal_store = bindings.journal.open(self._runtime_root())
+                native_async_store = journal_store
+                if bindings.journal.history_delta:
+                    native_history_store = journal_store
         self.history = ResidentHistory(
             self._runtime_root(), core.context, core.state.diagnostics,
             coordinator=RuntimeSnapshotCoordinator(core.context.module_registry, native_manifest=self._native_manifest),

@@ -101,7 +101,7 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
     ("HISTORY_PAYLOAD_ENABLED", 0, "requires the complete history cut and payload contract"),
     ("HISTORY_CONTROL_PROJECTION_ENABLED", 0, "passive history contract unavailable: control_projection"),
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", 0, "conversation stamp owner contract unavailable"),
-    ("PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0, "checkpoint metadata contract unavailable"),
+    ("PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0, "typed memory checkpoint metadata"),
     ("MEMORY_REVIEW_STORE_ENABLED", 0, "review storage contract unavailable"),
     ("L3_DIRECTORY_ENABLED", 0, "L3 directory/catalog contract unavailable"),
     ("HistoryTable", None, "payload-enabled native extension"),

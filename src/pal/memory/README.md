@@ -600,3 +600,12 @@ review-store and L3 directory/catalog factories are also bound at cold
 composition; the provider's own business callbacks, access policy and
 storage transactions remain unchanged. This is not independent Native
 MemoryService orchestration or production release acceptance.
+
+Native persistence cold binding retains the exact manifest transaction,
+archive planner/range/outbox, reply stream, and journal declarations.
+An unmigrated legacy-only journal requires explicit offline migration
+in default Native mode. Actual async journal construction checks the
+required data/receipt methods and joins a failed admission; its factory
+is not rediscovered after provisioning. The explicit legacy and pilot
+paths remain separate; default Native does not choose a portable
+journal at RuntimeApp construction.

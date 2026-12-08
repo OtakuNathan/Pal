@@ -48,3 +48,16 @@ endpoint catalogue or usage owners. The constructed ModelHost subsequently
 validates the actual required data methods before opening model settings
 transactions. Explicit experimental pilots retain their declared selection;
 this is not yet independent Native LLM or resident composition.
+
+`NativeStartupSelection` transfers the one selected ABI inventory and
+already-bound persistence/Prompt owners across provisioning into
+composition. Default Native startup refuses an unmigrated legacy
+journal or incomplete required journal/archive/Prompt contracts, rather
+than choosing a Python journal or layout. The root-format and these ABI
+checks occur before public runtime provisioning; direct composition
+checks before memory recovery/migration. Journal binding does not open
+the key or storage. The actual RuntimeApp opens the admitted journal
+factory and consumes the same manifest, reply stream and archive
+owners; it does not load the extension or select persistence again.
+Only explicit experimental pilot profiles retain their requested
+portable journal selection.

@@ -85,11 +85,11 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
         selected["model"] = selected["model"] or selected["projection"]
         return NativeCompositionProfile(mode="pilot", persistence_reason="explicit_pilot", **selected)
 
-    # The declarations are the ABI contract. Missing optional capabilities
-    # are selected as compatibility owners before any operation, never as
-    # a fallback from a native operation's failure.
-    # Read the module's declared constant table once at this ABI boundary.
-    # Do not probe runtime owners or call dynamically resolved methods.
+    # Capture the declared ABI inventory once. Composition requires the
+    # complete admitted default History, model data, Prompt and persistence
+    # contracts; remaining optional capabilities are still migration debt.
+    # Explicit pilots keep their declared selection, never per-operation
+    # fallback. Do not probe runtime owners here.
     declarations = module.__dict__
     selected: dict[str, bool] = {}
     prefix = True

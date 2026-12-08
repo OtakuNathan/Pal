@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, Literal, cast
 
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.memory.persistence.contracts import NativeRecoveryWire
 from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, ArchiveInventoryJoin
 from pal.memory.persistence.journal_fence import HEAD_NAME
@@ -75,48 +77,100 @@ class NativeJournalModule(Protocol):
     HISTORY_CHECKPOINT_PIN_ENABLED: int
     PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
     PERSISTENCE_ASYNC_ENABLED: int
+    PERSISTENCE_ARCHIVE_LANE_ENABLED: int
     def ResidentJournal(self, root: str, read_only: bool) -> BlockingBinding: ...
     def AsyncResidentJournal(self, root: str, read_only: bool) -> AsyncBinding: ...
 
 
+@dataclass(frozen=True, slots=True)
+class NativeJournalContract:
+    module: NativeJournalModule
+    history_delta: bool
+    async_mode: bool
+    archive_lane_enabled: bool
+    require_archive_lane: bool
+    blocking_factory: Callable[[str, bool], BlockingBinding] | None
+    async_factory: Callable[[str, bool], AsyncBinding] | None
+
+    @classmethod
+    def bind(cls, module: object, *, history_delta: bool = False, async_mode: bool = False,
+             require_archive_lane: bool = False) -> NativeJournalContract:
+        native = cast(NativeJournalModule, module)
+        require_native_version(lambda: native.PERSISTENCE_V2_ENABLED, 1,
+                               "native persistence requires a v2 journal-enabled extension")
+        require_native_version(lambda: native.PERSISTENCE_NATIVE_MASTER_KEY_ENABLED, 1,
+                               "native persistence requires the native master-key owner")
+        require_native_version(lambda: native.PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED, 1,
+                               "native persistence requires the snapshot authority contract")
+        require_native_version(lambda: native.PERSISTENCE_RECOVERY_VIEW_ENABLED, 1,
+                               "native persistence requires the resident recovery view contract")
+        if history_delta:
+            require_native_version(lambda: native.PERSISTENCE_TYPED_SHELL_ENABLED, 1,
+                                   "native persistence requires the typed snapshot shell contract")
+            require_native_version(lambda: native.HISTORY_CHECKPOINT_DELTA_ENABLED, 1,
+                                   "native persistence requires a history delta-enabled extension")
+            require_native_version(lambda: native.HISTORY_CHECKPOINT_PIN_ENABLED, 1,
+                                   "native persistence requires the checkpoint payload pin")
+            require_native_version(lambda: native.PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED, 2,
+                                   "native persistence requires typed memory checkpoint metadata")
+        blocking_factory = None
+        async_factory = None
+        archive_lane_enabled = False
+        if async_mode:
+            async_factory = bind_native_factory(
+                lambda: ((native.PERSISTENCE_ASYNC_ENABLED,), native.AsyncResidentJournal),
+                (1,), "native persistence requires an async-enabled extension")
+            try:
+                archive_lane_enabled = native.PERSISTENCE_ARCHIVE_LANE_ENABLED == 2
+            except AttributeError:
+                archive_lane_enabled = False
+        else:
+            blocking_factory = bind_native_factory(lambda: ((), native.ResidentJournal), (),
+                                                  "native persistence requires the journal constructor")
+        if require_archive_lane and not archive_lane_enabled:
+            raise RuntimeError("native persistence requires the archive lane contract")
+        return cls(native, history_delta, async_mode, archive_lane_enabled, require_archive_lane, blocking_factory, async_factory)
+
+    def validate_async(self, owner: AsyncBinding) -> None:
+        if not self.require_archive_lane:
+            return
+        for name, read in (
+            ("status", lambda: owner.status),
+            ("wake_fd", lambda: owner.wake_fd),
+            ("submit_read", lambda: owner.submit_read),
+            ("submit_read_recovery", lambda: owner.submit_read_recovery),
+            ("submit_save", lambda: owner.submit_save),
+            ("submit_reset", lambda: owner.submit_reset),
+            ("take", lambda: owner.take),
+            ("archive_wake_fd", lambda: owner.archive_wake_fd),
+            ("submit_archive", lambda: owner.submit_archive),
+            ("submit_archive_stage", lambda: owner.submit_archive_stage),
+            ("submit_archive_prepared", lambda: owner.submit_archive_prepared),
+            ("submit_archive_target", lambda: owner.submit_archive_target),
+            ("submit_archive_inventory", lambda: owner.submit_archive_inventory),
+            ("take_archive", lambda: owner.take_archive),
+            ("close_async", lambda: owner.close_async),
+        ):
+            bind_native_factory(lambda: ((), read()), (), "native journal method unavailable: " + name)
+        if self.history_delta:
+            bind_native_factory(lambda: ((), owner.submit_history), (), "native journal method unavailable: submit_history")
+            bind_native_factory(lambda: ((), owner.submit_history_metadata), (), "native journal method unavailable: submit_history_metadata")
+
+    def open(self, root: Path, *, read_only: bool = False) -> NativeMappedJournalStore:
+        return NativeMappedJournalStore(root, self.module, read_only=read_only,
+                                        history_delta=self.history_delta, async_mode=self.async_mode, contract=self)
+
+
 class NativeMappedJournalStore:
-    def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False, async_mode: bool = False) -> None:
+    def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False,
+                 async_mode: bool = False, contract: NativeJournalContract | None = None) -> None:
         self.root = root.resolve()
         self.read_only = read_only
-        self.archive_lane_enabled = bool(async_mode and getattr(module, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 0) == 2)
-        module = cast(NativeJournalModule, module)
-        try:
-            enabled = module.PERSISTENCE_V2_ENABLED
-        except AttributeError as exc:
-            raise RuntimeError("native persistence requires a v2 journal-enabled extension") from exc
-        if enabled != 1:
-            raise RuntimeError("native persistence requires a v2 journal-enabled extension")
-        if getattr(module, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 0) != 1:
-            raise RuntimeError("native persistence requires the native master-key owner")
-        if getattr(module, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 0) != 1:
-            raise RuntimeError("native persistence requires the snapshot authority contract")
-        if getattr(module, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 0) != 1:
-            raise RuntimeError("native persistence requires the resident recovery view contract")
-        if history_delta:
-            if getattr(module, "PERSISTENCE_TYPED_SHELL_ENABLED", 0) != 1:
-                raise RuntimeError("native persistence requires the typed snapshot shell contract")
-            try:
-                history_enabled = module.HISTORY_CHECKPOINT_DELTA_ENABLED
-            except AttributeError as exc:
-                raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
-            if history_enabled != 1:
-                raise RuntimeError("native persistence requires a history delta-enabled extension")
-            if getattr(module, "HISTORY_CHECKPOINT_PIN_ENABLED", 0) != 1:
-                raise RuntimeError("native persistence requires the checkpoint payload pin")
-            if getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 2:
-                raise RuntimeError("native persistence requires typed memory checkpoint metadata")
-        if async_mode:
-            try:
-                async_enabled = module.PERSISTENCE_ASYNC_ENABLED
-            except AttributeError as exc:
-                raise RuntimeError("native persistence requires an async-enabled extension") from exc
-            if async_enabled != 1:
-                raise RuntimeError("native persistence requires an async-enabled extension")
+        binding = contract if contract is not None else NativeJournalContract.bind(
+            module, history_delta=history_delta, async_mode=async_mode)
+        if binding.module is not module or binding.history_delta != history_delta or binding.async_mode != async_mode:
+            raise RuntimeError("native persistence contract belongs to another composition")
+        self.archive_lane_enabled = binding.archive_lane_enabled
         self._reader_active = False
         self._blocking_binding: BlockingBinding | None = None
         self._async_binding: AsyncBinding | None = None
@@ -124,10 +178,20 @@ class NativeMappedJournalStore:
         self.sequence = self.last_bytes = 0
         self.runtime_spec_hash = ""
         if async_mode:
-            self._async_binding = module.AsyncResidentJournal(str(self.root), read_only)
-            self._receipt(self._async_binding.status())
+            assert binding.async_factory is not None
+            self._async_binding = binding.async_factory(str(self.root), read_only)
+            try:
+                binding.validate_async(self._async_binding)
+                self._receipt(self._async_binding.status())
+            except BaseException as primary:
+                try:
+                    self.close()
+                except BaseException as cleanup:
+                    primary.add_note(f"native journal admission cleanup failed: {cleanup}")
+                raise
         else:
-            self._blocking_binding = module.ResidentJournal(str(self.root), read_only)
+            assert binding.blocking_factory is not None
+            self._blocking_binding = binding.blocking_factory(str(self.root), read_only)
             self._receipt(self._blocking_binding.status())
 
     def _require_blocking(self) -> BlockingBinding:

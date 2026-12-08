@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Awaitable, Callable, Mapping, Protocol, TYPE_CHECKING, cast
 
+from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
 from pal.memory.persistence.contracts import NativeAdmittedRecovery, NativeRecoveryHistory, NativeRecoveryWire, RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
 from pal.memory.persistence.journal_wire import _pack_native, _unpack_native
@@ -104,17 +105,23 @@ class ManifestPlan:
 class NativeResidentManifest:
     """Only immutable module/schema facts cross this Portal contract."""
 
-    def __init__(self, module: object, *, host: str) -> None:
+    def __init__(self, module: object, *, host: str, require_detached_recovery: bool = False) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 7
-                or not callable(getattr(native, "ResidentManifest", None))
-                or not callable(getattr(native, "validate_resident_header", None))):
-            raise RuntimeError("native resident manifest contract unavailable")
-        if (getattr(native, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 0) != 1
-                or not callable(getattr(native, "ResidentSnapshotTransaction", None))):
-            raise RuntimeError("native resident snapshot transaction contract unavailable")
-        self._module = native
-        self._owner = native.ResidentManifest(1)
+        failure = "native resident manifest contract unavailable"
+        factory = bind_native_factory(lambda: ((native.RESIDENT_MANIFEST_ENABLED,), native.ResidentManifest),
+                                      (7,), failure)
+        self._validate_header = bind_native_factory(lambda: ((), native.validate_resident_header), (), failure)
+        self._transaction_factory = bind_native_factory(
+            lambda: ((native.RESIDENT_SNAPSHOT_TRANSACTION_ENABLED,), native.ResidentSnapshotTransaction),
+            (1,), "native resident snapshot transaction contract unavailable")
+        try:
+            reader = native.read_cold_recovery_references
+        except AttributeError:
+            reader = None
+        self._read_references = reader if callable(reader) else None
+        if require_detached_recovery and self._read_references is None:
+            raise RuntimeError("native recovery reference contract unavailable")
+        self._owner = factory(1)
         self._host = host
 
     def validate_header(self, snapshot: Mapping[str, Any], *,
@@ -129,7 +136,7 @@ class NativeResidentManifest:
             "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
             **expected_identity.to_dict(), "modules": {},
         }))
-        code = HeaderCode(self._module.validate_resident_header((_pack_native(header), expected)))
+        code = HeaderCode(self._validate_header((_pack_native(header), expected)))
         if code is HeaderCode.IDENTITY_MISMATCH:
             raise ValueError("runtime snapshot identity does not match the requested incarnation")
         if code is not HeaderCode.OK:
@@ -151,10 +158,11 @@ class NativeResidentManifest:
         return snapshot
 
     def admit_detached_recovery(self, registry: Any, wire: NativeRecoveryWire) -> NativeAdmittedRecovery:
-        if not callable(getattr(self._module, "read_cold_recovery_references", None)):
+        reader = self._read_references
+        if reader is None:
             raise ResidentCheckpointError("native recovery reference contract unavailable")
         snapshot, records, count, metadata, root = self._admit_recovery(registry, wire, detach_history=True)
-        code, diagnostic, observed, shapes, canonical, legacy = self._module.read_cold_recovery_references(records)
+        code, diagnostic, observed, shapes, canonical, legacy = reader(records)
         if code != 0:
             raise ResidentCheckpointError(f"native recovery history refused: {diagnostic}")
         if (type(observed) is not int or observed != count or not isinstance(shapes, tuple)
@@ -285,7 +293,7 @@ class NativeResidentManifest:
     async def transact(self, operation: SnapshotOperation, ports: list[RuntimeStatePort],
                        callback: Callable[[SnapshotAction, RuntimeStatePort], Awaitable[None]]) -> tuple[str, ...]:
         identities = tuple(str(port.module_id) for port in ports)
-        transaction = self._module.ResidentSnapshotTransaction((int(operation), identities))
+        transaction = self._transaction_factory((int(operation), identities))
         visited: list[str] = []
         while True:
             code, raw_action, ticket, index, module, failures = transaction.next()

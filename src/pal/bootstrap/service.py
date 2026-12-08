@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import os
 import logging
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 from pal.core.native_backend import NativeDrainError
 from pal.bootstrap.contracts import RuntimeComposerPort
@@ -44,6 +45,10 @@ from pal.plugins.host import PluginHost
 from pal.shared.text_search import warmup_jieba
 from pal.wizard import PalRegistration, WizardService
 
+if TYPE_CHECKING:
+    from pal.bootstrap.native_persistence import NativePersistenceBindings
+    from pal.bootstrap.native_startup import NativeStartupSelection
+
 
 @dataclass
 class StubRuntimeHandle:
@@ -62,6 +67,7 @@ class StubRuntimeHandle:
     configuration_service: CoreConfigurationService | None = None
     native_profile: NativeCompositionProfile | None = None
     native_configuration: NativeRuntimeConfiguration | None = field(default=None, repr=False)
+    native_persistence: NativePersistenceBindings | None = field(default=None, repr=False)
     _quiesced: bool = field(default=False, init=False, repr=False)
 
     def _optional_port(self, key: str):
@@ -129,6 +135,7 @@ def compose_runtime(
     registration: PalRegistration,
     database: PalV2Database,
     native_core: bool = False,
+    _native_startup: NativeStartupSelection | None = None,
 ) -> StubRuntimeHandle:
     # Bootstrap only wires the in-process runtime graph. Any first-run
     # provisioning and database-file ownership live in wizard.
@@ -137,7 +144,11 @@ def compose_runtime(
     from pal.memory.embedding_migration import require_completed_migration
     require_completed_migration(registration.runtime.runtime_root)
     from pal.core.native_backend import load_native_extension
-    native_module = load_native_extension() if native_core else None
+    if _native_startup is not None and (
+            not native_core or _native_startup.root != registration.runtime.runtime_root.resolve()):
+        raise RuntimeError("native startup selection belongs to another runtime")
+    native_module = (_native_startup.module if _native_startup is not None
+                     else load_native_extension() if native_core else None)
     passive = None
     if native_module is not None:
         from pal.bootstrap.native_passive import NativePassiveOwners
@@ -145,7 +156,13 @@ def compose_runtime(
     native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
-    native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
+    native_profile = (_native_startup.profile if _native_startup is not None
+                      else select_native_profile(native_module, registration.runtime.runtime_root, os.environ))
+    if native_module is not None and _native_startup is None:
+        from pal.bootstrap.native_startup import NativeStartupSelection
+        _native_startup = NativeStartupSelection.bind(registration.runtime.runtime_root, native_module, native_profile)
+    persistence_bindings = _native_startup.persistence if _native_startup is not None else None
+    prompt_layout = _native_startup.prompt_layout if _native_startup is not None else None
     history_bindings = None
     if native_module is not None:
         from pal.bootstrap.native_history import NativeHistoryBindings
@@ -222,10 +239,6 @@ def compose_runtime(
             raise
     else:
         execution_runtime = build_execution_runtime(dispatch_factory=dispatch_factory, result_rules=result_rules, catalog_factory=catalog_factory)
-    prompt_layout = None
-    if native_profile.prompt_layout:
-        from pal.core.native_prompt_layout import NativePromptLayout
-        prompt_layout = NativePromptLayout(native_module)
     from pal.core.prompt_fragment_registry import PromptFragmentRegistry
     from pal.core.module_registry import ModuleRegistry
     from pal.core.module_publication import ModulePublications
@@ -403,6 +416,7 @@ def compose_runtime(
             core.context.configuration_operations),
         native_profile=native_profile,
         native_configuration=native_configuration,
+        native_persistence=persistence_bindings,
     )
 
 
