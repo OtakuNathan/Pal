@@ -193,10 +193,10 @@ class Ledger {
 
 public:
   [[nodiscard]] bool configured() const noexcept { return config_.has_value(); }
-  // Only the ordinary stream owner calls this after its exact physical
+  // Only the human submission stream owner calls this after its exact physical
   // join. Logical failure and a proven failed provider attempt commit
   // atomically to both endpoint and total counters.
-  [[nodiscard]] Reply finish_ordinary(Identity identity, std::optional<Facts> terminal, bool submitted, bool success) {
+  [[nodiscard]] Reply finish_human(Identity identity, std::optional<Facts> terminal, bool submitted, bool success) {
     if(!config_) return {Code::unavailable};
     if(success && (!terminal || !submitted)) return {Code::invalid};
     auto result = endpoint_update(std::move(identity), [terminal = std::move(terminal), submitted, success](detail::Bucket& bucket) {

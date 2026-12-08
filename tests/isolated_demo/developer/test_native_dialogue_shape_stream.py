@@ -228,3 +228,57 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+def test_human_usage_overflow_keeps_snapshot_unavailable(tmp_path):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build:
+        pytest.skip("native model build not supplied")
+    build = Path(build).resolve()
+    cli = build / "pal-native"
+    assert cli.is_file()
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            number = len(seen)
+            tokens = [2**63 - 1, 1, 0][number - 1]
+            payload = json.dumps({"id": f"usage-{number}", "model": body["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": f"answer {number}"},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": tokens, "completion_tokens": 0}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        manifest = prepare(tmp_path, "openai_completion", f"http://127.0.0.1:{server.server_port}/v1", build)
+        with sqlite3.connect(tmp_path / "pal.sqlite3") as db:
+            db.execute("UPDATE llm_endpoints SET supports_streaming=0")
+        command = [str(cli), "dialogue", "--runtime-root", str(tmp_path), "--deployment", str(manifest)]
+        result = subprocess.run(command, input="first question\n/status\nsecond question\n/status\nthird question\n/status\n/quit\n",
+                                capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PAL_SYNTHETIC_HOST_KEY": "private-shape-fixture",
+                                     "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [event["event"] for event in events] == ["ready", "reply", "status", "turn_failed", "status", "reply", "status", "closed"]
+        assert events[2]["usage"]["total"]["input_tokens"] == 2**63 - 1
+        assert events[3]["accounting_code"] == 3
+        assert events[4]["usage"] is None and events[6]["usage"] is None
+        assert events[4]["usage_status"] == events[6]["usage_status"] == "unavailable"
+        assert len(seen) == 3 and all(not body.get("tools") for body in seen)
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()

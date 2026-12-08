@@ -141,6 +141,7 @@ class DialogueOwner::Impl {
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_, observed_effort_;
   std::optional<m::usage::Snapshot> usage_observed_;
+  bool usage_observation_incomplete_ = false;
   struct SwitchIntent {
     DialogueSwitchRequest request;
     std::optional<std::string> expected_active;
@@ -297,7 +298,7 @@ class DialogueOwner::Impl {
   }
   DialogueStep join_stream() {
     auto& turn = *turn_;
-    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncOrdinaryClose{*turn.stream});
+    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncHumanClose{*turn.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.cleanup = std::move(*error);
       if(pending_) return fault(DialogueCode::invariant);
@@ -325,7 +326,7 @@ class DialogueOwner::Impl {
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
     auto operation = model_operation<E::Open>(
-        DialogueOperation::open, m::BoundOrdinaryGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream}});
+        DialogueOperation::open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream}});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -393,7 +394,20 @@ class DialogueOwner::Impl {
     turn.report.failure = fault(DialogueCode::unsupported_response);
     return join_stream();
   }
-  DialogueStep joined(m::OrdinaryCloseReceipt value) {
+  template <class Report> void observe_accounting(Report& report, m::usage::Reply value) {
+    if(value.code == m::usage::Code::ok && value.accepted && value.snapshot) {
+      // An accepted later snapshot cannot reconstruct an earlier missed
+      // physical receipt. Keep status unavailable for this process epoch.
+      if(!usage_observation_incomplete_) usage_observed_ = std::move(value.snapshot);
+      return;
+    }
+    usage_observation_incomplete_ = true;
+    usage_observed_.reset();
+    auto code = value.code == m::usage::Code::ok ? m::usage::Code::invalid : value.code;
+    report.accounting_failure = code;
+    if(!report.failure) report.failure = fault(DialogueCode::usage, code);
+  }
+  DialogueStep joined(m::HumanCloseReceipt value) {
     auto& turn = *turn_;
     if(auto* failure = std::get_if<m::Failure>(&value.physical)) {
       turn.report.cleanup = model_fault(std::move(*failure));
@@ -401,16 +415,7 @@ class DialogueOwner::Impl {
     }
     turn.report.joined = std::get<m::Joined>(std::move(value.physical));
     turn.stream.reset();
-    if(value.accounting.code == m::usage::Code::ok && value.accounting.accepted && value.accounting.snapshot)
-      usage_observed_ = std::move(value.accounting.snapshot);
-    else {
-      usage_observed_.reset();
-      // Preserve the real physical join and separate accounting failure.
-      // A successful model response must not hide failed accounting.
-      auto code = value.accounting.code == m::usage::Code::ok ? m::usage::Code::invalid : value.accounting.code;
-      turn.report.accounting_failure = code;
-      if(!turn.report.failure) turn.report.failure = fault(DialogueCode::usage, code);
-    }
+    observe_accounting(turn.report, std::move(value.accounting));
     if(turn.stop) turn.report.cancelled = true;
     return finish_record();
   }
@@ -493,14 +498,15 @@ class DialogueOwner::Impl {
     if(auto* error = std::get_if<m::Failure>(&bound)) return finish_compact(true, model_fault(std::move(*error)));
     if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return finish_compact(true, fault(DialogueCode::model, std::move(*rejected)));
     auto operation = model_operation<E::OpenCompact>(
-        DialogueOperation::compact_open, m::BoundRetainedGenerate{std::get<m::BoundGenerateOpening>(std::move(bound)), current.input.run + ":response", false});
+        DialogueOperation::compact_open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), current.input.run + ":response", false},
+                                                               m::HumanGenerateKind::semantic_compact});
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
     current.report.extent = m::Extent::unknown;
     return std::get<DialogueWait>(std::move(operation));
   }
   DialogueStep compact_join_stream() {
     auto& current = *compact_;
-    auto operation = model_operation<E::JoinCompact>(DialogueOperation::compact_join, m::AsyncClose{*current.stream});
+    auto operation = model_operation<E::JoinCompact>(DialogueOperation::compact_join, m::AsyncHumanClose{*current.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       current.report.cleanup = std::move(*error);
       return finish_compact(false);
@@ -558,15 +564,16 @@ class DialogueOwner::Impl {
     current.report.failure = fault(DialogueCode::unsupported_response);
     return compact_join_stream();
   }
-  DialogueStep compact_joined(m::CloseResult value) {
+  DialogueStep compact_joined(m::HumanCloseReceipt value) {
     auto& current = *compact_;
     auto& report = current.report;
-    if(auto* failure = std::get_if<m::Failure>(&value)) {
+    if(auto* failure = std::get_if<m::Failure>(&value.physical)) {
       report.cleanup = model_fault(std::move(*failure));
       return finish_compact(false);
     }
-    report.joined = std::get<m::Joined>(std::move(value));
+    report.joined = std::get<m::Joined>(std::move(value.physical));
     current.stream.reset();
+    observe_accounting(report, std::move(value.accounting));
     if(report.failure || report.cancelled) return finish_compact(true);
     auto validated = std::get<SemanticCompactProjection>(current.model_projection).candidate(std::move(current.response));
     if(auto* error = std::get_if<m::Failure>(&validated)) return finish_compact(true, model_fault(std::move(*error)));
@@ -618,7 +625,8 @@ class DialogueOwner::Impl {
   }
   DialogueStep opaque_join_stream() {
     auto& current = *compact_;
-    auto operation = model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncClose{*current.stream});
+    auto operation = current.opaque_carrier_submit ? model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncHumanClose{*current.stream})
+                                                   : model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncClose{*current.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       current.report.cleanup = std::move(*error);
       return finish_compact(false);
@@ -705,6 +713,11 @@ class DialogueOwner::Impl {
     }
     report.failure = fault(DialogueCode::unsupported_response);
     return opaque_join_stream();
+  }
+  DialogueStep opaque_accounted(m::HumanCloseReceipt value) {
+    if(!compact_->opaque_carrier_submit) return finish_compact(false, fault(DialogueCode::invariant));
+    if(std::holds_alternative<m::Joined>(value.physical)) observe_accounting(compact_->report, std::move(value.accounting));
+    return opaque_joined(std::move(value.physical));
   }
   DialogueStep opaque_joined(m::CloseResult value) {
     auto& current = *compact_;
@@ -907,7 +920,7 @@ public:
       if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
       return fault(DialogueCode::usage, m::usage::Code::unavailable);
     }
-    auto configured = model_->apply_usage(m::usage::Configure{"ordinary_joined_streams", std::move(*timestamp)});
+    auto configured = model_->apply_usage(m::usage::Configure{"joined_human_model_submissions", std::move(*timestamp)});
     auto observed = configured.code == m::usage::Code::ok && configured.accepted ? model_->apply_usage(m::usage::ReadSnapshot{}) : std::move(configured);
     if(observed.code != m::usage::Code::ok || !observed.accepted || !observed.snapshot) {
       if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
@@ -1508,7 +1521,7 @@ public:
       if(auto* item = std::get_if<m::Observed>(&result)) return compact_observed(std::move(*item));
       break;
     case DialogueOperation::compact_join:
-      if(auto* item = std::get_if<m::CloseResult>(&result)) return compact_joined(std::move(*item));
+      if(auto* item = std::get_if<m::HumanCloseReceipt>(&result)) return compact_joined(std::move(*item));
       break;
     case DialogueOperation::opaque_drive:
       if(auto* item = std::get_if<m::CompactProgramResult>(&result)) return opaque_driven(std::move(*item));
@@ -1517,7 +1530,8 @@ public:
       if(auto* item = std::get_if<m::Observed>(&result)) return opaque_observed(std::move(*item));
       break;
     case DialogueOperation::opaque_join:
-      if(auto* item = std::get_if<m::CloseResult>(&result)) return opaque_joined(std::move(*item));
+      if(auto* item = std::get_if<m::HumanCloseReceipt>(&result)) return opaque_accounted(std::move(*item));
+      if(auto* item = std::get_if<m::CloseResult>(&result); item && compact_ && !compact_->opaque_carrier_submit) return opaque_joined(std::move(*item));
       break;
     case DialogueOperation::opaque_finish:
       if(auto* item = std::get_if<m::compact::FailureDisposition>(&result)) return opaque_finished(*item);
@@ -1532,7 +1546,7 @@ public:
       if(auto* item = std::get_if<m::Observed>(&result)) return observed(std::move(*item));
       break;
     case DialogueOperation::join:
-      if(auto* item = std::get_if<m::OrdinaryCloseReceipt>(&result)) return joined(std::move(*item));
+      if(auto* item = std::get_if<m::HumanCloseReceipt>(&result)) return joined(std::move(*item));
       break;
     case DialogueOperation::control:
       if(auto* item = std::get_if<m::ModelControlResult>(&result)) return controlled(ticket, std::move(*item));

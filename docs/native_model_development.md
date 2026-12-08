@@ -514,3 +514,14 @@ Model Owner 在普通会话的实际物理 join 后一次性更新 endpoint 与 
 该入口只接受绑定的普通无工具请求，不提供重试或恢复。
 `ordinary_joined_streams` 范围不包括 compact、keepalive 或未打开的请求；
 不可用的用量观测不能伪造为零。Host ABI 需要同步重建消费者，shape image ABI 未变。
+
+### Native 人工模型提交用量（Host ABI 144 / image ABI 94）
+
+普通回复、人工 semantic Compact 与 opaque Compact 实际提交使用同一
+Model Owner 账本，count/describe/successor 验证不计为生成提交。
+Opaque proposal 由 shape 生成独立的 typed `ir::Usage`，原始 usage JSON
+保留供 legacy adapter 导出，Host 不根据 provider 字段判断用量。
+`HumanCloseReceipt` 区分实际物理 join 与用量账本回执；History 拒绝
+候选并不等于 provider 没有完成该请求。账本失败后的旧 status 不再恢复为
+看似完整的累计值。需要同时重建 Host 和 shape/assembly/strategy images，
+IR SONAME 32 不变。旧 ABI 不能混用。

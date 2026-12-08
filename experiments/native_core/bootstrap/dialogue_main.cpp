@@ -150,7 +150,7 @@ Json status_json(DialogueStatus value) {
           {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
           {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
           {"usage", usage_json(std::move(value.usage))},
-          {"usage_status", available ? "joined_ordinary_streams" : "unavailable"}};
+          {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
 }
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
@@ -423,6 +423,7 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
     if(value.outstanding_attempt) event["opaque_unsettled"] = true;
     event["failure"] = fault_json(value.failure);
     event["cleanup"] = fault_json(value.cleanup);
+    if(value.accounting_failure) event["accounting_code"] = static_cast<int>(*value.accounting_failure);
     if(value.candidate_failure) event["candidate_code"] = static_cast<int>(value.candidate_failure->code);
     if(value.stage && value.stage->storage) {
       event["archive_code"] = static_cast<int>(value.stage->storage->code);

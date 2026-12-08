@@ -978,7 +978,8 @@ struct ResponsesConverter {
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
     if(!value.contains("output") || !opaque_output(value.at("output"))) return invalid_shape_response("invalid opaque compact output");
     if(present(value, "usage") && !value.at("usage").is_object()) return invalid_shape_response("invalid compact usage");
-    auto usage = present(value, "usage") ? std::move(value.at("usage")) : ir::Json::object();
+    bool usage_reported = present(value, "usage");
+    auto usage = usage_reported ? std::move(value.at("usage")) : ir::Json::object();
     ir::Json diagnostics = ir::Json::object();
     for(auto key : {"id", "model", "provider", "service_tier"})
       if(auto field = value.find(key); field != value.end() && field->is_string()) diagnostics[key] = *field;
@@ -1000,7 +1001,9 @@ struct ResponsesConverter {
     for(auto const& item : value.at("output"))
       if(item.contains("type") && item.at("type") == "reasoning" && item.contains("id") && item.at("id").is_string()) reasoning_ids.push_back(item.at("id"));
     diagnostics["output_reasoning_ids"] = std::move(reasoning_ids);
-    return CompactionProposal{std::move(value.at("output")), std::move(usage), std::move(diagnostics)};
+    ResponsesUsage normalized;
+    if(usage_reported) normalized.observe(lease::access::make_ro(static_cast<ir::Json const&>(usage)), true);
+    return CompactionProposal{std::move(value.at("output")), std::move(usage), std::move(diagnostics), normalized.snapshot()};
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(std::move(value), "input_tokens"); }
   using StreamDecoder = ResponsesDecoder;

@@ -179,6 +179,7 @@ struct DialogueCompactReport {
   std::optional<MemoryCompactInstall> install;
   std::optional<MemorySaveJoin> checkpoint;
   std::optional<MemoryArchiveReconcileJoin> reconciliation;
+  std::optional<model::usage::Code> accounting_failure;
 };
 struct DialogueHandoffReport {
   bool ready = false;

@@ -58,7 +58,8 @@ public:
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
     m::CountProjection layout{0, "", {}};
     layout.detached = prefix_;
-    return m::BoundOpaqueAdvance{receipt.attempt, m::BoundGenerateOpening{std::move(seed), std::move(layout), timeout, false}};
+    return m::BoundOpaqueAdvance{receipt.attempt, m::BoundGenerateOpening{std::move(seed), std::move(layout), timeout, false}, false,
+                                 m::GenerationAccounting::human};
   }
   using Candidate = std::variant<CompactOpaqueCandidate, CompactCandidateFailure, model::Failure>;
   [[nodiscard]] Candidate candidate(model::compact::CatalogueResult result) const {

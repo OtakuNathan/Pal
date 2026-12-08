@@ -5650,3 +5650,51 @@ those inspection cases (11/11). The rich Portal extension was rebuilt;
 the two native identity CTests and seven repository/projection pytest
 cases passed. No generated state transition topology changed.
 Production runtime and configuration were not accessed or activated.
+
+### Joined human model usage, including actual Compact submissions
+
+The independent human host now uses the same Model Owner usage ledger
+for ordinary generation, explicit semantic Compact, and opaque Compact's
+actual submission carrier. The bound request kind is explicit; existing
+no-tool, exact catalogue, semantic-prefix, and compact credit guards
+remain. Opaque accounting binds at program start but records only the
+submission carrier, not describe/count/successor checks. Response shape
+normalizes compact usage to typed IR at decode; original provider usage
+JSON remains exclusively for legacy export. No new request or retry
+is introduced. History candidate refusal does not erase an actual
+successful provider outcome. Physical join and accounting receipts
+remain distinct. A failed accounting receipt permanently invalidates
+the human status observation for that process epoch; later successfully
+recorded calls cannot make incomplete totals look complete.
+
+The scope is now `joined_human_model_submissions`. It excludes unopened
+requests, keepalive and exceptional unaccounted teardown; this is not
+a claim of complete production resident usage. Host SONAME 144 and
+image ABI 94 require a coherent rebuild; IR SONAME 32 is unchanged.
+The checked-Lease, exception-disabled build rebuilt all four shapes
+and assemblies. The original ABI 93 completion image was inspected
+and retained in a private mismatch fixture: the actual ABI 94 Portal
+host rejected it prior to prepare.
+
+The initial compile exposed the explicit FF reply-slot size assertion:
+the new accounting value exceeded its inline callback slot by eight
+bytes. The terminal callback now owns its detached evidence through
+one unique owner, preserving the inline slot bound without increasing
+all slots. Measure that cold terminal allocation separately if needed.
+
+Focused manual compact/overflow cases: 11/11. The ordinary dialogue,
+four-shape streaming, independent recordings and actual shape image
+corpus together passed 442/442. Four actual shape CTests and the ledger
+CTest passed. The semantic and two opaque refusal/recovery fixtures
+passed Memcheck across nine actual subprocesses, all with zero
+definite/indirect/possible loss and zero memory errors. The exact
+generated lifecycle verifier accepted 23 safe models and 74 expected
+mutants; no transition topology was changed. The overflow fixture
+demonstrates real failed accounting, a physically closed turn, and
+continued conversation with unavailable rather than misleading status.
+Actual independent legacy process comparison for the semantic handoff
+and cross-shape Responses handoff passed 2/2. Rebuilt the rich Portal
+consumer and matching images: 9 focused host, strategy refresh, raw
+compact proposal and legacy ledger compatibility cases passed, in
+addition to the real previous-image ABI refusal. No full production
+activation or provider calls occurred.

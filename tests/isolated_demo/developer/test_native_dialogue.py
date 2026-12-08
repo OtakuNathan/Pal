@@ -277,7 +277,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert events[10]["endpoint"] == "mirror-offline" and events[10]["effort"] == "low"
                 assert events[10]["queued_messages"] is None
                 usage = events[10]["usage"]
-                assert usage["scope"] == "ordinary_joined_streams" and usage["total"]["successful_request_count"] == 1
+                assert usage["scope"] == "joined_human_model_submissions" and usage["total"]["successful_request_count"] == 1
                 assert len(seen) == 1 and not seen[0][1].get("tools")
                 with sqlite3.connect(db) as connection:
                     assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
@@ -447,7 +447,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                         assert snapshot["active_turns"] == 1 and snapshot["queued_messages"] == 1
                         assert snapshot["queue_scope"] == "buffered_local_messages"
                         assert snapshot["endpoint"] == "fixture-offline" and snapshot["effort"] == "off"
-                        assert snapshot["usage"]["scope"] == "ordinary_joined_streams"
+                        assert snapshot["usage"]["scope"] == "joined_human_model_submissions"
                         assert snapshot["usage"]["total"]["request_count"] == 0
                         assert not mailbox_release.is_set() and len(seen) == 1
                         mailbox_release.set()
@@ -1043,12 +1043,17 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
                 return
             if mode == "cli-compact":
-                first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
-                assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
+                first = invoke("/compact\nfirst question\n/compact\n/compact\n/status\n/quit\n")
+                assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "status", "closed"], first
                 assert first[2]["checkpoint"] == 1
                 assert first[3]["ready"] and not first[3]["installed"] and first[3]["checkpoint"] is None
                 assert "candidate_code" in first[3] and first[3]["extent"] == 2
                 assert first[4]["installed"] and first[4]["ready"] and first[4]["checkpoint"] == 2
+                usage = first[5]["usage"]
+                assert usage["scope"] == "joined_human_model_submissions"
+                assert usage["total"]["successful_request_count"] == 3
+                assert usage["total"]["provider_response_count"] == 3
+                assert usage["total"]["input_tokens"] == 60 and usage["total"]["output_tokens"] == 12
                 second = invoke("/compact\nsecond question\n/compact\n/quit\n")
                 assert [event["event"] for event in second] == ["ready", "compact_refused", "reply", "compacted", "closed"], second
                 assert second[0]["restored"] and second[0]["checkpoint"] == 2
@@ -1477,8 +1482,8 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             messages = [row for row in archived if row["type"] == "message"]
             assert len(messages) == len({row["message_id"] for row in messages}) == 2
             return
-        first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
-        assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
+        first = invoke("/compact\nfirst question\n/compact\n/compact\n/status\n/quit\n")
+        assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "status", "closed"], first
         assert first[2]["checkpoint"] == 1
         failed = first[3]
         assert failed["ready"] and not failed["installed"] and failed["checkpoint"] is None and failed["extent"] != 0
@@ -1488,6 +1493,14 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         # Same exact measured source may reuse its joined count after a
         # submitted provider refusal; the physical receipts stay explicit.
         assert first[4]["opaque_joins"] == (2 if refuse == "submit" else 3), (first, [path for path, _ in seen])
+        usage = first[5]["usage"]
+        assert usage["scope"] == "joined_human_model_submissions"
+        total = usage["total"]
+        assert total["request_count"] == 3
+        assert total["provider_response_count"] == (2 if refuse == "submit" else 3)
+        assert total["failed_attempt_count"] == (1 if refuse == "submit" else 0)
+        assert total["input_tokens"] == (100 if refuse == "submit" else 180)
+        assert total["output_tokens"] == (45 if refuse == "submit" else 86)
         second = invoke("/compact\n/model fixture-offline off\n/think high\nsecond question\n/compact\n/quit\n")
         assert [event["event"] for event in second] == ["ready", "compact_refused", "advice", "effort", "reply", "compacted", "closed"], second
         assert second[0]["restored"] and second[0]["checkpoint"] == 2

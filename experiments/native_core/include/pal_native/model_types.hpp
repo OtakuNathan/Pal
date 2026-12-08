@@ -228,6 +228,8 @@ struct CompactionProposal {
   ir::Json usage = ir::Json::object();
   // Only the explicit reporting fields, never a second copy of opaque output.
   ir::Json diagnostics = ir::Json::object();
+  // Shape-owned normalization; raw usage is retained for legacy export.
+  std::optional<ir::Usage> normalized_usage{};
 };
 using CompactResult = std::variant<CompactionProposal, Failure>;
 struct Counted {

@@ -817,7 +817,7 @@ struct HostRecoveryTransform {
   RecoveryTransform command;
   RecoveryBindingRef binding{};
 };
-enum class GenerationAccounting { none, ordinary };
+enum class GenerationAccounting { none, human };
 struct HostGenerate {
   HostRequest input;
   std::string response_id;
@@ -953,9 +953,12 @@ struct BoundRetainedGenerate {
   std::string response_id;
   bool stream;
 };
-// Explicit ordinary human generation; no tool surface or recovery program.
-struct BoundOrdinaryGenerate {
+// Explicit human ordinary/semantic compact generation; no tool surface
+// or recovery program. Each kind still uses its existing bound admission.
+enum class HumanGenerateKind { ordinary, semantic_compact };
+struct BoundHumanGenerate {
   BoundRetainedGenerate input;
+  HumanGenerateKind kind = HumanGenerateKind::ordinary;
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -1087,6 +1090,7 @@ struct BoundOpaqueAdvance {
   compact::AttemptId attempt;
   std::optional<BoundGenerateOpening> start{};
   bool submit = false;
+  GenerationAccounting accounting = GenerationAccounting::none;
 };
 
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
@@ -1130,10 +1134,10 @@ struct AsyncObserve {
 struct AsyncClose {
   HostNumber stream;
 };
-struct AsyncOrdinaryClose {
+struct AsyncHumanClose {
   HostNumber stream;
 };
-struct OrdinaryCloseReceipt {
+struct HumanCloseReceipt {
   CloseResult physical;
   usage::Reply accounting{usage::Code::unavailable};
 };
@@ -1152,9 +1156,9 @@ using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
                  HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
-                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundOrdinaryGenerate, AsyncOrdinaryClose>;
+                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
-                                      compact::FailureDisposition, OrdinaryCloseReceipt>;
+                                      compact::FailureDisposition, HumanCloseReceipt>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

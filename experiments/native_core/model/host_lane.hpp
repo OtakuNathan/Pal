@@ -90,11 +90,26 @@ struct RecoveryCountBinding {
   RecoveryBindingRef binding;
   std::uint64_t ticket;
 };
-struct OrdinaryUsageEvidence {
+struct HumanUsageEvidence {
   usage::Identity identity;
   Extent extent = Extent::unknown;
-  ir::ResponseRef terminal{};
+  std::optional<usage::Facts> facts;
+  bool success = false, invalid = false;
 };
+[[nodiscard]] inline usage::Facts human_usage_facts(ir::Usage const& v) {
+  return {v.input_tokens,
+          v.uncached_input_tokens,
+          v.cached_input_tokens,
+          v.cache_write_input_tokens,
+          v.output_tokens,
+          v.reasoning_tokens,
+          v.reasoning_tokens_reported,
+          v.cost,
+          v.reported,
+          v.input_accounting == "unknown",
+          v.usage_anomaly,
+          v.reported_fields};
+}
 class HostStreams {
   struct AssistantStream {
     ir::AssistantPreviewRef preview{};
@@ -120,7 +135,7 @@ class HostStreams {
     std::optional<anchor::Candidate> anchor_candidate;
     std::optional<anchor::Attempt> anchor_attempt;
     std::optional<anchor::Read> anchor_read;
-    std::optional<OrdinaryUsageEvidence> ordinary;
+    std::optional<HumanUsageEvidence> human;
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
     std::optional<compact::AttemptId> compact_effect() const noexcept {
       if(auto* id = std::get_if<compact::AttemptId>(&payload)) return *id;
@@ -166,7 +181,7 @@ public:
                                     std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
                                     std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
                                     std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {},
-                                    HostNumber generation_count_call = {}, std::optional<OrdinaryUsageEvidence> ordinary = {}) {
+                                    HostNumber generation_count_call = {}, std::optional<HumanUsageEvidence> human = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto compact_effect = submission;
@@ -191,7 +206,7 @@ public:
     where->second.capture_left = std::move(capture_left);
     where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
     where->second.anchor_candidate = std::move(candidate);
-    where->second.ordinary = std::move(ordinary);
+    where->second.human = std::move(human);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -210,9 +225,9 @@ public:
     entry.anchor_read.reset();
     entry.anchor_attempt = anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
   }
-  std::optional<OrdinaryUsageEvidence> ordinary_evidence(HostNumber number) const {
+  std::optional<HumanUsageEvidence> human_evidence(HostNumber number) const {
     auto found = entries_.find(number.value);
-    return found == entries_.end() ? std::nullopt : found->second.ordinary;
+    return found == entries_.end() ? std::nullopt : found->second.human;
   }
   bool host_anchor_only(HostNumber number) const {
     auto found = entries_.find(number.value);
@@ -305,6 +320,30 @@ public:
       if(std::holds_alternative<Activity>(value) || std::holds_alternative<Cancelled>(value)) return HostObservation(std::move(value));
       return invalid("unexpected observation for budget count");
     }
+    if(auto& human = found->second.human; human) {
+      if(auto* completed = std::get_if<Completed>(&value)) {
+        human->extent = Extent::submitted;
+        if(!completed->response || completed->response->provider_response_count != 1) human->invalid = true;
+        else {
+          human->facts = human_usage_facts(completed->response->usage);
+          human->success = completed->response->finish_reason != ir::Finish::error;
+        }
+      } else if(auto* proposal = std::get_if<CompactionProposal>(&value)) {
+        human->extent = Extent::submitted;
+        if(!proposal->normalized_usage) human->invalid = true;
+        else {
+          human->facts = human_usage_facts(*proposal->normalized_usage);
+          human->success = true;
+        }
+      } else if(auto* failure = std::get_if<Failure>(&value)) {
+        if(human->extent != Extent::submitted || failure->extent == Extent::submitted) human->extent = failure->extent;
+        if(failure->evidence.usage) human->facts = human_usage_facts(*failure->evidence.usage);
+      } else if(auto* activity = std::get_if<Activity>(&value)) {
+        if(activity->wire_send || activity->http_status || activity->first_socket_frame) human->extent = Extent::submitted;
+      } else if(std::holds_alternative<TextDelta>(value) || std::holds_alternative<ReasoningDelta>(value) || std::holds_alternative<ItemCommitted>(value) ||
+                std::holds_alternative<ToolDelta>(value))
+        human->extent = Extent::submitted;
+    }
     if(auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
       if(auto* proposal = std::get_if<CompactionProposal>(&value)) {
         auto joined = compacts.settle_submission(*attempt, *proposal);
@@ -314,18 +353,6 @@ public:
       } else if(!std::holds_alternative<Activity>(value) && !std::holds_alternative<Failure>(value) && !std::holds_alternative<Cancelled>(value))
         return invalid("unexpected observation for compact submission");
       return HostObservation(std::move(value));
-    }
-    if(auto& ordinary = found->second.ordinary; ordinary) {
-      if(auto* completed = std::get_if<Completed>(&value)) {
-        ordinary->extent = Extent::submitted;
-        ordinary->terminal = completed->response;
-      } else if(auto* failure = std::get_if<Failure>(&value)) {
-        if(ordinary->extent != Extent::submitted || failure->extent == Extent::submitted) ordinary->extent = failure->extent;
-      } else if(auto* activity = std::get_if<Activity>(&value)) {
-        if(activity->wire_send || activity->http_status || activity->first_socket_frame) ordinary->extent = Extent::submitted;
-      } else if(std::holds_alternative<TextDelta>(value) || std::holds_alternative<ReasoningDelta>(value) || std::holds_alternative<ItemCommitted>(value) ||
-                std::holds_alternative<ToolDelta>(value))
-        ordinary->extent = Extent::submitted;
     }
     auto& entry = std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
@@ -601,6 +628,7 @@ class ModelHostState {
     std::optional<GenerateOpening> pending;
     std::uint32_t timeout_ms;
     bool poll, busy = false;
+    bool account_human = false;
   };
   std::map<std::uint64_t, std::unique_ptr<CompactProgram>> compact_programs_;
   using CompactDone = std::function<void(CompactProgramResult)>;
@@ -1869,15 +1897,15 @@ public:
         std::move(right));
   }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
-    std::optional<OrdinaryUsageEvidence> ordinary;
-    if(input.accounting == GenerationAccounting::ordinary) {
-      auto identity = input.catalog ? ordinary_identity(*input.catalog) : std::nullopt;
+    std::optional<HumanUsageEvidence> human;
+    if(input.accounting == GenerationAccounting::human) {
+      auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
       if(!identity || identity->endpoint != input.input.endpoint || !retained || !ir::tool_definitions(retained->tools).empty() ||
          retained->policy.tool_choice != "none" || input.retry.limit != 1 || input.recovery.capture || input.recovery.continuation || input.cache_scope) {
-        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid ordinary accounting admission")));
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting admission")));
         return;
       }
-      ordinary.emplace(OrdinaryUsageEvidence{std::move(*identity)});
+      human.emplace(HumanUsageEvidence{std::move(*identity)});
     }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
@@ -2005,14 +2033,14 @@ public:
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
                     std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate),
-                    std::move(ordinary));
+                    std::move(human));
   }
   template <class Done>
   void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
                        RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
                        std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
                        std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {},
-                       std::optional<OrdinaryUsageEvidence> ordinary = {}) {
+                       std::optional<HumanUsageEvidence> human = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -2051,10 +2079,10 @@ public:
          origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt, continuation,
          recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt, recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
          capture_left = capture ? std::move(capture_left) : std::nullopt, anchor_candidate = std::move(anchor_candidate),
-         ordinary = std::move(ordinary)](HostStreams& streams) mutable {
+         human = std::move(human)](HostStreams& streams) mutable {
           return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
                                  std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left),
-                                 std::move(anchor_candidate), {}, std::move(ordinary));
+                                 std::move(anchor_candidate), {}, std::move(human));
         });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
@@ -2250,7 +2278,7 @@ public:
   };
   template <class Done>
   void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
-                             Done done) {
+                             Done done, std::optional<HumanUsageEvidence> accounting = {}) {
     if(operation != compact::OwnedOp::submit) {
       prepare_aux(std::move(input), std::move(done), {}, std::move(retained), {}, OwnedDescription{attempt, operation, std::move(seed)});
       return;
@@ -2261,10 +2289,11 @@ public:
       return;
     }
     input.target = step.target;
-    prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt);
+    prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt, {}, std::move(accounting));
   }
   using CompactDescriptionDone = std::function<void(HostAuxResult)>;
-  template <class Done> void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done) {
+  template <class Done>
+  void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human = false) {
     if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
        !catalog_current(opening.seed.catalog, opening.seed.endpoint) || !valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained compact description binding"));
@@ -2283,7 +2312,18 @@ public:
                  operation == compact::OwnedOp::submit && opening.poll,
                  std::move(opening.left),
                  opening.seed.catalog};
-    prepare_owned_compact(std::move(args), attempt, operation, std::move(opening.seed), std::move(std::get<ir::RequestRef>(projected)), std::move(done));
+    std::optional<HumanUsageEvidence> accounting;
+    if(account_human) {
+      auto identity = opening.seed.catalog ? human_identity(*opening.seed.catalog) : std::nullopt;
+      if(operation != compact::OwnedOp::submit || !identity || !ir::tool_definitions(opening.seed.right->tools).empty() ||
+         opening.seed.right->policy.tool_choice != "none") {
+        done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human compact accounting binding"));
+        return;
+      }
+      accounting.emplace(HumanUsageEvidence{std::move(*identity)});
+    }
+    prepare_owned_compact(std::move(args), attempt, operation, std::move(opening.seed), std::move(std::get<ir::RequestRef>(projected)), std::move(done),
+                          std::move(accounting));
   }
   void describe_owned_compact_pair(OwnedCompactPair input, CompactDescriptionDone done) {
     auto id = input.attempt;
@@ -2408,16 +2448,19 @@ public:
       auto opening = program.source;
       opening.timeout_ms = program.timeout_ms;
       opening.poll = program.poll;
-      describe_compact_input(std::move(opening), id, compact::OwnedOp::submit, [this, id, done = std::move(done)](HostAuxResult value) mutable noexcept {
-        std::visit(
-            [&](auto& item) {
-              using T = std::decay_t<decltype(item)>;
-              if constexpr(std::is_same_v<T, HostOpened> || std::is_same_v<T, Failure> || std::is_same_v<T, MountReply> || std::is_same_v<T, compact::Step>)
-                compact_yield(id, std::move(item), std::move(done));
-              else compact_yield(id, host_failure(FailureKind::protocol, Extent::unknown, "unexpected compact submission receipt"), std::move(done));
-            },
-            value);
-      });
+      describe_compact_input(
+          std::move(opening), id, compact::OwnedOp::submit,
+          [this, id, done = std::move(done)](HostAuxResult value) mutable noexcept {
+            std::visit(
+                [&](auto& item) {
+                  using T = std::decay_t<decltype(item)>;
+                  if constexpr(std::is_same_v<T, HostOpened> || std::is_same_v<T, Failure> || std::is_same_v<T, MountReply> || std::is_same_v<T, compact::Step>)
+                    compact_yield(id, std::move(item), std::move(done));
+                  else compact_yield(id, host_failure(FailureKind::protocol, Extent::unknown, "unexpected compact submission receipt"), std::move(done));
+                },
+                value);
+          },
+          program.account_human);
       return;
     }
     if(effect == E::successor) {
@@ -2439,7 +2482,7 @@ public:
     compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native compact program physical effect not joined or refused"),
                   std::move(done));
   }
-  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false) {
+  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false, bool account_human = false) {
     auto id = input.attempt;
     auto found = compact_programs_.find(id.value);
     if(input.start) {
@@ -2448,9 +2491,10 @@ public:
         done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program start"));
         return;
       }
-      found =
-          compact_programs_.emplace(id.value, std::make_unique<CompactProgram>(CompactProgram{std::move(*input.measured), {}, input.timeout_ms, input.poll}))
-              .first;
+      found = compact_programs_
+                  .emplace(id.value,
+                           std::make_unique<CompactProgram>(CompactProgram{std::move(*input.measured), {}, input.timeout_ms, input.poll, false, account_human}))
+                  .first;
     } else if(found == compact_programs_.end() || found->second->busy || input.poll != found->second->poll ||
               native_bound != bool(found->second->source.seed.opaque_prefix)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program credit"));
@@ -2468,6 +2512,10 @@ public:
   void advance_bound_opaque(BoundOpaqueAdvance input, CompactDone done) {
     auto id = input.attempt;
     if(!input.start) {
+      if(input.accounting != GenerationAccounting::none) {
+        done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact accounting may only bind at start"));
+        return;
+      }
       advance_compact_program({id, {}, 0, false, input.submit, false}, std::move(done), true);
       return;
     }
@@ -2495,7 +2543,7 @@ public:
     }
     auto timeout = opening.timeout_ms;
     GenerateOpening measured{std::move(seed), std::move(opening.projection), MountRequest(std::move(*mount)), {}, timeout, false};
-    advance_compact_program({id, std::move(measured), timeout, true, false, false}, std::move(done), true);
+    advance_compact_program({id, std::move(measured), timeout, true, false, false}, std::move(done), true, input.accounting == GenerationAccounting::human);
   }
   template <class Done> void prepare_retained_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, ir::RequestRef original, Done done) {
     auto call = input.generation_count_call;
@@ -2527,7 +2575,8 @@ public:
   }
   template <class Done>
   void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
-                   std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {}) {
+                   std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {},
+                   std::optional<HumanUsageEvidence> accounting = {}) {
     if(input.mount) {
       if(input.mount->endpoint() != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -2579,9 +2628,10 @@ public:
              });
       return;
     }
-    auto number = streams_.write([service, poll = input.poll, terms, submission, count = input.generation_count_call](HostStreams& streams) mutable {
-      return streams.prepare(std::move(service), poll, terms, submission, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, count);
-    });
+    auto number = streams_.write(
+        [service, poll = input.poll, terms, submission, count = input.generation_count_call, accounting = std::move(accounting)](HostStreams& streams) mutable {
+          return streams.prepare(std::move(service), poll, terms, submission, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, count, std::move(accounting));
+        });
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
       return;
@@ -2914,35 +2964,22 @@ public:
              done(std::move(result));
            });
   }
-  std::optional<usage::Identity> ordinary_identity(replay::CatalogBinding binding) const {
+  std::optional<usage::Identity> human_identity(replay::CatalogBinding binding) const {
     if(!usage_ledger_.configured()) return {};
     return endpoint_configuration_.usage_identity(std::move(binding));
   }
-  template <class Done> void close_ordinary(HostNumber number, Done done) {
-    auto evidence = streams_.read([number](HostStreams const& streams) { return streams.ordinary_evidence(number); });
+  template <class Done> void close_human(HostNumber number, Done done) {
+    auto evidence = streams_.read([number](HostStreams const& streams) { return streams.human_evidence(number); });
     if(!evidence) {
-      done(OrdinaryCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing ordinary accounting stream"))});
+      done(HumanCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing human accounting stream"))});
       return;
     }
-    close(number, [this, evidence = std::move(*evidence), done = std::move(done)](CloseResult physical) mutable {
-      OrdinaryCloseReceipt receipt{std::move(physical)};
+    close(number, [this, evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)), done = std::move(done)](CloseResult physical) mutable {
+      HumanCloseReceipt receipt{std::move(physical)};
       if(std::holds_alternative<Joined>(receipt.physical)) {
-        std::optional<usage::Facts> facts;
-        bool success = false;
-        if(evidence.terminal) {
-          auto const& response = *evidence.terminal;
-          if(response.provider_response_count != 1) {
-            receipt.accounting = {usage::Code::invalid};
-            done(std::move(receipt));
-            return;
-          }
-          auto const& v = response.usage;
-          facts.emplace(usage::Facts{v.input_tokens, v.uncached_input_tokens, v.cached_input_tokens, v.cache_write_input_tokens, v.output_tokens,
-                                     v.reasoning_tokens, v.reasoning_tokens_reported, v.cost, v.reported, v.input_accounting == "unknown", v.usage_anomaly,
-                                     v.reported_fields});
-          success = response.finish_reason != ir::Finish::error;
-        }
-        receipt.accounting = usage_ledger_.finish_ordinary(std::move(evidence.identity), std::move(facts), evidence.extent == Extent::submitted, success);
+        receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
+                                               : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
+                                                                            evidence->extent == Extent::submitted, evidence->success);
       }
       done(std::move(receipt));
     });
@@ -3580,13 +3617,13 @@ public:
                 generate_bound_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
                 });
-              else if constexpr(std::is_same_v<Input, BoundOrdinaryGenerate>)
-                generate_ordinary_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
+              else if constexpr(std::is_same_v<Input, BoundHumanGenerate>)
+                generate_human_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
                 });
-              else if constexpr(std::is_same_v<Input, AsyncOrdinaryClose>)
-                state_->close_ordinary(value.stream, [producer](OrdinaryCloseReceipt result) noexcept {
-                  producer.complete(ModelAsyncResult(std::in_place_type<OrdinaryCloseReceipt>, std::move(result)));
+              else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
+                state_->close_human(value.stream, [producer](HumanCloseReceipt result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HumanCloseReceipt>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, BoundOpaqueAdvance>)
                 state_->advance_bound_opaque(std::move(value), [producer](CompactProgramResult result) noexcept {
@@ -4435,14 +4472,15 @@ private:
                                                  start_retained_generation, std::move(done));
   }
 
-  template <class Done> static void generate_ordinary_on_lane(ModelHostState& state, BoundOrdinaryGenerate value, Done done) {
+  template <class Done> static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
     auto const& seed = value.input.opening.seed;
-    if(!seed.catalog || seed.semantic_prefix || seed.opaque_prefix || seed.opaque_successor || seed.semantic_handoff || !seed.right ||
-       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid ordinary accounting route")));
+    if(!seed.catalog || bool(seed.semantic_prefix) != (value.kind == HumanGenerateKind::semantic_compact) || seed.opaque_prefix || seed.opaque_successor ||
+       (seed.semantic_handoff && !seed.semantic_prefix) || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||
+       seed.right->policy.tool_choice != "none") {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting route")));
       return;
     }
-    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::ordinary);
+    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human);
   }
   template <class Done>
   static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
