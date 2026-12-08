@@ -8306,3 +8306,63 @@ native-path Python seal/freeze refusal sentinels and nine existing
 croniter warnings). Strict binding and domain mypy passed.
 Full independent resident, remaining provider lifecycle/archive
 and release gates remain open. No deployment or remote CI.
+
+### Native durable generation pins, query-only handle leases and retention
+
+The admitted native catalogue now owns the entire local pin/retention
+operation, rather than merely providing the current generation ID to
+Python. Pin creation and managed-owner insertion are atomic, repeat
+acquisition keeps the original identity, release is idempotent, and
+a released workflow cannot reacquire. The C++ transition is obtained
+from the generated GenerationPinPhase relation. The portable catalogue
+remains a separate oracle. The native facade requires the additional
+retention ABI at admission, not at individual requests.
+
+A unique native host data-read token keeps the exact pinned generation's
+shared physical lease and the catalogue/generation query-only SQLite
+handles alive. It reobserves the live pin after obtaining the lock,
+materializes WAL sidecars, and holds no read transaction. Explicit
+release closes the database before releasing the reader lease. Busy or
+invalid acquire returns a typed failure; abandonment only closes
+resources. Existing independent process and read-only access boundaries
+are unchanged.
+
+Native collection selects the same published/private retention
+candidates as the portable oracle. It additionally protects an
+outstanding recovery marker and the physical writer lease as well as
+the current/newest-two, active job, durable pin and reader protections.
+It retains the catalogue writer transaction while removing only
+the exact local generation directory with descriptor-relative operations,
+never following a neighbouring symlink or crossing devices. The precise
+UTC cutoff uses integer microseconds, including the exact expiry boundary
+and timezone offsets. Physical removal, partial change and committed
+catalogue marker extent are reported independently; after a confirmed
+failed marker transaction, retry fsyncs and reconciles an already absent
+directory. No live runtime collection was exercised.
+
+The actual exception-disabled driver and Portal extension were rebuilt.
+A 295-case focused selection was exercised: initially 286 passed and nine
+maintenance cases could not set up because the shared parametrized fixture
+did not import the native-module fixture in that test module. After fixing
+the test import all 18 maintenance cases (including the nine previously
+unexecuted native variants) passed. The selection included native/portable
+pin and retention parity, poisoned Python SQL, sidecar lifetime and expiry,
+released-but-held readers, active jobs and fences, busy writer and read
+lease, physical removal before refused marker commit, accurate retry,
+cutoff precision, pin transaction rollback and reuse of a cleaned token.
+Nine pre-existing croniter deprecation warnings remain. A separate 21-case
+architecture/source-audit run passed; strict binding and domain mypy
+passed. Eight final-build standalone Memcheck scenarios freed all heap
+blocks with zero unsuppressed errors, including collection failure/retry
+and held writer. `check_generation_pin.py` verified the emitted relation
+and bounded GenerationPinSafety model in TLC; early collection with a
+pin, early collection with a reader and reacquisition mutants violated
+their expected invariants. Existing MemoryBackendSwap, MemorySwapRecovery
+and MemorySwapEarlyCollect cases also passed their expected outcomes.
+These models cover the stated lifecycle properties, not SQLite internals.
+
+The original-plan source audit still reports 20 Python construction/effect
+sites, so this is one completed data owner, not independent Native
+Resident completion. Revision archive and tombstone catalogue operations,
+remaining provider facets, formal production composition and acceptance
+are open. No service activation, push or remote CI.

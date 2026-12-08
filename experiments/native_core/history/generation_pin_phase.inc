@@ -1,0 +1,15 @@
+// Durable workflow memory references. Released identities cannot reacquire.
+BEGIN_MACHINE(GenerationPinPhase)
+  STATE(Absent)
+  STATE(Live)
+  STATE(Released)
+  EVENT(Acquire)
+  EVENT(Release)
+  INIT(Absent)
+  TERMINAL(Released)
+  ON(Absent, Acquire, Live)
+  ON(Live, Acquire, Live)
+  ON(Absent, Release, Absent)
+  ON(Live, Release, Released)
+  ON(Released, Release, Released)
+END_MACHINE

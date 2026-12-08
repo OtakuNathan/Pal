@@ -1231,6 +1231,24 @@ BEGIN_CLASS(pal_live, L3Directory)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(memory_generation_pin)
+    DECL_CALLABLE(::pal::native_v1::memory::retention::PinReceipt, std::string, unsigned, std::string, bool, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(collect_memory_generations)
+    DECL_CALLABLE(::pal::native_v1::memory::retention::CollectReceipt, std::string, ::pal::native_v1::memory::retention::Cutoff)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, GenerationReadLease)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(acquire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::retention::PinReceipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::retention::PinReceipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CALLABLE_GROUP(seal_memory_generation)
     DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string)
 END_CALLABLE_GROUP

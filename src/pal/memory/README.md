@@ -401,9 +401,23 @@ Bunshin workflows hold durable generation references. Roles, retries and recover
 borrow that database read-only and reconstruct its declared embedding configuration;
 there are no per-workflow or per-role database copies. Main-session writes within
 that same generation remain visible. After swap, retired generations reject writes
-and remain alive until logical references and actual reader leases drain. Bunshin
-reconciles terminal and interrupted registrations independently of Dreaming. Global
-forget tombstones remain authoritative. See [managed swap](../../../docs/pal_memory_swap.md).
+and remain alive until logical references and actual reader leases drain. In the
+Native catalogue, durable workflow pins and managed-owner insertion use one
+transaction and the generated GenerationPinPhase relation. Released pins never
+reacquire; a repeated live pin keeps its original generation. The host-only
+read-lease token owns the actual shared reader lock and two query-only SQLite
+handles, which retain the WAL sidecars without retaining a transaction or
+snapshot. The independent reader process and its existing access boundary are
+unchanged. Native collection keeps the two newest published generations,
+current head, active swap references, an outstanding fence marker, live pins
+and physical reader/writer leases. It uses a fixed, microsecond-precise UTC
+cutoff, bounded lock admission, descriptor-relative local removal and a
+catalogue transaction. Physical removals, partial removal and committed
+collection markers are separate receipts; a failed marker commit is never
+reported as a successful collection. Retry can reconcile an already absent
+directory. The portable catalogue remains the independent oracle.
+Bunshin reconciles terminal and interrupted registrations independently of
+Dreaming. Global forget tombstones remain authoritative. See [managed swap](../../../docs/pal_memory_swap.md).
 
 Explicitly cancelled migration jobs remain durably paused until resumed. Recovery
 retires superseded jobs before resolving their former backend. Memory's shared

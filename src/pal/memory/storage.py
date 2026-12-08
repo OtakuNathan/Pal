@@ -433,6 +433,10 @@ class MemoryStorage:
     def pin(self, workflow_id: str, *, managed: bool = False) -> str:
         if not workflow_id:
             raise ValueError("workflow identity is required for a generation pin")
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            return self.catalogue_initializer.retention.pin(self.root.parent, workflow_id, managed=managed)
         with self.connection(write=True) as connection:
             if managed:
                 connection.execute("INSERT OR IGNORE INTO workflow_memory_owners VALUES (?)", (workflow_id,))
@@ -447,10 +451,17 @@ class MemoryStorage:
 
     def release(self, workflow_id: str) -> None:
         """Caller must have permanently retired the workflow and its readers."""
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.retention.release(self.root.parent, workflow_id)
+            return
         with self.connection(write=True) as connection:
             connection.execute("UPDATE workflow_pins SET released=1 WHERE workflow_id=?", (workflow_id,))
 
     def pinned(self, workflow_id: str) -> str:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.retention.pinned(self.root.parent, workflow_id)
         with self.connection() as connection:
             row = connection.execute("SELECT generation_id FROM workflow_pins WHERE workflow_id=? AND released=0", (workflow_id,)).fetchone()
         if row is None:
@@ -468,6 +479,13 @@ class MemoryStorage:
         """
         if self.read_only:
             raise PermissionError("worker memory read leases require host storage")
+        if self.catalogue_initializer is not None:
+            token = self.catalogue_initializer.retention.lease(self.root.parent, workflow_id)
+            try:
+                yield
+            finally:
+                token.release()
+            return
         with ExitStack() as resources:
             def retain(path):
                 connection = resources.enter_context(closing(sqlite3.connect(
@@ -663,6 +681,15 @@ class MemoryStorage:
 
     def collect(self, *, now=None, retention_days=7) -> list[str]:
         now = now or datetime.now(timezone.utc)
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            if now.utcoffset() is None:
+                raise ValueError("memory generation retention requires an aware timestamp")
+            cutoff = now.astimezone(timezone.utc) - timedelta(days=retention_days)
+            delta = cutoff - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            micros = (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
+            return self.catalogue_initializer.retention.collect(self.root.parent, micros)
         collected = []
         with self.connection(write=True) as connection:
             migrating = set()
