@@ -104,6 +104,12 @@ class BunshinManager:
         self.runtime_root = Path(self.runtime_root)
         if self.runtime_db_path is not None:
             self.runtime_db_path = Path(self.runtime_db_path)
+        from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
+        checkpoint_opener: RoleCheckpointOpener = PortableRoleCheckpointOpener()
+        if self.native_model_service:
+            from pal.core.native_backend import load_native_extension
+            from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
+            checkpoint_opener = NativeRoleCheckpointOpener(load_native_extension())
         self.run_ledger = RunLedger(self.runs)
         self.llm_proxy = LLMProxy(self.runtime_root)
         self.catalog = BunshinCatalogService(Path(self.runtime_root))
@@ -111,7 +117,7 @@ class BunshinManager:
         config = effective_bunshin_runtime_config(Path(self.runtime_root))
         configured = config.get("max_parallel_llm_nodes", config.get("max_parallel_modules", _DEFAULT_MAX_PARALLEL_NODES))
         self.max_parallel_modules = max(1, int(self.max_parallel_modules or configured or _DEFAULT_MAX_PARALLEL_NODES))
-        self.workflow_service = BunshinWorkflowService(Path(self.runtime_root))
+        self.workflow_service = BunshinWorkflowService(Path(self.runtime_root), checkpoint_opener=checkpoint_opener)
         try:
             self.workflow_service.repository.role_maintenance.reconcile_terminal_role_runtime()
             self.workflow_service.repository.role_maintenance.reconcile_role_session_checkpoints()

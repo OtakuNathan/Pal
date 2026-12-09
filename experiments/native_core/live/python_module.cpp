@@ -68,6 +68,7 @@
 #include "review_store_binding.hpp"
 #include "review_state_binding.hpp"
 #include "memory_recall_binding.hpp"
+#include "role_checkpoint_auth_binding.hpp"
 #endif
 #include <Python.h>
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1063,6 +1064,7 @@ namespace portal::pal_live {
 #include "review_coordinator_converters.hpp"
 #include "review_coordinator_binding.inc"
 #include "memory_recall_converters.hpp"
+#include "role_checkpoint_auth_converters.hpp"
 #include "memory_recall_binding.inc"
 #endif
 
@@ -1691,6 +1693,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::CompactCheckpoint::register_all(*state->context, module);
     portal::exports::MemoryCandidateNormalizer::register_all(*state->context, module);
     portal::exports::MemoryRecall::register_all(*state->context, module);
+    portal::exports::RoleCheckpointAuthentication::register_all(*state->context, module);
     portal::exports::MemoryReviewStore::register_all(*state->context, module);
     portal::exports::MemoryReviewState::register_all(*state->context, module);
     portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
@@ -1921,6 +1924,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_AUTH_ENABLED", payload_enabled ? 1 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_RECALL_ENABLED", payload_enabled ? 1 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_COORDINATOR_ENABLED", payload_enabled ? 1 : 0) != 0 ||

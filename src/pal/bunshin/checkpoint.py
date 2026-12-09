@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 from uuid import uuid4
 
 from pal.core.runtime_state import validate_runtime_snapshot
@@ -156,6 +156,11 @@ def open_agent_session_checkpoint(
             raise AgentSessionCheckpointError(
                 f"manager-selected agent continuation has a mismatched encrypted {field_name}"
             )
+    return validate_opened_checkpoint(value)
+
+
+def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
+    """Domain snapshot validation after the selected identity authentication."""
     if not isinstance(value.get("coroutine_state"), Mapping):
         raise AgentSessionCheckpointError(
             "manager-selected agent continuation contains no coroutine state"
@@ -186,6 +191,15 @@ def open_agent_session_checkpoint(
     value["runtime_snapshot"] = normalized_snapshot
     value["coroutine_state"] = dict(value["coroutine_state"])
     return value
+
+
+class RoleCheckpointOpener(Protocol):
+    def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]: ...
+
+
+class PortableRoleCheckpointOpener:
+    def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
+        return open_agent_session_checkpoint(runtime_root, checkpoint, read_only=read_only)
 
 
 @dataclass(frozen=True)
@@ -386,6 +400,9 @@ __all__ = [
     "AGENT_SESSION_CHECKPOINT_SCHEMA_VERSION",
     "AgentSessionCheckpointError",
     "LogicalCoroutineCheckpointStore",
+    "RoleCheckpointOpener",
+    "PortableRoleCheckpointOpener",
+    "validate_opened_checkpoint",
     "normalize_agent_session_checkpoint",
     "open_agent_session_checkpoint",
     "seal_agent_session_checkpoint",

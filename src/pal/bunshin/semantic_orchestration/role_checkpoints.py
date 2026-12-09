@@ -11,7 +11,6 @@ from typing import Any, Mapping
 from pal.bunshin.skill_context import normalized_skill_injection
 from pal.bunshin.checkpoint import (
     AgentSessionCheckpointError, LogicalCoroutineCheckpointStore, normalize_agent_session_checkpoint,
-    open_agent_session_checkpoint,
 )
 from pal.bunshin.artifacts import ArtifactRef, ContentAddressedArtifactStore
 from pal.bunshin.harnesses import PAL_HARNESS_ID
@@ -241,7 +240,7 @@ class RoleCheckpoints:
 
     def _validate_interaction_cursor(self, session_id: str, attempt_id: str, checkpoint: Mapping[str, Any]) -> None:
         """Admit an actionable interaction or a definitively superseded tool cursor."""
-        coroutine_state = open_agent_session_checkpoint(self.runtime_root, checkpoint)["coroutine_state"]
+        coroutine_state = self.repository.role_sessions.checkpoint_opener.open(self.runtime_root, checkpoint)["coroutine_state"]
         parked = coroutine_state.get("parked_batch")
         if parked is not None and (not isinstance(parked, Mapping) or not parked.get("wait_id")):
             raise AgentSessionCheckpointError("parked checkpoint has an invalid interaction cursor")

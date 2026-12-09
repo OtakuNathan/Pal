@@ -13295,3 +13295,52 @@ This closes the separate admitted offline Native embedding CLI path,
 not the general resident Memory provider/tool execution graph, Bunshin
 or public `run` cutover. Source gate remains refused at 18 legacy
 construction/effect sites. No production activation or remote CI.
+
+### Selected Bunshin Manager role checkpoint data authentication
+
+The selected Native Manager now cold-binds a versioned
+`RoleCheckpointOpener` before catalog/bootstrap work. The actual
+repository, its role-session store, and transaction-bound repository
+views retain the exact same owner. Existing manager-side stored
+checkpoint authentication call sites use this port. The explicitly
+portable Manager retains its existing opener. Missing Native ABI
+refuses before catalog bootstrap, with no per-operation fallback.
+
+The native authentication owner opens the existing canonical v8
+Fernet envelope with the same purpose-separated deployment master
+key as the stopped-role-history reader (key derivation shared).
+Authentication never creates a key. It checks the exact public
+routing header and authenticated identity fields, strictly rejects
+ambiguous JSON or malformed canonical fields, and releases plaintext
+only on a verified receipt. Opaque private scalar/metadata lexemes
+do not enter a bounded binary64 numeric representation. The native
+private fragments and the detached plaintext ABI buffer are cleansed
+on the corresponding owning scope exits; this is not a claim that
+all interpreter/compiler temporary allocations are securely erased.
+The language facade performs the existing runtime-snapshot domain
+validation. Worker sealing, the separate broker replay authority,
+fencing/authorization, continuation publication policy, scheduling,
+tool execution, and sandbox permissions are unchanged.
+
+Focused validation on rebuilt direct and full Portal artifacts:
+73 checkpoint/selected authentication/lifecycle tests passed (20
+dedicated Native authentication cases). The actual selected Manager
+bind and transaction-view identity are tested without starting a
+role. Authenticated canonical v8 legacy fixtures (including the
+independent pinned checkout), opaque large integers, tampering,
+mismatched public identity, duplicate keys, missing key, and
+malformed private body are covered. The real selected repository's
+publication path rejects an unauthenticated checkpoint without
+changing its session state or publishing a file. Existing stopped
+role-history guard suite passed 16 cases; 22 import/port/Bunshin
+ownership checks, targeted mypy, contract mypy (128 files), and the
+direct no-exceptions CTest passed.
+
+Unsuppressed standalone Native Memcheck on both valid and refused
+authentication had zero definite, indirect or possible loss and
+zero access errors (200 bytes still reachable in the success
+process). This is a pure authentication operation with no new
+state machine or generated relation changes. It is not a claim
+that the Bunshin runtime, full checkpoint domain or public run
+graph is migrated. Source admission remains refused at 18 legacy
+construction/effect sites; no production activation or remote CI.

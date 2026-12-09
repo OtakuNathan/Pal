@@ -509,3 +509,23 @@ v31-to-v32 migration, including proactive business-data import and compatibility
 links. Perform it using `pal setup --upgrade --runtime-root <dir>` with the host
 and manager stopped. A resident host restart is required for the new handoff
 path.
+
+### Native Manager checkpoint authentication boundary
+
+A Manager started with the selected Native model profile binds one
+versioned `RoleCheckpointOpener` before catalog/bootstrap work. The
+same owner is passed to the repository, role-session storage and
+transaction-bound repository views. It uses the existing v8 Fernet
+envelope and deployment-local purpose-separated master key. Native
+authentication reads an existing key only, checks the canonical v8
+public header and authenticated identity fields, and never returns
+plaintext on refusal. Opaque private values retain their original
+JSON numeric domain. The existing runtime-snapshot domain validation,
+fencing, interaction authorization and durable checkpoint-selection
+rules are unchanged.
+
+This is a Manager-side data authentication migration, not a change
+to role scheduling, execution, replay authorization or sandbox
+permissions. Worker sealing and the explicitly portable Manager
+retain their existing implementation; native admission failure never
+falls back to it.

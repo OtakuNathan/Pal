@@ -3,6 +3,7 @@
 #include "endpoint_role_quiescence.hpp"
 #include "../persistence/runtime_key.hpp"
 #include "../security/fernet.hpp"
+#include "../history/role_checkpoint_auth.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <filesystem>
 #include <tuple>
@@ -64,13 +65,8 @@ inline void endpoint_refs(p::Json const& value, std::set<std::string, std::less<
     for(auto const& item : value) endpoint_refs(item, refs);
 }
 inline std::variant<f::Key, RoleHistoryFailure> checkpoint_key(std::string root) {
-  auto master = p::runtime_key::resolve(std::move(root), p::runtime_key::Policy::require_existing);
-  if(!master.failure.ok() || !master.key) return RoleHistoryFailure{RoleHistoryCode::key, master.failure.system};
-  auto derived = master.key->derive(p::prefix("pal_bunshin_logical_coroutine_checkpoint_v8"));
-  if(!derived.failure.ok()) return RoleHistoryFailure{RoleHistoryCode::key, derived.failure.system};
-  auto key = f::Key::from_bytes(f::Bytes(derived.value.begin(), derived.value.end()));
-  OPENSSL_cleanse(derived.value.data(), derived.value.size());
-  if(auto* fail = std::get_if<f::Failure>(&key)) return RoleHistoryFailure{RoleHistoryCode::key, static_cast<int>(*fail)};
+  auto key = history::role_checkpoint_auth::checkpoint_key(std::move(root));
+  if(auto* fail = std::get_if<history::role_checkpoint_auth::KeyFailure>(&key)) return RoleHistoryFailure{RoleHistoryCode::key, fail->system};
   return std::get<f::Key>(std::move(key));
 }
 inline std::optional<RoleHistoryFailure> checkpoint_bindings(p::Json envelope, f::Key const& key, RoleHistoryReceipt& out) {

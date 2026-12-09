@@ -40,6 +40,7 @@ from pal.bunshin.input_binding import (
 )
 from pal.bunshin.workflow_status import WorkflowStatusReader, _public_triage_candidate, _triage_subject
 from pal.bunshin.repository import BunshinRepository
+from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
 from pal.bunshin.cycle_protocol import CycleAction
 from pal.bunshin.workflow_runtime import WorkflowCoordinator
 from pal.bunshin.paths import inferred_project_name
@@ -74,6 +75,7 @@ ROUTER_OPERATIONS = {
 @dataclass
 class BunshinWorkflowService:
     runtime_root: Path
+    checkpoint_opener: RoleCheckpointOpener = field(default_factory=PortableRoleCheckpointOpener)
     repository: BunshinRepository = field(init=False)
     artifacts: ContentAddressedArtifactStore = field(init=False)
     contracts: ContractArtifactAccess = field(init=False)
@@ -84,7 +86,7 @@ class BunshinWorkflowService:
     status_reader: WorkflowStatusReader = field(init=False)
 
     def __post_init__(self) -> None:
-        self.repository = BunshinRepository(Path(self.runtime_root))
+        self.repository = BunshinRepository(Path(self.runtime_root), checkpoint_opener=self.checkpoint_opener)
         self.artifacts = ContentAddressedArtifactStore(Path(self.runtime_root), self.repository.artifacts)
         self.contracts = ContractArtifactAccess(self.artifacts, self.repository)
         self.catalog = BunshinWorkflowCatalog(Path(self.runtime_root), self.artifacts)

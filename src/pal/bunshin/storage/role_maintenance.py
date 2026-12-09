@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass
 from pal.bunshin.checkpoint import (
     AgentSessionCheckpointError, LogicalCoroutineCheckpointStore,
-    normalize_agent_session_checkpoint, open_agent_session_checkpoint,
+    normalize_agent_session_checkpoint,
 )
 from pal.bunshin.contracts import AggregateType
 from pal.bunshin.paths import invocation_root, reconcile_role_runtime_spool
@@ -100,8 +100,8 @@ class RoleMaintenanceStore:
                 raise AgentSessionCheckpointError("retired attempt checkpoint is unreadable") from exc
             if int(candidate["sequence"]) <= int(current["sequence"]):
                 return False
-            private = open_agent_session_checkpoint(root, candidate)["coroutine_state"]
-            selected = open_agent_session_checkpoint(root, current)["coroutine_state"]
+            private = self.role_sessions.checkpoint_opener.open(root, candidate)["coroutine_state"]
+            selected = self.role_sessions.checkpoint_opener.open(root, current)["coroutine_state"]
             if private.get("parked_batch") or selected.get("parked_batch"):
                 return False
             if connection.execute(

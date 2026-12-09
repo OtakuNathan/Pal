@@ -3,6 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from collections.abc import Iterator
 from pal.bunshin.storage.connection_contracts import DatabasePort
+from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
 from pal.bunshin.storage.transaction_session import TransactionSession
 from pal.bunshin.unit_of_work import BunshinUnitOfWork
 from pal.bunshin.engine import TransitionEngine
@@ -40,10 +41,11 @@ from pal.bunshin.storage.outbox_results import OutboxResultsStore
 class BunshinRepository:
     """Composition root for stores; business code calls the responsible owner."""
 
-    def __init__(self, runtime_root: Path, engine: TransitionEngine | None = None, *, database: DatabasePort | None = None, metrics: MetricsStore | None = None) -> None:
+    def __init__(self, runtime_root: Path, engine: TransitionEngine | None = None, *, database: DatabasePort | None = None, metrics: MetricsStore | None = None, checkpoint_opener: RoleCheckpointOpener | None = None) -> None:
         transition_engine = engine if engine is not None else build_default_transition_engine()
         self.database: DatabasePort = database if database is not None else BunshinDatabase(runtime_root=Path(runtime_root))
         self.metrics = metrics if metrics is not None else MetricsStore()
+        self.checkpoint_opener = checkpoint_opener if checkpoint_opener is not None else PortableRoleCheckpointOpener()
         self.artifact_aliases = ArtifactAliasesStore(database=self.database)
         self.artifacts = ArtifactsStore(database=self.database)
         self.cycles = CyclesStore(database=self.database)
@@ -60,7 +62,7 @@ class BunshinRepository:
         self.role_events = RoleEventsStore(artifacts=self.artifacts, database=self.database, leases=self.leases, projections=self.projections)
         self.role_session_checks = RoleSessionChecksStore(snapshots=self.snapshots)
         self.role_assignments = RoleAssignmentsStore(artifacts=self.artifacts, database=self.database, role_session_checks=self.role_session_checks)
-        self.role_sessions = RoleSessionsStore(database=self.database, projections=self.projections, role_session_checks=self.role_session_checks, snapshots=self.snapshots)
+        self.role_sessions = RoleSessionsStore(database=self.database, projections=self.projections, role_session_checks=self.role_session_checks, snapshots=self.snapshots, checkpoint_opener=self.checkpoint_opener)
         self.role_attempts = RoleAttemptsStore(artifacts=self.artifacts, database=self.database, leases=self.leases, role_sessions=self.role_sessions)
         self.role_invocations = RoleInvocationsStore(artifacts=self.artifacts, database=self.database, leases=self.leases, projections=self.projections, role_sessions=self.role_sessions)
         self.role_maintenance = RoleMaintenanceStore(database=self.database, role_sessions=self.role_sessions)
@@ -79,7 +81,7 @@ class BunshinRepository:
     def transaction(self) -> Iterator[BunshinUnitOfWork]:
         with self.database.transaction() as connection:
             session = TransactionSession(self.database, connection)
-            stores = BunshinRepository(self.runtime_root, self.transitions.engine, database=session, metrics=self.metrics)
+            stores = BunshinRepository(self.runtime_root, self.transitions.engine, database=session, metrics=self.metrics, checkpoint_opener=self.checkpoint_opener)
             try:
                 yield BunshinUnitOfWork(
                     transitions=stores.transitions,
