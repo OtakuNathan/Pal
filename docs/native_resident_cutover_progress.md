@@ -10540,3 +10540,38 @@ trigger abort/ignore/rewrite/other-row writes and deferred COMMIT
 failure. All 12 dedicated replacement cases additionally passed native
 process Valgrind loss/error gating. No new topology, no runtime
 activation or push.
+
+### Actual passive Native role-history route observation
+
+The public read-only replacement check now observes the separate role
+store under its existing lifecycle exclusion. It verifies the actual
+v8 authenticated role checkpoint envelope with the existing runtime
+master-key purpose derivation and OpenSSL Fernet implementation,
+compares all public/private/runtime-snapshot identities, and reuses the
+native resident History binding inspector. Only endpoint identities are
+retained, never decrypted history, prompt or credential material in the
+receipt. The role SQLite database is opened read-only in one snapshot.
+Known role schema rosters (29–32, exact queried tables) are inspected
+for nonterminal assignment references and typed attempt artifact
+references. Artifact contents are read through no-follow bounded paths,
+and their existing typed digest must match before any endpoint
+reference is admitted. The native bounded JSON scanner refuses malformed
+or duplicate-key values. No key is created for an empty role store.
+
+A successful content observation is separate from role-runtime
+quiescence: the diagnostic exposes role_history_checked, role_conflicts
+and typed observation failure while the actual mutation still refuses
+a separate role runtime. This introduces no worker execution, process
+control, tool surface or remote-access features. Full independent
+role-history mutation admission is not yet certified.
+
+The actual exception-disabled native bundle was rebuilt. 120 focused
+public configuration, replacement and independent pinned legacy
+comparison checks passed, no skips. Ten new role-store cases also
+passed under native process Valgrind loss/error gating. Tests use the
+actual existing Python v8 envelope writer and role schema, compare
+affected IDs with the pinned legacy replacement guard, and assert
+catalogue, key and role database remain unchanged. Corrupt ciphertext,
+identity mismatch, unknown Memory/role schema, assignment parse and
+duplicate-key failure, artifact digest mismatch/symlink, busy lifecycle
+and empty no-key store are covered. No production activation or push.

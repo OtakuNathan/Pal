@@ -1,0 +1,190 @@
+"""Passive role checkpoint route evidence. No workers, tool calls or live provider."""
+from __future__ import annotations
+
+from contextlib import closing
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from pal.bunshin.checkpoint import seal_agent_session_checkpoint
+from pal.bunshin.schema import ensure_bunshin_schema
+from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, ReplayEnvelope, WireShape
+from pal.llm.serde import message_to_payload
+from tests.isolated_demo.developer.test_native_endpoint_insert import declaration, invoke
+from tests.isolated_demo.developer.test_native_endpoint_mutation import setup, dump_state
+from tests.isolated_demo.developer.test_native_endpoint_replacement_check import check
+
+
+def seed(root):
+    setup(root)
+    source = declaration()
+    source["capabilities_blob"]["replay_endpoint_aliases"] = {"fixture-alias": "0" * 64}
+    result = invoke(root, data=json.dumps(source))
+    assert result.returncode == 0, result.stderr
+    role = root / "data/bunshin"
+    role.mkdir(parents=True)
+    path = role / "bunshin.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        ensure_bunshin_schema(db)
+    return source, role, path
+
+
+def checkpoint(root, *, preferred="fixture-new", opaque="fixture-alias", version="6"):
+    identity = {
+        "logical_coroutine_id": "session-1", "workflow_id": "workflow-1", "stage_key": "fixture",
+        "sequence": 1, "producer_fencing_token": 1, "runtime_spec_hash": "fixture-spec",
+    }
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private fixture text"),), message_id="message",
+                           replay=ReplayEnvelope(WireShape.OPENAI_COMPLETION, opaque, "new",
+                                                 {"reasoning_content": "private fixture reasoning"}))
+    payload = {**identity, "coroutine_state": {"preferred_llm_endpoint_id": preferred, "initial_instruction": "private role metadata"},
+               "runtime_snapshot": {"schema_version": "1", **identity,
+                                    "modules": {"memory": {"schema_version": version, "payload": {"l1_turns": [
+                                        {"turn_id": "turn", "state": "settled", "revision": 0, "metadata": {},
+                                         "messages": [message_to_payload(message)]}
+                                    ]}}}}}
+    return seal_agent_session_checkpoint(root, payload)
+
+
+def add_session(db):
+    db.execute("INSERT INTO bunshin_role_sessions(session_id,workflow_id,aggregate_type,aggregate_id,role,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+               ("session-1", "workflow-1", "fixture", "fixture", "fixture", "", ""))
+
+
+def add_assignment(db, identity, state, spec, ref):
+    db.execute("""INSERT INTO bunshin_role_assignments
+        (assignment_id,assignment_key,request_hash,session_id,workflow_id,aggregate_type,aggregate_id,role,mode,
+         role_profile_id,family_binding_sha,input_fingerprint,execution_spec_json,submission_kind,state,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (identity, identity, "fixture", "session-1", "workflow-1", "fixture", "fixture", "fixture", "fixture",
+         "fixture", "fixture", "fixture", json.dumps(spec), "fixture", state, "", ""))
+    db.execute("""INSERT INTO bunshin_role_attempts
+        (attempt_id,assignment_id,attempt_index,lease_resource_key,fencing_token,prompt_pack_ref_json,started_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?)""", (identity + "-attempt", identity, 1, "", 1, json.dumps(ref), "", ""))
+
+
+def artifact(role, value):
+    data = json.dumps(value).encode()
+    spec = {"artifact_type": "fixture", "schema_version": "1", "media_type": "application/json"}
+    digest = hashlib.sha256(b"fixture\0" + b"1\0" + b"application/json\0" + data).hexdigest()
+    path = role / "artifacts/sha256" / digest[:2] / digest
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return {"sha256": digest, **spec, "byte_size": len(data), "durable": True}, path
+
+
+def legacy_conflicts(root, endpoints):
+    configured = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not configured:
+        pytest.skip("independent pinned legacy tree required")
+    legacy = Path(configured).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    result = subprocess.run([sys.executable, "-c", """
+import json, sys
+from pathlib import Path
+from pal.wizard.endpoint_migration import _check_history
+from pal.llm.schema import LLMEndpointSchemaError
+blocked = []
+for endpoint in json.loads(sys.argv[2]):
+    try:
+        _check_history(Path(sys.argv[1]), {endpoint})
+    except LLMEndpointSchemaError:
+        blocked.append(endpoint)
+print(json.dumps(blocked))
+""", str(root), json.dumps(endpoints)], cwd=legacy, env=dict(os.environ, PYTHONPATH=str(legacy / "src")),
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return sorted(json.loads(result.stdout))
+
+
+def changed(source):
+    return {**source, "base_url": source["base_url"] + "/changed"}
+
+
+def test_role_history_uses_authenticated_checkpoint_and_typed_artifact(tmp_path):
+    source, role, path = seed(tmp_path)
+    envelope = checkpoint(tmp_path)
+    ref, body = artifact(role, {"nested": {"preferred_endpoint_id": "fixture-alias"}})
+    with closing(sqlite3.connect(path)) as db, db:
+        add_session(db)
+        db.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)", ("session-1", json.dumps(envelope)))
+        add_assignment(db, "active", "queued", {"nested": {"endpoint_id": "fixture-new"}}, ref)
+        # Settled attempts do not keep a route dependency or require old
+        # invocation artifact contents to be opened.
+        add_assignment(db, "settled", "settled", {"endpoint_id": "fixture-unused"}, {"sha256": "bad"})
+    before = dump_state(tmp_path)
+    role_bytes = path.read_bytes()
+    key = tmp_path / "data/security/runtime_state.key"
+    key_bytes = key.read_bytes()
+    result = check(tmp_path, changed(source))
+    assert result.returncode == 2, result
+    report = json.loads(result.stdout)
+    assert report["role_history_checked"] and report["role_history_unverified"]
+    assert sorted(report["role_conflicts"]) == legacy_conflicts(tmp_path, ["fixture-new", "fixture-alias"])
+    assert set(report["role_conflicts"]) == {"fixture-new", "fixture-alias"}
+    assert "private fixture" not in result.stdout + result.stderr and "private role" not in result.stdout + result.stderr
+    assert path.read_bytes() == role_bytes and key.read_bytes() == key_bytes and dump_state(tmp_path) == before
+    # Observation is not yet complete independent-role replacement admission.
+    refusal = check(tmp_path, changed(source), operation="replace")
+    assert refusal.returncode == 2 and json.loads(refusal.stdout)["role_history_unverified"]
+    assert path.read_bytes() == role_bytes and dump_state(tmp_path) == before
+
+
+def test_empty_role_store_does_not_provision_crypto_key(tmp_path):
+    source, role, path = seed(tmp_path)
+    key = tmp_path / "data/security/runtime_state.key"
+    assert not key.exists()
+    before = path.read_bytes()
+    result = check(tmp_path, changed(source))
+    assert result.returncode == 2, result
+    report = json.loads(result.stdout)
+    assert report["role_history_checked"] and report["role_conflicts"] == [] and report["role_history_unverified"]
+    assert not key.exists() and path.read_bytes() == before
+    lock = role.parent / ".bunshin-lifecycle.lock"
+    with lock.open("a+b") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = check(tmp_path, changed(source))
+        assert result.returncode == 2 and not json.loads(result.stdout)["role_history_checked"]
+    assert not key.exists()
+
+
+@pytest.mark.parametrize("kind", ["authentication", "identity", "history_schema", "artifact_digest", "artifact_link", "assignment_json", "duplicate_json", "role_schema"])
+def test_role_history_refuses_unreadable_or_unverified_evidence(tmp_path, kind):
+    source, role, path = seed(tmp_path)
+    envelope = checkpoint(tmp_path, version="999" if kind == "history_schema" else "6")
+    if kind == "authentication":
+        token = envelope["ciphertext"]
+        envelope["ciphertext"] = ("A" if token[12] != "A" else "B").join((token[:12], token[13:]))
+    elif kind == "identity":
+        envelope["sequence"] = 2
+    ref, body = artifact(role, {"endpoint_id": "fixture-new"})
+    if kind == "artifact_digest":
+        body.write_text('{"endpoint_id":"different"}')
+    elif kind == "artifact_link":
+        original = body.with_name("other")
+        body.rename(original)
+        body.symlink_to(original)
+    with closing(sqlite3.connect(path)) as db, db:
+        add_session(db)
+        db.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)", ("session-1", json.dumps(envelope)))
+        add_assignment(db, "active", "queued", {"endpoint_id": "fixture-new"}, ref)
+        if kind == "assignment_json":
+            db.execute("UPDATE bunshin_role_assignments SET execution_spec_json='invalid-json'")
+        elif kind == "duplicate_json":
+            db.execute("UPDATE bunshin_role_assignments SET execution_spec_json=?", ('{"endpoint_id":"one","endpoint_id":"two"}',))
+        elif kind == "role_schema":
+            db.execute("UPDATE bunshin_schema_meta SET schema_value='999' WHERE schema_key='schema_version'")
+    before = dump_state(tmp_path)
+    role_bytes = path.read_bytes()
+    result = check(tmp_path, changed(source))
+    assert result.returncode == 2, result
+    report = json.loads(result.stdout)
+    assert report["role_history_unverified"] and not report["role_history_checked"] and report["role_history_code"] != 0
+    assert report["role_conflicts"] == [] and dump_state(tmp_path) == before and path.read_bytes() == role_bytes

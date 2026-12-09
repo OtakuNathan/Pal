@@ -14,24 +14,18 @@ struct EndpointHistoryReceipt {
   std::set<std::string, std::less<>> bindings;
   explicit operator bool() const noexcept { return code == EndpointHistoryCode::ok; }
 };
-inline EndpointHistoryReceipt observe_endpoint_history(persistence::Reply receipt) {
+inline EndpointHistoryReceipt observe_endpoint_snapshot(persistence::Json snapshot, std::uint64_t sequence) {
   namespace p = persistence;
-  EndpointHistoryReceipt result{EndpointHistoryCode::ok, receipt.failure, receipt.sequence, {}};
-  if(!receipt.failure.ok()) {
-    result.code = EndpointHistoryCode::journal;
-    return result;
-  }
-  if(!receipt.sequence) return result;
-  auto fail = [&](EndpointHistoryCode code) { return EndpointHistoryReceipt{code, receipt.failure, receipt.sequence, {}}; };
-  auto decoded = p::decode_value(std::move(receipt.snapshot));
-  if(!decoded.failure.ok() || !decoded.value.is_object()) return fail(EndpointHistoryCode::schema);
+  EndpointHistoryReceipt result{EndpointHistoryCode::ok, {}, sequence, {}};
+  auto fail = [&](EndpointHistoryCode code) { return EndpointHistoryReceipt{code, {}, sequence, {}}; };
+  if(!snapshot.is_object()) return fail(EndpointHistoryCode::schema);
   auto lookup = [](p::Json const& obj, char const* key) -> p::Json const* {
     if(!obj.is_object()) return nullptr;
     auto value = obj.find(key);
     return value == obj.end() ? nullptr : std::addressof(*value);
   };
-  auto schema = lookup(decoded.value, "schema_version");
-  auto modules = lookup(decoded.value, "modules");
+  auto schema = lookup(snapshot, "schema_version");
+  auto modules = lookup(snapshot, "modules");
   auto memory = modules ? lookup(*modules, "memory") : nullptr;
   auto memory_schema = memory ? lookup(*memory, "schema_version") : nullptr;
   if(!schema || *schema != "1" || !memory_schema || !memory_schema->is_string()) return fail(EndpointHistoryCode::schema);
@@ -65,6 +59,14 @@ inline EndpointHistoryReceipt observe_endpoint_history(persistence::Reply receip
     }
   }
   return result;
+}
+inline EndpointHistoryReceipt observe_endpoint_history(persistence::Reply receipt) {
+  namespace p = persistence;
+  if(!receipt.failure.ok()) return {EndpointHistoryCode::journal, receipt.failure, receipt.sequence, {}};
+  if(!receipt.sequence) return {};
+  auto decoded = p::decode_value(std::move(receipt.snapshot));
+  if(!decoded.failure.ok()) return {EndpointHistoryCode::schema, decoded.failure, receipt.sequence, {}};
+  return observe_endpoint_snapshot(std::move(decoded.value), receipt.sequence);
 }
 inline EndpointHistoryReceipt read_endpoint_history(std::string root) { return observe_endpoint_history(read_checkpoint(std::move(root))); }
 }

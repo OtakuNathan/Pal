@@ -6,7 +6,8 @@
 #include "../model/endpoint_replace.hpp"
 #include "bundle_deployment.hpp"
 #include "endpoint_history_guard.hpp"
-#include "endpoint_role_absence.hpp"
+#include "endpoint_role_lease.hpp"
+#include "endpoint_role_history.hpp"
 #include "pal_native/cold_endpoint_policy.hpp"
 #include "pal_native/runtime_config.hpp"
 #endif
@@ -142,7 +143,9 @@ struct EndpointReplacementOwner {
   static int finish(std::filesystem::path directory, std::filesystem::path database, RuntimeRootLease lease, model::ColdEndpointTransition plan, bool mutate) {
     std::vector<std::string> conflicts;
     std::uint64_t sequence = 0;
-    bool unverified_roles = false;
+    bool unverified_roles = false, role_history_checked = false;
+    std::vector<std::string> role_conflicts;
+    std::optional<RoleHistoryFailure> role_failure;
     if(plan.route_changed) {
       auto retained = read_endpoint_history(directory.string());
       if(!retained) {
@@ -168,13 +171,32 @@ struct EndpointReplacementOwner {
       std::error_code role_error;
       auto role_status = std::filesystem::symlink_status(directory / "data/bunshin", role_error);
       unverified_roles = role_status.type() != std::filesystem::file_type::not_found || (role_error && role_error != std::errc::no_such_file_or_directory);
+      if(!mutate && unverified_roles && std::filesystem::is_directory(role_status) && !role_error) {
+        auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::observation);
+        if(auto* failure = std::get_if<RoleLeaseFailure>(&acquired)) role_failure = RoleHistoryFailure{RoleHistoryCode::database, failure->system};
+        else {
+          auto guard = std::get<RoleLifecycleLease>(std::move(acquired));
+          auto observed = inspect_role_history(directory);
+          if(auto* failure = std::get_if<RoleHistoryFailure>(&observed)) role_failure = *failure;
+          else {
+            auto receipt = std::get<RoleHistoryReceipt>(std::move(observed));
+            role_history_checked = true;
+            for(auto const& affected : plan.affected)
+              if(receipt.bindings.contains(affected)) role_conflicts.push_back(affected);
+          }
+          if(auto cleanup = guard.close()) {
+            role_history_checked = false;
+            role_failure = RoleHistoryFailure{RoleHistoryCode::database, cleanup};
+          }
+        }
+      }
     }
     auto blocked = !conflicts.empty() || unverified_roles;
     if(mutate && !blocked) {
-      std::optional<RoleAbsenceLease> role;
+      std::optional<RoleLifecycleLease> role;
       if(plan.route_changed) {
-        auto acquired = RoleAbsenceLease::acquire(directory);
-        if(auto* fault = std::get_if<RoleAbsenceFailure>(&acquired)) {
+        auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::absence);
+        if(auto* fault = std::get_if<RoleLeaseFailure>(&acquired)) {
           auto cleanup = lease.close();
           auto report = Json{{"status", "error"},
                              {"stage", "role_history"},
@@ -188,7 +210,7 @@ struct EndpointReplacementOwner {
           std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
           return 2;
         }
-        role.emplace(std::get<RoleAbsenceLease>(std::move(acquired)));
+        role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
       }
       // The exact predecessor row is compared inside the writer transaction.
       // No prior diagnostic receipt can construct this admission.
@@ -226,6 +248,10 @@ struct EndpointReplacementOwner {
                        {"resident_sequence", sequence},
                        {"conflicts", std::move(conflicts)},
                        {"role_history_unverified", unverified_roles},
+                       {"role_history_checked", role_history_checked},
+                       {"role_conflicts", std::move(role_conflicts)},
+                       {"role_history_code", static_cast<int>(role_failure ? role_failure->code : RoleHistoryCode::ok)},
+                       {"role_history_system", role_failure ? role_failure->system : 0},
                        {"extent", static_cast<int>(s::Extent::not_applied)}}
                       .dump();
     output.push_back('\n');

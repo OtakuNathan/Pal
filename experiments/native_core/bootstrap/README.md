@@ -1424,6 +1424,16 @@ domain. The status is `observed` or `blocked`, never permission to perform
 a replacement. The replacement transaction below repeats this observation under its
 own lease; a full independent role-history guard remains separate work.
 
+When a separate role store exists, the read-only Native command can
+observe its passive route dependencies under the lifecycle exclusion.
+`role_history_checked` certifies only the content observation, and
+`role_conflicts` contains affected endpoint identities. It authenticates
+v8 role checkpoint envelopes, verifies runtime snapshot identity,
+retained Memory bindings, nonterminal assignment references and typed
+artifact digests. It does not certify independent role-process
+quiescence or authorize replacement. The mutation still refuses
+an unverified separate role runtime.
+
 ### Explicit offline endpoint replacement
 
 ```sh

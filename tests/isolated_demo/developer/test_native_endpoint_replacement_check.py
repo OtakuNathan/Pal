@@ -85,7 +85,9 @@ def test_actual_native_transition_checks_same_route_and_changed_route_without_wr
         assert result.returncode == 0, result
         assert json.loads(result.stdout) == {
             "status": "observed", "route_changed": changed, "resident_history_checked": changed,
-            "resident_sequence": 0, "conflicts": [], "role_history_unverified": False, "extent": 0,
+            "resident_sequence": 0, "conflicts": [], "role_history_unverified": False,
+            "role_history_checked": False, "role_conflicts": [], "role_history_code": 0,
+            "role_history_system": 0, "extent": 0,
         }
         assert dump_state(tmp_path) == before
     invalid = {**source, "wire_shape": "unknown"}
