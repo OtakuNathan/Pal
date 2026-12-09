@@ -2289,3 +2289,50 @@ entrypoint is executed. Existing native recovery/configured socket
 paths and explicit injected fixture paths remain distinct. The optional
 language host still requires actual provider registrations and cannot
 grant unbound plugin service/port dependencies.
+
+### Physical language image on the actual Native executable
+
+With `PAL_NATIVE_BUILD_CHANNEL_LANGUAGE_EDGE=ON`, the NativeBootstrap
+component additionally contains the fixed optional
+`libpal_native_python_channel_image` image (platform module suffix).
+The actual `pal-native` executable still has no libpython dependency.
+The independent configured-human diagnostic entry can bind an explicit
+operator-owned local registry:
+
+```sh
+pal-native dialogue-configured-socket --runtime-root <private-root> --language-adapters <registry.json>
+```
+
+The registry's schema is version 1, with exactly the interpreter path,
+explicit import roots and physical provider registrations, for example:
+
+```json
+{
+  "schema": 1,
+  "python_executable": "/private/venv/bin/python",
+  "search_paths": ["/private/installed-channel-adapters"],
+  "providers": [
+    {"provider": "local-provider", "version": "1.0.0", "module": "local_adapter", "kinds": ["local_channel"]}
+  ]
+}
+```
+
+It cannot specify an image path or an executable plugin manifest
+entrypoint. The image is resolved relative to the same actual
+Native bundle as the model host. Strict descriptor parsing, fixed
+image identity and the versioned C entry precede any interpreter
+effect. The Native configured endpoint and plugin roster still select
+the exact enabled declared provider. The image is not even loaded
+when no such physical slot is selected. CPython initializes on the
+physical owner lane using the supplied compatible interpreter and
+explicit search roots, independently of ambient PYTHONHOME/PYTHONPATH.
+
+The image owns only the language port and interpreter; Native owns
+the queued physical transport, ticket allocation, hub, Resident and
+domain graph. Only after every physical slot joins and its transport
+object has been destroyed may the factory finalize the interpreter
+and retire the image. The exact close result is part of the Native
+channel retirement receipt; unresolved physical/language cleanup
+retains the image through failed-process exit rather than unloading
+live code. This is the actual independent configured-human entry,
+not admission of the still-incomplete public `run` graph.

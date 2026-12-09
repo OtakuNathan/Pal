@@ -77,6 +77,9 @@ public:
 class ExternalChannelFactoryPort {
 public:
   virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t scope_prefix) noexcept = 0;
+  // Called once on the owner lane after every physical slot has joined.
+  // A language owner may only finalize if exact physical cleanup succeeded.
+  virtual bool retire(bool all_joined) noexcept { return all_joined; }
   virtual ~ExternalChannelFactoryPort() = default;
 };
 struct ExternalChannelFactory {

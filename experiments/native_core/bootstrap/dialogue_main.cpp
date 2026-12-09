@@ -1,3 +1,6 @@
+#ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
+#include "physical_language_loader.hpp"
+#endif
 #include "dialogue.hpp"
 #include "dialogue_ingress.hpp"
 #include "dialogue_host.hpp"
@@ -561,8 +564,21 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   return emit({{"event", "closed"}}) ? 0 : 1;
 }
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode) {
-  return run_common_resident(std::move(root), std::move(deployment), emit, mode) == ResidentBootstrapCode::clean ? 0 : 1;
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language) {
+  ExternalChannelFactory factory;
+#ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
+  if(language) {
+    auto loaded = load_physical_language_registry(std::move(*language));
+    if(auto* failure = std::get_if<LanguageLoadCode>(&loaded)) {
+      emit({{"event", "error"}, {"stage", "physical_language_registry"}, {"code", static_cast<int>(*failure)}});
+      return 1;
+    }
+    factory = std::get<ExternalChannelFactory>(std::move(loaded));
+  }
+#else
+  if(language) return 2;
+#endif
+  return run_common_resident(std::move(root), std::move(deployment), emit, mode, std::move(factory)) == ResidentBootstrapCode::clean ? 0 : 1;
 }
 #endif
 

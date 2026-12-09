@@ -94,7 +94,7 @@ bool same_artifacts(std::vector<m::ColdImageArtifact> before, std::vector<m::Col
 }
 }
 
-BundleRead read_native_bundle() {
+BundleDirectory native_bundle_directory() {
   auto executable = executable_location();
   if(!executable) return BundleFailure{BundleCode::executable_location};
   Dl_info location{};
@@ -111,6 +111,13 @@ BundleRead read_native_bundle() {
     auto installed = std::filesystem::canonical(build / ".." / "lib" / "pal-native", ec);
     if(ec || installed != directory) return BundleFailure{BundleCode::foreign_host, ec.value()};
   }
+  return directory.string();
+}
+
+BundleRead read_native_bundle() {
+  auto located = native_bundle_directory();
+  if(auto* failure = std::get_if<BundleFailure>(&located)) return std::move(*failure);
+  auto directory = std::filesystem::path(std::get<std::string>(std::move(located)));
   p::Descriptor root(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!root.valid()) return BundleFailure{BundleCode::directory, errno};
   m::HostEndpointPolicyQuery query;

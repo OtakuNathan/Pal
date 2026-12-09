@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 
 import pytest
 
-from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate, relocated_bundle  # noqa: F401
 
 
 def _manifest(root: Path, *, provider_id="fixture-provider", version="1.0.0", enabled=True,
@@ -47,12 +48,32 @@ def _edge_environment(mode="normal"):
     return env
 
 
+def _language_registry(path: Path, *, module="tests.isolated_demo.developer.python_channel_fixture"):
+    checkout = Path(__file__).resolve().parents[3]
+    value = {
+        "schema": 1, "python_executable": os.path.abspath(sys.executable),
+        "search_paths": [str(checkout / "src"), str(checkout)],
+        "providers": [{"provider": "fixture-provider", "version": "1.0.0",
+                       "module": module, "kinds": ["fixture_provider"]}],
+    }
+    path.write_text(json.dumps(value))
+    return path
+
+
+def _native_image_args(build, root, registry):
+    if not list(build.glob("libpal_native_python_channel_image.*")):
+        pytest.skip("optional physical language image build not supplied")
+    return [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
+            "--language-adapters", str(registry)]
+
+
+@pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])
-def test_optional_python_physical_edge(tmp_path, provider, mode):
+def test_optional_python_physical_edge(tmp_path, provider, mode, host):
     build = _build()
     executable = build / "native_python_channel_driver"
-    if not executable.exists():
+    if host == "embedded-driver" and not executable.exists():
         pytest.skip("optional physical language bridge build not supplied")
     url, seen = provider
     root = tmp_path / "r"
@@ -62,9 +83,15 @@ def test_optional_python_physical_edge(tmp_path, provider, mode):
         _external_row(connection, root)
         before = connection.execute("SELECT * FROM channel_endpoints").fetchall()
     env = _edge_environment(mode)
+    registry = _language_registry(tmp_path / "language.json")
+    if host == "native-image":
+        # The native image must use the explicit interpreter and import
+        # roots, not ambient PYTHONHOME/PYTHONPATH or cwd.
+        env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
     previous_trace = 0
     for iteration in range(2 if mode == "normal" else 1):
-        args = [str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
+        args = ([str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
+                if host == "embedded-driver" else _native_image_args(build, root, registry))
         memcheck = os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1"
         if memcheck:
             args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
@@ -264,3 +291,137 @@ def test_declared_disabled_provider_stays_unmounted(tmp_path, provider, mode):
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
         assert connection.execute("SELECT * FROM pal_runtime_settings WHERE setting_key LIKE 'plugin.%' ORDER BY setting_key").fetchall() == original_preferences
+
+
+def test_native_image_registry_does_not_initialize_disabled_provider(tmp_path, provider):
+    import asyncio
+    from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+
+    build = _build()
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root, enabled=False)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root, socket=True)
+    # An unimportable module and invalid ambient interpreter paths are
+    # harmless because no physical language slot was selected.
+    registry = _language_registry(tmp_path / "language.json", module="not_an_importable_fixture_adapter")
+    args = _native_image_args(build, root, registry)
+    memcheck = os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1"
+    if memcheck:
+        args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
+    env = _edge_environment()
+    env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, env=env)
+        error = asyncio.create_task(proc.stderr.read())
+        writer = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["channel_endpoints"] == ["fixture-socket"], ready
+            assert ready["unmounted_channels"] == 1
+            maps = Path(f"/proc/{proc.pid}/maps")
+            if maps.exists():
+                mapped = maps.read_text()
+                assert "libpython" not in mapped and "pal_native_python_channel_image" not in mapped
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            writer.write(pack_socket_message({"type": "slash_command", "request_id": "quit", "text": "/quit"}))
+            await writer.drain()
+            while (await asyncio.wait_for(read_socket_message(reader), 10))["type"] != "done":
+                pass
+            closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 20))
+            assert closed["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 20) == 0
+        finally:
+            if writer:
+                writer.close()
+                await writer.wait_closed()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await error).decode(errors="replace")
+            if proc.returncode or memcheck:
+                print(stderr)
+            if memcheck:
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run())
+    assert not seen and not (root / "physical-lifecycle.jsonl").exists()
+
+
+@pytest.mark.parametrize("bad", ["schema", "duplicate", "module", "image-path"])
+def test_native_image_registry_strict_descriptor(tmp_path, provider, bad):
+    build = _build()
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    value = json.loads(registry.read_text())
+    if bad == "schema":
+        value["schema"] = 2
+    elif bad == "module":
+        value["providers"][0]["module"] = "../invalid.py"
+    elif bad == "image-path":
+        value["image"] = "/foreign/image.so"
+    registry.write_text(json.dumps(value))
+    if bad == "duplicate":
+        registry.write_text(registry.read_text().replace('"schema": 1', '"schema": 2, "schema": 1'))
+    result = subprocess.run(_native_image_args(build, root, registry), capture_output=True, text=True,
+                            env=_edge_environment(), timeout=30)
+    assert result.returncode == 1 and not seen, (result.stdout, result.stderr)
+    assert json.loads(result.stdout.splitlines()[0])["stage"] == "physical_language_registry"
+    assert not (root / "physical-lifecycle.jsonl").exists()
+
+
+@pytest.mark.parametrize("image_mode", ["normal", "absent", "wrong-image", "wrong-abi"])
+def test_relocated_native_language_image(tmp_path, provider, relocated_bundle, image_mode):
+    import shutil
+
+    executable, directory = relocated_bundle
+    images = list(directory.glob("libpal_native_python_channel_image.*"))
+    if not images:
+        pytest.skip("optional physical language image build not supplied")
+    assert len(images) == 1
+    image = images[0]
+    if image_mode == "absent":
+        image.rename(image.with_suffix(".unused"))
+    elif image_mode == "wrong-image":
+        # A regular image with no language entry must not be admitted.
+        other = next(directory.glob("pal_model_openai_completion.*"))
+        shutil.copyfile(other, image)
+    elif image_mode == "wrong-abi":
+        other = next(_build().glob("libnative_physical_language_bad_abi.*"), None)
+        assert other is not None, "missing incompatible ABI fixture"
+        shutil.copyfile(other, image)
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    env = _edge_environment()
+    env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+    for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+        env.pop(key, None)
+    result = subprocess.run([str(executable), "dialogue-configured-socket", "--runtime-root", str(root),
+                             "--language-adapters", str(registry)],
+                            capture_output=True, text=True, env=env, timeout=30)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    if image_mode != "normal":
+        assert result.returncode == 1 and not seen, (messages, result.stderr)
+        assert not (root / "physical-lifecycle.jsonl").exists()
+        assert not any(item["event"] == "ready" for item in messages)
+        expected = {"absent": "image missing", "wrong-image": "entry symbol absent", "wrong-abi": "image ABI mismatch"}[image_mode]
+        assert expected in result.stderr, result.stderr
+        return
+    assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
+    assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-external"]
+    assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3

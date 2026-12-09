@@ -1,0 +1,194 @@
+#include "physical_language_loader.hpp"
+#include "bundle_deployment.hpp"
+#include "../persistence/io.hpp"
+#include "pal_native/json_tokens.hpp"
+#include <filesystem>
+#include <dlfcn.h>
+#include <cstdio>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native language image loader must use explicit outcomes
+#endif
+#ifndef PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME
+#error The physical language image must be bound to the actual bundle target
+#endif
+
+namespace pal::native_v1::bootstrap {
+namespace {
+namespace fs = std::filesystem;
+using Json = ir::Json;
+constexpr std::size_t max_descriptor = 1024 * 1024, max_count = 64;
+struct Registry {
+  LanguageRuntimeOptions runtime;
+  std::vector<PythonProviderRegistration> providers;
+};
+std::optional<std::string> read_descriptor(std::string path) noexcept {
+  persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+  struct stat info{};
+  if(!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > max_descriptor)
+    return {};
+  std::string value;
+  value.reserve(static_cast<std::size_t>(info.st_size));
+  char buffer[4096];
+  for(;;) {
+    auto count = ::read(file.get(), buffer, sizeof(buffer));
+    if(count < 0 && errno == EINTR) continue;
+    if(count < 0 || static_cast<std::size_t>(count) > max_descriptor - value.size()) return {};
+    if(!count) break;
+    value.append(buffer, static_cast<std::size_t>(count));
+  }
+  if(file.close()) return {};
+  return value;
+}
+std::optional<std::string> field(Json const& value, std::string_view key) {
+  auto found = value.find(std::string(key));
+  if(found == value.end() || !found->is_string()) return {};
+  auto result = found->get<std::string>();
+  if(result.empty() || result.size() > 4096 || result.find('\0') != result.npos) return {};
+  return result;
+}
+bool module_name(std::string_view value) noexcept {
+  bool first = true;
+  for(unsigned char ch : value) {
+    if(ch == '.') {
+      if(first) return false;
+      first = true;
+      continue;
+    }
+    const bool letter = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';
+    if(!letter && (first || ch < '0' || ch > '9')) return false;
+    first = false;
+  }
+  return !first;
+}
+std::optional<std::vector<std::string>> strings(Json const& value, std::string_view key, bool empty_allowed) {
+  auto found = value.find(std::string(key));
+  if(found == value.end() || !found->is_array() || found->size() > max_count || (!empty_allowed && found->empty())) return {};
+  std::vector<std::string> result;
+  for(auto const& entry : *found) {
+    if(!entry.is_string()) return {};
+    auto text = entry.get<std::string>();
+    if(text.empty() || text.size() > 4096 || text.find('\0') != text.npos) return {};
+    result.push_back(std::move(text));
+  }
+  return result;
+}
+std::optional<Registry> parse_registry(std::string text) {
+  if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(text))) return {};
+  auto parsed = ir::parse_json(text);
+  auto* value = std::get_if<Json>(&parsed);
+  if(!value || !value->is_object() || value->size() != 4) return {};
+  auto schema = value->find("schema");
+  if(schema == value->end() || !schema->is_number_integer() || *schema != 1) return {};
+  auto executable = field(*value, "python_executable");
+  auto paths = strings(*value, "search_paths", true);
+  auto providers = value->find("providers");
+  if(!executable || !paths || providers == value->end() || !providers->is_array() || providers->empty() || providers->size() > max_count) return {};
+  std::error_code error;
+  // Preserve the explicit venv launcher spelling, rather than canonicalizing
+  // its symlink to the system interpreter and losing the venv identity.
+  if(!fs::path(*executable).is_absolute() || !fs::is_regular_file(*executable, error) || error) return {};
+  for(auto& path : *paths) {
+    if(!fs::path(path).is_absolute()) return {};
+    auto canonical = fs::canonical(path, error);
+    if(error || !fs::is_directory(canonical, error) || error) return {};
+    path = canonical.string();
+  }
+  Registry result{{std::move(*executable), std::move(*paths)}, {}};
+  for(auto const& provider : *providers) {
+    if(!provider.is_object() || provider.size() != 4) return {};
+    auto id = field(provider, "provider"), version = field(provider, "version"), module = field(provider, "module");
+    auto kinds = strings(provider, "kinds", false);
+    if(!id || !version || !module || !kinds || !module_name(*module)) return {};
+    result.providers.push_back({std::move(*id), std::move(*version), std::move(*module), std::move(*kinds)});
+  }
+  return result;
+}
+bool same_image(struct stat before, struct stat after) noexcept {
+  if(before.st_dev != after.st_dev || before.st_ino != after.st_ino || before.st_size != after.st_size || before.st_mode != after.st_mode) return false;
+#ifdef __APPLE__
+  return before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec && before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec &&
+         before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec && before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec;
+#else
+  return before.st_mtim.tv_sec == after.st_mtim.tv_sec && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec && before.st_ctim.tv_sec == after.st_ctim.tv_sec &&
+         before.st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+#endif
+}
+// The host owns this lazy loader; it never links or initializes CPython
+// without a selected physical provider, even with a configured registry.
+class DynamicLanguagePorts final : public LanguagePortFactory {
+  std::string image_;
+  LanguageRuntimeOptions options_;
+  void* library_ = nullptr; // OS dynamic loader ABI handle
+  std::unique_ptr<LanguagePortFactory> ports_;
+  bool failed_ = false;
+  bool initialize() noexcept {
+    if(ports_) return true;
+    if(failed_) return false;
+    failed_ = true;
+    persistence::Descriptor pinned(::open(image_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+    struct stat before{};
+    if(!pinned.valid() || ::fstat(pinned.get(), &before) || !S_ISREG(before.st_mode) || before.st_size <= 0) return refuse("image missing or not regular");
+    // CPython extension modules resolve libpython symbols through the
+    // process namespace; only this fixed bundle image is promoted.
+    library_ = ::dlopen(image_.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if(!library_) return refuse("image load refused");
+    auto entry = reinterpret_cast<PhysicalLanguageEntry>(::dlsym(library_, physical_language_symbol));
+    if(!entry) return refuse("entry symbol absent");
+    Dl_info loaded{};
+    struct stat after{}, named{};
+    std::error_code error;
+    if(!::dladdr(reinterpret_cast<void const*>(entry), &loaded) || !loaded.dli_fname || fs::canonical(loaded.dli_fname, error) != fs::path(image_) || error ||
+       ::fstat(pinned.get(), &after) || ::lstat(image_.c_str(), &named) || !same_image(before, after) || !same_image(before, named) || pinned.close())
+      return refuse("image identity changed");
+    auto* api = entry();
+    if(!api || api->abi != physical_language_abi || api->size != sizeof(PhysicalLanguageImage) || !api->make) return refuse("image ABI mismatch");
+    ports_ = api->make(std::move(options_));
+    if(!ports_) return refuse("image port factory refused");
+    failed_ = false;
+    return true;
+  }
+  bool refuse(char const* reason) noexcept {
+    std::fprintf(stderr, "Native physical language: %s\n", reason);
+    if(library_ && ::dlclose(std::exchange(library_, nullptr))) std::fputs("Native physical language: image cleanup refused\n", stderr);
+    return false;
+  }
+
+public:
+  DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options) : image_(std::move(image)), options_(std::move(options)) {}
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept override {
+    if(!initialize()) return {};
+    return ports_->create(std::move(module), std::move(ticket));
+  }
+  bool retire(bool all_joined) noexcept override {
+    if(!ports_) return all_joined && !failed_;
+    if(!ports_->retire(all_joined)) {
+      // Do not unload live language code or falsely finalize a worker
+      // whose cleanup was not joined. The failed process retains it.
+      return false;
+    }
+    ports_.reset();
+    if(library_ && ::dlclose(std::exchange(library_, nullptr))) {
+      std::fputs("Native physical language: image retirement refused\n", stderr);
+      return false;
+    }
+    return true;
+  }
+  ~DynamicLanguagePorts() override = default;
+};
+}
+LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
+  auto contents = read_descriptor(std::move(descriptor));
+  if(!contents) return LanguageLoadCode::descriptor;
+  auto registry = parse_registry(std::move(*contents));
+  if(!registry) return LanguageLoadCode::invalid_registry;
+  auto located = native_bundle_directory();
+  if(std::holds_alternative<BundleFailure>(located)) return LanguageLoadCode::bundle;
+  auto path = fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
+  auto ports = std::unique_ptr<LanguagePortFactory>(new(std::nothrow) DynamicLanguagePorts(path.string(), std::move(registry->runtime)));
+  if(!ports) return LanguageLoadCode::allocation;
+  auto factory = make_registered_language_factory(std::move(registry->providers), std::move(ports));
+  if(auto* result = std::get_if<ExternalChannelFactory>(&factory)) return std::move(*result);
+  return LanguageLoadCode::invalid_registry;
+}
+}

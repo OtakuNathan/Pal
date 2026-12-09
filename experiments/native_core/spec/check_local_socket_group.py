@@ -92,6 +92,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+
+        language = SPEC / "PhysicalLanguageImageSafety.tla"
+        check(language, "physical_language_image", True)
+        source = language.read_text()
+        for name, before, after, invariant in (
+            ("image_eager_load", r'/\ selected#{} /\ ~loaded', r'/\ ~loaded', "LazyImage"),
+            ("image_finalize_live", r'joined=created /\ objects={} /\ debt={}', r'joined=created /\ debt={}', "FinalizeAfterPhysical"),
+            ("image_finalize_debt", r'joined=created /\ objects={} /\ debt={}', r'joined=created /\ objects={}', "FinalizeAfterPhysical"),
+            ("image_unload_live_interpreter", r'(finalized \/ ~initialized) /\ objects={} /\ debt={}', r'objects={} /\ debt={}', "UnloadAfterInterpreter"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / language.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION ImageSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

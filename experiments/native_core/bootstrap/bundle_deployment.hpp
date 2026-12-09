@@ -13,6 +13,8 @@ struct BundleInventory {
   model::HostEndpointPolicyQuery query;
 };
 using BundleRead = std::variant<BundleInventory, BundleFailure>;
+using BundleDirectory = std::variant<std::string, BundleFailure>;
+[[nodiscard]] BundleDirectory native_bundle_directory();
 // Resolves just the generated built-in image roster from the actual loaded
 // native host's executable-relative bundle. Persisted model declarations
 // cannot contribute filenames, directories or new image identities.

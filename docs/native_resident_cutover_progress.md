@@ -12752,3 +12752,73 @@ No production activation, push or remote CI.
 
 Final focused validation: 29 actual optional host/physical edge cases
 and 268 affected portable channel lifecycle/provider cases passed.
+
+### Actual Native executable loads the optional physical language image
+
+The physical language implementation no longer requires the separate
+embedded test executable to enter the real common Resident. The actual
+`pal-native dialogue-configured-socket` entry accepts an explicit
+versioned local physical-adapter registry. The Native owner holds
+registration, process-scoped mount ticket allocation and the native
+queued transport. The optional fixed-bundle image implements only
+the Portal language port and its interpreter; it does not link or
+instantiate a duplicate native queue, Resident or domain graph.
+The existing injected embedding fixture uses the same port contract.
+
+The registry parser refuses duplicate/unknown schema fields, invalid
+module names and arbitrary image paths. The image comes from the
+actual model-host executable-relative build/relocated component,
+with a regular no-follow file, identity observation around loading,
+and the exact versioned C ABI entry checked before its factory is
+called. Explicit interpreter/import roots are used without ambient
+PYTHONHOME/PYTHONPATH. A registered but disabled provider never
+maps the language image or libpython; the actual ready resident
+process's mappings prove this, and the executable's ELF dependencies
+contain no libpython. The optional image links libpython separately.
+
+The lazy image initializes CPython only on first actual selected
+physical port creation, on the same Native owner lane. Exact joined
+physical slot receipts precede destroying all physical transport
+objects and retiring the language factory. Its successful retirement
+requires interpreter finalization and dynamic image close. Failure
+or unconfirmed cleanup is retained; no live language image is
+unloaded and no clean Native close is reported. Physical hub
+membership remains independently observable after object teardown.
+This makes language composition and teardown part of the actual
+Native Resident's existing owner, not a second entry's cleanup loop.
+
+The actual executable and relocated NativeBootstrap component passed
+normal local human generation, native controls, physical language
+presentation, cold restore, and the previous malformed ingress,
+wrong/lost delivery receipt, render/startup/quiesce/stop failure
+scenarios. Missing optional images, images with no entry symbol,
+wrong ABI and invalid registry descriptors refuse. Runtime maps
+verify a disabled configured provider with an explicit registration
+does not map Python or the image. The public `run` admission is
+intentionally unchanged until the complete independent graph is
+available.
+
+Focused validation: 46 actual image/embedded provider and physical
+edge cases; 20 previous common bundle/recovery cases; 19 native
+dialogue variants; six CTests including the relocated component test.
+Generated relation conformance and TLC passed the existing phase,
+group, configured-provider guard and PhysicalLanguageImageSafety
+models, with 19 expected guard mutant counterexamples including
+eager loading, finalizing live object/cleanup debt and premature
+unload. The bounded model does not certify arbitrary language
+extensions or OS loader behavior.
+
+Final Valgrind: actual disabled-image/native socket lifetime and two
+pure Native queued-provider lifetimes had zero definite, indirect or
+possible loss and zero access errors, without suppressions. The
+actual loaded language image normal case still exits Memcheck with
+240 bytes definite and 1,584 bytes possible loss, zero indirect loss,
+no reported access errors, matching the previously independently
+reproduced pydantic_core/CPython import allocation baseline. This
+is not a clean whole Python-process Memcheck claim. Logs are in
+`build/native-resident-cutover-direct/language-image-*`.
+
+The remaining independent production plugin/service composition,
+provider-specific attachment/projection, general execution/control
+and Bunshin ownership gates are still open. No production activation,
+push or remote CI.

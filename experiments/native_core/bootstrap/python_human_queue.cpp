@@ -2,8 +2,7 @@
 #include "portal/backends/python_api.h"
 #include <limits>
 #include <cstdio>
-#include <set>
-#include <atomic>
+#include <thread>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
@@ -129,24 +128,24 @@ class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
   Backend::context_t open_, input_, submit_, receipt_, close_;
   int fd_ = -1;
-  bool attempted_ = false;
+  bool attempted_ = false, contexts_live_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
     submit_ = {};
     receipt_ = {};
     close_ = {};
+    contexts_live_ = false;
   }
 
 public:
   explicit PythonPort(std::string module, std::string ticket) : module_(std::move(module)), ticket_(std::move(ticket)) {}
   ~PythonPort() override {
-    if(attempted_) (void)close();
-    Gil gil;
-    clear();
+    if(attempted_ || contexts_live_) (void)close();
   }
   bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept override {
     return checked(false, [&] {
+      contexts_live_ = true;
       auto module = module_.c_str();
       open_ = portal::import_from<portal::import_symbols::open_queue, Backend::context_t>(module);
       input_ = portal::import_from<portal::import_symbols::take_input, Backend::context_t>(module);
@@ -171,56 +170,83 @@ public:
     return checked(QueuedHumanDelivery{QueueRead::failed}, [&] { return portal::call_take_receipt(receipt_, ticket_); });
   }
   bool close() noexcept override {
-    if(!attempted_) return true;
-    attempted_ = false;
-    return checked(false, [&] { return portal::call_close_queue(close_, ticket_) == 0; });
+    bool clean = true;
+    if(attempted_) {
+      attempted_ = false;
+      clean = checked(false, [&] { return portal::call_close_queue(close_, ticket_) == 0; });
+    }
+    if(contexts_live_) {
+      Gil gil;
+      clear(); // all Python references retire before interpreter finalization
+    }
+    return clean;
   }
 };
-// Process-scoped, cold-only incarnation allocation. A subsequent factory in
-// the same interpreter cannot reuse a previous physical owner ticket.
-std::atomic<std::uint64_t> next_ticket{1};
-std::optional<std::string> allocate_ticket() noexcept {
-  auto current = next_ticket.load(std::memory_order_relaxed);
-  while(current != std::numeric_limits<std::uint64_t>::max()) {
-    if(next_ticket.compare_exchange_weak(current, current + 1, std::memory_order_relaxed)) return "physical-" + std::to_string(current);
+// Lazy image-owned interpreter. The native physical owner lane invokes
+// both creation and retirement. The injected test host may instead borrow
+// its explicitly initialized interpreter.
+class PythonLanguagePorts final : public LanguagePortFactory {
+  std::optional<LanguageRuntimeOptions> options_;
+  PyThreadState* saved_ = nullptr; // CPython ABI token, restored exactly once
+  std::thread::id owner_;
+  bool attempted_ = false, cleanup_ok_ = true;
+  bool initialize() noexcept {
+    if(!options_) return Py_IsInitialized();
+    if(saved_) return owner_ == std::this_thread::get_id();
+    if(attempted_ || Py_IsInitialized()) return false;
+    attempted_ = true;
+    owner_ = std::this_thread::get_id();
+    PyConfig config;
+    PyConfig_InitPythonConfig(&config);
+    config.use_environment = 0;
+    config.safe_path = 1;
+    config.install_signal_handlers = 0;
+    config.write_bytecode = 0;
+    auto status = PyConfig_SetBytesString(&config, &config.program_name, options_->python_executable.c_str());
+    if(!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if(PyStatus_Exception(status)) {
+      std::fputs("Native physical language: interpreter initialization refused\n", stderr);
+      cleanup_ok_ = false;
+      return false;
+    }
+    auto* paths = PySys_GetObject("path"); // local borrowed CPython ABI value
+    bool valid = paths && PyList_Check(paths);
+    for(auto it = options_->search_paths.rbegin(); valid && it != options_->search_paths.rend(); ++it) {
+      Backend::object_ref value(PyUnicode_DecodeFSDefault(it->c_str()), Backend::ref_policy::owned);
+      valid = value && PyList_Insert(paths, 0, value.get()) == 0;
+    }
+    if(!valid) {
+      PyErr_Clear();
+      cleanup_ok_ = Py_FinalizeEx() == 0;
+      std::fputs("Native physical language: explicit import roots refused\n", stderr);
+      return false;
+    }
+    saved_ = PyEval_SaveThread();
+    return true;
   }
-  return {};
-}
-class PythonFactory final : public ExternalChannelFactoryPort {
-  std::vector<PythonProviderRegistration> registrations_;
 
 public:
-  explicit PythonFactory(std::vector<PythonProviderRegistration> value) : registrations_(std::move(value)) {}
-  std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
-    auto found = std::ranges::find_if(registrations_, [&](auto const& value) {
-      return value.provider == declaration.provider && value.version == declaration.version &&
-             std::ranges::find(value.kinds, declaration.kind) != value.kinds.end();
-    });
-    if(found == registrations_.end()) return {};
-    auto ticket = allocate_ticket();
-    if(!ticket) return {};
-    auto port = std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(found->module, std::move(*ticket)));
-    return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
+  explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options) : options_(std::move(options)) {}
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept override {
+    if(!initialize()) return {};
+    return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket)));
   }
+  bool retire(bool all_joined) noexcept override {
+    if(!options_) return all_joined;
+    if(!all_joined || !cleanup_ok_) return false;
+    if(!saved_) return true;
+    if(owner_ != std::this_thread::get_id()) return false;
+    PyEval_RestoreThread(std::exchange(saved_, nullptr));
+    cleanup_ok_ = Py_FinalizeEx() == 0;
+    return cleanup_ok_;
+  }
+  // An unresolved physical receipt forbids finalization. The host retains
+  // the loaded image through process exit instead of unloading live code.
+  ~PythonLanguagePorts() override = default;
 };
-bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }
 }
-LanguageFactory make_python_human_queue_factory(std::vector<PythonProviderRegistration> registrations) noexcept {
-  std::set<std::string> kinds, providers;
-  ExternalChannelFactory result;
-  for(auto& entry : registrations) {
-    if(!field(entry.provider) || !field(entry.version) || !field(entry.module) || entry.kinds.empty()) return LanguageRegistryCode::invalid;
-    if(!providers.insert(entry.provider).second) return LanguageRegistryCode::conflicting;
-    for(auto& kind : entry.kinds) {
-      if(!field(kind) || kind == "socket" || kind == "null") return LanguageRegistryCode::invalid;
-      if(!kinds.insert(kind).second) return LanguageRegistryCode::conflicting;
-      result.kinds.push_back({kind, entry.provider, entry.version});
-    }
-  }
-  if(!registrations.empty()) {
-    result.port = std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) PythonFactory(std::move(registrations)));
-    if(!result.port) return LanguageRegistryCode::allocation;
-  }
-  return result;
+std::unique_ptr<LanguagePortFactory> make_python_language_ports(std::optional<LanguageRuntimeOptions> options) noexcept {
+  return std::unique_ptr<LanguagePortFactory>(new(std::nothrow) PythonLanguagePorts(std::move(options)));
 }
 }

@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
     auto final = Py_FinalizeEx();
     return loaded && final == 0 ? 0 : 1;
   }
-  auto factory = b::make_python_human_queue_factory({{"fixture-provider", "1.0.0", argv[2], {"fixture_provider"}}});
+  auto factory = b::make_registered_language_factory({{"fixture-provider", "1.0.0", argv[2], {"fixture_provider"}}}, b::make_python_language_ports({}));
   if(auto* failure = std::get_if<b::LanguageRegistryCode>(&factory)) {
     output({{"event", "error"}, {"stage", "language_registry"}, {"code", static_cast<int>(*failure)}});
     (void)Py_FinalizeEx();

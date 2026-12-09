@@ -407,3 +407,13 @@ endpoint mailbox even if that mailbox becomes occupied. A provider
 must supply an actual physical renderer and normalized actor/body
 projection; this is not automatic admission of existing network
 provider plugins or the full dynamic plugin graph.
+
+The actual `pal-native` configured-human diagnostic entry can now load
+its fixed optional language image on demand, rather than depending on
+an embedded-driver composition. The executable owns registration and
+physical transport construction; the image exposes the typed
+`LanguagePortFactory` ABI and does not contain a duplicate queue or
+Resident implementation. An empty selected language roster never maps
+the image or libpython. Exact native physical close receipts fence
+transport-object destruction, interpreter finalization and image
+retirement. See the [Bootstrap language image](../bootstrap/README.md#physical-language-image-on-the-actual-native-executable).

@@ -1005,6 +1005,7 @@ class LocalHumanSocket::Impl {
   Directory directory_;
   // Keep the factory's language/image owner alive until every adapter is destroyed.
   std::optional<ExternalChannelFactory> external_factory_;
+  std::optional<LocalHubCloseReceipt> factory_retired_;
   std::vector<std::unique_ptr<Slot>> slots_;
   std::vector<std::unique_ptr<NullSlot>> sinks_;
   std::function<void()> close_wake_;
@@ -1015,17 +1016,18 @@ class LocalHumanSocket::Impl {
     return route.request && (route.scope >> human_scope_bits) == index && (route.scope & human_scope_mask);
   }
   [[nodiscard]] bool admitted() const noexcept {
-    return on_owner() && !transport_fault_ && !slots_.empty() && std::ranges::all_of(slots_, [&](auto const& slot) { return slot->admitted(directory_); }) &&
+    return on_owner() && !factory_retired_ && !transport_fault_ && !slots_.empty() &&
+           std::ranges::all_of(slots_, [&](auto const& slot) { return slot->admitted(directory_); }) &&
            std::ranges::all_of(sinks_, [&](auto const& sink) { return sink->hub.admitted(directory_); });
   }
   [[nodiscard]] Slot* select(HumanReplyRoute route) const noexcept {
     auto index = route.scope >> human_scope_bits;
-    if(!on_owner() || transport_fault_ || index >= slots_.size() || !belongs(index, route)) return nullptr;
+    if(!on_owner() || factory_retired_ || transport_fault_ || index >= slots_.size() || !belongs(index, route)) return nullptr;
     auto* slot = slots_[index].get();
     return slot->admitted(directory_) ? slot : nullptr;
   }
   [[nodiscard]] bool reserved() const noexcept {
-    return std::ranges::any_of(slots_, [](auto const& slot) { return slot->transport->reserved(); });
+    return !factory_retired_ && std::ranges::any_of(slots_, [](auto const& slot) { return slot->transport->reserved(); });
   }
   [[nodiscard]] std::optional<LocalHubFailure> add(std::string root, channel::HubIdentity identity, std::optional<std::string> binding,
                                                    std::unique_ptr<HumanPhysicalTransport> transport) {
@@ -1170,7 +1172,7 @@ public:
     return {};
   }
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery() {
-    if(!on_owner()) return {};
+    if(!on_owner() || factory_retired_) return {};
     for(std::size_t n = 0; n < slots_.size(); ++n) {
       auto index = (delivery_cursor_ + n) % slots_.size();
       auto& slot = *slots_[index];
@@ -1191,12 +1193,14 @@ public:
   }
   [[nodiscard]] LocalHubCloseReceipt begin_cleanup() {
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
+    if(factory_retired_) return *factory_retired_;
     for(auto& slot : slots_) slot->begin_cleanup(directory_);
     for(auto& sink : sinks_) (void)sink->close(directory_);
     return poll_cleanup();
   }
   [[nodiscard]] LocalHubCloseReceipt poll_cleanup() {
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
+    if(factory_retired_) return *factory_retired_;
     LocalHubCloseReceipt result{true, transport_fault_ ? std::optional<LocalHubFailure>{LocalHubFailure{LocalHubStage::transport_cleanup, C::invalid_snapshot}}
                                                        : std::nullopt};
     for(auto& sink : sinks_) {
@@ -1207,6 +1211,14 @@ public:
       auto receipt = slot->poll_cleanup(directory_);
       if(!receipt.ready) result.ready = false;
       if(receipt.failure && !result.failure) result.failure = std::move(receipt.failure);
+    }
+    if(result.ready && external_factory_ && external_factory_->port) {
+      // Keep the logical HubMount receipts for inspection, but all
+      // physical vtables and language references must be destroyed
+      // before the factory is permitted to retire/unload its image.
+      for(auto& slot : slots_) slot->transport.reset();
+      if(!external_factory_->port->retire(!result.failure) && !result.failure) result.failure = LocalHubFailure{LocalHubStage::transport_cleanup};
+      factory_retired_ = result;
     }
     return result;
   }
@@ -1255,7 +1267,7 @@ channel::HubDirectoryView LocalHumanSocket::hub_view() const {
 bool LocalHumanSocket::ready() const noexcept { return impl_->ready(); }
 LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
 std::size_t LocalHumanSocket::buffered_messages() const {
-  if(!impl_->on_owner()) return 0;
+  if(!impl_->on_owner() || impl_->factory_retired_) return 0;
   std::size_t result = 0;
   for(auto const& slot : impl_->slots_)
     if(slot->admitted(impl_->directory_)) result += slot->transport->buffered_messages();
@@ -1296,10 +1308,11 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
 bool LocalHumanSocket::output_pending() const noexcept {
-  return impl_->on_owner() && std::ranges::any_of(impl_->slots_, [](auto const& slot) { return slot->transport->output_pending(); });
+  return impl_->on_owner() && !impl_->factory_retired_ &&
+         std::ranges::any_of(impl_->slots_, [](auto const& slot) { return slot->transport->output_pending(); });
 }
 bool LocalHumanSocket::close_wakeup(std::function<void()> wake) noexcept {
-  if(!impl_->on_owner()) return false;
+  if(!impl_->on_owner() || impl_->factory_retired_) return false;
   impl_->close_wake_ = std::move(wake);
   for(auto& slot : impl_->slots_) slot->transport->close_wakeup(impl_->close_wake_);
   return true;
