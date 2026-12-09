@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import fcntl
 import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,7 +61,7 @@ print(json.dumps({'status':'error' if failed else 'ok','activation':'live','stat
 
 
 def _index_rows(root):
-    with sqlite3.connect(root / "memory/generations/initial/memory.sqlite3") as db:
+    with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db, db:
         return db.execute("SELECT document_id,index_status,provider_id,model_name FROM memory_embeddings ORDER BY document_id").fetchall()
 
 
@@ -100,7 +101,7 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
     try:
         root = tmp_path / "r"
         db = _seed(root, url)
-        with sqlite3.connect(db) as connection:
+        with closing(sqlite3.connect(db)) as connection, connection:
             connection.execute("DELETE FROM channel_endpoints")
             connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
@@ -109,13 +110,15 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
             config.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{server.server_port}"\n')
         _legacy(root, SEED, {})
         if mode == "retry":
-            with sqlite3.connect(root / "memory/generations/initial/memory.sqlite3") as db:
+            with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db, db:
                 db.execute("UPDATE memory_embeddings SET index_status='failed' WHERE embedding_id=(SELECT MIN(embedding_id) FROM memory_embeddings)")
         before = _index_rows(root)
         assert len(before) == 2
         assert sorted(row[1] for row in before) == (["failed", "pending"] if mode == "retry" else ["pending", "pending"])
         limit, retry_failed = (2, True) if mode == "retry" else (1, False)
         oracle = tmp_path / "oracle"
+        # No SQLite handle may survive a raw filesystem copy: opening and
+        # closing the same inode in this process can release POSIX locks.
         copytree(root, oracle)
         expected = _legacy(oracle, ORACLE, {"limit": limit, "retry_failed": retry_failed})
         assert len(embedding_requests) == 1
@@ -154,7 +157,7 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
                 assert _index_rows(root) == before and len(embedding_requests) == 1
                 if mode in ("review_only", "changed_binding", "malformed_receipt"):
                     if mode == "changed_binding":
-                        with sqlite3.connect(root / "memory/archive.sqlite3") as db:
+                        with closing(sqlite3.connect(root / "memory/archive.sqlite3")) as db, db:
                             db.execute("UPDATE generation_bindings SET provider_id='other-provider' WHERE generation_id='initial'")
                     with pytest.raises(SidecarRpcError, match="Native configuration owner unavailable|provider generation changed|refresh receipt invalid") as refusal:
                         await client.request("memory.refresh-indexes", {"limit": 1})
