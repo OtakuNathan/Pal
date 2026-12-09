@@ -43,6 +43,28 @@ int main() {
      observed.input_reported)
     return 116;
 
+  ir::Usage paid;
+  paid.input_tokens = 1000;
+  paid.cached_input_tokens = 800;
+  paid.cache_write_input_tokens = 100;
+  paid.uncached_input_tokens = 100;
+  paid.output_tokens = 5;
+  paid.reported_fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"};
+  if(m::reminder::paid_usage(paid)) return 120; // not a terminal usage receipt
+  paid.final = true;
+  auto settled = m::reminder::paid_usage(paid);
+  if(!settled || settled->cached != 800 || settled->written != 100 || settled->cost_reported) return 121;
+  paid.reported_fields.pop_back();
+  if(m::reminder::paid_usage(paid)) return 122; // no output counter
+  paid.reported_fields.emplace_back("output_tokens");
+  paid.uncached_input_tokens = 99;
+  if(m::reminder::paid_usage(paid)) return 123; // contradictory partition
+  paid.uncached_input_tokens = 100;
+  paid.usage_anomaly = "fixture";
+  if(m::reminder::paid_usage(paid)) return 124;
+  paid.usage_anomaly.clear();
+  paid.cached_input_tokens = -1;
+  if(m::reminder::paid_usage(paid)) return 125;
   m::EndpointConfigurationService owner(1);
   auto a = endpoint("a", "fixture-shape", "first");
   auto b = endpoint("b", "other-shape", "second");

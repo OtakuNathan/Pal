@@ -418,7 +418,7 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
   return validate_cache_descriptor(describe_assembly<CacheLifetime>(
       std::move(image), std::move(query), [](ModelAssembler const& model, CacheLifetimeQuery value) { return model.describe_cache(std::move(value)); }));
 }
-RegistryValue<CacheLifetime> BoundService::describe_cache(CacheLifetimeQuery value) const noexcept {
+RegistryValue<CacheLifetime> BoundService::describe_cache_descriptor(CacheLifetimeQuery value) const noexcept {
   if(!generation_) return {status()};
   if(!generation_->on_owner()) return {{RegistryCode::wrong_owner}};
   if(generation_->admission(false)) return {{RegistryCode::closed}};
@@ -431,11 +431,15 @@ RegistryValue<CacheLifetime> BoundService::describe_cache(CacheLifetimeQuery val
       describe_loaded_assembly<CacheLifetime>(generation_->assembly_library, std::move(value),
                                               [](ModelAssembler const& model, CacheLifetimeQuery query) { return model.describe_cache(std::move(query)); }));
   if(result) {
-    // This internal observer contract never returns paid-action authority.
-    result.value.paid.reset();
     if(cached.size() >= 256) cached.clear();
     cached.emplace(std::move(key), result.value);
   }
+  return result;
+}
+
+RegistryValue<CacheLifetime> BoundService::describe_cache(CacheLifetimeQuery value) const noexcept {
+  auto result = describe_cache_descriptor(std::move(value));
+  if(result) result.value.paid.reset(); // observer-only projection
   return result;
 }
 

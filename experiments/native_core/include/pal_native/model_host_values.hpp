@@ -1002,6 +1002,8 @@ struct BoundHumanGenerate {
   BoundRetainedGenerate input;
   HumanGenerateKind kind = HumanGenerateKind::ordinary;
   bool prompt_debug = false;
+  // Real ordinary turn identity; empty for transient/isolated operations.
+  std::string cache_turn{};
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -1186,6 +1188,7 @@ struct AsyncHumanClose {
   Extent extent = Extent::unknown;
   std::string response_id;
   std::optional<OpaqueDebugOutcome> opaque_outcome;
+  bool retain_cache = false;
 };
 struct HumanCloseReceipt {
   CloseResult physical;

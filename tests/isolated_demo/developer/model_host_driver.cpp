@@ -275,14 +275,14 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   return 0;
 }
 
-int human_reminder_generation(std::string image, std::string url, std::string db) {
+int human_reminder_generation(std::string image, std::string url, std::string db, bool paid = false) {
   m::ModelHostPort host(4);
   check(bool(host.status()));
   NativeConsumer consumer(host);
   auto digest = std::string(64, 'a');
   auto origin = std::string(64, 'b');
   m::HostEndpointFacts endpoint{"endpoint", digest, origin};
-  endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+  endpoint.replay_policy = m::replay::Policy{{paid ? "openai_response" : "openai_completion", "endpoint", "offline"},
                                              origin,
                                              {},
                                              {},
@@ -298,10 +298,16 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
   endpoint.compact_route = m::HostCompactRoute{m::HostCompactMode::semantic_checkpoint, 2048};
   auto source = mount(std::move(image), url);
+  if(paid) {
+    source.shape = "openai_response";
+    source.assembly_image = (std::filesystem::path(source.image).parent_path() / "pal_model_fixture_cache_assembly.so").string();
+    source.options =
+        R"({"cache_affinity":{"kind":"key","profile":""},"cache_marker_policy":{"mode":"explicit","gateway":false,"lookup_limit":4},"response_keepalive":true})";
+  }
   const auto assembly_path = std::filesystem::path(source.assembly_image);
   const auto retired_path = assembly_path.string() + ".private-fixture";
-  endpoint.cache_declaration =
-      m::HostCacheDeclaration{"openai", url, {{"reminder_ttl_seconds", 600}}, m::HostCacheReminderDeclaration{"implicit", std::string(64, 'c')}};
+  endpoint.cache_declaration = m::HostCacheDeclaration{
+      "openai", url, {{"reminder_ttl_seconds", 600}}, m::HostCacheReminderDeclaration{paid ? "explicit" : "implicit", std::string(64, 'c'), paid}};
   endpoint.access = m::HostAccessSelection{source.assembly_image,
                                            {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
   endpoint.mount.emplace(std::move(source));
@@ -320,6 +326,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   auto initial = configure_deadline({});
   check(initial.deadline && std::get<m::reminder::DeadlineRefusal>(*initial.deadline) == m::reminder::DeadlineRefusal::absent);
 
+  std::uint64_t last_token = 0;
   auto run = [&](std::string id, m::HumanGenerateKind kind, bool success) {
     auto scope = kind == m::HumanGenerateKind::ordinary ? std::string("pal:resident") : std::string("pal:side:fixture");
     ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
@@ -343,10 +350,17 @@ int human_reminder_generation(std::string image, std::string url, std::string db
     auto estimate = prepared.prepared->input->compact_facts.estimate;
     m::CountProjection layout{0, "", {}, {}, prefix, {}};
     auto opening =
-        consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{{{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, id, false}, kind});
+        consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{{{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, id, false},
+                                                                   kind,
+                                                                   false,
+                                                                   paid && kind == m::HumanGenerateKind::ordinary ? id + ":turn" : std::string{}});
     if(auto* failed = std::get_if<m::Failure>(&opening)) std::cerr << "fixture opening: " << failed->diagnostic << "\n";
     if(auto* failed = std::get_if<m::MountReply>(&opening)) std::cerr << "fixture mount code: " << static_cast<int>(failed->status.code) << "\n";
     check(std::holds_alternative<m::HostOpened>(opening));
+    if(paid) {
+      auto const& evidence = std::get<m::HostOpened>(opening).evidence;
+      std::cerr << "paid fixture " << id << " markers=" << (evidence.markers ? evidence.markers->points.size() : 0) << "\n";
+    }
     auto stream = std::get<m::HostOpened>(std::move(opening)).id;
     // No observation before the terminal producer physically joins.
     bool completed = false, terminal = false;
@@ -354,7 +368,8 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       auto observed = consumer.call<m::Observed>(m::AsyncObserve{stream, false});
       check(std::holds_alternative<m::HostObservation>(observed));
       auto& event = std::get<m::HostObservation>(observed).value;
-      if(std::holds_alternative<m::Completed>(event)) {
+      if(auto* complete = std::get_if<m::Completed>(&event)) {
+        if(paid) std::cerr << "paid fixture usage " << ir::encode_usage_facts(complete->response->usage).dump() << "\n";
         completed = terminal = true;
         break;
       }
@@ -375,14 +390,39 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       std::filesystem::rename(assembly_path, retired_path, file_error);
       check(!file_error && !std::filesystem::exists(assembly_path));
     }
-    auto joined = consumer.call<m::HumanCloseReceipt>(m::AsyncHumanClose{stream});
+    m::AsyncHumanClose close{stream};
+    close.retain_cache = paid && id != "cancelled";
+    auto joined = consumer.call<m::HumanCloseReceipt>(std::move(close));
     if(id == "ordinary") {
       std::filesystem::rename(retired_path, assembly_path, file_error);
       check(!file_error);
     }
     check(std::holds_alternative<m::Joined>(joined.physical) && joined.accounting.code == m::usage::Code::ok);
+    last_token = std::get<m::Joined>(joined.physical).keepalive_token;
     return estimate;
   };
+  if(paid) {
+    auto account = [&] { return host.keepalive_account({m::keepalive::Action::snapshot, 0, {}, std::string(64, 'c'), now()}); };
+    run("ordinary", m::HumanGenerateKind::ordinary, true);
+    auto first = account();
+    std::cerr << "paid fixture token=" << last_token << " account=" << first.id << " accepted=" << first.accepted << " target=" << first.target
+              << " uncached=" << first.uncached << " ttl=" << first.terms.ttl << "\n";
+    check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == 77);
+    auto first_token = last_token;
+    run("side", m::HumanGenerateKind::side_question, true);
+    check(!last_token && account().id == first.id);
+    run("replacement", m::HumanGenerateKind::ordinary, true);
+    check(last_token && last_token != first_token && account().id != first.id);
+    run("unreported", m::HumanGenerateKind::ordinary, true);
+    check(!last_token && !account().accepted);
+    run("cancelled", m::HumanGenerateKind::ordinary, true);
+    check(!last_token && !account().accepted);
+    run("failed", m::HumanGenerateKind::ordinary, false);
+    check(!last_token && !account().accepted);
+    check(bool(host.shutdown()));
+    std::cout << "native joined paid cache passed\n";
+    return 0;
+  }
   run("ordinary", m::HumanGenerateKind::ordinary, true);
   auto observed = host.read_catalogue_reminder({1, now()}).observation;
   check(observed.present && observed.eligible && observed.provider_tokens && observed.basis.epoch == "ordinary" && observed.basis.ttl == 600 &&
@@ -421,6 +461,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
 
 int main(int argc, char** argv) {
   if(argc == 5 && std::string_view(argv[1]) == "--human-reminder-generation") return human_reminder_generation(argv[2], argv[3], argv[4]);
+  if(argc == 5 && std::string_view(argv[1]) == "--human-paid-generation") return human_reminder_generation(argv[2], argv[3], argv[4], true);
   if(argc == 2 && std::string_view(argv[1]) == "--compact-decimals") {
     std::cout << ir::Json(*m::compact::native_decimal_ranges()).dump();
     return 0;

@@ -71,6 +71,8 @@ class BoundService {
   // Only the owner-pinned logical attempt can mint a continuation. Public
   // generate remains new-work admission and refuses retired generations.
   bool admits_new() const noexcept;
+  // Owner-only data descriptor; a physical carrier and Book remain distinct.
+  RegistryValue<CacheLifetime> describe_cache_descriptor(CacheLifetimeQuery value) const noexcept;
   RegistryValue<CacheLifetime> describe_cache(CacheLifetimeQuery value) const noexcept;
   BoundInvocation<GenerateResult> continue_generation(Generate value) const;
   BoundInvocation<RecoveryResult> continue_recovery_transform(RecoveryTransform value) const;

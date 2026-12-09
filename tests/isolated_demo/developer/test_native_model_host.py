@@ -1601,3 +1601,70 @@ def test_native_ordinary_join_owns_cache_reminder_observation(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path):
+    """Retain an actual image carrier; do not send any background renewal."""
+    import sqlite3
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            assert self.path.endswith("/responses") and not body.get("tools")
+            n = len(seen)
+            if n == 6:
+                status, response = 500, {"error": {"message": "private fixture failure"}}
+            else:
+                status, response = 200, {"id": f"resp_{n}", "object": "response", "model": "offline", "status": "completed",
+                             "output": [{"type": "message", "id": f"msg_{n}", "role": "assistant", "status": "completed",
+                                         "content": [{"type": "output_text", "text": "fixture answer", "annotations": []}]}]}
+                if n != 4:
+                    response["usage"] = {"input_tokens": 50000, "output_tokens": 3,
+                                         "input_tokens_details": {"cached_tokens": 40000, "cache_write_tokens": 9000}}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in ("openai_response", "fixture_cache_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        command = [str(driver), "--human-paid-generation", str(images / "pal_model_openai_response.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db)]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native joined paid cache passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) == 6  # exactly the six explicit ordinary/side requests
+        assert "PING" not in json.dumps(seen)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

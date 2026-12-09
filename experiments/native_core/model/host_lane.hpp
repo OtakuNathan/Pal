@@ -99,6 +99,9 @@ struct HumanUsageEvidence {
   std::optional<usage::Facts> facts;
   bool success = false, invalid = false;
   std::optional<reminder::Capture> reminder;
+  bool capture_requested = false;
+  std::optional<keepalive::Usage> paid_usage;
+  std::string actual_provider;
 };
 [[nodiscard]] inline usage::Facts human_usage_facts(ir::Usage const& v) {
   return {v.input_tokens,
@@ -332,6 +335,10 @@ public:
         else {
           human->facts = human_usage_facts(completed->response->usage);
           human->success = completed->response->finish_reason != ir::Finish::error;
+          if(human->capture_requested && human->success) {
+            human->paid_usage = reminder::paid_usage(completed->response->usage);
+            human->actual_provider = completed->response->actual_provider;
+          }
         }
       } else if(auto* proposal = std::get_if<CompactionProposal>(&value)) {
         human->extent = Extent::submitted;
@@ -1916,7 +1923,8 @@ public:
         std::move(prepared.request));
   }
   template <class Done>
-  void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate = {}) {
+  void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate = {},
+                                   std::string human_turn = {}) {
     auto call = HostNumber{input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0};
     if(call.value && (!input.recovery.capture || !input.catalog ||
                       !claim_generation_call(call, input.input.endpoint, input.catalog->generation, input.recovery_budget->facts))) {
@@ -1929,9 +1937,10 @@ public:
           if(call.value) settle_generation_opening(call, result);
           done(std::move(result));
         },
-        std::move(right), reminder_estimate);
+        std::move(right), reminder_estimate, std::move(human_turn));
   }
-  template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}) {
+  template <class Done>
+  void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}, std::string human_turn = {}) {
     std::optional<HumanUsageEvidence> human;
     if(input.accounting == GenerationAccounting::human) {
       auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
@@ -1942,8 +1951,11 @@ public:
       }
       human.emplace(HumanUsageEvidence{std::move(*identity)});
       if(reminder_estimate && input.context.purpose == GenerationPurpose::conversation && retained->logical_scope_id == "pal:resident" && input.catalog) {
-        if(auto source = endpoint_configuration_.reminder_source(*input.catalog))
+        if(auto source = endpoint_configuration_.reminder_source(*input.catalog)) {
+          human->capture_requested = source->paid_carrier_capture && !human_turn.empty();
           human->reminder = reminder::Capture{std::move(*source), input.response_id, *reminder_estimate, reminder::clock_now()};
+          if(human->capture_requested) input.cache_scope = HostCacheScope{human_turn, std::move(human_turn), true};
+        }
       }
     }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
@@ -2041,13 +2053,18 @@ public:
           GenerationCacheScope{std::move(input.cache_scope->turn), std::move(input.cache_scope->frontier_turn), input.cache_scope->keepalive_requested});
     Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected),
                      std::move(scope),   std::move(input.context)};
+    const bool ordinary_human = human && command.context.purpose == GenerationPurpose::conversation && command.request->logical_scope_id == "pal:resident";
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
                       input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left),
                       std::move(anchor_candidate));
       return;
     }
-    if(capture) {
+    if(capture || ordinary_human) {
+      if(ordinary_human && keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok) {
+        done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native ordinary cache retirement refused")));
+        return;
+      }
       auto previous = keepalive_.write([](KeepaliveState& value) {
         value.latest_capture = {};
         auto old = std::move(value.slot);
@@ -2056,17 +2073,20 @@ public:
       });
       if(previous) {
         auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
+        auto resume = [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done),
+                       options = input.retry, retain_recovery = input.recovery.capture, continuation = std::move(continuation),
+                       recovery_seed = std::move(input.recovery_budget), recovery_left = std::move(recovery_left), capture_left = std::move(capture_left),
+                       anchor_candidate = std::move(anchor_candidate), human = std::move(human), capture](CloseResult result) mutable noexcept {
+          if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
+          else
+            open_generation(std::move(service), std::move(endpoint), std::move(command), poll, capture, std::move(done), {}, options, retain_recovery,
+                            std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate),
+                            std::move(human));
+        };
+        // The large detached opening belongs to this one cold continuation,
+        // not every inline invocation slot.
         invoke(std::move(operation), Extent::not_submitted,
-               [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done), options = input.retry,
-                retain_recovery = input.recovery.capture, continuation = std::move(continuation), recovery_seed = std::move(input.recovery_budget),
-                recovery_left = std::move(recovery_left), capture_left = std::move(capture_left),
-                anchor_candidate = std::move(anchor_candidate)](CloseResult result) mutable noexcept {
-                 if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
-                 else
-                   open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options, retain_recovery,
-                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left),
-                                   std::move(anchor_candidate));
-               });
+               [task = std::make_unique<decltype(resume)>(std::move(resume))](CloseResult result) mutable noexcept { (*task)(std::move(result)); });
         return;
       }
     }
@@ -3033,41 +3053,81 @@ public:
   // Called only after the physically joined, successful ordinary human
   // response has been accepted by the existing usage owner. Diagnostic
   // failures are reported independently from the generation outcome.
-  void record_human_reminder(BoundService service, reminder::Capture value, bool reported, std::uint64_t input) {
-    if(pending_catalog_ || !endpoint_configuration_.matches(value.source.catalog)) return;
-    auto lifetime = service.describe_cache(value.source.lifetime);
+  bool record_human_reminder(BoundService service, reminder::Capture value, bool reported, std::uint64_t input, std::uint64_t token,
+                             std::optional<keepalive::Usage> paid, std::string provider) {
+    if(pending_catalog_ || !endpoint_configuration_.matches(value.source.catalog)) return false;
+    const bool eligible = token && paid && value.source.paid_carrier_capture && !value.source.lifetime.requested_ttls.empty() && heartbeat_current({token});
+    auto lifetime = eligible ? service.describe_cache_descriptor(value.source.lifetime) : service.describe_cache(value.source.lifetime);
     if(!lifetime) {
       std::fputs("native cache reminder lifetime descriptor refused\n", stderr);
-      return;
+      return false;
     }
     auto timestamp = reminder::utc_now();
     if(!timestamp) {
       std::fputs("native cache reminder wall clock unavailable\n", stderr);
-      return;
+      return false;
     }
-    auto recorded = reminders_.apply(reminder::successful(std::move(value), lifetime.value, reminder::clock_now(), std::move(*timestamp), reported, input));
-    if(recorded.code != reminder::Code::ok) std::fputs("native cache reminder observation refused\n", stderr);
+    auto now = reminder::clock_now();
+    auto epoch = value.epoch, binding = value.source.binding;
+    auto planned = value.planned;
+    auto recorded = reminders_.apply(reminder::successful(std::move(value), lifetime.value, now, std::move(*timestamp), reported, input));
+    if(recorded.code != reminder::Code::ok) {
+      std::fputs("native cache reminder observation refused\n", stderr);
+      return false;
+    }
+    if(!token || !eligible || !paid || !lifetime.value.paid) return false;
+    auto terms = *lifetime.value.paid;
+    terms.ttl = std::min(terms.ttl, lifetime.value.ttl);
+    auto receipt = keepalive_account(
+        {keepalive::Action::capture, 0, std::move(epoch), std::move(binding), now, planned, terms, *paid, false, std::move(provider), {}, token});
+    if(receipt.code != keepalive::Code::ok) std::fputs("native paid cache capture refused\n", stderr);
+    if(receipt.accepted && !receipt.release_carrier) return true;
+    if(receipt.accepted && keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok)
+      std::fputs("native inactive paid cache account retirement refused\n", stderr);
+    return false;
   }
-  template <class Done> void close_human(HostNumber number, Done done) {
+  template <class Done> void close_human(HostNumber number, bool retain_cache, Done done) {
     auto [evidence, entry] = streams_.read([number](HostStreams const& streams) { return std::pair{streams.human_evidence(number), streams.lookup(number)}; });
     if(!evidence || !entry) {
       done(HumanCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing human accounting stream"))});
       return;
     }
-    close(number, [this, service = std::move(entry->service), evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)),
-                   done = std::move(done)](CloseResult physical) mutable {
-      HumanCloseReceipt receipt{std::move(physical)};
-      if(std::holds_alternative<Joined>(receipt.physical)) {
-        const bool reported = evidence->facts && reminder::input_reported(*evidence->facts);
-        const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
-        receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
-                                               : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
-                                                                            evidence->extent == Extent::submitted, evidence->success);
-        if(receipt.accounting.code == usage::Code::ok && evidence->success && evidence->extent == Extent::submitted && evidence->reminder)
-          record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input);
-      }
-      done(std::move(receipt));
-    });
+    const auto disposition =
+        retain_cache && evidence->capture_requested && evidence->success && !evidence->invalid && evidence->extent == Extent::submitted && evidence->paid_usage
+            ? GenerationDisposition::accept
+            : GenerationDisposition::discard;
+    close(
+        number,
+        [this, service = std::move(entry->service), evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)),
+         done = std::move(done)](CloseResult physical) mutable {
+          HumanCloseReceipt receipt{std::move(physical)};
+          if(auto* joined = std::get_if<Joined>(&receipt.physical)) {
+            const bool reported = evidence->facts && reminder::input_reported(*evidence->facts);
+            const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
+            receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
+                                                   : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
+                                                                                evidence->extent == Extent::submitted, evidence->success);
+            bool retained = false;
+            if(receipt.accounting.code == usage::Code::ok && receipt.accounting.accepted && evidence->success && evidence->extent == Extent::submitted &&
+               evidence->reminder)
+              retained = record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input, joined->keepalive_token,
+                                               std::move(evidence->paid_usage), std::move(evidence->actual_provider));
+            if(joined->keepalive_token && !retained) {
+              auto token = HostNumber{joined->keepalive_token};
+              joined->keepalive_token = 0;
+              joined->carrier.reset();
+              if(joined->anthropic) joined->anthropic->keepalive_available = false;
+              drop_keepalive({token},
+                             [receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)), done = std::move(done)](CloseResult released) mutable {
+                               if(std::holds_alternative<Failure>(released)) std::fputs("native rejected paid cache carrier release refused\n", stderr);
+                               done(std::move(*receipt));
+                             });
+              return;
+            }
+          }
+          done(std::move(receipt));
+        },
+        disposition);
   }
   template <class Done> void accept_stream(HostNumber number, Done done) {
     auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
@@ -3720,7 +3780,7 @@ public:
                   producer.complete(ModelAsyncResult(std::in_place_type<HostBudgetOpening>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
-                state_->close_human(value.stream,
+                state_->close_human(value.stream, value.retain_cache,
                                     [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,
                                      id = std::move(value.response_id), opaque = value.opaque_outcome](HumanCloseReceipt result) mutable noexcept {
                                       if(debug)
@@ -4568,7 +4628,7 @@ private:
   };
   template <class Done>
   static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
-                                        bool prompt_debug = false) {
+                                        bool prompt_debug = false, std::string human_turn = {}) {
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
       return;
@@ -4590,7 +4650,8 @@ private:
     }
     project_measured_on_lane<HostGenerateResult>(
         state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
-        [prompt_debug, reminder_estimate](ModelHostState& state, HostGenerate request, auto complete, ir::RequestRef right) {
+        [prompt_debug, reminder_estimate, human_turn = std::move(human_turn)](ModelHostState& state, HostGenerate request, auto complete,
+                                                                              ir::RequestRef right) mutable {
           auto error = prompt_debug ? human_debug::request(right, request.response_id) : PromptDebugCode::not_requested;
           state.generate_retained_with_call(
               std::move(request),
@@ -4598,7 +4659,7 @@ private:
                 if(auto* opened = std::get_if<HostOpened>(&result)) opened->debug_failure = error;
                 complete(std::move(result));
               },
-              std::move(right), reminder_estimate);
+              std::move(right), reminder_estimate, std::move(human_turn));
         },
         std::move(done));
   }
@@ -4623,12 +4684,17 @@ private:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human generation purpose")));
       return;
     }
-    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose, value.prompt_debug);
+    if(value.kind != HumanGenerateKind::ordinary && !value.cache_turn.empty()) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "isolated human generation cannot capture an ordinary cache")));
+      return;
+    }
+    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose, value.prompt_debug,
+                           std::move(value.cache_turn));
   }
   template <class Done>
   static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
                                      GenerationAccounting accounting = GenerationAccounting::none, GenerationPurpose purpose = GenerationPurpose::conversation,
-                                     bool prompt_debug = false) {
+                                     bool prompt_debug = false, std::string human_turn = {}) {
     auto& opening = value.opening;
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
@@ -4661,7 +4727,7 @@ private:
                                value.stream,
                                {},
                                {purpose, {}}},
-                              std::move(done), accounting, prompt_debug);
+                              std::move(done), accounting, prompt_debug, std::move(human_turn));
   }
 
 public:

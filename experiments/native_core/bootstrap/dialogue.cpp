@@ -598,9 +598,13 @@ class DialogueOwner::Impl {
   }
   DialogueStep join_stream() {
     auto& turn = *turn_;
-    auto operation = model_operation<E::Join>(DialogueOperation::join,
-                                              m::AsyncHumanClose{*turn.stream, turn.prompt_debug, turn.prompt_debug ? turn.staged : ir::ResponseRef{},
-                                                                 turn.report.extent, turn.prompt_debug ? turn.input.response_id : std::string{}});
+    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncHumanClose{*turn.stream,
+                                                                                          turn.prompt_debug,
+                                                                                          turn.prompt_debug ? turn.staged : ir::ResponseRef{},
+                                                                                          turn.report.extent,
+                                                                                          turn.prompt_debug ? turn.input.response_id : std::string{},
+                                                                                          {},
+                                                                                          !turn.stop && !turn.report.failure && bool(turn.staged)});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.cleanup = std::move(*error);
       if(pending_) return fault(DialogueCode::invariant);
@@ -768,9 +772,11 @@ class DialogueOwner::Impl {
     if(!turn.projection) return fail_before_stream(fault(DialogueCode::invariant));
     auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
     if(!current) return fail_before_stream(history_fault(current));
-    auto operation = model_operation<E::Open>(
-        DialogueOperation::open,
-        m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream}, m::HumanGenerateKind::ordinary, turn.prompt_debug});
+    auto operation =
+        model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream},
+                                                                                m::HumanGenerateKind::ordinary,
+                                                                                turn.prompt_debug,
+                                                                                turn.input.transient ? std::string{} : turn.input.turn});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));

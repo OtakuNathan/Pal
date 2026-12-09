@@ -15113,3 +15113,54 @@ Production `run` remains refused (18 old call/construction sites).
 No request was submitted to an external provider and no paid keep-alive
 was scheduled. The next paid-cache obligation is retaining the exact
 ordinary physical join and proving the Book's capture inputs.
+
+### Ordinary Model join retains a paid cache account
+
+The common DialogueOwner passes the real ordinary turn identity (not
+request Metadata) and an explicit, non-cancelled join disposition into
+the Model lane. The selected catalogue capability is the only source
+that can request a paid physical carrier. Side questions, semantic
+Compact and transient ordinary work cannot request a new carrier. A
+new ordinary opening first clears the old account and joins its
+physical retirement, then transfers the new opening and its human
+accounting evidence. The large retirement continuation has one unique
+owner rather than increasing the capacity of all inline invocation
+slots.
+
+A successful submitted terminal response must provide final,
+non-anomalous reported input/cache-read/cache-write/output counters
+with an exact nonnegative partition. After successful physical join
+and ordinary usage ledger settlement, the native Model owner accepts
+the actual current offered token, resolves the bound image's economic
+terms for the actually prepared TTLs, clamps the lifetime, and links
+the existing Jacquard Book to that exact token. A refused or
+economically inactive account does not retain the offer. Observer-only
+cache lifetime receipts still discard paid data: the private bound
+descriptor cache now preserves the full descriptor for the Model
+owner's separately proven capture gate. No new provider submission
+path or background timer is introduced.
+
+Actual checked Release/no-exceptions ModelHost SONAME 160 and
+standalone common Resident were rebuilt. The independent actual Model
+Host test uses Responses shape, a dedicated synthetic paid economics
+assembly, and a private loopback provider; the production URL/price
+admission was not relaxed. It proves retained capture, isolated side
+reply, replacement retirement, missing usage, non-retaining join and
+a failed ordinary request, with exactly six explicit requests and no
+renewal. The test exposed and corrected the observer-only descriptor
+projection that previously erased paid terms even on the owner lane.
+Focused endpoint/legacy inventory, ordinary generation and seven
+actual installed Telegram reminder-owner cases passed 12/12, native
+catalogue CTest 1/1 (including incomplete and contradictory usage
+guards). Generated HostStream and KeepaliveAccount relations matched
+Jacquard; actual TLC 5/5 positive models (including host carrier
+safety) passed. No state-machine relation changed.
+
+Unsuppressed Valgrind on the six-request physical paid-carrier
+fixture reported zero definite/indirect/possible loss and zero errors;
+four still-reachable allocations totaling 528 bytes are retained
+in the log (build/native-resident-cutover-direct/paid-human-join-memcheck.log).
+The separate Anthropic ordinary paid-join behavior has not yet been
+verified. No automated paid Keep-alive scheduling or production
+activation; source gate still refuses the 18 original construction/
+effect sites. The full release gate remains open.

@@ -48,6 +48,20 @@ inline bool input_reported(usage::Facts const& value) noexcept {
   return std::find(value.fields.begin(), value.fields.end(), "input_tokens") != value.fields.end() ||
          (value.reported && value.legacy_unknown && value.fields.empty() && value.input != 0);
 }
+inline std::optional<keepalive::Usage> paid_usage(ir::Usage const& value) noexcept {
+  if(!value.final || !value.usage_anomaly.empty() || value.input_tokens < 0 || value.uncached_input_tokens < 0 || value.cached_input_tokens < 0 ||
+     value.cache_write_input_tokens < 0 || value.output_tokens < 0)
+    return {};
+  auto has = [&](std::string_view field) {
+    return std::find(value.reported_fields.begin(), value.reported_fields.end(), field) != value.reported_fields.end();
+  };
+  // No legacy unknown counter is evidence for paid retention.
+  if(!has("input_tokens") || !has("cached_input_tokens") || !has("cache_write_input_tokens") || !has("output_tokens")) return {};
+  auto input = static_cast<std::uint64_t>(value.input_tokens), cached = static_cast<std::uint64_t>(value.cached_input_tokens),
+       written = static_cast<std::uint64_t>(value.cache_write_input_tokens), uncached = static_cast<std::uint64_t>(value.uncached_input_tokens);
+  if(cached > input || written > input - cached || uncached != input - cached - written || !(cached || written)) return {};
+  return keepalive::Usage{input, uncached, cached, written, static_cast<std::uint64_t>(value.output_tokens), true, true, true, false, has("cost"), value.cost};
+}
 inline std::string lifetime_source(CacheLifetimeSource source) {
   constexpr std::array<std::string_view, 5> names{"fallback_policy", "provider_policy", "model_policy", "endpoint_policy", "request_cache_ttl"};
   auto index = static_cast<unsigned>(source);
