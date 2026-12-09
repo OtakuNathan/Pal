@@ -14928,3 +14928,36 @@ No production activation or external provider request. The actual
 deadline scheduling, physical reminder card/receipt/withdrawal and
 keep-alive lifecycle remain open; the existing public activation
 still honestly reports timer_owner not_mounted.
+
+### Native cache notice receipt and retirement lifetime
+
+The generated CacheNoticePhase owner separates two accepted deadline
+receipts, one physical publication receipt, one exact human claim and
+the physical withdrawal receipt. Timer identities cannot be replayed;
+busy retry is bounded by five seconds and the original monotonic
+expiry. Retirement invalidates the claim immediately without dropping
+accepted timer/physical obligations. A late successful delivery or an
+uncertain physical publication must lead to withdrawal, never reopen a
+visible claim. A confirmed-absent publication can retire without
+withdrawal; a failed withdrawal retains its unconfirmed fact. The
+unique non-movable owner refuses foreign-thread use and joins only
+when the generated terminal and all exact accepted receipts agree.
+
+The exception-disabled lifetime regression passes actual resident FF
+timer admission/due/cancellation with a synthetic late physical
+receipt, plus exact retry, wrong timer/ticket, scope and notice,
+cache-generation replacement, delayed expiry and uncertain withdrawal
+cases. This is not yet a live provider card or installed timer
+composition. Focused CTest 3/3 (lifetime, deadline policy, resident);
+unsuppressed Memcheck of the actual FF/lifetime fixture: zero
+definite/indirect/possible loss, zero errors, three standard descriptors
+only. Generated relation conformance and actual TLC: 2 positive models,
+4 expected mutant counterexamples (late delivery reopening, claim
+reopening, premature join and retaining a joined delivery).
+Reproduction: experiments/native_core/spec/check_cache_notice.py;
+reports build/native-resident-cutover-direct/cache-notice-tlc.
+Strict mypy (132), formal inventory and diff checks pass. The
+remaining concrete step is to connect this owner to the actual
+installed Reminder's turn/activity observations and fixed physical
+notice/withdrawal port; keep-alive still requires its separate model
+economic owner. No production activation or real external delivery.

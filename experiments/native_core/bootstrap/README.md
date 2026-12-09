@@ -2762,3 +2762,19 @@ normal checkpoint commit publishes the new roster. Standalone legacy
 comparison paths retain their established fixed passive roster. This
 is the passive owner selection, not general plugin tool publication
 or online plugin generation replacement.
+
+### Cache notice lifetime
+
+`cache_notice_phase.inc` is the sole transition specification for one
+estimated cache notice generation. `cache_notice_lifetime.hpp` binds
+the exact accepted timer IDs, opaque human scope/notice, cache deadline
+key, actual physical presentation and withdrawal tickets. Retirement
+does not erase accepted receipt obligations. A due timer must still
+recheck the current observer before publication; physical completion
+after retirement requires withdrawal instead of restoring action
+authority. The terminal state alone is not a full join. An uncertain
+withdrawal explicitly survives as a diagnostic. The separate actual
+FF timer fixture exercises a late synthetic physical receipt after
+cancellation. Verify the generated relation and the safety model via
+`spec/check_cache_notice.py` (pinned Jacquard and TLC jar).
+This owner is not yet mounted in the installed human composition.
