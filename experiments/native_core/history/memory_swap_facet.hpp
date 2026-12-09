@@ -15,8 +15,18 @@ struct Reply {
   Code code = Code::refused;
   std::string provider, generation, profile, payload, diagnostic;
 };
+struct Source {
+  std::string root, provider, generation;
+  bool operator==(Source const&) const = default;
+};
+struct Binding {
+  Source source;
+  std::string target;
+  bool operator==(Binding const&) const = default;
+};
 class Operation {
 public:
+  virtual Binding binding() const noexcept = 0;
   virtual Reply invoke(Request) noexcept = 0;
   virtual ~Operation() = default;
 };

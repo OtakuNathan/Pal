@@ -1007,7 +1007,7 @@ slot observation. This repeats only read-only status, never a launch,
 resume or pause effect. The SQLiteVec
 implementation continues to own all its physical embedding/index
 rules; another declared provider can implement the same typed receipt
-contract without a new core branch. Cross-provider prepublication generation transfer remains open.
+contract without a new core branch. Cross-provider generation transfer uses the separately scoped target facet described below.
 
 Physical language image ABI 12 requires the review binding facet.
 Cold mounting is no longer inferred from a successful import: the
@@ -1040,7 +1040,9 @@ a managed migration changes the selection. An inactive declared
 provider gets an exact membership claim and an independent factory;
 the FF observation is made against the unchanged committed binding.
 Only a valid unbound proof publishes the claim. An unbound factory
-owns no generation and cannot mint review/index/generation operations.
+owns no generation and cannot mint ordinary review or index operations.
+It may contribute a generation migration facet only with an explicit
+source binding from the native maintenance owner.
 Its mounting does not modify catalogue selection or provision storage.
 Repeated attach/detach is idempotent; a failed proof rolls back only
 the exact pending claim. Before detach, the worker re-observes the
@@ -1053,5 +1055,33 @@ retirement releases its owning values, while the stable optional
 interpreter retains normal module import caching until image retirement.
 No arbitrary module loading is exposed: only the previously declared
 provider IDs can be mounted. Adding new declarations to a live plugin
-roster and transferring generation ownership across providers remain
-distinct work.
+roster remains distinct work.
+
+Physical language ABI 14 separates the generation operation's exact
+source runtime/provider/generation from the target provider identity.
+The native owner may use a separately attached unbound target factory
+only for this typed migration scope, with both generation and
+postpublication index contributions available. Launch validates the
+operation's binding against the exact durable source/target job; the
+catalogue claim rechecks the current source provider after describe.
+The source's canonical snapshot, replay and final fence remain owned
+by the native storage coordinator. The target physical provider
+prepares only the candidate, reports its own profile, and binds only
+after the native publication transaction. Source and target provider
+conditions are distinct throughout failure recording.
+
+After a cross-provider publication and exact target bind, the common
+owner settles selection against the target's already retained mount
+ticket. The old source's membership remains attached as an unbound
+factory, with no retired generation authority. The target's new bound
+factory takes over the actual operations, and native index continuation
+uses that exact committed identity. Neither provider can select the
+catalogue head or reinterpret another provider's generation as current.
+The canonical storage format still needs to be supported by the
+physical facet: this does not admit arbitrary unrelated databases.
+The cross-provider physical fixture uses the real SQLite repository
+implementation with a second provider identity and actual generation
+contents, not a simulated journal completion. On cold restart an
+unpublished cross-provider job whose target is not mounted is deferred;
+a human can attach the declared target and resume the exact job.
+Automatic cold restoration of that target remains separate work.

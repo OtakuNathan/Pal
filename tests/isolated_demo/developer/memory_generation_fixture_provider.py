@@ -8,7 +8,7 @@ from pal.plugins.l3.native_review_facade import (
 )
 
 
-def swap_generation_facet(root, provider, source, request, embedding):
+def swap_generation_facet(root, provider, source_provider, source, request, embedding):
     kind, _, _ = request
     if kind == 0:
         gate = "admit"
@@ -27,4 +27,4 @@ def swap_generation_facet(root, provider, source, request, embedding):
             time.sleep(.01)
     if kind == 1 and (Path(root) / "fixture-fail-copy").exists():
         return 2, provider, "", "", "", "Fixture physical copy refusal"
-    return _generation(root, provider, source, request, embedding)
+    return _generation(root, provider, source_provider, source, request, embedding)

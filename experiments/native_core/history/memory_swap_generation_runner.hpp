@@ -6,7 +6,7 @@
 
 namespace pal::native_v1::memory::swap_generation {
 struct Prepared {
-  std::string root, id, source, candidate, provider, row;
+  std::string root, id, source, source_provider, candidate, provider, row;
   swap::Json profile;
   std::unique_ptr<swap_facet::Operation> facet;
 };
@@ -62,8 +62,8 @@ inline bool data_ok(precommit::Receipt const& value) {
 }
 inline bool adopt_row(Prepared& job, Result& result, std::string raw, bool new_candidate) {
   auto row = swap::detail::decode_job(raw);
-  if(!row || row->id != job.id || row->source != job.source || row->target_provider != job.provider || row->value["profile"] != job.profile ||
-     (!new_candidate && row->candidate != job.candidate))
+  if(!row || row->id != job.id || row->source != job.source || row->source_provider != job.source_provider || row->target_provider != job.provider ||
+     row->value["profile"] != job.profile || (!new_candidate && row->candidate != job.candidate))
     return false;
   job.candidate = std::move(row->candidate);
   job.row = result.job = std::move(raw);
@@ -95,12 +95,19 @@ inline swap::Receipt record_failure(Prepared const& job, std::string diagnostic,
     auto loaded = read_job(db, job.id, true);
     if(auto* error = std::get_if<int>(&loaded)) return fault(swap::Stage::read, *error);
     auto row = std::get<std::optional<Job>>(std::move(loaded));
-    if(!row || row->original != job.row || row->source != job.source || row->candidate != job.candidate || row->target_provider != job.provider ||
-       row->value["paused"] == true || !row->dreaming.empty() || (published ? row->phase != State::Committed : !swap::precommit(row->phase)))
+    if(!row || row->original != job.row || row->source != job.source || row->source_provider != job.source_provider || row->candidate != job.candidate ||
+       row->target_provider != job.provider || row->value["paused"] == true || !row->dreaming.empty() ||
+       (published ? row->phase != State::Committed : !swap::precommit(row->phase)))
       return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
     auto current = head(db);
     if(auto* error = std::get_if<int>(&current)) return fault(swap::Stage::read, *error);
     if(std::get<std::string>(current) != (published ? job.candidate : job.source)) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
+    auto binding = metadata::detail::read_binding(db, std::get<std::string>(current));
+    if(auto* error = std::get_if<int>(&binding)) return fault(swap::Stage::read, *error);
+    auto actual = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+    if(!actual || actual->provider != (published ? job.provider : job.source_provider) ||
+       (published && Json::parse(actual->json, nullptr, false) != job.profile))
+      return fault(swap::Stage::guard, SQLITE_MISMATCH);
     auto code =
         execute(db, "UPDATE memory_swap_jobs SET state_json=json_set(state_json,'$.error',?1),updated_at=?2 WHERE job_id=?3", {diagnostic, stamp, job.id});
     if(code != SQLITE_OK) return fault(swap::Stage::write, code);
@@ -144,7 +151,9 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   auto job = row ? swap::detail::decode_job(*row) : std::optional<swap::detail::Job>{};
   if(!job || !head || job->source != *head || !job->dreaming.empty())
     return fail(std::move(result), Stage::launch, "Native prepublication launch identity invalid");
-  Prepared work{root, id, job->source, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
+  if(facet->binding() != swap_facet::Binding{{root, job->source_provider, job->source}, job->target_provider})
+    return fail(std::move(result), Stage::launch, "Native migration source or target facet identity changed");
+  Prepared work{root, id, job->source, job->source_provider, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
   result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
   auto settle_refusal = [&](Result value) {
     if(recovery && value.storage.extent == swap::Extent::not_applied)
@@ -200,8 +209,8 @@ inline Result admit_create(std::string root, std::string source, std::string sou
                            std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
   using namespace detail;
   Result result;
-  if(!facet || !swap::detail::identifier(source) || source_provider.empty() || target_provider.empty() || !swap::detail::text(source_provider) ||
-     !swap::detail::text(target_provider))
+  if(!facet || !swap::detail::identifier(source) || !valid_provider_id(source_provider) || !valid_provider_id(target_provider) ||
+     facet->binding() != swap_facet::Binding{{root, source_provider, source}, target_provider})
     return fail(std::move(result), Stage::launch, "Native migration source or target declaration unavailable");
   result.physical = facet->invoke({swap_facet::Kind::describe, {}, {}});
   auto profile = Json::parse(result.physical->profile, nullptr, false);

@@ -280,6 +280,23 @@ def main() -> int:
         module.write_text(source.replace(before, "", 1))
         module.with_suffix(".cfg").write_text("SPECIFICATION ObserveSpec\nINVARIANT IdleObservation\nCHECK_DEADLOCK FALSE\n")
         check(module, "status_stale_join", "IdleObservation")
+        provider_transfer = SPEC / "MemorySwapProviderTransfer.tla"
+        check(provider_transfer, "provider_transfer")
+        source = provider_transfer.read_text()
+        for name, before, after, invariant in (
+            ("transfer_changed_source", r'phase="described" /\ provider="A" /\ head=0', 'phase="described"', "ExactSource"),
+            ("transfer_changed_target", r'/\ ticket=pin /\ ticket>0', r'/\ ticket>0', "ExactTarget"),
+            ("transfer_wrong_physical", r'/\ physicalProvider="B" /\ physicalGeneration=1', r'/\ physicalGeneration=1', "PhysicalTarget"),
+            ("transfer_unbound_release", r'Release == /\ phase="bound"', r'Release == /\ phase="published"', "ReleaseBound"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing provider transfer mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / provider_transfer.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION TransferSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

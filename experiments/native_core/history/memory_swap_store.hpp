@@ -284,11 +284,13 @@ inline std::variant<LaunchPlan, int> claim_launch(sqlite3* db, std::string id, b
   bool needs_source = precommit(job->phase) && !facts.published;
   if(needs_source && !job->dreaming.empty()) return SQLITE_AUTH;
   if(target_provider != job->target_provider || profile != job->value["profile"]) return SQLITE_MISMATCH;
-  if(facts.published) {
+  if(facts.published || needs_source) {
     auto binding = metadata::detail::read_binding(db, generation);
     if(auto* error = std::get_if<int>(&binding)) return *error;
     auto observed = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
-    if(!observed || observed->provider != target_provider || Json::parse(observed->json, nullptr, false) != profile) return SQLITE_MISMATCH;
+    if(!observed || observed->provider != (facts.published ? target_provider : job->source_provider) ||
+       (facts.published && Json::parse(observed->json, nullptr, false) != profile))
+      return SQLITE_MISMATCH;
   }
   const bool changed = paused || (needs_source && !job->value["error"].get_ref<std::string const&>().empty());
   if(changed) {
@@ -444,8 +446,8 @@ inline std::variant<PausedJob, RecoveryFault> record_recovery_failure(sqlite3* d
   auto binding = metadata::detail::read_binding(db, generation);
   if(auto* error = std::get_if<int>(&binding)) return RecoveryFault{Stage::read, *error};
   auto target = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
-  if(!target || target->provider != job->target_provider ||
-     (needs_source ? target->provider != job->source_provider : Json::parse(target->json, nullptr, false) != job->value["profile"]))
+  if(!target || target->provider != (needs_source ? job->source_provider : job->target_provider) ||
+     (!needs_source && Json::parse(target->json, nullptr, false) != job->value["profile"]))
     return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
   auto updated = update_error(db, std::move(*job), std::move(diagnostic), std::move(stamp));
   if(auto* error = std::get_if<int>(&updated)) return RecoveryFault{Stage::write, *error};

@@ -14247,3 +14247,53 @@ prepublication generation work, unsolicited external notice, and final
 independent composition. This stage does not implement arbitrary
 module import commands or widen model/tool permissions. No deployment
 or remote CI.
+
+### Actual cross-provider generation transfer
+
+Physical language ABI 14 makes a generation contribution carry an
+owning scope with source runtime/provider/generation and a separate
+target provider ID. The Portal generation call receives both provider
+identities. The common resident accepts only its active exact source
+and an actually mounted target with generation and index facets.
+An explicitly unbound target has no ordinary review/index authority,
+but may supply the scoped candidate preparation operation. The
+native launch checks the operation binding against the durable job
+before physical describe, and the catalogue claim checks the
+current source identity again afterwards. Source and target identities
+are checked independently through exact row adoption and failure
+recording. The built-in physical SQLite provider uses the actual
+source binding for describe/prepare/replay and the target binding
+only after publication; the native catalogue remains the sole
+publication authority.
+
+On cross-provider commit the actual common owner prepares both
+replacement factories, settles the exact target mount using the
+joined physical binding receipt, retains the old source membership
+as an unbound factory without its retired generation authority, and
+continues indexing through the newly bound target. No factory is
+published from an uncommitted candidate or a wrong physical receipt.
+The provider-specific implementation still must support the canonical
+native storage layout; this is not a generic arbitrary database
+conversion service.
+
+Five actual cross-provider cases passed, with a second provider ID
+using the real physical SQLite implementation: round trip including
+actual ordinary dialogue while copying, failure and resume, joined
+pause/resume, interrupted cold job then explicit target attachment
+and resume, and committed binding refusal without false rollback.
+Actual generation contents and ready index rows, source/target
+catalogue identities, source retirement, active factory replacement
+and subsequent old-provider detach were verified. The final focused
+related actual regression set passed (68). Rebuilt selected
+extension store/directory tests passed. Direct cross-provider stale
+source claim and exact failure recording passed unsuppressed Memcheck.
+Actual TLC and 2816 generated transition/guard comparisons passed;
+a new payload transfer model caught changed source, changed target
+mount, wrong physical identity and unbound-release mutants.
+Contract mypy (128 files), formal inventory and diff checks passed.
+
+Cross-provider automatic prepublication cold restoration remains
+open, as does live new declaration registration, unsolicited external
+notice and final independent Memory composition. Strict source gate
+still refuses the 18 old construction/effect sites. No deployment or
+remote CI.

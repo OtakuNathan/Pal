@@ -328,11 +328,20 @@ class CommonTextService final : public LoopService {
     return success && settled.code == memory::BindingCode::ok && settled.operation == pin.operation && settled.mount == pin.mount &&
            settled.payload == pin.payload && settled.provider == pin.provider && settled.generation == pin.generation;
   }
+  std::unique_ptr<memory::swap_facet::Operation> generation_facet(std::string provider) {
+    if(!review_bound()) return {};
+    memory::swap_facet::Source source{root_, review_selection_->provider, review_selection_->generation};
+    if(provider == source.provider) return review_provider_->make_swap_generation(std::move(source));
+    auto target = std::ranges::find(detached_review_mounts_, provider, &DetachedReviewMount::provider);
+    if(target == detached_review_mounts_.end() || !exact_review_mount(provider, target->membership)) return {};
+    return target->factory->make_swap_generation(std::move(source));
+  }
   bool mount_generation(memory::swap_generation::Result const& value) {
     auto row = memory::swap::detail::decode_job(value.job);
-    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !review_mount_ ||
-       !language_ || !language_->ports || row->target_provider != review_selection_->provider || value.stage != memory::swap_generation::Stage::published ||
-       !value.physical || !memory::swap_generation::detail::physical_ok(*value.physical, row->target_provider, row->candidate))
+    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_bound() || !language_ ||
+       !language_->ports || row->source_provider != review_selection_->provider || row->source != review_selection_->generation ||
+       value.stage != memory::swap_generation::Stage::published || !value.physical ||
+       !memory::swap_generation::detail::physical_ok(*value.physical, row->target_provider, row->candidate))
       return false;
     auto selected = *review_selection_;
     selected.generation = row->candidate;
@@ -341,14 +350,36 @@ class CommonTextService final : public LoopService {
     if(!registration) return false;
     auto replacement = language_->ports->create_review(registration->module, selected, registration->index_refresh);
     if(!replacement) return false;
-    // Final work already joined the exact physical bind effect and
-    // checked the committed candidate/profile. Consume that receipt.
-    auto pin = begin_review_binding(selected, *review_mount_);
+    auto target_mount = *review_mount_;
+    auto detached = detached_review_mounts_.end();
+    std::optional<DetachedReviewMount> retired_source;
+    if(row->target_provider != row->source_provider) {
+      detached = std::ranges::find(detached_review_mounts_, row->target_provider, &DetachedReviewMount::provider);
+      if(detached == detached_review_mounts_.end() || !exact_review_mount(detached->provider, detached->membership)) return false;
+      target_mount = detached->membership;
+      auto source_registration = language_->review(row->source_provider);
+      if(!source_registration) return false;
+      // The source's exact membership remains attached, but loses its
+      // retired generation authority. Prepare every factory before
+      // committing the selection; the vector already has one target slot.
+      auto old = *review_selection_;
+      old.generation.clear();
+      auto unbound = language_->ports->create_review(source_registration->module, std::move(old), source_registration->index_refresh);
+      if(!unbound) return false;
+      retired_source.emplace(DetachedReviewMount{row->source_provider, *review_mount_, std::move(unbound)});
+    }
+    // Final work already joined the exact physical target bind effect.
+    auto pin = begin_review_binding(selected, target_mount);
     if(!settle_review_binding(std::move(pin),
                               {ReviewBindingCode::complete, value.physical->provider, value.physical->generation, value.physical->generation, true, {}}))
       return false;
+    if(retired_source) {
+      detached_review_mounts_.erase(detached);
+      detached_review_mounts_.push_back(std::move(*retired_source));
+    }
     review_provider_ = std::move(replacement);
     review_selection_ = std::move(selected);
+    review_mount_ = target_mount;
     return true;
   }
   void generation_final(std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
@@ -423,9 +454,10 @@ class CommonTextService final : public LoopService {
     const bool idle = (cache_idle || joined_pause) && !review_active_ && swap_background_ && (!swap_busy() || joined_pause);
     if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
     if(create) {
-      if(!review_bound() || swap.provider != review_selection_->provider) return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
-      return start_generation(query, swap_work::AdmitNewGeneration{{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
-                                                                    review_provider_->make_swap_generation()}});
+      auto facet = generation_facet(swap.provider);
+      if(!facet) return background_reply(query, l3::SwapWorkerFault{"Native migration target provider unavailable"});
+      return start_generation(query, swap_work::AdmitNewGeneration{
+                                         {root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider), std::move(facet)}});
     }
     auto done = [this, query, resume](swap_work::Receipt receipt) {
       background_reply(query, resume ? swap_work::launch_outcome(std::move(receipt)) : swap_work::pause_outcome(std::move(receipt)));
@@ -440,8 +472,12 @@ class CommonTextService final : public LoopService {
             if(!status) return background_reply(query, receipt.status ? std::move(*receipt.status) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
             auto job = memory::swap::detail::decode_job(status->job);
             if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
-               review_bound() && job->target_provider == review_selection_->provider)
-              return start_generation(query, swap_work::AdmitGeneration{{root_, id, review_provider_->make_swap_generation()}}, id);
+               review_bound() && job->source_provider == review_selection_->provider && job->source == review_selection_->generation) {
+              auto facet = generation_facet(job->target_provider);
+              if(!facet)
+                return background_reply(query, l3::SwapWorkerFault{"Native committed migration provider unavailable; prepublication target not mounted"});
+              return start_generation(query, swap_work::AdmitGeneration{{root_, id, std::move(facet)}}, id);
+            }
             auto admitted = swap_background_->start(std::move(id), review_bound() ? review_provider_->make_swap_index() : nullptr, std::move(done));
             if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
           });
@@ -803,7 +839,7 @@ public:
       review_provider_ = std::move(factory);
     }
     auto recovery_facet = review_bound() ? review_provider_->make_swap_index() : nullptr;
-    auto generation_recovery_facet = recovery_facet && review_provider_ ? review_provider_->make_swap_generation() : nullptr;
+    auto generation_recovery_facet = recovery_facet && review_bound() ? generation_facet(review_selection_->provider) : nullptr;
     auto recovery_scan =
         review_provider_
             ? cold.memory_work(swap_work::Scan{root_, recovery_facet ? std::optional<memory::index_refresh::Binding>(recovery_facet->binding()) : std::nullopt,

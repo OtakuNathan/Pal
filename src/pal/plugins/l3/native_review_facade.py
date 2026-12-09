@@ -62,14 +62,14 @@ def _reply(code: int, *, digest: str = "", refs: str = "", result: str = "",
     return code, digest, refs, result, status, diagnostic
 
 
-def review_binding_facet(root: str, provider_id: str, generation: str) -> tuple[int, str, str, str, bool, str]:
+def review_binding_facet(root: str, provider_id: str, generation: str, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str, bool, str]:
     """Read-only proof of the actual repository mounted by this facet.
 
     This does not provision a database, claim an embedding identity, or
     imply that a later embedding request is healthy.
     """
     refused = (1, provider_id, generation, "", False, "Physical Memory repository binding unavailable")
-    if provider_id != "sqlite_vec_l3":
+    if provider_id != _expected_provider:
         return refused
     storage = MemoryStorage(Path(root), read_only=True)
     try:
@@ -104,9 +104,9 @@ def review_binding_facet(root: str, provider_id: str, generation: str) -> tuple[
         return 2, provider_id, generation, "", False, "Physical Memory binding observation unconfirmed"
 
 
-def review_facet(root: str, generation: str, request: ReviewFacet, embedding_values: EmbeddingValues) -> ReviewReceipt:
+def review_facet(root: str, generation: str, request: ReviewFacet, embedding_values: EmbeddingValues, *, _expected_provider: str = "sqlite_vec_l3") -> ReviewReceipt:
     kind, provider_id, batch, _source, requests, refs = request
-    if provider_id != "sqlite_vec_l3" or not batch:
+    if provider_id != _expected_provider or not batch:
         return _reply(3, diagnostic="Memory review provider unavailable.")
     # Source-dependent proposals require an actual producer-owned
     # validation port. The SQLite provider cannot infer that authority.
@@ -152,7 +152,7 @@ def review_facet(root: str, generation: str, request: ReviewFacet, embedding_val
             # narrower facade cannot perform unrelated memory operations.
             provider = SQLiteVecL3Plugin(
                 service=_ProjectionWithoutL2(),
-                repository=repository, embedding_provider=embedding, use_default_embedding=False,
+                repository=repository, provider_id=provider_id, embedding_provider=embedding, use_default_embedding=False,
             )
             if storage.committed_binding() != (generation, provider_id):
                 return _reply(3, diagnostic="Memory review provider generation changed.")
@@ -180,10 +180,10 @@ def review_facet(root: str, generation: str, request: ReviewFacet, embedding_val
 
 
 def refresh_facet(root: str, generation: str, request: tuple[str | None, int, bool],
-                  embedding_values: EmbeddingValues) -> tuple[int, str, str, str]:
+                  embedding_values: EmbeddingValues, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str]:
     """One detached physical effect under the native resident's exact root lease."""
     provider_id, limit, retry_failed = request
-    if (provider_id != "sqlite_vec_l3" or type(limit) is not int
+    if (provider_id != _expected_provider or type(limit) is not int
             or not 1 <= limit <= 10000 or type(retry_failed) is not bool):
         return 1, "", "", "Invalid memory index refresh arguments"
     storage = MemoryStorage(Path(root))
@@ -204,7 +204,7 @@ def refresh_facet(root: str, generation: str, request: tuple[str | None, int, bo
         provider = None
         try:
             provider = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repository,
-                                         embedding_provider=embedding, use_default_embedding=False)
+                                         provider_id=provider_id, embedding_provider=embedding, use_default_embedding=False)
             if storage.committed_binding() != (generation, provider_id):
                 return 2, provider_id, "", "Memory index refresh provider generation changed during opening."
             result = provider.refresh_indexes(limit=limit, retry_failed=retry_failed)
@@ -220,7 +220,7 @@ def refresh_facet(root: str, generation: str, request: tuple[str | None, int, bo
 
 
 def swap_index_facet(root: str, generation: str, request: tuple[str | None, int, bool],
-                     embedding_values: EmbeddingValues) -> tuple[int, str, str, str]:
+                     embedding_values: EmbeddingValues, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str]:
     """Only committed-provider physical facts; zero limit is read-only describe.
 
     Native owns launch/claim, job progress, cancellation and terminal commit.
@@ -228,7 +228,7 @@ def swap_index_facet(root: str, generation: str, request: tuple[str | None, int,
     generation. It cannot be invoked through the human refresh limit parser.
     """
     provider_id, limit, retry_failed = request
-    if (provider_id != "sqlite_vec_l3" or type(limit) is not int or not 0 <= limit <= 32
+    if (provider_id != _expected_provider or type(limit) is not int or not 0 <= limit <= 32
             or retry_failed is not True):
         return 1, "", "", "Invalid memory swap index facet arguments"
     storage = MemoryStorage(Path(root))
@@ -251,7 +251,7 @@ def swap_index_facet(root: str, generation: str, request: tuple[str | None, int,
         observer = None
         try:
             observer = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo,
-                                         embedding_provider=embedding, use_default_embedding=False, read_only=True)
+                                         provider_id=provider_id, embedding_provider=embedding, use_default_embedding=False, read_only=True)
             identity = observer.migration_identity
             if storage.committed_binding() != (generation, provider_id) or storage.generation_profile(generation) != identity:
                 return 1, provider_id, "", "Memory swap index provider identity differs from the committed profile."
@@ -266,7 +266,7 @@ def swap_index_facet(root: str, generation: str, request: tuple[str | None, int,
         worker = None
         try:
             worker = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repository,
-                                       embedding_provider=embedding, use_default_embedding=False)
+                                       provider_id=provider_id, embedding_provider=embedding, use_default_embedding=False)
             if (storage.committed_binding() != (generation, provider_id)
                     or worker.migration_identity != identity or storage.generation_profile(generation) != identity):
                 return 2, provider_id, "", "Memory swap index provider binding changed during opening."
@@ -284,8 +284,8 @@ def swap_index_facet(root: str, generation: str, request: tuple[str | None, int,
         return 2, provider_id, "", "Memory swap index physical outcome unconfirmed; inspect before resuming."
 
 
-def swap_generation_facet(root: str, provider_id: str, source: str, request: tuple[int, str, str],
-                          embedding_values: EmbeddingValues) -> tuple[int, str, str, str, str, str]:
+def swap_generation_facet(root: str, provider_id: str, source_provider: str, source: str, request: tuple[int, str, str],
+                          embedding_values: EmbeddingValues, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str, str, str]:
     """A detached physical provider operation, not a job coordinator.
 
     The C++ owner owns journal admission, copying, cursors, fence and
@@ -302,14 +302,16 @@ def swap_generation_facet(root: str, provider_id: str, source: str, request: tup
     def valid_generation(value: str) -> bool:
         return bool(value and len(value) <= 255 and all(c.isascii() and (c.isalnum() or c in "_-") for c in value))
 
-    if (provider_id != "sqlite_vec_l3" or type(kind) is not int or kind not in range(5)
-            or not valid_generation(source)
+    if (provider_id != _expected_provider or type(kind) is not int or kind not in range(5)
+            or not isinstance(source_provider, str) or not source_provider or not valid_generation(source)
             or (kind == 0 and candidate != "") or (kind != 0 and (not valid_generation(candidate) or candidate == source))):
         return result(1, diagnostic="Invalid physical generation request.")
     if kind == 3:
         # The native archive snapshot supplies all five durable fields.
         # Return only the detached lexical contribution for those rows.
         try:
+            if MemoryStorage(Path(root), read_only=True).committed_binding() != (source, source_provider):
+                return result(1, diagnostic="Physical generation head changed.")
             rows = json.loads(payload)
             if not isinstance(rows, list) or any(not isinstance(row, str) for row in rows):
                 return result(1, diagnostic="Invalid lexical snapshot.")
@@ -331,7 +333,7 @@ def swap_generation_facet(root: str, provider_id: str, source: str, request: tup
     candidate_repo = None
     try:
         expected_head = candidate if kind == 4 else source
-        if storage.committed_binding() != (expected_head, provider_id):
+        if storage.committed_binding() != (expected_head, provider_id if kind == 4 else source_provider):
             return result(1, diagnostic="Physical generation head changed.")
         # Opening is scoped and cannot provision a missing generation.
         for generation_id in (expected_head,) if kind in (0, 4) else (source, candidate):
@@ -347,7 +349,7 @@ def swap_generation_facet(root: str, provider_id: str, source: str, request: tup
             return result(1, diagnostic="Physical embedding configuration unavailable.")
         repo = storage.open(expected_head, read_only=kind != 4)
         provider = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo,
-                                     embedding_provider=embedding, use_default_embedding=False, read_only=kind != 4)
+                                     provider_id=provider_id, embedding_provider=embedding, use_default_embedding=False, read_only=kind != 4)
         identity = provider.migration_identity
         profile = json.dumps(identity, ensure_ascii=False, allow_nan=False)
         if kind == 0:
@@ -364,7 +366,7 @@ def swap_generation_facet(root: str, provider_id: str, source: str, request: tup
             return result(1, diagnostic="Invalid physical replay documents.")
         candidate_repo = storage.open(candidate)
         provider.prepare_generation(candidate_repo, documents)
-        if storage.committed_binding() != (source, provider_id) or storage.is_published(candidate):
+        if storage.committed_binding() != (source, source_provider) or storage.is_published(candidate):
             return result(2, diagnostic="Generation changed during physical preparation.")
         return result(0, candidate, profile)
     except Exception as error:

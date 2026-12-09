@@ -50,9 +50,9 @@ int swap_worker(std::string root, std::string id, std::string mode) {
   };
   auto* thread = PyEval_SaveThread();
   if(mode.starts_with("generation-")) {
-    bool ok = mode == "generation-new"
-                  ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3", factory->make_swap_generation()})
-                  : step(w::PrepareGeneration{root, id, factory->make_swap_generation()});
+    bool ok = mode == "generation-new" ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3",
+                                                                  factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})})
+                                       : step(w::PrepareGeneration{root, id, factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})});
     auto present = [&](char const* event) {
       if(!joined || !joined->generation) return false;
       auto const& r = *joined->generation;

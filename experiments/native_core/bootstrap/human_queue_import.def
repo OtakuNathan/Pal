@@ -55,6 +55,6 @@ END_CALLABLE_GROUP
 
 // Scoped generation provider contribution, never a migration journal owner.
 BEGIN_CALLABLE_GROUP(swap_generation_facet)
-    DECL_CALLABLE(::pal::native_v1::memory::swap_facet::Reply, std::string, std::string, std::string,
+    DECL_CALLABLE(::pal::native_v1::memory::swap_facet::Reply, std::string, std::string, std::string, std::string,
                   ::pal::native_v1::memory::swap_facet::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
 END_CALLABLE_GROUP

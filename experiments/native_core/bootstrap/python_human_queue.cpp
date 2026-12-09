@@ -404,14 +404,18 @@ public:
 class PythonSwapGeneration final : public memory::swap_facet::Operation {
   std::string module_;
   ReviewProviderSelection selection_;
+  memory::swap_facet::Source source_;
 
 public:
-  PythonSwapGeneration(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  PythonSwapGeneration(std::string module, ReviewProviderSelection selection, memory::swap_facet::Source source)
+      : module_(std::move(module)), selection_(std::move(selection)), source_(std::move(source)) {}
+  memory::swap_facet::Binding binding() const noexcept override { return {source_, selection_.provider}; }
   memory::swap_facet::Reply invoke(memory::swap_facet::Request request) noexcept override {
     return checked(memory::swap_facet::Reply{memory::swap_facet::Code::unconfirmed, {}, {}, {}, {}, "Memory provider generation effect unconfirmed."}, [&] {
       auto name = module_.c_str();
       auto port = portal::import_from<portal::import_symbols::swap_generation_facet, Backend::context_t>(name);
-      return portal::call_swap_generation_facet(port, selection_.root, selection_.provider, selection_.generation, std::move(request), selection_.embedding);
+      return portal::call_swap_generation_facet(port, source_.root, selection_.provider, source_.provider, source_.generation, std::move(request),
+                                                selection_.embedding);
     });
   }
 };
@@ -434,15 +438,18 @@ public:
     if(!refresh_ || selection_.generation.empty()) return {};
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
   }
-  std::unique_ptr<memory::swap_facet::Operation> make_swap_generation() noexcept override {
-    if(!refresh_ || selection_.generation.empty()) return {};
+  std::unique_ptr<memory::swap_facet::Operation> make_swap_generation(memory::swap_facet::Source source) noexcept override {
+    if(!refresh_ || source.root != selection_.root || source.provider.empty() || source.generation.empty() ||
+       (!selection_.generation.empty() && (source.provider != selection_.provider || source.generation != selection_.generation)))
+      return {};
     if(!checked(false, [&] {
          auto name = module_.c_str();
          auto port = portal::import_from<portal::import_symbols::swap_generation_facet, Backend::context_t>(name);
+         auto index = portal::import_from<portal::import_symbols::swap_index_facet, Backend::context_t>(name);
          return true;
        }))
       return {};
-    return std::unique_ptr<memory::swap_facet::Operation>(new(std::nothrow) PythonSwapGeneration(module_, selection_));
+    return std::unique_ptr<memory::swap_facet::Operation>(new(std::nothrow) PythonSwapGeneration(module_, selection_, std::move(source)));
   }
   std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
     if(!refresh_ || selection_.generation.empty()) return {};

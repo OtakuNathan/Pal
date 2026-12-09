@@ -701,3 +701,48 @@ def test_noexcept_recovery_scope_pins_actual_index_provider_and_generation(tmp_p
     error = {"job_id": post.job_id, "head": "initial", "job_json": chosen["row"], "error": "physical refusal"}
     receipt, (updated,) = invoke(14, error)
     assert receipt == (0, 0, 0, 0, 1) and updated == {**asdict(post), "error": "physical refusal"}
+
+
+def test_noexcept_cross_provider_launch_claim_pins_source_provider(tmp_path):
+    """A target description does not authorize a changed source binding."""
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if not driver or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    source, target = "sqlite_vec_l3", "fixture-cross"
+    profile = {"model_name": "target-fixture"}
+    job = SwapJob("cross", source, target, "initial", "", phase=SwapPhase.PREPARING, profile=profile, paused=True)
+    store = SwapStore(storage)
+    store.save(job)
+
+    def invoke(op, payload):
+        command = [str(driver), str(tmp_path), str(int(op)), json.dumps(payload), "fixture-cross", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode in (0, 1), result.stderr
+        header, *rows = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(row) for row in rows]
+
+    code, (plan,) = invoke(SwapOperation.LAUNCH_PREPARE, {"job_id": job.job_id, "resume": True})
+    assert code == (0, 0, 0, 0, 0) and plan["needs_source"]
+    claim = {"job_id": job.job_id, "resume": True, "head": plan["head"], "job_json": plan["job_json"],
+             "target_provider": target, "profile": profile}
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id=? WHERE generation_id='initial'", (target,))
+    receipt, rows = invoke(SwapOperation.LAUNCH_CLAIM, claim)
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_MISMATCH and receipt[4] == 0 and not rows
+    assert store.load(job.job_id) == job
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id=? WHERE generation_id='initial'", (source,))
+    receipt, (admitted,) = invoke(SwapOperation.LAUNCH_CLAIM, claim)
+    assert receipt == (0, 0, 0, 0, 1)
+    assert not json.loads(admitted["job_json"])["paused"]
+    error = {"job_id": job.job_id, "head": "initial", "job_json": admitted["job_json"], "error": "target physical refusal"}
+    receipt, (updated,) = invoke(14, error)
+    assert receipt == (0, 0, 0, 0, 1)
+    assert updated["source_provider"] == source and updated["target_provider"] == target and updated["error"] == error["error"]
