@@ -245,6 +245,7 @@ struct ConfigurationRequest {
   std::string id;
   ConfigurationQuery query;
   std::optional<model::cache_configuration::Patch> cache;
+  std::optional<memory::index_refresh::Request> refresh;
 };
 struct SessionReady {};
 struct Refusal {
@@ -330,6 +331,16 @@ Parsed parse_configuration_frame(std::string bytes) {
       if(patch.empty()) return Refusal{std::move(request), "configure requires at least one setting"};
     }
     return ConfigurationRequest{std::move(request), *query, std::move(patch)};
+  }
+  if(*query == ConfigurationQuery::memory_refresh) {
+    memory::index_refresh::Request refresh;
+    for(auto item = params->begin(); item != params->end(); ++item) {
+      if(item.key() == "name" && item->is_string() && *item == "sqlite_vec_l3") refresh.provider = item->get<std::string>();
+      else if(item.key() == "limit" && item->is_number_integer() && *item >= 1 && *item <= 10000) refresh.limit = item->get<std::uint32_t>();
+      else if(item.key() == "retry_failed" && item->is_boolean()) refresh.retry_failed = item->get<bool>();
+      else return Refusal{std::move(request), "Invalid index refresh arguments"};
+    }
+    return ConfigurationRequest{std::move(request), *query, {}, std::move(refresh)};
   }
   if(*query == ConfigurationQuery::memory_inspect && !params->empty()) {
     // This graph has one admitted passive storage provider, not a plugin
@@ -782,7 +793,8 @@ public:
           outstanding_ = route;
           external_id_ = configuration->id;
           cursor_ = (index + 1) % max_peers;
-          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query, std::move(configuration->cache)};
+          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query, std::move(configuration->cache),
+                                           std::move(configuration->refresh)};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {

@@ -10,12 +10,14 @@
 #include <semaphore>
 
 namespace pal::native_v1::memory::l3_inventory {
-enum class InspectionKind { inventory, providers };
+enum class InspectionKind { inventory, providers, refresh };
 struct InspectionJob {
   std::string root;
   p::Descriptor directory;
   config::RuntimeConfig configuration;
   InspectionKind kind = InspectionKind::inventory;
+  std::optional<index_refresh::Request> refresh;
+  std::unique_ptr<index_refresh::Operation> operation;
 };
 // One native storage producer. All SQLite work, including FTS/inventory
 // traversal, happens off the resident's libuv lane. It receives an owning
@@ -91,13 +93,19 @@ public:
   [[nodiscard]] p::Admission submit(InspectionJob job) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
     if(!init_.ok()) return {init_};
-    if(job.root.empty() || !job.directory.valid()) return {{p::Code::invalid}};
+    if(job.root.empty() || !job.directory.valid() || (job.kind == InspectionKind::refresh && (!job.refresh || !job.operation))) return {{p::Code::invalid}};
     auto admission = receipts_.preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
     Task task{[this, ticket, job = std::move(job)]() mutable noexcept {
-      auto value = job.kind == InspectionKind::providers ? providers(std::move(job.root), std::move(job.directory))
-                                                         : inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
+      Outcome value;
+      if(job.kind == InspectionKind::refresh) {
+        value = job.operation->invoke(std::move(*job.refresh));
+        // The provider operation's vtable belongs to the optional image.
+        // Retire it on this worker before publishing the joined receipt.
+        job.operation.reset();
+      } else if(job.kind == InspectionKind::providers) value = providers(std::move(job.root), std::move(job.directory));
+      else value = inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
       receipts_.complete(ticket, std::move(value));
     }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) return {{p::Code::busy}};
@@ -105,14 +113,17 @@ public:
     return admission;
   }
   [[nodiscard]] p::TypedTaken<Outcome> take(p::JournalNumber ticket) noexcept { return receipts_.take(ticket); }
-  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system) noexcept {
+  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system, bool mutating = false) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
     auto taken = receipts_.take(ticket);
-    if(!taken.transport.ok() && !taken.ready) return {taken.transport};
+    if(!taken.transport.ok() && !taken.ready) {
+      if(mutating) taken.transport.extent = p::Extent::unknown;
+      return {taken.transport};
+    }
     auto cleanup = stop_producer();
     if(!taken.ready) taken = receipts_.take(ticket);
     auto closed = receipts_.close();
-    return {{p::Code::io, system, p::Extent::not_applied,
+    return {{p::Code::io, system, mutating ? p::Extent::unknown : p::Extent::not_applied,
              !cleanup.ok()  ? cleanup.system
              : !closed.ok() ? closed.system
                             : taken.transport.system},

@@ -108,10 +108,12 @@ std::optional<Registry> parse_registry(std::string text) {
   }
   if(review_registry) {
     auto review = value->find("review_provider");
-    if(review == value->end() || !review->is_object() || review->size() != 2) return {};
+    if(review == value->end() || !review->is_object() || (review->size() != 2 && review->size() != 3)) return {};
     auto id = field(*review, "provider"), module = field(*review, "module");
     if(!id || *id != "sqlite_vec_l3" || !module || !module_name(*module)) return {};
-    result.review.emplace(ReviewProviderRegistration{std::move(*id), std::move(*module)});
+    auto refresh = review->find("index_refresh");
+    if((review->size() == 3 && refresh == review->end()) || (refresh != review->end() && !refresh->is_boolean())) return {};
+    result.review.emplace(ReviewProviderRegistration{std::move(*id), std::move(*module), refresh != review->end() && refresh->get<bool>()});
   }
   return result;
 }
@@ -171,9 +173,9 @@ public:
     if(!initialize()) return {};
     return ports_->create(std::move(module), std::move(ticket));
   }
-  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection) noexcept override {
+  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};
-    return ports_->create_review(std::move(module), std::move(selection));
+    return ports_->create_review(std::move(module), std::move(selection), index_refresh);
   }
   bool retire(bool all_joined) noexcept override {
     if(!ports_) return all_joined && !failed_;

@@ -135,3 +135,43 @@ def review_facet(root: str, generation: str, request: ReviewFacet, embedding_val
         # retains the approval and reconciles exact durable receipts.
         logging.getLogger(__name__).error("Native memory review provider outcome unconfirmed: %s", type(error).__name__)
         return _reply(3, diagnostic="Memory review provider outcome unconfirmed; inspect or reopen the batch.")
+
+
+def refresh_facet(root: str, generation: str, request: tuple[str | None, int, bool],
+                  embedding_values: EmbeddingValues) -> tuple[int, str, str, str]:
+    """One detached physical effect under the native resident's exact root lease."""
+    provider_id, limit, retry_failed = request
+    if (provider_id != "sqlite_vec_l3" or type(limit) is not int
+            or not 1 <= limit <= 10000 or type(retry_failed) is not bool):
+        return 1, "", "", "Invalid memory index refresh arguments"
+    storage = MemoryStorage(Path(root))
+    try:
+        if storage.committed_binding() != (generation, provider_id):
+            return 1, provider_id, "", "Memory index refresh provider generation changed."
+        path = storage.path(generation)
+        if (not stat.S_ISREG(path.lstat().st_mode)
+                or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+                or not stat.S_ISDIR(storage.root.lstat().st_mode)):
+            return 1, provider_id, "", "Memory index refresh committed storage unavailable."
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        if embedding is None:
+            return 1, provider_id, "", "Memory index refresh embedding configuration unavailable."
+        repository = storage.open(generation)
+        provider = None
+        try:
+            provider = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repository,
+                                         embedding_provider=embedding, use_default_embedding=False)
+            if storage.committed_binding() != (generation, provider_id):
+                return 2, provider_id, "", "Memory index refresh provider generation changed during opening."
+            result = provider.refresh_indexes(limit=limit, retry_failed=retry_failed)
+            return 0, provider_id, json.dumps(result, ensure_ascii=False, allow_nan=False), ""
+        finally:
+            if provider is not None:
+                provider.close()
+            else:
+                repository.close()
+    except Exception as error:
+        logging.getLogger(__name__).error("Native memory index refresh outcome unconfirmed: %s", type(error).__name__)
+        return 2, provider_id, "", "Memory index refresh outcome unconfirmed; inspect provider before retrying."

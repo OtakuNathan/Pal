@@ -76,7 +76,7 @@ class CommonTextService final : public LoopService {
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
-  std::optional<LocalResidentChannelReport> review_close_deferred_;
+  std::optional<LocalResidentChannelReport> effect_close_deferred_;
 
   std::function<void()> stop_;
   std::array<uv_signal_t, 2> signals_{};
@@ -170,6 +170,10 @@ class CommonTextService final : public LoopService {
     configuration_wait_.reset();
     auto done = std::exchange(configuration_done_, {});
     if(done) done(configuration_response(std::move(reply)));
+    if(effect_close_deferred_) {
+      auto receipt = std::exchange(effect_close_deferred_, {});
+      join_host(std::move(*receipt));
+    }
   }
   void configuration_wake(ConfigurationReadWake wake) {
     if(!configuration_wait_ || *configuration_wait_ != wake.wait || !host_ || !ticket_) return;
@@ -216,11 +220,13 @@ class CommonTextService final : public LoopService {
     if(admitted != Enqueue::queued)
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
-  Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool cache_idle, LocalConfigurationDone done) noexcept {
+  Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
+                        bool cache_idle, LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_) return Enqueue::full;
     configuration_done_ = std::move(done);
-    advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle));
+    auto operation = refresh && review_provider_ && cache_idle && !review_active_ ? review_provider_->make_refresh() : nullptr;
+    advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle, std::move(refresh), std::move(operation)));
     return Enqueue::queued;
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
@@ -322,7 +328,7 @@ public:
         report({{"event", "error"}, {"stage", "review_provider_binding"}});
         return false;
       }
-      review_provider_ = language_->ports->create_review(std::move(language_->review->module), std::move(*selected));
+      review_provider_ = language_->ports->create_review(std::move(language_->review->module), std::move(*selected), language_->review->index_refresh);
       if(!review_provider_) {
         report({{"event", "error"}, {"stage", "review_provider_open"}});
         return false;
@@ -397,9 +403,8 @@ public:
            [this](LocalStatusFacts facts) { return status(facts); },
            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
                          [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
-           [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool idle, LocalConfigurationDone done) {
-             return configuration(query, std::move(patch), idle, std::move(done));
-           },
+           [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
+                  bool idle, LocalConfigurationDone done) { return configuration(query, std::move(patch), std::move(refresh), idle, std::move(done)); },
            terminal_frames, std::move(external_factory_))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
@@ -426,8 +431,8 @@ public:
                                       [this, done = std::move(done)](ReviewResponse response) mutable {
                                         review_active_ = false;
                                         done(std::move(response));
-                                        if(review_close_deferred_) {
-                                          auto receipt = std::exchange(review_close_deferred_, {});
+                                        if(effect_close_deferred_) {
+                                          auto receipt = std::exchange(effect_close_deferred_, {});
                                           join_host(std::move(*receipt));
                                         }
                                       });
@@ -435,10 +440,11 @@ public:
     return accepted;
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {
-    // The scoped review storage effect may still own the runtime root.
-    // Do not release the host/package lease until its exact FF receipt.
-    if(review_active_) {
-      review_close_deferred_ = std::move(receipt);
+    // The scoped provider and configuration effects may still own the
+    // root (and the physical language image) after a lost reply route.
+    // Do not release either until the exact FF/owner receipt.
+    if(review_active_ || configuration_done_ || configuration_wait_) {
+      effect_close_deferred_ = std::move(receipt);
       return;
     }
     channel_close = std::move(receipt);

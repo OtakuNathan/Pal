@@ -93,6 +93,27 @@ template <> struct py_backend::converter<review::FacetReply> {
         static_cast<review::FacetCode>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), std::move(fields[4])};
   }
 };
+namespace refresh = ::pal::native_v1::memory::index_refresh;
+template <> struct py_backend::converter<refresh::Request> {
+  static PyObject* to(context_t& ctx, refresh::Request value) {
+    auto* name = value.provider ? Backend::converter<std::string>::to(ctx, std::move(*value.provider)) : Py_NewRef(Py_None);
+    return Py_BuildValue("(NIO)", name, value.limit, value.retry_failed ? Py_True : Py_False);
+  }
+};
+template <> struct py_backend::converter<refresh::Receipt> {
+  static optional<refresh::Receipt> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 4) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    if(!code || *code > static_cast<unsigned>(refresh::Code::unconfirmed)) return {};
+    std::array<std::string, 3> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto value = string_value(ctx, PyTuple_GET_ITEM(row, static_cast<Py_ssize_t>(i + 1)));
+      if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
+      fields[i] = std::move(*value);
+    }
+    return refresh::Receipt{static_cast<refresh::Code>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2])};
+  }
+};
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false;
@@ -281,14 +302,37 @@ public:
     });
   }
 };
-class PythonReviewFactory final : public ReviewProviderFactory {
+class PythonRefreshOperation final : public memory::index_refresh::Operation {
   std::string module_;
   ReviewProviderSelection selection_;
 
 public:
-  PythonReviewFactory(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  PythonRefreshOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  memory::index_refresh::Receipt invoke(memory::index_refresh::Request request) noexcept override {
+    using memory::index_refresh::Receipt;
+    if(request.provider && *request.provider != selection_.provider) return {memory::index_refresh::Code::refused, {}, {}, "Unknown memory provider"};
+    request.provider = selection_.provider;
+    return checked(Receipt{memory::index_refresh::Code::unconfirmed, {}, {}, "Memory index refresh outcome unavailable or unconfirmed."}, [&] {
+      auto module = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(module);
+      return portal::call_refresh_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
+    });
+  }
+};
+class PythonReviewFactory final : public ReviewProviderFactory {
+  std::string module_;
+  ReviewProviderSelection selection_;
+  const bool refresh_;
+
+public:
+  PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
+      : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
   std::unique_ptr<ReviewProviderOperation> make() noexcept override {
     return std::unique_ptr<ReviewProviderOperation>(new(std::nothrow) PythonReviewOperation(module_, selection_));
+  }
+  std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
+    if(!refresh_) return {};
+    return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
   }
 };
 // Lazy image-owned interpreter. The native physical owner lane invokes
@@ -341,15 +385,16 @@ public:
     if(!initialize()) return {};
     return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket)));
   }
-  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection) noexcept override {
+  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};
     if(!checked(false, [&] {
          auto name = module.c_str();
          auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
+         if(index_refresh) { auto refresh = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(name); }
          return true;
        }))
       return {};
-    return std::unique_ptr<ReviewProviderFactory>(new(std::nothrow) PythonReviewFactory(std::move(module), std::move(selection)));
+    return std::unique_ptr<ReviewProviderFactory>(new(std::nothrow) PythonReviewFactory(std::move(module), std::move(selection), index_refresh));
   }
   bool retire(bool all_joined) noexcept override {
     if(!options_) return all_joined;

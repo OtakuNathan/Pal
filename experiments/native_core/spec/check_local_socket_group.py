@@ -166,6 +166,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        refresh = SPEC / "MemoryIndexRefreshSafety.tla"
+        check(refresh, "memory_index_refresh", True)
+        source = refresh.read_text()
+        for name, before, after, invariant in (
+            ("refresh_unpermitted", r"/\ permitted /\ exact", r"/\ exact", "AdmittedAuthority"),
+            ("refresh_nonhuman", r"/\ valid /\ human", r"/\ valid", "AdmittedAuthority"),
+            ("refresh_wrong_generation", r"/\ exact /\ valid", r"/\ valid", "AdmittedAuthority"),
+            ("refresh_concurrent_review", r'/\ ~refresh /\ ~review /\ permitted', r'/\ ~refresh /\ permitted', "ExclusiveEffects"),
+            ("refresh_early_join", r'/\ refresh /\ receipt /\ refresh', r'/\ refresh /\ refresh', "JoinedReceipt"),
+            ("refresh_finalize_active", r'state="Closed" /\ ~refresh /\ ~review', r'state="Closed" /\ ~review', "FinalizeAfterAll"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / refresh.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION RefreshSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         provider = SPEC / "ReviewProviderBindingSafety.tla"
         check(provider, "review_provider_binding", True)
         source = provider.read_text()

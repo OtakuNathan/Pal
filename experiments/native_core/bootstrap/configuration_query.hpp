@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/cache_configuration_values.hpp"
+#include "../history/memory_index_refresh.hpp"
 #include <array>
 #include <optional>
 #include <string_view>
@@ -8,7 +9,16 @@ namespace pal::native_v1::bootstrap {
 // Closed, human-only surface. Both the local client and the listener use
 // this declaration; parameters are restricted to the typed cache patch
 // and the exact optional Memory provider identity.
-enum class ConfigurationQuery { identity_inspect, identity_refresh, control_inspect, cache_inspect, cache_configure, memory_providers, memory_inspect };
+enum class ConfigurationQuery {
+  identity_inspect,
+  identity_refresh,
+  control_inspect,
+  cache_inspect,
+  cache_configure,
+  memory_providers,
+  memory_inspect,
+  memory_refresh
+};
 [[nodiscard]] constexpr std::string_view configuration_method(ConfigurationQuery value) noexcept {
   switch(value) {
   case ConfigurationQuery::identity_inspect:
@@ -25,12 +35,14 @@ enum class ConfigurationQuery { identity_inspect, identity_refresh, control_insp
     return "memory.providers";
   case ConfigurationQuery::memory_inspect:
     return "memory.inspect";
+  case ConfigurationQuery::memory_refresh:
+    return "memory.refresh-indexes";
   }
   return {};
 }
 inline constexpr std::array configuration_queries{
     ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
-    ConfigurationQuery::cache_configure,  ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect};
+    ConfigurationQuery::cache_configure,  ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect,  ConfigurationQuery::memory_refresh};
 [[nodiscard]] constexpr std::optional<ConfigurationQuery> configuration_query(std::string_view name) noexcept {
   for(auto value : configuration_queries)
     if(name == configuration_method(value)) return value;

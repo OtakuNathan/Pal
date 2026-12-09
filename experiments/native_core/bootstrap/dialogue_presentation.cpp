@@ -261,11 +261,39 @@ Json configuration_response(ConfigurationReply reply) {
       return refused("Native memory inventory lane receipt failed", {{"transport_code", static_cast<int>(failure->transport.code)},
                                                                      {"system", failure->transport.system},
                                                                      {"cleanup", failure->transport.cleanup},
-                                                                     {"physical_joined", failure->joined.has_value()}});
+                                                                     {"physical_joined", failure->joined.has_value()},
+                                                                     {"extent", static_cast<int>(failure->transport.extent)}});
     auto outcome = std::get<l3::Outcome>(std::move(inspection->outcome));
     if(auto* fault = std::get_if<l3::Fault>(&outcome))
       return refused("Native memory inventory refused",
                      {{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}});
+    if(inspection->query == ConfigurationQuery::memory_refresh) {
+      auto* refresh = std::get_if<memory::index_refresh::Receipt>(&outcome);
+      if(!refresh) return refused("Native index refresh receipt kind mismatch", Json::object());
+      if(refresh->code != memory::index_refresh::Code::completed)
+        return refused(refresh->diagnostic.empty() ? "Native index refresh outcome unconfirmed" : std::move(refresh->diagnostic),
+                       {{"extent", static_cast<int>(refresh->code == memory::index_refresh::Code::refused ? persistence::Extent::not_applied
+                                                                                                          : persistence::Extent::unknown)}});
+      if(refresh->provider != "sqlite_vec_l3")
+        return refused("Native index refresh provider mismatch", {{"extent", static_cast<int>(persistence::Extent::unknown)}});
+      auto parsed = ir::parse_json(refresh->state);
+      auto* state = std::get_if<Json>(&parsed);
+      if(!state || !state->is_object() || !state->contains("refreshed") || !(*state)["refreshed"].is_number_integer() || (*state)["refreshed"] < 0 ||
+         (*state)["refreshed"] > 10000 || !state->contains("vector_available") || !(*state)["vector_available"].is_boolean())
+        return refused("Native index refresh receipt invalid", {{"extent", static_cast<int>(persistence::Extent::unknown)}});
+      auto nonempty = [&](std::string_view key) {
+        auto value = state->find(key);
+        if(value == state->end() || value->is_null()) return false;
+        if(value->is_boolean()) return value->get<bool>();
+        if(value->is_number()) return *value != 0;
+        if(value->is_string()) return !value->get_ref<std::string const&>().empty();
+        return !value->empty();
+      };
+      bool failed =
+          nonempty("last_embedding_error") || nonempty("read_only") || (state->contains("detail") && (*state)["detail"] == "embedding-provider-unavailable");
+      (*state)["provider_id"] = std::move(refresh->provider);
+      return {{"type", "response"}, {"ok", true}, {"result", {{"status", failed ? "error" : "ok"}, {"activation", "live"}, {"state", std::move(*state)}}}};
+    }
     // This graph owns storage, not an embedding plugin instance. Never
     // invent health, a mounted provider, or an active model tool route.
     Json state;

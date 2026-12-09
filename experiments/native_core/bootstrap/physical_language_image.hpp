@@ -10,7 +10,7 @@ namespace pal::native_v1::bootstrap {
 class LanguagePortFactory {
 public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept = 0;
-  virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection) noexcept = 0;
+  virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -18,7 +18,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 4;
+inline constexpr std::uint32_t physical_language_abi = 5;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;
@@ -32,6 +32,7 @@ struct PythonProviderRegistration {
 };
 struct ReviewProviderRegistration {
   std::string provider, module;
+  bool index_refresh = false;
 };
 // One stable language image owner, independent of its individual
 // physical channel and storage plugin facades.

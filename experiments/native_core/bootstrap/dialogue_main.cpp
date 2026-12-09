@@ -97,8 +97,9 @@ class Consumer final : public DialogueJoiner {
     for(unsigned i = 0; i < 8; ++i) {
       auto input = configuration_->take();
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
-        auto response =
-            configuration_response(request->cache ? owner.cache_configuration(std::move(*request->cache), *this) : owner.configuration(request->query, *this));
+        auto response = configuration_response(request->refresh ? ConfigurationReply{ConfigurationUnavailable{}}
+                                               : request->cache ? owner.cache_configuration(std::move(*request->cache), *this)
+                                                                : owner.configuration(request->query, *this));
         auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));
         configuration_ok_ = delivery_diagnostic(std::move(receipt)) && configuration_ok_;
       } else if(auto* received = std::get_if<LocalDeliveryReceipt>(&input)) {

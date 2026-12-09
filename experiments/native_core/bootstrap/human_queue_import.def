@@ -21,3 +21,9 @@ BEGIN_CALLABLE_GROUP(review_facet)
     DECL_CALLABLE(::pal::native_v1::memory::review_coordinator::FacetReply, std::string, std::string,
                   ::pal::native_v1::memory::review_coordinator::FacetRequest, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
 END_CALLABLE_GROUP
+
+// Exact committed provider index refresh, with human-only bounded admission.
+BEGIN_CALLABLE_GROUP(refresh_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::index_refresh::Receipt, std::string, std::string,
+                  ::pal::native_v1::memory::index_refresh::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
+END_CALLABLE_GROUP

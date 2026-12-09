@@ -1430,7 +1430,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit", "memory_review"])
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit"] + (["memory_review"] if mode == "cli-common-config" else []))
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 2,
                                 "commands": expected_commands, "source": "resident_control_registry"}}
@@ -1453,7 +1453,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert await legacy_command("providers", "memory") == memory_providers
                             with pytest.raises(SidecarRpcError, match="Unknown or invalid memory provider"):
                                 await config.request("memory.inspect", {"name": "absent"})
-                            with pytest.raises(SidecarRpcError, match="Unknown configuration operation"):
+                            with pytest.raises(SidecarRpcError, match="Native configuration owner unavailable"):
                                 await config.request("memory.refresh-indexes", {})
                             assert memory_snapshot(memory_storage, memory_generation) == memory_before
                             cache = await config.request("cache_reminder.inspect", {})

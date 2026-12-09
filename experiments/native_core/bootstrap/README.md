@@ -2370,7 +2370,7 @@ declares the capability; the legacy integer receipt means unsupported.
 Only normalized authenticated interaction selections cross Portal,
 not action arguments. Non-opted-in adapters receive read-only review
 text with an explicit unsupported-interaction notice. The optional
-language image ABI is 4. The common Resident, rather than the
+language image ABI is 5. The common Resident, rather than the
 Channel group, owns the image lifetime. All physical channels and any
 in-flight FF review operation must join before interpreter retirement.
 
@@ -2439,3 +2439,39 @@ publication reports an explicit warning. A successfully staged draft
 can be reopened after restart even if presentation was interrupted.
 The retained failed-stage draft is a live-turn obligation, not a new
 durable outbox across a crash before first successful staging.
+
+### Explicit human Memory index refresh
+
+The native `memory refresh-indexes [provider] --limit N [--retry-failed]`
+client uses the existing local configuration transport. No model tool or
+slash command is added. The default is 32, the bound is 1–10000, and the
+optional provider identity must be the exact admitted SQLite provider.
+The schema-2 language descriptor can explicitly enable this separate
+physical effect on its existing review registration:
+
+~~~json
+"review_provider": {
+  "provider": "sqlite_vec_l3",
+  "module": "pal.plugins.l3.native_review_facade",
+  "index_refresh": true
+}
+~~~
+
+Absent/false keeps the binding review-only; enabled requires the actual
+`refresh_facet` Portal callable during cold composition. The current
+private common Resident admits this operation only when idle and
+no review effect is active. The existing configuration route pins the
+owner, excludes new human work until the exact receipt, and sends one
+owning operation to its existing FF storage worker. The provider opens
+only the captured committed generation and uses its normal bounded
+index refresh with the immutable embedding configuration. It does not
+create MemoryService/L2 or select another provider. No locale-specific
+channel metadata enters the request.
+
+A provider refusal, unconfirmed physical effect, completed provider
+result with failure details, and successful result remain distinct.
+The operation object is retired on the worker before releasing the
+receipt. Shutdown holds the root and language image until provider and
+configuration work have joined. No automatic refresh retry. The
+synchronous older private dialogue graph and unbound storage-only
+graph refuse rather than route to a Python business owner.

@@ -140,6 +140,7 @@ struct LocalConfigurationMessage {
   std::string request_id;
   ConfigurationQuery query;
   std::optional<model::cache_configuration::Patch> cache;
+  std::optional<memory::index_refresh::Request> refresh;
 };
 using LocalConfigurationInput = std::variant<LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 class LocalConfigurationSocket final {

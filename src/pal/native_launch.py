@@ -118,6 +118,12 @@ def launch_configuration(argv: list[str]) -> int | None:
         command.append(args.endpoint_id)
     elif route == ("memory", "inspect") and args.name is not None:
         command.append(args.name)
+    elif route == ("memory", "refresh-indexes"):
+        if args.name is not None:
+            command.append(args.name)
+        command.extend(["--limit", str(args.limit)])
+        if args.retry_failed:
+            command.append("--retry-failed")
     elif route == ("memory", "embedding", "plan"):
         command.extend(["--patch-file", str(args.patch_file)])
     elif route == ("llm", "list") and args.all:

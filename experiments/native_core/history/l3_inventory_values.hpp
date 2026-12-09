@@ -1,5 +1,6 @@
 #pragma once
 #include "../persistence/journal.hpp"
+#include "memory_index_refresh.hpp"
 #include <variant>
 #include <optional>
 #include <string>
@@ -36,7 +37,7 @@ struct Snapshot {
 struct ProviderSnapshot {
   std::string generation;
 };
-using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault>;
+using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt>;
 
 struct InspectionFailure {
   p::Failure transport;

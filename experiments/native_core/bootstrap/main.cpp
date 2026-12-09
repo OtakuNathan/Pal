@@ -44,6 +44,7 @@ int configure_cache_reminder(std::string root, model::cache_configuration::Patch
 #endif
 
 #ifdef PAL_NATIVE_MEMORY_INSPECT
+#include "../history/memory_index_refresh.hpp"
 namespace pal::native_v1::bootstrap {
 int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms);
 int inspect_embedding_migration(std::string root, std::optional<std::string> patch, bool json);
@@ -82,6 +83,7 @@ constexpr char usage[] =
 #endif
 #ifdef PAL_NATIVE_MEMORY_INSPECT
     "       pal-native memory inspect [provider] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native memory refresh-indexes [provider] [--limit <integer>] [--retry-failed] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory providers --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory embedding status --runtime-root <directory> [--json]\n"
 #ifdef PAL_NATIVE_EMBEDDING_PLAN
@@ -320,9 +322,11 @@ int main(int argc, char** argv) {
       if(valid && !root.empty() && plan == patch.has_value())
         return pal::native_v1::bootstrap::inspect_embedding_migration(std::move(root), std::move(patch), json);
     }
-    if(operation == "inspect" || operation == "providers") {
+    if(operation == "inspect" || operation == "providers" || operation == "refresh-indexes") {
       std::string root;
       std::optional<std::string> provider;
+      pal::native_v1::memory::index_refresh::Request refresh;
+      bool limit_set = false;
       bool json = false, valid = true, timeout_set = false;
       std::uint32_t timeout_ms = 30000;
       for(int i = 3; i < argc && valid; ++i) {
@@ -339,8 +343,22 @@ int main(int argc, char** argv) {
             timeout_ms = static_cast<std::uint32_t>(std::ceil(value * 1000));
             timeout_set = true;
           }
-        } else if(operation == "inspect" && !provider && !flag.empty() && !flag.starts_with('-')) provider = argv[i];
+        } else if(operation == "refresh-indexes" && flag == "--limit" && !limit_set && i + 1 < argc) {
+          auto raw = std::string_view(argv[++i]);
+          auto result = std::from_chars(raw.data(), raw.data() + raw.size(), refresh.limit);
+          if(result.ec != std::errc{} || result.ptr != raw.data() + raw.size() || refresh.limit < 1 || refresh.limit > 10000) valid = false;
+          limit_set = true;
+        } else if(operation == "refresh-indexes" && flag == "--retry-failed" && !refresh.retry_failed) refresh.retry_failed = true;
+        else if((operation == "inspect" || operation == "refresh-indexes") && !provider && !flag.empty() && !flag.starts_with('-')) provider = argv[i];
         else valid = false;
+      }
+      if(valid && !root.empty() && operation == "refresh-indexes") {
+        refresh.provider = std::move(provider);
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+        return pal::native_v1::bootstrap::configuration_memory_refresh_live(std::move(root), std::move(refresh), json, timeout_ms);
+#else
+        return 2;
+#endif
       }
       if(valid && !root.empty())
         return pal::native_v1::bootstrap::inspect_memory(std::move(root), std::move(provider), operation == "providers", json, timeout_ms);

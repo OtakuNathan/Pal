@@ -13165,3 +13165,70 @@ independent Resident. The independent general tool continuation and
 physical Memory provider routing still need actual Resident integration.
 No change to public run admission: 18 legacy production construction/
 effect sites remain. No production activation or remote CI.
+
+### Actual independent Resident handles explicit human index refresh
+
+The existing `memory refresh-indexes` command now has a native CLI route
+and actual local configuration owner. It does not add a model tool or
+slash command. The typed request carries exact optional provider identity,
+1–10000 limit (default 32) and a boolean retry-failed policy. The passive
+storage-only graph and old synchronous private graph refuse the
+operation. In the common independent Resident, explicit schema-2
+`review_provider.index_refresh=true` admits a cold-bound Portal facet
+in the physical language image (ABI 5). An absent/false declaration
+remains review-only; a missing declared facet refuses cold startup.
+
+The configuration Owner holds the route while the existing FF L3
+storage lane performs one owning physical operation. The current
+independent graph admits refresh at idle only (concurrent refresh during
+a legacy active turn is not claimed equivalent). It does not overlap
+an active review operation; no new turn is admitted until the receipt.
+The provider checks the exact captured committed generation, opens only
+existing storage and uses its frozen embedding configuration. The
+physical provider owns bounded SQLite/vector effects. No Python
+MemoryService, L2, or general model/tool execution is constructed.
+The worker retires the image-owned operation object before releasing the
+receipt. Resident shutdown retains the root/image across an outstanding
+configuration or review effect, including a lost human reply route.
+
+Completed provider receipts (including partial/index errors), refusal
+before application, and unconfirmed results are distinct. A malformed
+completed receipt does not imply success. The native CLI preserves
+legacy status/exit behavior for the completed bounded result and never
+automatically retries. The provider-specific inventory remains a
+storage-only observation, not a claim of a fully mounted general L3
+plugin.
+
+Final focused validation: 28 cases passed (eight actual private
+Resident modes plus CLI selection tests). Independent pinned Python
+legacy provider refreshes and native end-to-end CLI runs agree on
+result and committed index rows with a controlled local embedding
+fixture. The cases include bounded success, backend failure, explicit
+failed-item retry, malformed receipt, review-only admission, stale
+generation refusal, missing declared facet at cold startup and shutdown
+while the actual refresh is in flight. The root lease remains held
+until the physical settlement. Relevant dialogue/configuration
+selection passed 47 cases during the final receipt refinements (47
+other dialogue variants deselected); actual Review and native physical
+image regression passed 47 cases on the final executable (eight
+embedded-driver variants deselected). The older synchronous dialogue
+control roster test was corrected to reflect its actual unmounted Review
+route. The rebuilt configuration directory CTest and contract mypy
+(128 files) passed.
+
+Generated LocalResidentTextPhase relation conformance and actual TLC
+passed nine positive models and 45 expected mutant counterexamples,
+including the added refresh admission/receipt/join model and six
+mutants. The direct native configuration directory driver had zero
+outstanding allocations or errors under unsuppressed Memcheck.
+Actual optional Python provider process Memcheck completed the physical
+refresh but exit code 99: 240 bytes definite, 1,584 possible, zero
+indirect, no reported invalid accesses, only standard FDs at exit.
+Independent import-only of the same physical facade reproduces 240
+definite/1,696 possible bytes. No whole-process leak-free claim.
+Logs: `build/native-resident-cutover-direct/index-refresh-*`.
+
+This is actual independent human Memory maintenance, not a general
+model tool loop, provider lifecycle or complete MemoryService replacement.
+The release source gate remains refused with 18 legacy construction/
+effect sites. No production activation or remote CI.

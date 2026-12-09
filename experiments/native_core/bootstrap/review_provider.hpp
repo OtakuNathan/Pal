@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/review_facet.hpp"
+#include "../history/memory_index_refresh.hpp"
 #include <memory>
 
 namespace pal::native_v1::bootstrap {
@@ -23,6 +24,7 @@ public:
 class ReviewProviderFactory {
 public:
   virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
+  virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept { return {}; }
   virtual ~ReviewProviderFactory() = default;
 };
 }

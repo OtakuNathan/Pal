@@ -16,10 +16,7 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
     configure_native_configuration_arguments(providers, ("memory", "providers"))
     configure_native_configuration_arguments(inspect, ("memory", "inspect"))
     refresh = commands.add_parser("refresh-indexes", help="Refresh a bounded batch of pending embeddings")
-    refresh.add_argument("name", nargs="?")
-    refresh.add_argument("--limit", type=int, default=32)
-    refresh.add_argument("--retry-failed", action="store_true")
-    add_config_options(refresh, online=True)
+    configure_native_configuration_arguments(refresh, ("memory", "refresh-indexes"))
     for name in ("attach", "detach", "swap"):
         command = commands.add_parser(name)
         command.add_argument("name")

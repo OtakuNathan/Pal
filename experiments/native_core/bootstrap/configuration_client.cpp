@@ -200,7 +200,7 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
   }
   return finish(Response{std::move(object)});
 }
-int render_exchange(Reply result, bool json) {
+int render_exchange(Reply result, bool json, bool domain_exit = false) {
   if(auto* failure = std::get_if<Failure>(&result)) return error(std::move(*failure), json);
   auto response = std::get<Response>(std::move(result));
   bool ok = response.body.at("ok") == true;
@@ -209,7 +209,10 @@ int render_exchange(Reply result, bool json) {
         Json{
             {"status", "error"}, {"error", "Configuration socket release failed"}, {"cleanup", response.cleanup}, {"owner_response", std::move(response.body)}},
         json);
-  if(ok) return emit(response.body.at("result").dump(2), stdout, 0);
+  if(ok) {
+    auto const& result = response.body.at("result");
+    return emit(result.dump(2), stdout, domain_exit && (!result.is_object() || !result.contains("status") || result["status"] != "ok") ? 2 : 0);
+  }
   auto owner_error = std::move(response.body.at("error"));
   return error(Json{{"status", "error"}, {"error", owner_error.at("message")}, {"owner_error", std::move(owner_error)}}, json);
 }
@@ -261,6 +264,15 @@ int configuration_memory_live(std::string root, bool providers, std::optional<st
   if(provider) params["name"] = std::move(*provider);
   return render_exchange(
       exchange(std::move(root), providers ? ConfigurationQuery::memory_providers : ConfigurationQuery::memory_inspect, timeout_ms, std::move(params)), json);
+}
+int configuration_memory_refresh_live(std::string root, memory::index_refresh::Request request, bool json, std::uint32_t timeout_ms) {
+  std::error_code ec;
+  auto directory = std::filesystem::canonical(std::move(root), ec);
+  if(ec || !std::filesystem::is_directory(directory, ec))
+    return error(Json{{"status", "error"}, {"error", "Runtime root unavailable"}, {"outcome", "not_submitted"}}, json);
+  Json params{{"limit", request.limit}, {"retry_failed", request.retry_failed}};
+  if(request.provider) params["name"] = std::move(*request.provider);
+  return render_exchange(exchange(directory.string(), ConfigurationQuery::memory_refresh, timeout_ms, std::move(params)), json, true);
 }
 int configuration_cache_live(std::string root, model::cache_configuration::Patch patch, bool json, std::uint32_t timeout_ms) {
   namespace c = model::cache_configuration;
