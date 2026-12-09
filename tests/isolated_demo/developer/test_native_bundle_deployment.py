@@ -1366,3 +1366,98 @@ db.close()
             value[key] = json.loads(value[key])
         return value
     assert comparable(old_rows[expected_id]) == comparable(selected)
+
+
+def test_common_bundle_preserves_passive_execution_metadata(tmp_path, provider):
+    """Old logical metadata survives actual encrypted restore without entering model wire."""
+    import asyncio
+    import sys
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+
+    pinned = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not pinned:
+        pytest.skip("pinned independent legacy source required")
+    legacy = Path(pinned).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    assert not subprocess.check_output(["git", "-C", str(legacy), "status", "--porcelain", "--", "src"], text=True).strip()
+    executable = _build() / "pal-native"
+    root = tmp_path / "r"
+    url, seen = provider
+    _seed(root, url)
+
+    async def run(question, sequence):
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"] and ready["checkpoint"] == sequence, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"clock-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                return await asyncio.wait_for(collect(), 30)
+            assert (await send(question))[-1]["type"] == "llm_done"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+
+    asyncio.run(run("first fixture question", 0))
+    journal = open_resident_journal(root)
+    previous = journal.read()
+    assert previous["sequence"] == 3
+    execution = previous["modules"]["execution"]["payload"]
+    # Author the canonical historical metadata in the actual, separately pinned
+    # Python owner. No fixture reads or mutations of those file keys are performed.
+    script = """
+import json, sys
+from pal.execution.session_state import FileSnapshot, FileResultLease, InMemoryLogicalExecutionState
+state = json.load(sys.stdin)
+session = state['sessions']['pal:resident']
+session['snapshots']['fixture:expires'] = FileSnapshot('fixture:expires', 'fixture-digest', 8, False, 1, 2).to_dict()
+session['snapshots']['fixture:retained'] = FileSnapshot('fixture:retained', 'fixture-other', 0, True, 1, 6, 'mutation').to_dict()
+session['file_results']['fixture-result'] = FileResultLease('fixture-result', 'fixture:expires', 'fixture-digest', 8,
+    ((1, 3),), ((4, 5),), ('fixture-parent',), created_user_turn=1, line_fragments=((6, 1, 2, 4),)).to_dict()
+owner = InMemoryLogicalExecutionState()
+owner.install_prepared_state(owner.prepare_restore_state(state))
+print(json.dumps(owner.snapshot_state()))
+"""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(legacy / "src"),
+           "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"}
+    output = subprocess.run([sys.executable, "-c", script], cwd=legacy, env=env,
+                            input=json.dumps(execution["logical_execution"]), capture_output=True, text=True, timeout=20)
+    assert output.returncode == 0, output.stderr
+    execution["logical_execution"] = json.loads(output.stdout)
+    assert journal.save(previous)
+    assert journal.sequence == 4
+    journal.close()
+    before = execution["logical_execution"]["sessions"]["pal:resident"]
+    asyncio.run(run("second fixture question", 4))
+    final = open_resident_journal(root, read_only=True).read()
+    assert final["sequence"] == 7
+    payload = final["modules"]["execution"]["payload"]
+    after = payload["logical_execution"]["sessions"]["pal:resident"]
+    assert after["current_user_turn"] == 2
+    assert after["file_results"] == before["file_results"]
+    assert after["snapshots"] == {"fixture:retained": before["snapshots"]["fixture:retained"]}
+    assert payload["result_snapshots"] == {"refs": []}
+    assert len(seen) == 2
+    assert all("fixture-digest" not in json.dumps(body) and "fixture-result" not in json.dumps(body) for body in seen)

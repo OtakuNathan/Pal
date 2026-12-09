@@ -10095,3 +10095,32 @@ legacy/common end-to-end cases passed, along with the native epoch
 CTest. The actual warm-upgrade fixture's two native processes under
 Valgrind reported zero definite, indirect or possible losses and zero
 memory access errors. Existing generated phase relations were reused.
+
+### Passive Execution v2 logical checkpoint records
+
+The common ordinary-human composition now restores and captures the
+canonical typed logical snapshot and result records using its existing
+native logical Store. It preserves the exact legacy field and tuple
+structure and uses the Store's existing semantic-turn expiration, not
+a second clock or parallel restore state machine. Record keys and
+numeric representations are checked before install. The private port
+still exports only capture and semantic user ticks: no file-operation
+API, grant or additional tool is mounted, and no private records are
+sent to the provider. A nonempty separate result-snapshot reference
+ledger still requires its corresponding owner and remains refused.
+
+The actual common socket fixture begins a private ordinary turn,
+persists records authored and normalized by the independently pinned
+Python logical owner into its authenticated journal, then restarts the
+native process and completes another ordinary turn. It checks exact
+retained metadata, expiration at the next semantic turn, and absence
+of metadata in the provider request. The native module test also
+checks roundtrip capture and malformed identities, ranges, source,
+retired state and nonempty reference-ledger refusal.
+
+Direct exception-disabled Lease-checked Release build passed. Eight
+focused bundle tests and the passive Execution CTest passed. The
+two actual socket runs under Memcheck reported zero definite, indirect
+or possible losses and zero memory access errors. Existing generated
+logical restore/lifetime phases were reused without topology changes.
+No production activation or push.

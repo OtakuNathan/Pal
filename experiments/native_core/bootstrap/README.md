@@ -101,12 +101,14 @@ tool calls. Detached `check-restore` can prepare Memory against that
 complete descriptor inventory. The independent ordinary human host may
 explicitly declare all three modules: its passive Execution clock uses
 the real native logical-state Store to prepare/install and capture the
-canonical v2 semantic lifetime, input counters and turn contexts.
-Ordinary admitted user input advances that owner and is checkpointed
-alongside Memory and Checklist. A checkpoint carrying result snapshots,
-file snapshot metadata or file-result ownership requires a corresponding
-result owner and is refused before generation; this composition grants
-no tool or file access. Omitting a persisted module remains a refusal.
+canonical v2 semantic lifetime, input counters, turn contexts and logical
+file-result/snapshot records. Ordinary admitted user input advances that
+owner, expires logical snapshots and is checkpointed alongside Memory and
+Checklist. The records are retained as private state, not provider input
+or a file-access interface. Separate nonempty result snapshot references
+still require their corresponding storage owner and are refused before
+generation. This composition grants no tool or file access. Omitting a
+persisted module remains a refusal.
 The installed bundle now declares this exact three-module roster too,
 without a private deployment override. Its explicit cold introduction
 policy recognizes only the authenticated predecessor Memory-only and

@@ -1552,12 +1552,52 @@ void passive_execution_clock() {
   corrupt["execution"]["payload"]["result_snapshots"]["refs"].push_back(p::Json::object());
   auto unsupported = take<b::PassiveModuleFault>(restore(std::move(corrupt)));
   check(unsupported.module == "execution" && unsupported.stage == b::PassiveStage::prepare);
+  // Passive metadata only: the owner exposes capture and semantic ticks,
+  // not the file access surfaces of the underlying logical Store.
+  auto& session = modules["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"];
+  session["snapshots"]["fixture:one"] = {{"file_key", "fixture:one"}, {"digest", "fixture-digest"}, {"total_lines", 8},    {"complete", false},
+                                         {"created_user_turn", 1},    {"expires_at_user_turn", 3},  {"source", "delivery"}};
+  session["snapshots"]["fixture:two"] = {{"file_key", "fixture:two"}, {"digest", "fixture-other"}, {"total_lines", 0},    {"complete", true},
+                                         {"created_user_turn", 2},    {"expires_at_user_turn", 7}, {"source", "mutation"}};
+  session["file_results"]["fixture-result"] = {{"result_id", "fixture-result"},
+                                               {"file_key", "fixture:one"},
+                                               {"digest", "fixture-digest"},
+                                               {"total_lines", 8},
+                                               {"standalone_ranges", p::Json::array({p::Json::array({1, 3})})},
+                                               {"inherited_ranges", p::Json::array({p::Json::array({4, 5})})},
+                                               {"parent_result_ids", p::Json::array({"parent-fixture"})},
+                                               {"empty_file", false},
+                                               {"complete_file", false},
+                                               {"operation", "read"},
+                                               {"before_digest", ""},
+                                               {"created_user_turn", 2},
+                                               {"line_fragments", p::Json::array({p::Json::array({6, 1, 2, 4})})}};
+  auto expected = modules["execution"]["payload"];
+  auto bad = modules;
+  bad["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["snapshots"]["fixture:one"]["file_key"] = "different";
+  check(take<b::PassiveModuleFault>(restore(std::move(bad))).stage == b::PassiveStage::prepare);
+  bad = modules;
+  bad["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["file_results"]["fixture-result"]["standalone_ranges"][0][1] = -1;
+  check(take<b::PassiveModuleFault>(restore(std::move(bad))).stage == b::PassiveStage::prepare);
+  bad = modules;
+  bad["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["snapshots"]["fixture:one"]["source"] = "unknown";
+  check(take<b::PassiveModuleFault>(restore(std::move(bad))).stage == b::PassiveStage::prepare);
+  bad = modules;
+  bad["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["retired"] = true;
+  check(take<b::PassiveModuleFault>(restore(std::move(bad))).stage == b::PassiveStage::install);
   auto restored = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore(modules));
+  auto roundtrip = take<b::PassiveContributions>(restored->capture());
+  auto decoded = p::decode_value(std::move(roundtrip[1].payload.bytes));
+  check(decoded.failure.ok() && decoded.value == expected);
   check(!restored->record_user("turn-three"));
   auto again = take<b::PassiveContributions>(restored->capture());
   auto next = p::decode_value(std::move(again[1].payload.bytes));
   check(next.failure.ok() && next.value["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 3);
   check(next.value["turn_contexts"].size() == 3);
+  auto& restored_session = next.value["logical_execution"]["sessions"]["pal:resident"];
+  check(restored_session["snapshots"].size() == 1 && restored_session["snapshots"]["fixture:two"] == session["snapshots"]["fixture:two"]);
+  check(restored_session["file_results"] == session["file_results"]);
+
   auto original = take<b::PassiveContributions>(candidate->capture());
   check(original[1].payload.bytes == captured[1].payload.bytes);
 }
