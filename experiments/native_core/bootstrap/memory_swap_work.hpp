@@ -1,5 +1,6 @@
 #pragma once
 #include "review_provider.hpp"
+#include "../channel/user_route.hpp"
 #include "../history/memory_swap_index_runner.hpp"
 #include "../history/memory_swap_generation_runner.hpp"
 #include "../history/memory_swap_status_reader.hpp"
@@ -65,13 +66,17 @@ struct AbortGeneration {
   memory::swap_generation::Prepared work;
   std::string diagnostic;
 };
-enum class NoticeAuthority { operator_delivered, no_route };
+struct InspectNoticeRoute {
+  std::string root;
+};
+enum class NoticeAuthority { operator_delivered, no_route, external_delivered, refused, cold_refused };
 struct FinishGeneration {
   memory::swap_generation::Prepared work;
   NoticeAuthority authority;
+  std::optional<channel::UserRoute> external{};
 };
 using Command = std::variant<BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration,
-                             AdmitNewGeneration, CopyGeneration, AbortGeneration, FinishGeneration>;
+                             AdmitNewGeneration, CopyGeneration, AbortGeneration, InspectNoticeRoute, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;
@@ -82,6 +87,7 @@ struct Receipt {
   std::optional<ReviewBindingProof> binding{};
   std::optional<memory::index_refresh::Binding> catalogue_binding{};
   bool scanned_jobs = false;
+  std::optional<channel::UserRouteReceipt> notice_route{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot

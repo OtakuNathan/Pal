@@ -988,7 +988,7 @@ public:
   LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override { return transport_.present_delta(route, std::move(text)); }
   std::optional<LocalDeliveryReceipt> take_delivery() noexcept override { return transport_.take_delivery(); }
   bool output_pending() const noexcept override { return transport_.output_pending(); }
-  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string session) noexcept override {
+  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string session, bool) noexcept override {
     session += "-" + std::to_string(route.scope);
     auto scope = "socket:" + endpoint + ":" + session;
     return HumanRouteFacts{Json{{"session_id", std::move(session)}, {"request_id", std::move(request)}, {"control_scope_key", scope}}.dump(), std::move(scope)};
@@ -1342,12 +1342,12 @@ bool LocalHumanSocket::interaction_capable(HumanReplyRoute route) const noexcept
   auto* slot = impl_->select(route);
   return slot && slot->transport->interaction_capable();
 }
-std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route, std::string request, std::string session) {
+std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route, std::string request, std::string session, bool remember) {
   auto* slot = impl_->select(route);
   if(!slot) return {};
   auto endpoint = slot->hub.endpoint();
   if(!endpoint) return {};
-  auto facts = slot->transport->route_facts(route, *endpoint, request, std::move(session));
+  auto facts = slot->transport->route_facts(route, *endpoint, request, std::move(session), remember);
   if(!facts || facts->scope.empty() || facts->reply_target.empty()) return {};
   return channel::UserRoute{std::move(*endpoint), slot->kind, std::move(facts->reply_target), std::move(facts->scope), std::move(request)};
 }
@@ -1399,6 +1399,14 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   return admitted;
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
+LocalDeliveryCode LocalHumanSocket::maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept {
+  if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_ || !done) return LocalDeliveryCode::wrong_route;
+  for(auto const& slot : impl_->slots_) {
+    if(slot->kind == route.channel && slot->admitted(impl_->directory_) && slot->hub.endpoint() == std::optional<std::string>{route.endpoint})
+      return slot->transport->maintenance_notice(std::move(route), std::move(done));
+  }
+  return LocalDeliveryCode::wrong_route;
+}
 bool LocalHumanSocket::output_pending() const noexcept {
   return impl_->on_owner() && !impl_->factory_retired_ &&
          std::ranges::any_of(impl_->slots_, [](auto const& slot) { return slot->transport->output_pending(); });

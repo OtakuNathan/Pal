@@ -23,10 +23,17 @@ Claim == /\ state="Waiting" /\ ~stop /\ ~pause /\ phase!Next /\ event'="Claim"
          /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,hold,work,stop,pause,published,mounted,released,indexed,badStart>>
 Retry == /\ state="Claiming" /\ phase!Next /\ event'="Retry"
          /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,hold,work,stop,pause,published,mounted,released,indexed,badStart>>
-Finalize == /\ state="Claiming" /\ ~stop /\ ~pause /\ notified /\ prepared
-            /\ phase!Next /\ event'="Claimed"
-            /\ work'=TRUE /\ hold'=TRUE /\ prepared'=FALSE /\ badStart'=(stop \/ pause)
-            /\ UNCHANGED <<notified,stop,pause,published,mounted,released,indexed,admitted,copyInFlight>>
+Inspect == /\ state="Claiming" /\ ~stop /\ ~pause /\ notified /\ prepared
+           /\ phase!Next /\ event'="Claimed" /\ hold'=TRUE
+           /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,work,stop,pause,published,mounted,released,indexed,badStart>>
+DeliverNotice == /\ state="InspectingNotice" /\ ~stop /\ ~pause /\ phase!Next /\ event'="DeliverNotice"
+                 /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,hold,work,stop,pause,published,mounted,released,indexed,badStart>>
+Finalize == /\ state \in {"InspectingNotice","DeliveringNotice"} /\ ~stop /\ ~pause /\ notified /\ prepared
+            /\ phase!Next /\ event'="NoticeJoined"
+            /\ work'=TRUE /\ prepared'=FALSE /\ badStart'=(stop \/ pause)
+            /\ UNCHANGED <<notified,stop,pause,published,mounted,released,indexed,admitted,copyInFlight,hold>>
+SkipNotice == /\ state \in {"InspectingNotice","DeliveringNotice"} /\ (stop \/ pause) /\ phase!Next /\ event'="Join"
+              /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,hold,work,stop,pause,published,mounted,released,indexed,badStart>>
 SkipClaim == /\ state="Claiming" /\ (stop \/ pause) /\ phase!Next /\ event'="Join"
              /\ hold'=TRUE
              /\ UNCHANGED <<admitted,copyInFlight,prepared,notified,work,stop,pause,published,mounted,released,indexed,badStart>>
@@ -44,10 +51,11 @@ Done == /\ state \in {"Admitting","Copying","Notice","Waiting","Pausing","Aborti
         /\ UNCHANGED <<notified,hold,work,stop,pause,published,mounted,released,indexed,badStart>>
 Request == /\ state#"Idle" /\ stop' \in BOOLEAN /\ pause' \in BOOLEAN /\ (stop => stop') /\ (pause => pause')
            /\ UNCHANGED <<state,event,admitted,copyInFlight,prepared,notified,hold,work,published,mounted,released,indexed,badStart>>
-Next == Begin \/ Admission \/ Notice \/ Copy \/ CopyPause \/ Abort \/ Claim \/ Retry \/ Finalize \/ SkipClaim \/ Join \/ Release \/ Pause \/ Done \/ Request
+Next == Begin \/ Admission \/ Notice \/ Copy \/ CopyPause \/ Abort \/ Claim \/ Retry \/ Inspect \/ DeliverNotice \/ Finalize \/ SkipNotice \/ SkipClaim \/ Join \/ Release \/ Pause \/ Done \/ Request
 CustodySpec == Init /\ [][Next]_vars
 CopyCustody == ~copyInFlight \/ (state="Copying" /\ notified /\ ~admitted /\ ~hold)
-FinalCustody == ~work \/ (hold /\ notified /\ ~prepared /\ ~copyInFlight)
+FinalCustody == (~work \/ (hold /\ notified /\ ~prepared /\ ~copyInFlight))
+                /\ (state \in {"InspectingNotice","DeliveringNotice"} => hold /\ prepared /\ ~work)
 PauseCustody == state#"Pausing" \/ (~hold /\ ~work /\ ~copyInFlight)
 IdleCustody == state#"Idle" \/ (~hold /\ ~work /\ ~prepared /\ ~admitted /\ ~copyInFlight)
 IndexCustody == ~indexed \/ (published /\ mounted /\ released)

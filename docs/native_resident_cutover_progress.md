@@ -14360,3 +14360,60 @@ mount, unobserved cold route and stale selected route. Contract mypy
 (128 files) and targeted strict mypy (2 files) passed. This does not
 yet connect the Native maintenance lease or enable real deployed
 providers; the strict production source gate remains unchanged.
+
+### Actual common Resident maintenance notice and closing custody
+
+The independent executable now takes the maintenance lease before a
+separate FF route observation and optional fixed human sleep notice.
+The generated generation background relation owns InspectingNotice
+and DeliveringNotice before Finalizing. The physical language ABI 15
+advertises notice capability at mount; Portal carries only the exact
+notice ticket and matching route facts. The actual mounted channel
+reuses the physical receipt queue and the retained, explicitly
+selected persistence handle. Other route snapshots cannot overwrite
+it. No arbitrary presentation string, new reply token, or detached
+address resolution has been introduced. The final worker rechecks the
+identical durable external route before acquiring the writer fence.
+Absent route and local operator delivery retain their old contracts;
+a failed physical receipt never becomes a successful no-route proof.
+
+While the hold is active, new human ingress remains buffered rather
+than rewriting the last-user route. The actual shutdown regression
+exposed a preexisting Resident view-comparison omission: quiescing did
+not participate in revision equality. The owner now observes the live
+close latch even before its publication tick, and the generation
+continuation joins the exact notice before releasing the lease without
+starting final work after stop. Pause uses the same joined boundary.
+
+Actual common resident and language-image fixture verification:
+76 related tests passed, including delivery before freeze, failed
+delivery, changed route after delivery, buffered ordinary input,
+pause, and shutdown during notice. Independent actual no-exception
+resident CTest passed; direct Memcheck had no access errors or
+definite/indirect loss (200 bytes still reachable). Actual TLC with
+the regenerated phase and custody models passed, along with 2816
+existing native transition/guard comparisons and four new expected
+notice proof counterexamples. Contract and targeted strict mypy and
+formal inventory passed.
+
+Unsuppressed whole-process Memcheck of the actual notice, migration,
+index and continued ordinary dialogue completed behaviorally, but
+exited 99: 240 bytes definite loss in three Pydantic extension
+module-import allocations, zero indirect loss, 1584 possibly lost
+bytes in the Python extensions, 3 standard descriptors, and no
+invalid accesses in the log. An independent current environment
+import-only run (pydantic_core and jsonschema) reproduces 240 bytes
+definite loss, matching the older whole-process image result. This
+is not a clean whole-process leak gate.
+
+Cold automatic prepublication recovery still requires no persisted
+route: a fresh physical instance does not fabricate an authenticated
+reply target from JSON. Production provider registration/opt-in,
+new module contribution registration and final full public Native
+composition remain open. The source gate still reports 18 old
+construction/effect sites. No deployment or remote CI.
+
+Final related cross-provider, cold prepublication, provider lifecycle
+and common generation regression: 47 passed. The cold refusal keeps
+its original diagnostic even if the newly observed route disappears
+before final work; it cannot be promoted to notice-free authority.

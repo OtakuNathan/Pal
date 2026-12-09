@@ -1006,6 +1006,10 @@ public:
           return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && resident_view_ && resident_view_().serving &&
                  !resident_view_().quiescing;
         },
+        [this] { return !resident_view_ || resident_view_().quiescing; },
+        [this](channel::UserRoute route, swap_work::GenerationBackground::Notice done) {
+          return effects_.maintenance_notice(std::move(route), std::move(done));
+        },
         [this](memory::swap_generation::Result const& value) { return mount_generation(value); },
         [this](std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
           generation_final(std::move(id), std::move(value), mounted, released, skip);

@@ -1099,8 +1099,8 @@ private:
   static bool same_view(View const& a, View const& b) {
     if(a.phase.index() != b.phase.index() || a.barriers != b.barriers || a.pending_users != b.pending_users || a.other_work != b.other_work ||
        a.pending_owner_events != b.pending_owner_events || a.owner_work_active != b.owner_work_active || a.source_scan_pending != b.source_scan_pending ||
-       a.serving != b.serving || a.compaction_active != b.compaction_active || a.control_hold.has_value() != b.control_hold.has_value() ||
-       a.temporary_hold.has_value() != b.temporary_hold.has_value())
+       a.serving != b.serving || a.quiescing != b.quiescing || a.compaction_active != b.compaction_active ||
+       a.control_hold.has_value() != b.control_hold.has_value() || a.temporary_hold.has_value() != b.temporary_hold.has_value())
       return false;
     if(a.control_hold && (a.control_hold->reference != b.control_hold->reference || a.control_hold->kind != b.control_hold->kind)) return false;
     if(a.temporary_hold && (a.temporary_hold->reference != b.temporary_hold->reference || a.temporary_hold->kind != b.temporary_hold->kind)) return false;
@@ -2359,7 +2359,14 @@ private:
               if(owner.kind != TurnKind::chat) return Enqueue::invalid;
               return post(Event(Interrupt{std::move(owner)}));
             },
-            [this]() { return active_owner_ == this ? view() : View{}; },
+            [this]() {
+              if(active_owner_ != this) return View{};
+              auto result = view();
+              // The owner can observe a stop latch before its queued
+              // publication tick; do not start new held work in that gap.
+              result.quiescing = closing_.load(std::memory_order_acquire);
+              return result;
+            },
             [this]() {
               if(active_owner_ != this || closing_.exchange(true, std::memory_order_acq_rel)) return;
               // The owner cannot wait on its own queue. A full queue already

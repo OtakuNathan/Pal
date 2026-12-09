@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogue.hpp"
 #include "model_refresh_values.hpp"
+#include "../channel/user_route.hpp"
 #include "pal_native/resident.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -57,6 +58,7 @@ public:
     return Enqueue::invalid;
   }
   virtual Enqueue retry_compact_proposals(std::string, std::string, std::function<void()>) noexcept { return Enqueue::invalid; }
+  virtual bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept { return false; }
   virtual void quiesce() noexcept {}
   virtual ~DialogueTextSink() = default;
 };
@@ -151,6 +153,7 @@ public:
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
+  bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept;
   void quiesce(std::function<void()> joined) noexcept;
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;

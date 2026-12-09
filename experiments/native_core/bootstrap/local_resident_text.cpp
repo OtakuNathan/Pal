@@ -587,7 +587,7 @@ class LocalResidentTextChannel::Impl {
     } else if(history::human_body_code(std::get<history::HumanBody>(message.envelope.input)) == history::HumanBodyCode::invalid)
       return dispatch_route(std::move(input));
     auto route = message.envelope.route;
-    auto value = socket_->user_route(route, message.request_id, session_);
+    auto value = socket_->user_route(route, message.request_id, session_, true);
     if(!value) return refuse_route(std::move(input), "Native human route identity refused.");
     route_write_.emplace(std::move(input));
     ++report_.route_writes;
@@ -693,7 +693,9 @@ class LocalResidentTextChannel::Impl {
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
-    if((configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
+    if((configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users ||
+       (facts.control_hold && facts.control_hold->kind == ControlWorkKind::memory_maintenance))
+      return;
     for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
       if(auto* request = std::get_if<LocalSocketMessage>(&item)) remember_route(RouteInput(std::move(*request)));
@@ -896,6 +898,11 @@ public:
     pending_.reset();
     wake();
   }
+  bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !socket_ || !done) return false;
+    return socket_->maintenance_notice(std::move(route), [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); }) ==
+           LocalDeliveryCode::ok;
+  }
   void quiesce() noexcept {
     if(on_owner()) stop_admission();
   }
@@ -954,6 +961,9 @@ Enqueue LocalResidentTextChannel::stage_compact_proposal(std::string binding, st
 }
 Enqueue LocalResidentTextChannel::retry_compact_proposals(std::string binding, std::string message, std::function<void()> done) noexcept {
   return impl_->retry_compact_proposals(std::move(binding), std::move(message), std::move(done));
+}
+bool LocalResidentTextChannel::maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
+  return impl_->maintenance_notice(std::move(route), std::move(done));
 }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }
 void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(std::move(done)); }

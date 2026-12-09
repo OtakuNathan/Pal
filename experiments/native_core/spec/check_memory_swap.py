@@ -232,7 +232,7 @@ def main() -> int:
         check(custody, "generation_background_custody", support=generation_background)
         source = custody.read_text()
         for name, action, guard, substitute, invariant in (
-            ("generation_bg_unheld", "Finalize", "hold'=TRUE", "hold'=FALSE", "FinalCustody"),
+            ("generation_bg_unheld", "Inspect", "hold'=TRUE", "hold'=FALSE", "FinalCustody"),
             ("generation_bg_copy_before_notice", "Notice", "notified'=TRUE", "notified'=FALSE", "CopyCustody"),
             ("generation_bg_copy_pause_unjoined", "CopyPause", "copyInFlight'=FALSE", "copyInFlight'=TRUE", "PauseCustody"),
             ("generation_bg_not_notified", "Finalize", "UNCHANGED <<notified,stop", "notified'=FALSE /\\ UNCHANGED <<stop", "FinalCustody"),
@@ -249,6 +249,23 @@ def main() -> int:
             module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=generation_background)
+        sleep_notice = SPEC / "MemorySwapSleepNotice.tla"
+        check(sleep_notice, "sleep_notice")
+        source = sleep_notice.read_text()
+        for name, guard, substitute, invariant in (
+            ("sleep_notice_receipt", r"observed>1 /\ receipt /\ route=observed", r"observed>1 /\ route=observed", "ExactExternal"),
+            ("sleep_notice_changed", r"receipt /\ route=observed", "receipt", "ExactExternal"),
+            ("sleep_notice_unjoined", r"Release == /\ held /\ ~pending", r"Release == /\ held", "NoPendingRelease"),
+            ("sleep_notice_cold_socket", r"operator /\ observed<=1 /\ route<=1", r"observed<=1 /\ route<=1", "ColdNoticeFree"),
+        ):
+            if guard not in source:
+                raise RuntimeError(f"missing sleep notice mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / sleep_notice.name
+            module.write_text(source.replace(guard, substitute, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SleepSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
         cold_prepublication = SPEC / "MemorySwapColdPrepublication.tla"
         check(cold_prepublication, "cold_prepublication")
         source = cold_prepublication.read_text()

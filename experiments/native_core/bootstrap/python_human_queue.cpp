@@ -151,9 +151,14 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
-    bool interactive = false;
+    bool interactive = false, sleep_notice = false;
     if(PyTuple_CheckExact(row)) {
-      if(PyTuple_GET_SIZE(row) != 2 || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      auto n = PyTuple_GET_SIZE(row);
+      if((n != 2 && n != 3) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if(n == 3) {
+        if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
+        sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
+      }
       interactive = PyTuple_GET_ITEM(row, 1) == Py_True;
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -163,8 +168,8 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
       PyErr_Clear();
       return {};
     }
-    if(fd < 0 && interactive) return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd), interactive};
+    if(fd < 0 && (interactive || sleep_notice)) return {};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -229,8 +234,16 @@ template <> struct py_backend::converter<b::QueuedHumanDelivery> {
         b::QueuedHumanReceipt{*ticket, *code == 0 ? b::LocalDeliveryCode::ok : b::LocalDeliveryCode::io, static_cast<std::size_t>(*written)}};
   }
 };
+template <> struct py_backend::converter<b::QueuedSleepNotice> {
+  static PyObject* to(context_t& ctx, b::QueuedSleepNotice value) {
+    return Py_BuildValue("(KNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.reply_target)));
+  }
+};
 template <> struct py_backend::converter<b::QueueRouteKey> {
   static PyObject* to(context_t& ctx, b::QueueRouteKey value) {
+    if(value.remember)
+      return Py_BuildValue("(NKO)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token), Py_True);
     return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token));
   }
 };
@@ -282,14 +295,15 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
 }
 class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
-  Backend::context_t open_, input_, snapshot_, submit_, receipt_, close_;
+  Backend::context_t open_, input_, snapshot_, submit_, notice_, receipt_, close_;
   int fd_ = -1;
-  bool attempted_ = false, contexts_live_ = false, interactive_ = false;
+  bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
     snapshot_ = {};
     submit_ = {};
+    notice_ = {};
     receipt_ = {};
     close_ = {};
     contexts_live_ = false;
@@ -315,10 +329,18 @@ public:
                                              std::move(value.version), ticket_);
       fd_ = receipt.fd;
       interactive_ = receipt.interactive;
+      sleep_notice_ = receipt.sleep_notice;
+      if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
     });
   }
   bool interaction_capable() const noexcept override { return interactive_; }
+  bool sleep_notice_capable() const noexcept override { return sleep_notice_; }
+  LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
+    if(!sleep_notice_) return LocalDeliveryCode::wrong_route;
+    auto result = checked(-1, [&] { return portal::call_submit_sleep_notice(notice_, ticket_, std::move(value)); });
+    return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
+  }
   int wake_fd() noexcept override { return fd_; }
   QueuedHumanIngress take_input() noexcept override {
     return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });
@@ -335,6 +357,7 @@ public:
   }
   bool close() noexcept override {
     interactive_ = false;
+    sleep_notice_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

@@ -111,7 +111,7 @@ public:
     return result;
   }
   bool output_pending() const noexcept override { return !receipts_.empty(); }
-  std::optional<b::HumanRouteFacts> route_facts(b::HumanReplyRoute route, std::string endpoint, std::string request, std::string) noexcept override {
+  std::optional<b::HumanRouteFacts> route_facts(b::HumanReplyRoute route, std::string endpoint, std::string request, std::string, bool) noexcept override {
     if(!exact(route, request)) return {};
     return b::HumanRouteFacts{b::presentation::Json{{"opaque_peer", "private-fixture-peer"}, {"private_request", request}}.dump(),
                               "fixture:" + endpoint + ":actor"};

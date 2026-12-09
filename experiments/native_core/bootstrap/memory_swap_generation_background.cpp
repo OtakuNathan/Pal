@@ -41,6 +41,8 @@ struct GenerationBackground::Impl {
   Claim claim;
   Release release;
   Ready ready;
+  Closing closing;
+  DeliverNotice deliver_notice;
   Mount mount;
   Final final;
   Idle idle;
@@ -55,9 +57,9 @@ struct GenerationBackground::Impl {
   std::optional<ControlLease> hold;
   uv_timer_t* timer = nullptr;
   bool stopping = false, mounted = false, released = false, final_work_lost = false, pausing = false;
-  Impl(uv_loop_s& l, std::string r, Claim c, Release re, Ready rd, Mount m, Final f, Idle i, Fatal ft)
-      : loop(&l), root(std::move(r)), claim(std::move(c)), release(std::move(re)), ready(std::move(rd)), mount(std::move(m)), final(std::move(f)),
-        idle(std::move(i)), fatal(std::move(ft)) {
+  Impl(uv_loop_s& l, std::string r, Claim c, Release re, Ready rd, Closing cstop, DeliverNotice n, Mount m, Final f, Idle i, Fatal ft)
+      : loop(&l), root(std::move(r)), claim(std::move(c)), release(std::move(re)), ready(std::move(rd)), closing(std::move(cstop)),
+        deliver_notice(std::move(n)), mount(std::move(m)), final(std::move(f)), idle(std::move(i)), fatal(std::move(ft)) {
     timer = new(std::nothrow) uv_timer_t{};
     if(timer && uv_timer_init(loop, timer)) {
       delete timer;
@@ -126,14 +128,13 @@ struct GenerationBackground::Impl {
     if(phase.state() != S::Claiming) std::terminate();
     if(auto* value = std::get_if<ControlClaimed>(&receipt)) {
       hold = value->owner;
+      if(closing()) stopping = true;
       if(stopping || pause_reply) {
         move<E::Join>();
         return release_hold();
       }
       move<E::Claimed>();
-      auto work = std::move(*prepared);
-      prepared.reset();
-      return dispatch(FinishGeneration{std::move(work), authority});
+      return dispatch(InspectNoticeRoute{root});
     }
     move<E::Retry>();
     if(pause_reply) return pause_work();
@@ -142,6 +143,36 @@ struct GenerationBackground::Impl {
       return abort(std::move(work), "Migration interrupted; resume this job");
     }
     arm();
+  }
+  void finish_notice(NoticeAuthority proof, std::optional<channel::UserRoute> route = {}) noexcept {
+    // Resident shutdown waits on this exclusive hold, so the eventual
+    // service shutdown callback is too late to fence final work.
+    if(closing()) stopping = true;
+    if(stopping || pause_reply) {
+      move<E::Join>();
+      return release_hold();
+    }
+    move<E::NoticeJoined>();
+    auto work = std::move(*prepared);
+    prepared.reset();
+    dispatch(FinishGeneration{std::move(work), proof, std::move(route)});
+  }
+  void inspect_notice(Receipt receipt) noexcept {
+    if(closing()) stopping = true;
+    if(stopping || pause_reply) return finish_notice(NoticeAuthority::refused);
+    if(receipt.work_error || !receipt.notice_route || !receipt.notice_route->failure.ok())
+      return finish_notice(authority == NoticeAuthority::no_route ? NoticeAuthority::cold_refused : NoticeAuthority::refused);
+    auto route = std::move(receipt.notice_route->value);
+    if(!route) return finish_notice(authority);
+    if(authority == NoticeAuthority::no_route) return finish_notice(NoticeAuthority::cold_refused);
+    if(route->channel == "socket") return finish_notice(authority);
+    move<E::DeliverNotice>();
+    auto exact = *route;
+    auto accepted = deliver_notice(std::move(*route), [this, exact = std::move(exact)](bool delivered) mutable {
+      if(phase.state() != S::DeliveringNotice) std::terminate();
+      finish_notice(delivered ? NoticeAuthority::external_delivered : NoticeAuthority::refused, std::move(exact));
+    });
+    if(!accepted) finish_notice(NoticeAuthority::refused);
   }
   void release_hold() noexcept {
     if(!hold) std::terminate();
@@ -242,6 +273,8 @@ struct GenerationBackground::Impl {
         completed->diagnostic = "Native migration interruption receipt unavailable";
       }
       return terminal();
+    case S::InspectingNotice:
+      return inspect_notice(std::move(receipt));
     case S::Finalizing: {
       if(receipt.generation) completed = std::move(receipt.generation);
       if(receipt.work_error || !completed) {
@@ -280,12 +313,16 @@ struct GenerationBackground::Impl {
     }
   }
 };
-GenerationBackground::GenerationBackground(uv_loop_s& l, std::string root, Claim c, Release r, Ready rd, Mount m, Final f, Idle i, Fatal ft)
-    : impl_(new Impl(l, std::move(root), std::move(c), std::move(r), std::move(rd), std::move(m), std::move(f), std::move(i), std::move(ft))) {}
+GenerationBackground::GenerationBackground(uv_loop_s& l, std::string root, Claim c, Release r, Ready rd, Closing cstop, DeliverNotice n, Mount m, Final f,
+                                           Idle i, Fatal ft)
+    : impl_(new Impl(l, std::move(root), std::move(c), std::move(r), std::move(rd), std::move(cstop), std::move(n), std::move(m), std::move(f), std::move(i),
+                     std::move(ft))) {}
 GenerationBackground::~GenerationBackground() {
   if(impl_->busy() || impl_->timer) std::terminate();
 }
-bool GenerationBackground::valid() const noexcept { return impl_->timer && impl_->claim && impl_->release && impl_->ready && impl_->mount; }
+bool GenerationBackground::valid() const noexcept {
+  return impl_->timer && impl_->claim && impl_->release && impl_->ready && impl_->closing && impl_->deliver_notice && impl_->mount;
+}
 bool GenerationBackground::busy() const noexcept { return impl_->busy(); }
 bool GenerationBackground::running(std::string_view id) const noexcept { return impl_->busy() && impl_->id == id; }
 Enqueue GenerationBackground::start(Command command, std::string id, AdmissionDone done) noexcept {

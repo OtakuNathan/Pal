@@ -53,7 +53,8 @@ class Provider(NativeEndpointAdapter):
             first = (("text", "Compare image: "), ("image", data, "image/png"), ("text", " with this text."))
         if self.mode == "after-image":
             first = (("text", "Follow up after image."),)
-        for i, body in enumerate((first, "/status", "/quit")):
+        bodies = (first,) if self.mode.startswith("memory-notice") else (first, "/status", "/quit")
+        for i, body in enumerate(bodies):
             self.endpoint.accept_raw(
                 {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
                 event_kind=EventKind.USER_MESSAGE,
@@ -65,6 +66,17 @@ class Provider(NativeEndpointAdapter):
     async def _present(self, handle: ResponseHandle, frames: tuple[tuple[str, ...], ...], kind: str) -> None:
         _trace(self.binding, "render")
         request = handle.reply_target["request"]
+        if kind == "maintenance":
+            from pal.channel.native_physical_queue import SLEEP_NOTICE_TEXT
+            assert frames == (("text", SLEEP_NOTICE_TEXT),) and request == "python-private-0"
+            (self.binding.runtime_root / "fixture-entered-notice").touch()
+            async with asyncio.timeout(4):
+                while not (self.binding.runtime_root / "fixture-release-notice").exists():
+                    await asyncio.sleep(.01)
+            if self.mode == "memory-notice-failure":
+                raise OSError("fixture notice delivery refused")
+            self.endpoint.send_reply(handle, SLEEP_NOTICE_TEXT)
+            return
         text = self.partial.get(request, "")
         for frame in frames:
             if frame[0] == "text":
@@ -80,6 +92,8 @@ class Provider(NativeEndpointAdapter):
             if self.mode == "render-failure" and request == "python-private-0":
                 raise OSError("fixture presentation refused")
             self.endpoint.send_reply(handle, text)
+            if self.mode.startswith("memory-notice"):
+                (self.binding.runtime_root / "fixture-ordinary-replied").touch()
 
     async def quiesce(self) -> None:
         _trace(self.binding, "quiesce")
@@ -94,7 +108,7 @@ class Provider(NativeEndpointAdapter):
             raise OSError("fixture stop failed")
 
 
-_registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider),))
+_registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider, sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 
 def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:
@@ -121,6 +135,10 @@ def route_snapshot(ticket, key):
 
 def submit(ticket: str, presentation):
     return _registry.submit(ticket, presentation)
+
+
+def submit_sleep_notice(ticket: str, notice):
+    return _registry.submit_sleep_notice(ticket, notice)
 
 
 def take_receipt(ticket: str):

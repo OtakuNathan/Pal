@@ -203,7 +203,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool]:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool]:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -225,12 +225,14 @@ class PhysicalProviderRegistry:
         owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice)
         self._instances[ticket] = owner
         fd = owner.open()
+        if fd >= 0 and registration.sleep_notice:
+            return (fd, registration.interactive, True)
         return (fd, True) if fd >= 0 and registration.interactive else fd
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()
 
-    def route_snapshot(self, ticket: str, key: tuple[str, int]) -> str | None:
+    def route_snapshot(self, ticket: str, key: tuple[str, int] | tuple[str, int, bool]) -> str | None:
         owner = self._instances.get(ticket)
         return None if owner is None else owner.queue.route_snapshot(*key)
 

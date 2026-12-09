@@ -837,6 +837,9 @@ public:
   bool stop_side(std::string binding, std::string message) noexcept {
     return on_owner() && side_ && side_wait_ && side_->binding == binding && side_->message == message && !owner_->stop(side_wait_->ticket);
   }
+  bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
+    return on_owner() && sink_ && !active_ && !pending_ && !side_ && !catalogue_done_ && sink_->maintenance_notice(std::move(route), std::move(done));
+  }
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
     sink_->quiesce();
@@ -981,6 +984,9 @@ Enqueue DialogueTextEffects::begin_side(DialogueTextDelivery input, DialogueSide
   return impl_->begin_side(std::move(input), std::move(done));
 }
 bool DialogueTextEffects::stop_side(std::string binding, std::string message) noexcept { return impl_->stop_side(std::move(binding), std::move(message)); }
+bool DialogueTextEffects::maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
+  return impl_->maintenance_notice(std::move(route), std::move(done));
+}
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }

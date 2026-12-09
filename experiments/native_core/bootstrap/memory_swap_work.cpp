@@ -178,18 +178,27 @@ Receipt execute(Command command) noexcept {
           receipt.generation =
               memory::swap_generation::detail::fail_claimed(value.work, {}, memory::swap_generation::Stage::aborted, std::move(value.diagnostic), *now);
           return receipt;
+        } else if constexpr(std::is_same_v<T, InspectNoticeRoute>) {
+          Receipt receipt;
+          receipt.notice_route = channel::UserRouteOwner(std::move(value.root)).read();
+          return receipt;
         } else if constexpr(std::is_same_v<T, FinishGeneration>) {
           Receipt receipt;
           {
-            // An exact local operator delivery covers socket-only
-            // maintenance. Until an unsolicited external provider port
-            // is mounted, refuse rather than assume a notice delivered.
+            // The observed persisted route alone has no delivery authority.
+            // An external proof must match the route whose physical receipt
+            // joined under this lease, immediately before freeze.
             channel::UserRouteOwner routes(value.work.root);
             auto route = routes.read();
-            if(!route.failure.ok() || (route.value && (value.authority == NoticeAuthority::no_route || route.value->channel != "socket"))) {
+            const bool authorized =
+                route.failure.ok() && ((value.authority == NoticeAuthority::no_route && !route.value) ||
+                                       (value.authority == NoticeAuthority::operator_delivered && (!route.value || route.value->channel == "socket")) ||
+                                       (value.authority == NoticeAuthority::external_delivered && value.external && route.value == value.external &&
+                                        value.external->channel != "socket"));
+            if(!authorized) {
               receipt.generation.emplace();
               receipt.generation->stage = memory::swap_generation::Stage::notice;
-              receipt.generation->diagnostic = value.authority == NoticeAuthority::no_route
+              receipt.generation->diagnostic = (value.authority == NoticeAuthority::no_route || value.authority == NoticeAuthority::cold_refused)
                                                    ? "Native cold migration now requires an actual sleep notice route"
                                                    : "Memory sleep notice requires an available external user route delivery";
               receipt.generation->failure = memory::swap_generation::detail::record_failure(value.work, receipt.generation->diagnostic, *now);

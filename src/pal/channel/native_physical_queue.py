@@ -161,7 +161,7 @@ class NativePhysicalQueue:
             raise RuntimeError("physical provider lane failed")
         return self._input.popleft() if self._input else None
 
-    def route_snapshot(self, request: str, token: int) -> str | None:
+    def route_snapshot(self, request: str, token: int, remember: bool = False) -> str | None:
         """Only the exact live route may export its existing durable metadata."""
         route = self._routes.get(request)
         if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
@@ -169,7 +169,7 @@ class NativePhysicalQueue:
         # Remember only an exact provider-owned snapshot selected by Native,
         # not the latest merely buffered ingress. Keep one bounded handle
         # after terminal delivery, and never reconstruct it from JSON.
-        if self._sleep_notice:
+        if self._sleep_notice and remember is True:
             self._observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
         return route[2]
 

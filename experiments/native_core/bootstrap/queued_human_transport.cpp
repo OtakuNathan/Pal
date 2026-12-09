@@ -50,6 +50,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     std::size_t extent;
     LocalDeliveryKind kind;
     std::uint64_t deadline;
+    MaintenanceNoticeDone notice{};
   };
   uv_loop_s* loop_;
   channel::ExternalChannelDeclaration declaration_;
@@ -59,6 +60,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   std::map<std::string, std::uint64_t, std::less<>> actors_;
   std::map<std::uint64_t, Active> active_;
   std::deque<Credit> pending_;
+  std::optional<channel::UserRoute> observed_;
   std::deque<LocalDeliveryReceipt> receipts_;
   uv_poll_t poll_{};
   uv_timer_t deadline_{};
@@ -70,11 +72,17 @@ class QueuedTransport final : public HumanPhysicalTransport {
   void notify() noexcept {
     if(wake_) wake_();
   }
+  void fail_notices(LocalDeliveryCode code) noexcept {
+    for(auto& credit : pending_) {
+      if(auto done = std::exchange(credit.notice, {})) done(code);
+    }
+  }
   void fault() noexcept {
     failure_ = true;
     clean_ = false;
     if(poll_initialized_) (void)uv_poll_stop(&poll_);
     if(deadline_initialized_) (void)uv_timer_stop(&deadline_);
+    fail_notices(LocalDeliveryCode::io);
     notify();
   }
   void arm_deadline() noexcept {
@@ -149,7 +157,14 @@ class QueuedTransport final : public HumanPhysicalTransport {
         fault();
         break;
       }
-      auto credit = pending_.front();
+      auto credit = std::move(pending_.front());
+      if(credit.notice) {
+        pending_.pop_front();
+        arm_deadline();
+        credit.notice(receipt.code);
+        notify();
+        continue;
+      }
       auto active = active_.find(credit.route.request);
       if(active == active_.end() || active->second.route != credit.route) {
         fault();
@@ -299,12 +314,29 @@ public:
     return receipt;
   }
   bool output_pending() const noexcept override { return (!failure_ && !pending_.empty()) || !receipts_.empty(); }
-  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string) noexcept override {
+  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string, bool remember) noexcept override {
     auto found = active_.find(route.request);
     if(found == active_.end() || found->second.route != route || found->second.request != request || found->second.terminal) return {};
-    auto snapshot = port_->route_snapshot({std::move(request), found->second.token});
+    auto snapshot = port_->route_snapshot({request, found->second.token, remember && port_->sleep_notice_capable()});
     if(!snapshot.reply_target || !field(*snapshot.reply_target)) return {};
-    return HumanRouteFacts{std::move(*snapshot.reply_target), endpoint + ":" + found->second.actor};
+    auto scope = endpoint + ":" + found->second.actor;
+    if(remember && port_->sleep_notice_capable())
+      observed_ = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target, scope, std::move(request)};
+    return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
+  }
+  LocalDeliveryCode maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept override {
+    if(!opened_ || closing_ || failure_ || !done || !port_->sleep_notice_capable() || !observed_ || *observed_ != route || !route.correlation)
+      return LocalDeliveryCode::wrong_route;
+    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    auto ticket = next_ticket_;
+    auto code = port_->submit_sleep_notice({ticket, std::move(*route.correlation), std::move(route.reply_target)});
+    if(code != LocalDeliveryCode::ok) return code;
+    ++next_ticket_;
+    uv_update_time(loop_);
+    pending_.push_back({ticket, {}, sleep_notice_text.size(), LocalDeliveryKind::terminal, uv_now(loop_) + receipt_timeout_ms, std::move(done)});
+    arm_deadline();
+    notify();
+    return code;
   }
   void close_wakeup(std::function<void()> wake) noexcept override { wake_ = std::move(wake); }
   bool close_started() const noexcept override { return closing_; }
@@ -312,6 +344,8 @@ public:
     if(closing_) return;
     closing_ = true;
     clean_ = clean_ && pending_.empty() && receipts_.empty();
+    fail_notices(LocalDeliveryCode::cleanup);
+    observed_.reset();
     input_.clear();
     active_.clear();
     handles_to_join_ = unsigned(poll_initialized_) + unsigned(deadline_initialized_);

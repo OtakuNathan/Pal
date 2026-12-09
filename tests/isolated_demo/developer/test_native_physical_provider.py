@@ -342,7 +342,7 @@ def test_fixed_sleep_notice_uses_only_exact_observed_physical_handle(enabled):
             assert queue.offer(_envelope("endpoint", "selected"), "actor", "text")
             _, request, token, _ = queue.take_input()
             assert queue.submit_sleep_notice(1, request, '{"request":"selected"}') == -1
-            target = queue.route_snapshot(request, token)
+            target = queue.route_snapshot(request, token, True)
             assert target is not None
             assert queue.submit_sleep_notice(1, "unselected", target) == -1
             assert queue.submit_sleep_notice(1, request, "{}") == -1
@@ -362,10 +362,15 @@ def test_fixed_sleep_notice_uses_only_exact_observed_physical_handle(enabled):
                 assert queue.submit_sleep_notice(3, request, target) == 0
                 _, next_request, next_token, _ = queue.take_input()
                 assert queue.route_snapshot(next_request, next_token) is not None
+                # Auxiliary route inspection must not replace the selected notice route.
+                assert queue.submit_sleep_notice(4, request, target) == 0
+                assert queue.route_snapshot(next_request, next_token, True) is not None
                 # A stale admitted ticket must not render to a newer snapshot.
                 assert await queue.render_one(render)
                 assert queue.take_receipt() == (3, 1, 0)
-                assert queue.submit_sleep_notice(4, request, target) == -1
+                assert queue.submit_sleep_notice(5, request, target) == -1
+                assert await queue.render_one(render)
+                assert queue.take_receipt() == (4, 1, 0)
                 assert len(received) == 2
             assert queue.close()
         finally:
@@ -407,11 +412,13 @@ def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
         return registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket)
 
     mount = "physical-1"
-    fd = open_ticket(mount)
+    opened = open_ticket(mount)
+    assert isinstance(opened, tuple) and opened[1:] == (False, True)
+    fd = opened[0]
     assert fd >= 0
     try:
         _, request, token, _ = registry.take_input(mount)
-        target = registry.route_snapshot(mount, (request, token))
+        target = registry.route_snapshot(mount, (request, token, True))
         assert target is not None
         os.read(fd, 1)
         assert registry.submit(mount, (1, request, token, (("text", "answer"),), 6, "terminal")) == 0
@@ -435,7 +442,8 @@ def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
         assert registry.close_queue(mount) == 0
 
     successor = "physical-2"
-    assert open_ticket(successor) >= 0
+    opened = open_ticket(successor)
+    assert isinstance(opened, tuple) and opened[0] >= 0
     try:
         assert registry.submit_sleep_notice(mount, (4, request, target)) == -1
         assert registry.submit_sleep_notice(successor, (4, request, target)) == -1

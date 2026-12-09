@@ -9,14 +9,16 @@ class GenerationBackground final {
 public:
   using Notice = std::function<void(bool)>;
   using AdmissionDone = std::function<void(Receipt, Notice)>;
+  using DeliverNotice = std::function<bool(channel::UserRoute, Notice)>;
   using Claim = std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)>;
   using Release = std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)>;
   using Ready = std::function<bool()>;
+  using Closing = std::function<bool()>;
   using Mount = std::function<bool(memory::swap_generation::Result const&)>;
   using Final = std::function<void(std::string, std::optional<memory::swap_generation::Result>, bool, bool, bool)>;
   using Idle = std::function<void()>;
   using Fatal = std::function<void()>;
-  GenerationBackground(uv_loop_s&, std::string root, Claim, Release, Ready, Mount, Final, Idle, Fatal);
+  GenerationBackground(uv_loop_s&, std::string root, Claim, Release, Ready, Closing, DeliverNotice, Mount, Final, Idle, Fatal);
   ~GenerationBackground();
   GenerationBackground(GenerationBackground const&) = delete;
   GenerationBackground& operator=(GenerationBackground const&) = delete;

@@ -12,8 +12,8 @@ enum class HubCode;
 struct HubReceipt;
 }
 namespace pal::native_v1::bootstrap {
-// Local human channel only. No network discovery, remote endpoints, tool
-// callbacks, active sends or model-controlled messages enter this adapter.
+// Human channel presentation only. No network discovery, tool callbacks,
+// arbitrary active sends or model-controlled routing enter this adapter.
 struct HumanInteractionSelection {
   std::string id, token;
   std::optional<std::string> input;
@@ -30,6 +30,7 @@ struct LocalImmediateRequest {
 enum class LocalSocketError { pending, again, stopped, listener_failed };
 enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
 enum class LocalDeliveryKind { terminal, preview };
+using MaintenanceNoticeDone = std::function<void(LocalDeliveryCode)>;
 struct LocalDeliveryAdmission {
   LocalDeliveryCode code;
   HumanReplyRoute route;
@@ -71,8 +72,10 @@ public:
   virtual LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
   virtual LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text) noexcept = 0;
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
+  virtual LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual bool output_pending() const noexcept = 0;
-  virtual std::optional<HumanRouteFacts> route_facts(HumanReplyRoute, std::string endpoint, std::string request, std::string session) noexcept = 0;
+  virtual std::optional<HumanRouteFacts> route_facts(HumanReplyRoute, std::string endpoint, std::string request, std::string session,
+                                                     bool remember) noexcept = 0;
   virtual void close_wakeup(std::function<void()>) noexcept = 0;
   virtual bool close_started() const noexcept = 0;
   virtual void begin_close() noexcept = 0;
@@ -108,7 +111,7 @@ public:
   [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations, ExternalChannelFactory = {});
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session);
+  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;
   [[nodiscard]] LocalSocketInput take();
@@ -125,6 +128,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
+  [[nodiscard]] LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept;
   [[nodiscard]] bool output_pending() const noexcept;
   // The same owner loop receives wake notifications when physical
   // retirement is ready to join; callbacks only schedule observation.

@@ -13,6 +13,7 @@ struct QueuedHumanInput {
 struct QueueRouteKey {
   std::string request;
   std::uint64_t token;
+  bool remember = false;
 };
 struct QueueRouteSnapshot {
   std::optional<std::string> reply_target;
@@ -20,6 +21,7 @@ struct QueueRouteSnapshot {
 struct QueueOpenReceipt {
   int fd = -1;
   bool interactive = false;
+  bool sleep_notice = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -31,6 +33,13 @@ struct QueuedHumanPresentation {
   std::size_t extent;
   LocalDeliveryKind kind;
 };
+// Fixed Memory maintenance presentation. The provider already owns the
+// selected handle; this is a matching proof rather than an address.
+inline constexpr std::string_view sleep_notice_text = "切换记忆后端将触发 Pal 睡眠。睡眠期间暂不接收新对话，完成切换后会恢复。";
+struct QueuedSleepNotice {
+  std::uint64_t ticket;
+  std::string request, reply_target;
+};
 struct QueuedHumanReceipt {
   std::uint64_t ticket;
   LocalDeliveryCode code;
@@ -41,6 +50,8 @@ class HumanQueuePort {
 public:
   virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
+  virtual bool sleep_notice_capable() const noexcept { return false; }
+  virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;
   // Only the owner of an exact live reply exports private persistence facts.

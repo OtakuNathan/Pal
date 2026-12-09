@@ -2571,3 +2571,31 @@ known launch failure retain explicit durable receipts; paused/foreign
 unpublished rows are not silently resumed or abandoned. General
 prepublication migration and hot provider-generation registration remain
 open; this is not a full release certificate.
+
+
+### Memory maintenance and actual physical sleep notice
+
+The common resident retains its exclusive maintenance lease while
+the FF worker observes the durable last-user route and the actual
+mounted physical transport produces a join receipt. The Jacquard
+generation background relation distinguishes route inspection, notice
+delivery and final work. Only a provider explicitly advertising
+sleep-notice support in physical language ABI 15 can accept the fixed
+maintenance presentation. The exact endpoint, kind, scope, correlation
+and opaque target must match the provider's selected live route
+snapshot; a persisted JSON object is never by itself delivery authority.
+The same bounded queue and non-reused receipt ticket account for
+physical completion separately from terminal ordinary replies.
+
+Publication rechecks the identical external route after successful
+physical receipt and before freeze. While the maintenance hold is
+active, new human ingress remains buffered and does not rewrite the
+selected route; independent human configuration receipts remain
+available. Pause and Resident stop during notice join before releasing
+the hold, with no new final operation after the closing latch.
+An unavailable provider, unconfirmed or failed receipt, stale route,
+or missing capability prevents freeze/publication. Automatic cold
+prepublication recovery still requires absence of a persisted route;
+a cold provider without its observed physical handle cannot deliver
+from disk alone. Actual deployed provider registration is not asserted
+by private fixture acceptance.

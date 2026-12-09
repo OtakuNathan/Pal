@@ -20,10 +20,10 @@ from pal.memory.swap_store import SwapStore
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
 from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
-from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
+from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args, _manifest, _external_row
 
 
-@pytest.mark.parametrize("mode", ["new", "resume", "pause", "publish-failure", "external-notice", "bind-failure", "shutdown", "copy-pause", "copy-failure", "shutdown-copy", "copy-pause-shutdown"])
+@pytest.mark.parametrize("mode", ["new", "resume", "pause", "publish-failure", "external-notice", "bind-failure", "shutdown", "copy-pause", "copy-failure", "shutdown-copy", "copy-pause-shutdown", "memory-notice", "memory-notice-failure", "memory-notice-changed", "memory-notice-pause", "memory-notice-shutdown"])
 def test_actual_common_generation_migration(tmp_path, provider, mode):
     url, model_calls = provider
     embedding_calls = []
@@ -49,6 +49,11 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
             connection.execute("DELETE FROM channel_endpoints")
             connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, '{}', '{}', "created", "original", None))
+        live_notice = mode.startswith("memory-notice")
+        if live_notice:
+            _manifest(root)
+            with sqlite3.connect(db) as connection:
+                _external_row(connection, root, socket=True)
         with (root / "config.toml").open("a") as stream:
             stream.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{server.server_port}"\n')
         _legacy(root, SEED, {})
@@ -67,7 +72,7 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
             (root / "fixture-hold-final").touch()
         registry = _language_registry(tmp_path / "language.json")
         declaration = json.loads(registry.read_text())
-        declaration.update(schema=2, providers=[], review_provider={"provider": "sqlite_vec_l3",
+        declaration.update(schema=2, providers=declaration["providers"] if live_notice else [], review_provider={"provider": "sqlite_vec_l3",
             "module": "tests.isolated_demo.developer.memory_generation_fixture_provider", "index_refresh": True})
         registry.write_text(json.dumps(declaration))
 
@@ -76,7 +81,7 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
             if log := os.environ.get("PAL_NATIVE_SWAP_COMMON_GENERATION_MEMCHECK"):
                 command = ["valgrind","--error-exitcode=99","--leak-check=full","--track-fds=yes",f"--log-file={log}",*command]
             proc = await asyncio.create_subprocess_exec(*command,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_edge_environment())
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_edge_environment(mode if live_notice else "normal"))
             logs = []
             async def drain():
                 async for line in proc.stdout:
@@ -108,6 +113,11 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
                                     return frame
                     return asyncio.create_task(joined())
 
+                if live_notice:
+                    async with asyncio.timeout(10):
+                        while not (root / "fixture-ordinary-replied").exists():
+                            await asyncio.sleep(.01)
+                    assert model_calls
                 method, params = ("memory.swap-resume", {"job_id":job.job_id}) if job else ("memory.swap", {"name":"sqlite_vec_l3"})
                 if mode == "new":
                     async def native_start():
@@ -189,6 +199,53 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
                         resumed=await client.request("memory.swap-resume",{"job_id":job_id})
                         assert resumed["status"]=="ok" and resumed["state"]["running"] and not resumed["state"]["paused"] and not resumed["state"]["error"],resumed
                         assert storage.current()=="initial" and not storage.is_frozen("initial")
+                if live_notice:
+                    await wait_file("notice")
+                    assert storage.current()=="initial" and not storage.is_frozen("initial")
+                    assert not (root/"fixture-entered-final").exists()
+                    if mode == "memory-notice":
+                        route_path = root / "channel/last_user_route.json"
+                        observed = route_path.read_bytes()
+                        count = len(model_calls)
+                        chat = await send("new dialogue while notice pending", "notice-turn")
+                        await asyncio.sleep(.15)
+                        assert not chat.done() and len(model_calls) == count
+                        assert route_path.read_bytes() == observed
+                    if mode == "memory-notice-changed":
+                        route = root / "channel/last_user_route.json"
+                        raw = json.loads(route.read_text())
+                        raw["control_scope_key"] = "changed-fixture"
+                        route.write_text(json.dumps(raw))
+                    if mode == "memory-notice-pause":
+                        cancel=asyncio.create_task(client.request("memory.swap-cancel",{"job_id":job_id}))
+                        await asyncio.sleep(.15)
+                        assert not cancel.done() and not store.load(job_id).paused
+                    if mode == "memory-notice-shutdown":
+                        proc.send_signal(signal.SIGTERM)
+                        await asyncio.sleep(.15)
+                        assert proc.returncode is None
+                    (root/"fixture-release-notice").touch()
+                    if mode == "memory-notice-shutdown":
+                        await asyncio.wait_for(proc.wait(),15)
+                        assert proc.returncode==0,(logs,await err_task)
+                        durable=store.load(job_id)
+                        assert "Migration interrupted" in durable.error and not durable.paused
+                        assert storage.current()=="initial" and not storage.is_frozen("initial")
+                        assert not (root/"fixture-entered-final").exists() and not embedding_calls
+                        return
+                    if mode == "memory-notice-pause":
+                        paused=await cancel
+                        assert paused["state"]["paused"] and not paused["state"]["running"]
+                    elif mode != "memory-notice":
+                        failed=await settled()
+                        assert failed["status"]=="error" and "external user route" in failed["state"]["error"], failed
+                    if mode != "memory-notice":
+                        assert storage.current()=="initial" and not storage.is_frozen("initial") and not embedding_calls
+                        assert not (root/"fixture-entered-final").exists()
+                        proc.send_signal(signal.SIGTERM)
+                        await asyncio.wait_for(proc.wait(),15)
+                        assert proc.returncode==0,(logs,await err_task)
+                        return
                 if mode == "external-notice":
                     failed=await settled()
                     assert failed["status"]=="error" and "external user route" in failed["state"]["error"]
@@ -254,6 +311,7 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
             finally:
                 (root/"fixture-release-copy").touch()
                 (root/"fixture-release-final").touch()
+                (root/"fixture-release-notice").touch()
                 for writer in writers:
                     writer.close()
                     await writer.wait_closed()
