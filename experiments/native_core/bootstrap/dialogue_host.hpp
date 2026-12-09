@@ -111,12 +111,19 @@ public:
   [[nodiscard]] bool retire_text_advice(std::uint64_t ticket, std::uint64_t scope);
   [[nodiscard]] ConfigurationStep begin_text_configuration(std::uint64_t ticket, ConfigurationQuery, std::optional<model::cache_configuration::Patch>,
                                                            bool cache_idle, std::optional<memory::index_refresh::Request> = {},
-                                                           std::unique_ptr<memory::index_refresh::Operation> = {});
+                                                           std::unique_ptr<memory::index_refresh::Operation> = {},
+                                                           std::optional<memory::l3_inventory::SwapStatusQuery> = {});
   [[nodiscard]] ConfigurationStep resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake);
   [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
+  [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner&) override;
+
+private:
+  [[nodiscard]] ConfigurationReply read_configuration(ConfigurationQuery, IdentityReceiptJoiner&, std::optional<memory::l3_inventory::SwapStatusQuery>);
+
+public:
   [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;
 };
 }

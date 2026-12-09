@@ -2,6 +2,7 @@
 #include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
 #include <charconv>
+#include <sqlite3.h>
 
 namespace pal::native_v1::bootstrap::presentation {
 namespace m = model;
@@ -280,9 +281,33 @@ Json configuration_response(ConfigurationReply reply) {
                                                                      {"physical_joined", failure->joined.has_value()},
                                                                      {"extent", static_cast<int>(failure->transport.extent)}});
     auto outcome = std::get<l3::Outcome>(std::move(inspection->outcome));
-    if(auto* fault = std::get_if<l3::Fault>(&outcome))
-      return refused("Native memory inventory refused",
-                     {{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}});
+    if(auto* fault = std::get_if<l3::Fault>(&outcome)) {
+      Json details{{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}};
+      if(inspection->query == ConfigurationQuery::memory_swap_status) {
+        details["extent"] = static_cast<int>(persistence::Extent::not_applied);
+        std::string diagnostic = "Native memory swap status refused";
+        if(fault->stage == l3::Stage::swap_job) {
+          if(fault->sqlite == SQLITE_NOTFOUND) diagnostic = "Unknown memory swap job";
+          else if(fault->sqlite == SQLITE_MISUSE) diagnostic = "Invalid memory swap job identity";
+          else if(fault->sqlite == SQLITE_CORRUPT) diagnostic = "Invalid or unrepresentable memory swap job record";
+        }
+        return refused(std::move(diagnostic), std::move(details));
+      }
+      return refused("Native memory inventory refused", std::move(details));
+    }
+    if(inspection->query == ConfigurationQuery::memory_swap_status) {
+      auto* status = std::get_if<l3::SwapStatusSnapshot>(&outcome);
+      if(!status) return refused("Native memory swap status receipt kind mismatch", Json::object());
+      auto parsed = ir::parse_json(status->job);
+      auto* state = std::get_if<Json>(&parsed);
+      if(!state || !state->is_object()) return refused("Memory swap status exceeds local presentation range", Json::object());
+      (*state)["running"] = false; // this composition has no migration runner
+      (*state)["active_generation"] = std::move(status->generation);
+      (*state)["active_provider_id"] = std::move(status->provider);
+      return {{"type", "response"},
+              {"ok", true},
+              {"result", {{"status", status->failed ? "error" : "ok"}, {"activation", status->activated ? "live" : "pending"}, {"state", std::move(*state)}}}};
+    }
     if(inspection->query == ConfigurationQuery::memory_refresh) {
       auto* refresh = std::get_if<memory::index_refresh::Receipt>(&outcome);
       if(!refresh) return refused("Native index refresh receipt kind mismatch", Json::object());

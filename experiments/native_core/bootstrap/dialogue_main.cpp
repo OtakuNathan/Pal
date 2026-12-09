@@ -98,6 +98,7 @@ class Consumer final : public DialogueJoiner {
       auto input = configuration_->take();
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
         auto response = configuration_response(request->refresh ? ConfigurationReply{ConfigurationUnavailable{}}
+                                               : request->swap  ? owner.memory_swap_status(std::move(*request->swap), *this)
                                                : request->cache ? owner.cache_configuration(std::move(*request->cache), *this)
                                                                 : owner.configuration(request->query, *this));
         auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));

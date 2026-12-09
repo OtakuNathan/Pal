@@ -511,6 +511,33 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 if mode in ("cli-identity-config", "cli-common-config"):
                     from tests.isolated_demo.developer.test_native_l3_inventory import seed as seed_memory, snapshot as memory_snapshot
                     memory_storage, memory_generation = seed_memory(tmp_path)
+                    from pal.memory.swap_store import SwapJob, SwapStore
+                    from pal.memory.swap_state import SwapPhase
+                    swap_store = SwapStore(memory_storage)
+                    pending_job = SwapJob("swap_fixture_pending", "sqlite_vec_l3", "fixture-target", memory_generation,
+                        report={"exact": 2**63 + 7, "note": "私有任务"}, paused=True)
+                    committed_job = SwapJob("swap_fixture_committed", "fixture-source", "sqlite_vec_l3", "previous-generation",
+                        candidate_generation=memory_generation, phase=SwapPhase.INDEXING, error="fixture index failure")
+                    wide_job = SwapJob("swap_fixture_wide", "sqlite_vec_l3", "fixture-target", memory_generation,
+                        report={"wide": 2**100})
+                    corrupt_job = SwapJob("swap_fixture_corrupt", "sqlite_vec_l3", "fixture-target", memory_generation)
+                    for job in (pending_job, committed_job, wide_job, corrupt_job):
+                        swap_store.save(job)
+                    with sqlite3.connect(memory_storage.catalog_path) as connection:
+                        connection.execute("UPDATE memory_swap_jobs SET phase='complete' WHERE job_id=?", (corrupt_job.job_id,))
+                        swap_before = connection.execute("SELECT * FROM memory_swap_jobs ORDER BY job_id").fetchall()
+                    from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+                    swap_oracle = _legacy(tmp_path, """
+import json,sys
+from pathlib import Path
+from types import SimpleNamespace
+from pal.memory.storage import MemoryStorage
+from pal.memory.swap import MemorySwapManager
+storage = MemoryStorage(Path(sys.argv[1]))
+provider = SimpleNamespace(generation_port=SimpleNamespace(storage=storage))
+manager = MemorySwapManager(SimpleNamespace(providers=SimpleNamespace(plugins={'sqlite_vec_l3':provider})), None)
+print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_ascii=False))
+""", [pending_job.job_id, committed_job.job_id])
                     memory_before = memory_snapshot(memory_storage, memory_generation)
                 if mode == "cli-common-reset":
                     subprocess.run([driver, "--seed-passive", tmp_path], check=True, timeout=10)
@@ -1456,6 +1483,31 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             with pytest.raises(SidecarRpcError, match="Native configuration owner unavailable"):
                                 await config.request("memory.refresh-indexes", {})
                             assert memory_snapshot(memory_storage, memory_generation) == memory_before
+                            for job, expected in zip((pending_job, committed_job), swap_oracle):
+                                state = await config.request("memory.swap-status", {"job_id": job.job_id})
+                                assert state == expected
+                                assert await native_command("swap-status", "memory", extra=(job.job_id,),
+                                    expect=2 if job.error else 0) == expected
+                                assert state["state"]["running"] is False
+                            # The status reader must not initialize or take a writer
+                            # transaction, and cannot observe an uncommitted row.
+                            with sqlite3.connect(memory_storage.catalog_path) as writer:
+                                writer.execute("BEGIN IMMEDIATE")
+                                writer.execute("UPDATE memory_swap_jobs SET phase='complete' WHERE job_id=?", (pending_job.job_id,))
+                                assert await config.request("memory.swap-status", {"job_id": pending_job.job_id}) == swap_oracle[0]
+                                writer.rollback()
+                            for bad in ({}, {"job_id": 17}, {"job_id": "x", "extra": True}):
+                                with pytest.raises(SidecarRpcError, match="Migration job_id is required"):
+                                    await config.request("memory.swap-status", bad)
+                            for refused, diagnostic in (("absent", "Unknown memory swap job"),
+                                    (wide_job.job_id, "Invalid or unrepresentable memory swap job record"),
+                                    (corrupt_job.job_id, "Invalid or unrepresentable memory swap job record"),
+                                    ("../escape", "Invalid memory swap job identity")):
+                                with pytest.raises(SidecarRpcError, match=diagnostic) as error:
+                                    await config.request("memory.swap-status", {"job_id": refused})
+                                assert error.value.payload["details"]["extent"] == 0
+                            with sqlite3.connect(memory_storage.catalog_path) as connection:
+                                assert connection.execute("SELECT * FROM memory_swap_jobs ORDER BY job_id").fetchall() == swap_before
                             cache = await config.request("cache_reminder.inspect", {})
                             assert cache == {"status": "ok", "activation": "on_start", "timer_owner": "not_mounted",
                                              "state": {"mode": "reminder", "enabled": True, "lead_seconds": 300,
@@ -1585,6 +1637,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                 stored.execute("UPDATE memory_facts SET lifecycle='retired' WHERE fact_id='one'")
                             changed_memory = await config.request("memory.inspect", {})
                             assert changed_memory["state"]["inventory"]["fact_count"] == 0
+                            assert await config.request("memory.swap-status", {"job_id": pending_job.job_id}) == swap_oracle[0]
                             assert not socket_preview_release.is_set() and len(seen) == 1
                             with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as busy_cache:
                                 await config.request("cache_reminder.configure", {"enabled": True})

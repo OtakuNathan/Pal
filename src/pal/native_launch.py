@@ -118,6 +118,8 @@ def launch_configuration(argv: list[str]) -> int | None:
         command.append(args.endpoint_id)
     elif route == ("memory", "inspect") and args.name is not None:
         command.append(args.name)
+    elif route == ("memory", "swap-status"):
+        command.append(args.job_id)
     elif route == ("memory", "refresh-indexes"):
         if args.name is not None:
             command.append(args.name)

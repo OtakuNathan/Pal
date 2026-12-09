@@ -29,6 +29,7 @@ struct Job {
   std::uint64_t cursor;
   State phase;
   Json value;
+  std::string original{}; // retained only for detached status presentation
 };
 inline std::optional<std::string> string(Json const& obj, char const* key) {
   auto i = obj.find(key);
@@ -72,7 +73,7 @@ inline bool stable(Job const& old, Job const& next) {
   return old.id == next.id && old.source_provider == next.source_provider && old.target_provider == next.target_provider && old.source == next.source &&
          old.value["profile"] == next.value["profile"];
 }
-inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string id) {
+inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string id, bool retain_original = false) {
   auto prepared = statement(db, "SELECT phase,source_generation,candidate_generation,state_json FROM memory_swap_jobs WHERE job_id=?1", id);
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(std::move(prepared));
@@ -83,9 +84,10 @@ inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string i
        json = sqlite::column_text(stmt.get(), 3);
   if(!phase.valid || !phase.value || !source.valid || !source.value || !candidate.valid || !candidate.value || !json.valid || !json.value)
     return SQLITE_CORRUPT;
-  auto job = decode_job(std::move(*json.value));
+  auto job = retain_original ? decode_job(*json.value) : decode_job(std::move(*json.value));
   if(!job || job->id != id || spelling(job->phase) != *phase.value || job->source != *source.value || job->candidate != *candidate.value) return SQLITE_CORRUPT;
   if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(retain_original) job->original = std::move(*json.value);
   return job;
 }
 inline std::variant<std::string, int> head(sqlite3* db) {

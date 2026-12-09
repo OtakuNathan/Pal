@@ -21,7 +21,9 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
         command = commands.add_parser(name)
         command.add_argument("name")
         add_config_options(command, online=True)
-    for name in ("swap-status", "swap-resume", "swap-cancel"):
+    status = commands.add_parser("swap-status")
+    configure_native_configuration_arguments(status, ("memory", "swap-status"))
+    for name in ("swap-resume", "swap-cancel"):
         command = commands.add_parser(name)
         command.add_argument("job_id")
         add_config_options(command, online=True)

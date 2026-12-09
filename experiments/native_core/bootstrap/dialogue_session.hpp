@@ -229,6 +229,9 @@ class ConfigurationPort {
 public:
   virtual ~ConfigurationPort() = default;
   [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) = 0;
+  [[nodiscard]] virtual ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner&) {
+    return ConfigurationUnavailable{};
+  }
   [[nodiscard]] virtual ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) { return ConfigurationUnavailable{}; }
 };
 // A scoped ordinary-text join may open a detached side request without

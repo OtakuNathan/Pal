@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/cache_configuration_values.hpp"
 #include "../history/memory_index_refresh.hpp"
+#include "../history/memory_swap_status_values.hpp"
 #include <array>
 #include <optional>
 #include <string_view>
@@ -17,7 +18,8 @@ enum class ConfigurationQuery {
   cache_configure,
   memory_providers,
   memory_inspect,
-  memory_refresh
+  memory_refresh,
+  memory_swap_status
 };
 [[nodiscard]] constexpr std::string_view configuration_method(ConfigurationQuery value) noexcept {
   switch(value) {
@@ -37,12 +39,15 @@ enum class ConfigurationQuery {
     return "memory.inspect";
   case ConfigurationQuery::memory_refresh:
     return "memory.refresh-indexes";
+  case ConfigurationQuery::memory_swap_status:
+    return "memory.swap-status";
   }
   return {};
 }
 inline constexpr std::array configuration_queries{
-    ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
-    ConfigurationQuery::cache_configure,  ConfigurationQuery::memory_providers, ConfigurationQuery::memory_inspect,  ConfigurationQuery::memory_refresh};
+    ConfigurationQuery::identity_inspect, ConfigurationQuery::identity_refresh, ConfigurationQuery::control_inspect,
+    ConfigurationQuery::cache_inspect,    ConfigurationQuery::cache_configure,  ConfigurationQuery::memory_providers,
+    ConfigurationQuery::memory_inspect,   ConfigurationQuery::memory_refresh,   ConfigurationQuery::memory_swap_status};
 [[nodiscard]] constexpr std::optional<ConfigurationQuery> configuration_query(std::string_view name) noexcept {
   for(auto value : configuration_queries)
     if(name == configuration_method(value)) return value;

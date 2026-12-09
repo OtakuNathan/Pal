@@ -1702,7 +1702,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/l3_inventory_lane_driver.cpp)
             target_include_directories(native_l3_inventory_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include
                 ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/execution ${PAL_NATIVE_FF_INCLUDE_DIR}
-                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
             target_link_libraries(native_l3_inventory_lane_driver PRIVATE pal_native_ir pal_native_config pal_native_model_compile_mode
                 nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
             target_compile_options(native_l3_inventory_lane_driver PRIVATE -UNDEBUG -fno-exceptions)

@@ -1,6 +1,7 @@
 #pragma once
 #include "../persistence/journal.hpp"
 #include "memory_index_refresh.hpp"
+#include "memory_swap_status_values.hpp"
 #include <variant>
 #include <optional>
 #include <string>
@@ -8,7 +9,7 @@
 
 namespace pal::native_v1::memory::l3_inventory {
 namespace p = persistence;
-enum class Stage { catalogue, binding, generation, readers, inventory, migration, identity, close };
+enum class Stage { catalogue, binding, generation, readers, inventory, migration, identity, close, swap_job };
 struct Fault {
   Stage stage;
   int sqlite = 0, system = 0, cleanup = 0;
@@ -37,7 +38,7 @@ struct Snapshot {
 struct ProviderSnapshot {
   std::string generation;
 };
-using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt>;
+using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt, SwapStatusSnapshot>;
 
 struct InspectionFailure {
   p::Failure transport;

@@ -246,6 +246,7 @@ struct ConfigurationRequest {
   ConfigurationQuery query;
   std::optional<model::cache_configuration::Patch> cache;
   std::optional<memory::index_refresh::Request> refresh;
+  std::optional<memory::l3_inventory::SwapStatusQuery> swap;
 };
 struct SessionReady {};
 struct Refusal {
@@ -331,6 +332,13 @@ Parsed parse_configuration_frame(std::string bytes) {
       if(patch.empty()) return Refusal{std::move(request), "configure requires at least one setting"};
     }
     return ConfigurationRequest{std::move(request), *query, std::move(patch)};
+  }
+  if(*query == ConfigurationQuery::memory_swap_status) {
+    auto id = params->find("job_id");
+    if(params->size() != 1 || id == params->end() || !id->is_string() || id->get_ref<std::string const&>().empty() ||
+       id->get_ref<std::string const&>().size() > 255 || id->get_ref<std::string const&>().find('\0') != std::string::npos)
+      return Refusal{std::move(request), "Migration job_id is required"};
+    return ConfigurationRequest{std::move(request), *query, {}, {}, memory::l3_inventory::SwapStatusQuery{id->get<std::string>()}};
   }
   if(*query == ConfigurationQuery::memory_refresh) {
     memory::index_refresh::Request refresh;
@@ -793,8 +801,12 @@ public:
           outstanding_ = route;
           external_id_ = configuration->id;
           cursor_ = (index + 1) % max_peers;
-          return LocalConfigurationMessage{route, std::move(configuration->id), configuration->query, std::move(configuration->cache),
-                                           std::move(configuration->refresh)};
+          return LocalConfigurationMessage{route,
+                                           std::move(configuration->id),
+                                           configuration->query,
+                                           std::move(configuration->cache),
+                                           std::move(configuration->refresh),
+                                           std::move(configuration->swap)};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {

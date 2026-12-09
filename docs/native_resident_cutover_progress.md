@@ -13471,3 +13471,51 @@ claim. Logs:
 `build/native-resident-cutover-direct/route-token-*memcheck*.log`.
 Source admission still refuses at 18 legacy construction/effect sites.
 No production activation or remote CI.
+
+### Actual human Memory swap status reads the native durable owner
+
+The independent Native resident now mounts the existing
+`memory.swap-status` configuration command and its public CLI syntax.
+The request carries an owning typed job identity through the same
+directory, exact configuration receipt and FF L3 storage lane.
+The shared durable swap-job decoder checks the persisted job/phase/
+source/candidate identity; the selected committed generation and
+provider are observed in the same read-only catalogue transaction
+under the existing scoped root descriptor. The original job JSON is
+retained only for detached human status, with duplicate keys and
+integer overflow refused rather than rounded. No status observation
+initializes storage or changes the job. The result preserves the
+legacy status/activation/state contract and error exit code. The
+independent composition has no swap runner, so no running job is
+fabricated. No launch/resume/cancel or generation publication is
+introduced by this read-only route.
+
+Rebuilt the standalone native executable, optional physical image,
+common and diagnostic resident drivers, configuration-directory,
+inventory lane and native swap store test targets. Actual common and
+diagnostic socket cases passed with an independent pinned Python
+MemorySwapManager status oracle, including pending/paused and
+committed/indexing/error jobs, exact unsigned integers, malformed
+and missing job refusal, and an uncommitted SQLite writer. Status
+works during a held ordinary model stream without any extra provider
+request. Native public CLI cold handoff matches the standalone
+refusal when the runtime is stopped. Final focused actual socket
+cases 2 passed (the prior actual integration/public-launch run 3
+passed); 61 inventory/index-refresh and 37 swap-store/portable
+migration related cases passed. Native configuration directory and
+no-exception control CTests passed. Generated relation conformance,
+seven positive TLC models and 37 expected mutants passed. Formal
+inventory and contract mypy (128 files) passed; targeted CLI launcher
+and argument contracts passed. Targeted memory CLI mypy still reports
+two existing untyped embedding command calls; the broader architecture
+check passed 22 cases and failed the existing dynamic-access baseline
+for unrelated owner modules. No baseline exceptions were added.
+
+Unsuppressed Memcheck of the actual common Resident configuration,
+ordinary generation, compact and shutdown passed: zero definite,
+indirect or possible loss, zero access errors, only three standard
+FDs at exit. Log:
+`build/native-resident-cutover-direct/swap-status-memcheck-*.log`.
+No claim of an independent active migration runner or full Memory
+cutover. Native source admission remains refused at 18 legacy
+construction/effect sites. No production activation or remote CI.

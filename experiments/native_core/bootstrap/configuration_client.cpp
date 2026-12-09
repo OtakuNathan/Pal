@@ -265,6 +265,13 @@ int configuration_memory_live(std::string root, bool providers, std::optional<st
   return render_exchange(
       exchange(std::move(root), providers ? ConfigurationQuery::memory_providers : ConfigurationQuery::memory_inspect, timeout_ms, std::move(params)), json);
 }
+int configuration_memory_swap_status_live(std::string root, memory::l3_inventory::SwapStatusQuery query, bool json, std::uint32_t timeout_ms) {
+  std::error_code ec;
+  auto directory = std::filesystem::canonical(std::move(root), ec);
+  if(ec || !std::filesystem::is_directory(directory, ec))
+    return error(Json{{"status", "error"}, {"error", "Runtime root unavailable"}, {"outcome", "not_submitted"}}, json);
+  return render_exchange(exchange(directory.string(), ConfigurationQuery::memory_swap_status, timeout_ms, {{"job_id", std::move(query.job_id)}}), json, true);
+}
 int configuration_memory_refresh_live(std::string root, memory::index_refresh::Request request, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;
   auto directory = std::filesystem::canonical(std::move(root), ec);

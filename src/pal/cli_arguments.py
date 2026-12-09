@@ -30,6 +30,7 @@ NATIVE_CONFIGURATION_ROUTES = {
     ("memory", "inspect"): True,
     ("memory", "providers"): True,
     ("memory", "refresh-indexes"): True,
+    ("memory", "swap-status"): True,
     ("memory", "embedding", "plan"): False,
     ("memory", "embedding", "status"): False,
     ("memory", "embedding", "migrate"): False,
@@ -70,6 +71,8 @@ def configure_native_configuration_arguments(parser: argparse.ArgumentParser, ro
     add_config_options(parser, online=NATIVE_CONFIGURATION_ROUTES[route])
     if route == ("memory", "inspect"):
         parser.add_argument("name", nargs="?")
+    elif route == ("memory", "swap-status"):
+        parser.add_argument("job_id")
     elif route == ("memory", "refresh-indexes"):
         parser.add_argument("name", nargs="?")
         parser.add_argument("--limit", type=int, default=32)

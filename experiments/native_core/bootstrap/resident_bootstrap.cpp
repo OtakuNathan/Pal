@@ -221,12 +221,13 @@ class CommonTextService final : public LoopService {
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
   Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
-                        bool cache_idle, LocalConfigurationDone done) noexcept {
+                        std::optional<memory::l3_inventory::SwapStatusQuery> swap, bool cache_idle, LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_) return Enqueue::full;
     configuration_done_ = std::move(done);
     auto operation = refresh && review_provider_ && cache_idle && !review_active_ ? review_provider_->make_refresh() : nullptr;
-    advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle, std::move(refresh), std::move(operation)));
+    advance_configuration(
+        host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle, std::move(refresh), std::move(operation), std::move(swap)));
     return Enqueue::queued;
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
@@ -404,7 +405,8 @@ public:
            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
                          [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
            [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
-                  bool idle, LocalConfigurationDone done) { return configuration(query, std::move(patch), std::move(refresh), idle, std::move(done)); },
+                  std::optional<memory::l3_inventory::SwapStatusQuery> swap, bool idle,
+                  LocalConfigurationDone done) { return configuration(query, std::move(patch), std::move(refresh), std::move(swap), idle, std::move(done)); },
            terminal_frames, std::move(external_factory_))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;

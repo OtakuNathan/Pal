@@ -1,5 +1,5 @@
 #pragma once
-#include "l3_inventory.hpp"
+#include "memory_swap_status_reader.hpp"
 #include "../persistence/async_slot.hpp"
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -10,7 +10,7 @@
 #include <semaphore>
 
 namespace pal::native_v1::memory::l3_inventory {
-enum class InspectionKind { inventory, providers, refresh };
+enum class InspectionKind { inventory, providers, refresh, swap_status };
 struct InspectionJob {
   std::string root;
   p::Descriptor directory;
@@ -18,6 +18,7 @@ struct InspectionJob {
   InspectionKind kind = InspectionKind::inventory;
   std::optional<index_refresh::Request> refresh;
   std::unique_ptr<index_refresh::Operation> operation;
+  std::optional<SwapStatusQuery> swap;
 };
 // One native storage producer. All SQLite work, including FTS/inventory
 // traversal, happens off the resident's libuv lane. It receives an owning
@@ -93,7 +94,9 @@ public:
   [[nodiscard]] p::Admission submit(InspectionJob job) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
     if(!init_.ok()) return {init_};
-    if(job.root.empty() || !job.directory.valid() || (job.kind == InspectionKind::refresh && (!job.refresh || !job.operation))) return {{p::Code::invalid}};
+    if(job.root.empty() || !job.directory.valid() || (job.kind == InspectionKind::refresh && (!job.refresh || !job.operation)) ||
+       (job.kind == InspectionKind::swap_status) != bool(job.swap))
+      return {{p::Code::invalid}};
     auto admission = receipts_.preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
@@ -104,7 +107,8 @@ public:
         // The provider operation's vtable belongs to the optional image.
         // Retire it on this worker before publishing the joined receipt.
         job.operation.reset();
-      } else if(job.kind == InspectionKind::providers) value = providers(std::move(job.root), std::move(job.directory));
+      } else if(job.kind == InspectionKind::swap_status) value = swap_status(std::move(job.root), std::move(job.directory), std::move(*job.swap));
+      else if(job.kind == InspectionKind::providers) value = providers(std::move(job.root), std::move(job.directory));
       else value = inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
       receipts_.complete(ticket, std::move(value));
     }};

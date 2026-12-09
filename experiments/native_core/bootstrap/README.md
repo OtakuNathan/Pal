@@ -1630,6 +1630,22 @@ unrepresentable wide numeric values refuse instead of rounding. This is an
 actual native read-only Memory configuration service, not the remaining
 full active Memory/provider/plugin graph or production `pal run`.
 
+The existing human `memory swap-status <job-id>` command now uses the
+same Native directory and FF inventory lane. Its typed query reaches
+the shared durable swap-job decoder on a single read-only catalogue
+snapshot, returning the actual job, committed generation and provider.
+It does not initialize missing schema, launch, resume, cancel or mark a
+job as running. The independent composition has no swap runner, so the
+runtime-only `running` fact is false. The status/activation/state
+projection matches the existing human contract, including error exit
+status for jobs carrying an error. Invalid identity, missing/corrupt
+job and out-of-range persisted integer values refuse with unapplied
+extent. Normal reads may join during an active model stream; private
+job facts do not enter model IR. The public Python CLI may hand this
+command directly to the exact installed native executable. A stopped
+runtime or unavailable live socket refuses without portable fallback.
+Actual managed generation runner composition is still a separate gate.
+
 ### Native configuration directory and graph withdrawal
 
 The actual HumanDialogueHost publishes its declared Identity, Control,
