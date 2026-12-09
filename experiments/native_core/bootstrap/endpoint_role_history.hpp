@@ -1,20 +1,23 @@
 #pragma once
 #include "endpoint_history_guard.hpp"
+#include "endpoint_role_quiescence.hpp"
 #include "../persistence/runtime_key.hpp"
 #include "../security/fernet.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <filesystem>
+#include <tuple>
 
 namespace pal::native_v1::bootstrap {
 // Read-only route evidence. No decrypted checkpoint, task body, artifact
 // content, secret or worker control surface is returned to the caller.
-enum class RoleHistoryCode { ok, database, schema, key, envelope, authentication, history, artifact };
+enum class RoleHistoryCode { ok, database, schema, key, envelope, authentication, history, artifact, quiescence };
 struct RoleHistoryFailure {
   RoleHistoryCode code;
   int system{};
 };
 struct RoleHistoryReceipt {
   std::set<std::string, std::less<>> bindings;
+  std::vector<RoleGroupIdentity> groups;
   std::uint64_t checkpoints{}, assignments{}, artifact_refs{};
 };
 using RoleHistoryOutcome = std::variant<RoleHistoryReceipt, RoleHistoryFailure>;
@@ -213,6 +216,26 @@ inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
     return *fault;
   if(version != "29" && version != "30" && version != "31" && version != "32") return RoleHistoryFailure{RoleHistoryCode::schema};
   RoleHistoryReceipt out;
+  std::set<std::tuple<std::string, std::uint64_t, pid_t>> exact_leases;
+  if(auto fault =
+         d::rows(raw, "SELECT json_array(resource_key,fencing_token,metadata_json) FROM " + prefix + "leases",
+                 [&](std::string value) -> std::optional<RoleHistoryFailure> {
+                   auto row = d::parse(value);
+                   if(!row || !row->is_array() || row->size() != 3 || !(*row)[0].is_string() || !(*row)[1].is_number_unsigned() || !(*row)[2].is_string())
+                     return RoleHistoryFailure{RoleHistoryCode::schema};
+                   auto metadata = d::parse((*row)[2].get_ref<std::string const&>());
+                   if(!metadata || !metadata->is_object()) return RoleHistoryFailure{RoleHistoryCode::schema};
+                   auto group = d::field(*metadata, "process_group_id");
+                   if(!group || group->is_null() || *group == 0) return {};
+                   auto number = d::positive(*metadata, "process_group_id");
+                   if(!number || *number > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max())) return RoleHistoryFailure{RoleHistoryCode::schema};
+                   auto birth = d::text(*metadata, "process_group_birth");
+                   auto id = static_cast<pid_t>(*number);
+                   out.groups.push_back({id, birth.value_or("")});
+                   if(birth && !birth->empty()) exact_leases.emplace((*row)[0].get<std::string>(), (*row)[1].get<std::uint64_t>(), id);
+                   return {};
+                 }))
+    return *fault;
   std::optional<security::fernet::Key> key;
   if(auto fault = d::rows(raw, "SELECT envelope_json FROM " + prefix + "role_checkpoint_heads", [&](std::string value) -> std::optional<RoleHistoryFailure> {
        auto envelope = d::parse(value);
@@ -233,6 +256,19 @@ inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
                             ++out.assignments;
                             return {};
                           }))
+    return *fault;
+  if(auto fault = d::rows(
+         raw, "SELECT json_array(lease_resource_key,fencing_token,process_group_id) FROM " + prefix + "role_attempts WHERE process_group_id != 0",
+         [&](std::string value) -> std::optional<RoleHistoryFailure> {
+           auto row = d::parse(value);
+           if(!row || !row->is_array() || row->size() != 3 || !(*row)[0].is_string() || !(*row)[1].is_number_unsigned() || !(*row)[2].is_number_unsigned())
+             return RoleHistoryFailure{RoleHistoryCode::schema};
+           auto group = (*row)[2].get<std::uint64_t>();
+           if(!group || group > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max())) return RoleHistoryFailure{RoleHistoryCode::schema};
+           auto id = static_cast<pid_t>(group);
+           if(!exact_leases.contains({(*row)[0].get<std::string>(), (*row)[1].get<std::uint64_t>(), id})) out.groups.push_back({id, ""});
+           return {};
+         }))
     return *fault;
   if(auto fault = d::rows(raw,
                           "SELECT t.prompt_pack_ref_json FROM " + prefix + "role_attempts t JOIN " + prefix +

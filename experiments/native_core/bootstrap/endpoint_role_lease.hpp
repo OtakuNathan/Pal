@@ -38,8 +38,8 @@ public:
       data = persistence::Descriptor(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     }
     if(!data.valid()) return fail(RoleLeaseCode::inspection, errno);
-    // The existing Manager/cutover lifecycle fence; no process is started,
-    // stopped, inspected, or permitted to operate by this observation.
+    // The existing Manager/cutover lifecycle fence; holding it neither
+    // starts nor stops a process and grants no execution authority.
     lock = persistence::Descriptor(::openat(data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
     if(!lock.valid()) return fail(RoleLeaseCode::lock, errno);
     struct stat lock_info{}, data_info{}, path_lock{}, path_data{}, role{};
@@ -53,6 +53,9 @@ public:
     if(data_info.st_dev != path_data.st_dev || data_info.st_ino != path_data.st_ino || lock_info.st_dev != path_lock.st_dev ||
        lock_info.st_ino != path_lock.st_ino)
       return fail(RoleLeaseCode::replaced, 0);
+    do { code = ::fstatat(data.get(), ".bunshin-archive-cutover.json", &role, AT_SYMLINK_NOFOLLOW); } while(code && errno == EINTR);
+    if(!code) return fail(RoleLeaseCode::present, 0);
+    if(errno != ENOENT) return fail(RoleLeaseCode::inspection, errno);
     do { code = ::fstatat(data.get(), "bunshin", &role, AT_SYMLINK_NOFOLLOW); } while(code && errno == EINTR);
     if(!code) {
       if(use == RoleLeaseUse::absence || !S_ISDIR(role.st_mode)) return fail(RoleLeaseCode::present, 0);

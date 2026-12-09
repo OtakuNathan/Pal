@@ -146,6 +146,9 @@ struct EndpointReplacementOwner {
     bool unverified_roles = false, role_history_checked = false;
     std::vector<std::string> role_conflicts;
     std::optional<RoleHistoryFailure> role_failure;
+    std::optional<RoleQuiescence> role_quiescence;
+    // Hold the same lifecycle fence through the actual catalogue writer.
+    std::optional<RoleLifecycleLease> role;
     if(plan.route_changed) {
       auto retained = read_endpoint_history(directory.string());
       if(!retained) {
@@ -166,35 +169,57 @@ struct EndpointReplacementOwner {
       sequence = retained.sequence;
       for(auto const& affected : plan.affected)
         if(retained.bindings.contains(affected)) conflicts.push_back(affected);
-      // A separate role store remains outside this verified history
-      // boundary. Never certify its compatibility by absence of a DB row.
-      std::error_code role_error;
+      auto absent = [](std::filesystem::file_status status, std::error_code error) {
+        return status.type() == std::filesystem::file_type::not_found && (!error || error == std::errc::no_such_file_or_directory);
+      };
+      std::error_code role_error, marker_error;
       auto role_status = std::filesystem::symlink_status(directory / "data/bunshin", role_error);
-      unverified_roles = role_status.type() != std::filesystem::file_type::not_found || (role_error && role_error != std::errc::no_such_file_or_directory);
-      if(!mutate && unverified_roles && std::filesystem::is_directory(role_status) && !role_error) {
+      auto marker = std::filesystem::symlink_status(directory / "data/.bunshin-archive-cutover.json", marker_error);
+      auto pending_cutover = !absent(marker, marker_error);
+      unverified_roles = !absent(role_status, role_error) || pending_cutover;
+      if(pending_cutover) {
+        role_failure = RoleHistoryFailure{RoleHistoryCode::quiescence, marker_error.value()};
+        role_quiescence = RoleQuiescence::unverified;
+      } else if(unverified_roles && std::filesystem::is_directory(role_status) && !role_error) {
         auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::observation);
-        if(auto* failure = std::get_if<RoleLeaseFailure>(&acquired)) role_failure = RoleHistoryFailure{RoleHistoryCode::database, failure->system};
-        else {
-          auto guard = std::get<RoleLifecycleLease>(std::move(acquired));
-          auto observed = inspect_role_history(directory);
-          if(auto* failure = std::get_if<RoleHistoryFailure>(&observed)) role_failure = *failure;
+        if(auto* failure = std::get_if<RoleLeaseFailure>(&acquired)) {
+          role_failure = RoleHistoryFailure{RoleHistoryCode::database, failure->system};
+          role_quiescence = RoleQuiescence::unverified;
+        } else {
+          role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
+          role_quiescence = observe_role_publications(directory);
+          if(*role_quiescence != RoleQuiescence::stopped) role_failure = RoleHistoryFailure{RoleHistoryCode::quiescence};
           else {
-            auto receipt = std::get<RoleHistoryReceipt>(std::move(observed));
-            role_history_checked = true;
-            for(auto const& affected : plan.affected)
-              if(receipt.bindings.contains(affected)) role_conflicts.push_back(affected);
-          }
-          if(auto cleanup = guard.close()) {
-            role_history_checked = false;
-            role_failure = RoleHistoryFailure{RoleHistoryCode::database, cleanup};
+            auto observed = inspect_role_history(directory);
+            if(auto* failure = std::get_if<RoleHistoryFailure>(&observed)) {
+              role_failure = *failure;
+              role_quiescence = RoleQuiescence::unverified;
+            } else {
+              auto receipt = std::get<RoleHistoryReceipt>(std::move(observed));
+              role_history_checked = true;
+              for(auto const& affected : plan.affected)
+                if(receipt.bindings.contains(affected)) role_conflicts.push_back(affected);
+              for(auto& group : receipt.groups) {
+                auto state = observe_role_group(std::move(group));
+                if(state == RoleQuiescence::live) {
+                  role_quiescence = state;
+                  break;
+                }
+                if(state == RoleQuiescence::unverified) role_quiescence = state;
+              }
+              unverified_roles = *role_quiescence != RoleQuiescence::stopped;
+              if(unverified_roles) role_failure = RoleHistoryFailure{RoleHistoryCode::quiescence, static_cast<int>(*role_quiescence)};
+            }
           }
         }
+      } else if(unverified_roles) {
+        role_failure = RoleHistoryFailure{RoleHistoryCode::database, role_error.value()};
+        role_quiescence = RoleQuiescence::unverified;
       }
     }
-    auto blocked = !conflicts.empty() || unverified_roles;
+    auto blocked = !conflicts.empty() || !role_conflicts.empty() || unverified_roles;
     if(mutate && !blocked) {
-      std::optional<RoleLifecycleLease> role;
-      if(plan.route_changed) {
+      if(plan.route_changed && !role) {
         auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::absence);
         if(auto* fault = std::get_if<RoleLeaseFailure>(&acquired)) {
           auto cleanup = lease.close();
@@ -240,6 +265,15 @@ struct EndpointReplacementOwner {
         return error("output", 1, errno, receipt.storage.extent);
       return 0;
     }
+    if(role) {
+      if(auto cleanup = role->close()) {
+        role_history_checked = false;
+        unverified_roles = true;
+        blocked = true;
+        role_quiescence = RoleQuiescence::unverified;
+        role_failure = RoleHistoryFailure{RoleHistoryCode::database, cleanup};
+      }
+    }
     auto cleanup = lease.close();
     if(!cleanup.ok()) return error("lease_close", 1, 0, s::Extent::not_applied, cleanup);
     auto output = Json{{"status", blocked ? "blocked" : "observed"},
@@ -252,6 +286,10 @@ struct EndpointReplacementOwner {
                        {"role_conflicts", std::move(role_conflicts)},
                        {"role_history_code", static_cast<int>(role_failure ? role_failure->code : RoleHistoryCode::ok)},
                        {"role_history_system", role_failure ? role_failure->system : 0},
+                       {"role_quiescence", !role_quiescence                              ? "not_required"
+                                           : *role_quiescence == RoleQuiescence::stopped ? "stopped"
+                                           : *role_quiescence == RoleQuiescence::live    ? "live"
+                                                                                         : "unverified"},
                        {"extent", static_cast<int>(s::Extent::not_applied)}}
                       .dump();
     output.push_back('\n');

@@ -10575,3 +10575,32 @@ catalogue, key and role database remain unchanged. Corrupt ciphertext,
 identity mismatch, unknown Memory/role schema, assignment parse and
 duplicate-key failure, artifact digest mismatch/symlink, busy lifecycle
 and empty no-key store are covered. No production activation or push.
+
+### Offline catalogue replacement with stopped role history
+
+The explicit declaration replacement now holds the existing role
+lifecycle exclusion through the actual catalogue transaction when
+a wire route changes. It requires authenticated compatible role History
+as well as passive stopped-store evidence; content observation alone
+is not permission to write. Missing or malformed evidence, a pending
+archive cutover and any published Manager entry refuse. Manager entries
+are not contacted or removed (including stale publications). Recorded
+local group identities come from the same read-only role-store SQLite
+snapshot; an attempt can reuse a recorded birth only when its lease
+resource, fencing token and group match. Linux process observations
+check the recorded birth and group presence; on other platforms group
+presence/identity uncertainty refuses rather than guessing. There is no
+new execution capability, worker lifecycle action or remote transport.
+The independent absence fence rechecks absence while locked.
+
+The actual exception-disabled Lease-checked Release bootstrap rebuilt.
+126 focused configuration/launcher/replacement checks passed, no skips;
+all 16 role-history cases also passed native-process Valgrind loss/error
+gating. New cases prove compatible authenticated stopped role data is
+retained across the real replacement transaction, empty stores do not
+create keys, affected role history refuses, publication/cutover markers
+remain unchanged, and a harmless test-owned local process group blocks
+replacement until stopped. Existing malformed artifact/identity tests
+remain enforced. No new transition topology. The legacy flag-based
+wizard, live configuration and full production owner graph remain open.
+No runtime activation or push.

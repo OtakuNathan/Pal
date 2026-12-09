@@ -1391,8 +1391,7 @@ permission to modify an existing endpoint. Full catalogue publication,
 actual access and binding are still checked at startup/refresh. Use the
 existing explicit human selection flow after the candidate is admitted.
 Legacy wizard defaults, custom explicit-deployment insertion, credential
-provisioning, complete independent role-history compatibility and live
-configuration mutation remain separate cutover work. The explicit
+provisioning and live configuration mutation remain separate cutover work. The explicit
 offline replacement operation is described below.
 
 
@@ -1418,11 +1417,11 @@ the last affects only that removed alias unless the primary origin also
 changes. Old noncanonical but readable effort markers and opaque replay
 bindings are retained as historical dependency evidence. Errors reading
 the journal or unknown Memory schemas refuse the observation. A separate
-role database, unresolved link or failed role-store observation is
-reported as `role_history_unverified`; this command does not certify that
-domain. The status is `observed` or `blocked`, never permission to perform
-a replacement. The replacement transaction below repeats this observation under its
-own lease; a full independent role-history guard remains separate work.
+role database with unresolved links, failed role-store observation or
+unverified quiescence is reported as `role_history_unverified`. The
+status is `observed` or `blocked`, never permission to perform a
+replacement. The replacement transaction below repeats this observation
+under its own lease.
 
 When a separate role store exists, the read-only Native command can
 observe its passive route dependencies under the lifecycle exclusion.
@@ -1430,9 +1429,13 @@ observe its passive route dependencies under the lifecycle exclusion.
 `role_conflicts` contains affected endpoint identities. It authenticates
 v8 role checkpoint envelopes, verifies runtime snapshot identity,
 retained Memory bindings, nonterminal assignment references and typed
-artifact digests. It does not certify independent role-process
-quiescence or authorize replacement. The mutation still refuses
-an unverified separate role runtime.
+artifact digests. Separately, `role_quiescence` records passive evidence
+that the existing local role store is stopped, live or unverified.
+Published Manager entries (including stale entries) and an unresolved
+archive-cutover marker refuse rather than being probed or removed. On
+Linux, the recorded process-group birth and local process observations
+are checked; elsewhere any existing group remains unverified. No
+process is started, stopped, or connected to.
 
 ### Explicit offline endpoint replacement
 
@@ -1445,11 +1448,11 @@ renames provider/model identity or inserts an absent row. The Native
 owner repeats declaration admission, image observation and the relevant
 retained-history checks within this invocation, then constructs a
 move-only checked replacement value. A previous diagnostic result is
-not a write capability. When the wire route changes, a separate role
-runtime directory remains unverified and refuses replacement. For a
-genuinely absent role runtime the owner must also hold the existing
-independent lifecycle exclusion lock through settlement, rechecking
-absence with the lock held. This does not run or manage role processes.
+not a write capability. When the wire route changes, an existing role
+store requires compatible authenticated history and passive evidence of
+quiescence. When absent, absence is rechecked under the same existing
+independent lifecycle exclusion lock. The lock remains held through
+settlement in both cases. This does not run or manage role processes.
 Same-route changes do not require that role-history check.
 
 The actual SQLite writer uses one BEGIN IMMEDIATE transaction and
@@ -1459,8 +1462,8 @@ side effects or a stale source. The old creation timestamp, unrelated
 rows, active selection, effort settings and stored credential material
 are retained. Success follows the actual commit and cleanup receipt;
 uncertain or failed settlement is never reported as applied. The
-legacy flag-based wizard, credential provisioning, complete independent
-role-history compatibility and live mutation are still separate work.
+legacy flag-based wizard, credential provisioning and live mutation are
+still separate work.
 
 ### Explicit offline endpoint presentation update
 

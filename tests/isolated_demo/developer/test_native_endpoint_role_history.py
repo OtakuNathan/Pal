@@ -126,14 +126,15 @@ def test_role_history_uses_authenticated_checkpoint_and_typed_artifact(tmp_path)
     result = check(tmp_path, changed(source))
     assert result.returncode == 2, result
     report = json.loads(result.stdout)
-    assert report["role_history_checked"] and report["role_history_unverified"]
+    assert report["role_history_checked"] and not report["role_history_unverified"]
+    assert report["role_quiescence"] == "stopped"
     assert sorted(report["role_conflicts"]) == legacy_conflicts(tmp_path, ["fixture-new", "fixture-alias"])
     assert set(report["role_conflicts"]) == {"fixture-new", "fixture-alias"}
     assert "private fixture" not in result.stdout + result.stderr and "private role" not in result.stdout + result.stderr
     assert path.read_bytes() == role_bytes and key.read_bytes() == key_bytes and dump_state(tmp_path) == before
-    # Observation is not yet complete independent-role replacement admission.
+    # Stopped does not imply that retained history is compatible.
     refusal = check(tmp_path, changed(source), operation="replace")
-    assert refusal.returncode == 2 and json.loads(refusal.stdout)["role_history_unverified"]
+    assert refusal.returncode == 2 and set(json.loads(refusal.stdout)["role_conflicts"]) == {"fixture-new", "fixture-alias"}
     assert path.read_bytes() == role_bytes and dump_state(tmp_path) == before
 
 
@@ -143,9 +144,10 @@ def test_empty_role_store_does_not_provision_crypto_key(tmp_path):
     assert not key.exists()
     before = path.read_bytes()
     result = check(tmp_path, changed(source))
-    assert result.returncode == 2, result
+    assert result.returncode == 0, result
     report = json.loads(result.stdout)
-    assert report["role_history_checked"] and report["role_conflicts"] == [] and report["role_history_unverified"]
+    assert report["role_history_checked"] and report["role_conflicts"] == [] and not report["role_history_unverified"]
+    assert report["role_quiescence"] == "stopped"
     assert not key.exists() and path.read_bytes() == before
     lock = role.parent / ".bunshin-lifecycle.lock"
     with lock.open("a+b") as stream:
@@ -153,6 +155,92 @@ def test_empty_role_store_does_not_provision_crypto_key(tmp_path):
         result = check(tmp_path, changed(source))
         assert result.returncode == 2 and not json.loads(result.stdout)["role_history_checked"]
     assert not key.exists()
+    result = check(tmp_path, changed(source), operation="replace")
+    assert result.returncode == 0, result
+    assert not key.exists() and path.read_bytes() == before
+
+
+def test_compatible_stopped_role_history_allows_replacement(tmp_path):
+    source, role, path = seed(tmp_path)
+    envelope = checkpoint(tmp_path, preferred="fixture-other", opaque="fixture-other")
+    ref, _ = artifact(role, {"endpoint_id": "fixture-other"})
+    with closing(sqlite3.connect(path)) as db, db:
+        add_session(db)
+        db.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)", ("session-1", json.dumps(envelope)))
+        add_assignment(db, "active", "queued", {"endpoint_id": "fixture-other"}, ref)
+    before = dump_state(tmp_path)
+    role_bytes = path.read_bytes()
+    key = tmp_path / "data/security/runtime_state.key"
+    key_bytes = key.read_bytes()
+    target = changed(source)
+    result = check(tmp_path, target)
+    assert result.returncode == 0, result
+    assert json.loads(result.stdout)["role_quiescence"] == "stopped"
+    result = check(tmp_path, target, operation="replace")
+    assert result.returncode == 0, result
+    assert path.read_bytes() == role_bytes and key.read_bytes() == key_bytes
+    assert dump_state(tmp_path)[1:] == before[1:]
+    with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db:
+        assert db.execute("SELECT base_url FROM llm_endpoints WHERE endpoint_id=?", (source["endpoint_id"],)).fetchone() == (target["base_url"],)
+
+
+@pytest.mark.parametrize("name", ["manager.sock", "manager.port", "../.bunshin-archive-cutover.json"])
+def test_role_publication_refuses_offline_replacement(tmp_path, name):
+    source, role, path = seed(tmp_path)
+    publication = role / name
+    publication.write_bytes(b"fixture publication")
+    before = dump_state(tmp_path)
+    for operation in ("check-replacement", "replace"):
+        result = check(tmp_path, changed(source), operation=operation)
+        assert result.returncode == 2, result
+        report = json.loads(result.stdout)
+        assert report["role_quiescence"] == "unverified" and report["role_history_unverified"]
+    assert dump_state(tmp_path) == before and publication.read_bytes() == b"fixture publication"
+
+
+def test_live_local_group_evidence_refuses_offline_replacement(tmp_path):
+    source, role, path = seed(tmp_path)
+    # This fixture records the test's own group, not a role worker or external target.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO bunshin_leases(resource_key,fencing_token,metadata_json) VALUES (?,?,?)",
+                   ("fixture-lease", 1, json.dumps({"process_group_id": os.getpgrp()})))
+    before = dump_state(tmp_path)
+    role_bytes = path.read_bytes()
+    for operation in ("check-replacement", "replace"):
+        result = check(tmp_path, changed(source), operation=operation)
+        assert result.returncode == 2, result
+        report = json.loads(result.stdout)
+        assert report["role_history_checked"] and report["role_history_unverified"]
+        assert report["role_quiescence"] == "unverified"
+    assert dump_state(tmp_path) == before and path.read_bytes() == role_bytes
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux birth identity observation")
+def test_local_birth_evidence_and_stopped_fixture(tmp_path):
+    from pal.bunshin.workspace_resources import process_group_birth
+
+    source, role, path = seed(tmp_path)
+    # Only a sleeping test-owned process, with a private process group.
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True) as child:
+        try:
+            birth = process_group_birth(child.pid)
+            assert birth
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO bunshin_leases(resource_key,fencing_token,metadata_json) VALUES (?,?,?)",
+                           ("fixture-lease", 1, json.dumps({"process_group_id": child.pid, "process_group_birth": birth})))
+            before = dump_state(tmp_path)
+            role_bytes = path.read_bytes()
+            result = check(tmp_path, changed(source), operation="replace")
+            assert result.returncode == 2, result
+            report = json.loads(result.stdout)
+            assert report["role_history_checked"] and report["role_quiescence"] == "live"
+            assert dump_state(tmp_path) == before and path.read_bytes() == role_bytes
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+    result = check(tmp_path, changed(source), operation="replace")
+    assert result.returncode == 0, result
+    assert path.read_bytes() == role_bytes and dump_state(tmp_path)[1:] == before[1:]
 
 
 @pytest.mark.parametrize("kind", ["authentication", "identity", "history_schema", "artifact_digest", "artifact_link", "assignment_json", "duplicate_json", "role_schema"])

@@ -87,7 +87,7 @@ def test_actual_native_transition_checks_same_route_and_changed_route_without_wr
             "status": "observed", "route_changed": changed, "resident_history_checked": changed,
             "resident_sequence": 0, "conflicts": [], "role_history_unverified": False,
             "role_history_checked": False, "role_conflicts": [], "role_history_code": 0,
-            "role_history_system": 0, "extent": 0,
+            "role_history_system": 0, "role_quiescence": "not_required", "extent": 0,
         }
         assert dump_state(tmp_path) == before
     invalid = {**source, "wire_shape": "unknown"}
