@@ -48,6 +48,7 @@ struct LocalHubCloseReceipt {
   bool ready = false;
   std::optional<LocalHubFailure> failure;
 };
+using HumanImmediateResolver = std::function<std::optional<HumanImmediateControl>(std::string)>;
 class LocalFramedSocket;
 class LocalHumanSocket final {
   class Impl;
@@ -63,7 +64,8 @@ public:
   [[nodiscard]] bool ready() const noexcept;
   // Explicit human controls and one independent side question may use
   // separate peer reply routes. Ordinary FIFO input remains deferred.
-  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false);
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false,
+                                                                    HumanImmediateResolver const& resolver = {});
   [[nodiscard]] std::size_t buffered_messages() const;
   [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
   // Admission transfers one bounded batch into the exact peer outbox.

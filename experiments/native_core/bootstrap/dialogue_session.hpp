@@ -29,6 +29,14 @@ struct HumanCommandCatalog {
 };
 // Only a normalized, trusted human input may enter this control path.
 enum class HumanImmediateControl { interrupt, status, side_question };
+// Owning result of the committed human command registry's classification.
+// Only a human ingress may request this; model output has no such port.
+enum class HumanControlRoute { ordinary, catalogue, interrupt, status, quit, side_question, invalid_side_question, unavailable };
+struct HumanControlPlan {
+  HumanControlRoute route;
+  std::string text;
+};
+[[nodiscard]] std::optional<HumanImmediateControl> immediate_control(HumanControlRoute) noexcept;
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
 [[nodiscard]] std::optional<std::string> human_side_question(std::string text);
 enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice, no_active_model };
@@ -257,6 +265,7 @@ public:
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
   [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
   [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
+  [[nodiscard]] HumanControlPlan classify_control(std::string) const;
   [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_resident_control();

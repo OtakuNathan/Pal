@@ -584,7 +584,7 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
-  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed) {
+  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver) {
     if((!outstanding_ && !side_route_) || immediate_route_) return {};
     accept_ready();
     if(phase_.state() == S::Failed) return {};
@@ -601,10 +601,12 @@ public:
       // subsequent frame can overtake it.
       if(!peer || (outstanding_ && peer->scope == outstanding_->scope) || (side_route_ && peer->scope == side_route_->scope) || !peer->outbox.available())
         continue;
+      // This is an eligibility hint only for the fixed immediate command
+      // classes. Re-resolve the actual committed route before admission.
       if(peer->deferred && (!peer->deferred_control || !eligible(*peer->deferred_control))) continue;
       for(unsigned budget = 0; budget < 16; ++budget) {
         auto next = std::exchange(peer->deferred, {});
-        auto command = std::exchange(peer->deferred_control, {});
+        peer->deferred_control.reset();
         if(!next) {
           auto frame = peer->ingress.take_frame();
           if(std::holds_alternative<InputPending>(frame)) break;
@@ -614,11 +616,11 @@ public:
             break;
           }
           next.emplace(parse(std::get<std::string>(std::move(frame))));
-          if(auto* request = std::get_if<Request>(&*next)) command = human_immediate_candidate(request->text);
         }
         auto parsed = std::move(*next);
         if(std::holds_alternative<SessionReady>(parsed)) continue;
         auto* request = std::get_if<Request>(&parsed);
+        auto command = request ? (resolver ? resolver(request->text) : human_immediate_candidate(request->text)) : std::nullopt;
         if(!request || !command || !eligible(*command)) {
           peer->deferred.emplace(std::move(parsed));
           peer->deferred_control = command;
@@ -974,8 +976,8 @@ LocalSocketInput LocalHumanSocket::take() {
       impl_->transport.take());
 }
 std::size_t LocalHumanSocket::buffered_messages() const { return impl_->admitted() ? impl_->transport.buffered_messages() : 0; }
-std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed) {
-  return impl_->admitted() ? impl_->transport.take_immediate(interrupt_allowed, side_allowed) : std::nullopt;
+std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver) {
+  return impl_->admitted() ? impl_->transport.take_immediate(interrupt_allowed, side_allowed, resolver) : std::nullopt;
 }
 LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route, std::string id, std::vector<Json> frames) {
   if(!impl_->admitted()) return {LocalDeliveryCode::wrong_route, route};

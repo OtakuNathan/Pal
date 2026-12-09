@@ -197,17 +197,21 @@ std::optional<std::string> identifier() {
 
 // Parse a side question identically in serial and concurrent human
 // entry. The caller still must be a trusted, correlated human adapter.
-std::optional<std::string> side_question(std::string text) {
-  if(text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos || !control::slash_candidate(text, false)) return {};
-  auto command = control::lex_command(std::move(text));
-  if(command.name != "btw") return {};
-  auto raw = std::string_view(command.raw);
+bool valid_human_text(std::string_view text) noexcept { return text.size() <= 1024 * 1024 && ir::valid_utf8(text) && text.find('\0') == text.npos; }
+std::optional<std::string> side_question_body(std::string raw_text) {
+  auto raw = std::string_view(raw_text);
   std::size_t at = 0;
   while(at < raw.size() && !utf8::consume_whitespace(raw, at)) {}
   auto tail = raw.substr(at);
   auto begin = utf8::first_nonspace(tail);
   if(begin == tail.size()) return {};
   return std::string(tail.substr(begin));
+}
+std::optional<std::string> side_question(std::string text) {
+  if(!valid_human_text(text) || !control::slash_candidate(text, false)) return {};
+  auto command = control::lex_command(std::move(text));
+  if(command.name != "btw") return {};
+  return side_question_body(std::move(command.raw));
 }
 class BoundText final : public HumanSideIngress {
   m::HostGenerationPolicyQuery policy_;
@@ -248,14 +252,16 @@ struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
   std::array<std::string_view, 2> aliases{};
+  HumanControlRoute ingress = HumanControlRoute::catalogue;
 };
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
 constexpr std::array human_commands{
-    CommandDeclaration{Command::btw, "btw", "/btw <question>", "Ask a read-only text side question without adding history."},
+    CommandDeclaration{
+        Command::btw, "btw", "/btw <question>", "Ask a read-only text side question without adding history.", {}, HumanControlRoute::side_question},
     CommandDeclaration{Command::control, "control", "/control", "Show the control panel and command help."},
-    CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage."},
-    CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary."},
+    CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage.", {}, HumanControlRoute::status},
+    CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary.", {}, HumanControlRoute::interrupt},
     CommandDeclaration{Command::model, "model", "/model [<endpoint> [<effort>] | refresh]",
                        "List models, show target thinking levels, or assess a model switch."},
     CommandDeclaration{
@@ -264,8 +270,27 @@ constexpr std::array human_commands{
     CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
     CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
-    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session."}};
+    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit}};
 
+std::optional<Command> declared_command(std::string_view name) {
+  if(name.empty()) return {};
+  for(auto const& declaration : human_commands) {
+    if(declaration.name == name || std::ranges::find(declaration.aliases, name) != declaration.aliases.end()) return declaration.command;
+  }
+  return {};
+}
+HumanControlPlan command_plan(control::CommandLexeme command, std::optional<Command> kind) {
+  auto found = std::ranges::find_if(human_commands, [&](auto const& row) { return kind == row.command; });
+  if(found == human_commands.end()) return {HumanControlRoute::catalogue, std::move(command.raw)};
+  auto route = found->ingress;
+  if(route == HumanControlRoute::side_question) {
+    auto question = side_question_body(std::move(command.raw));
+    if(!question) return {HumanControlRoute::invalid_side_question, {}};
+    return {route, std::move(*question)};
+  }
+  if(!command.arguments.empty()) route = HumanControlRoute::catalogue;
+  return {route, std::move(command.raw)};
+}
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence evidence(std::optional<DialogueStep> step) {
   if(!step) return {};
@@ -329,14 +354,23 @@ HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::option
   return HumanFailed{HumanError::not_ready, std::move(exchange)};
 }
 std::optional<std::string> human_side_question(std::string text) { return side_question(std::move(text)); }
+std::optional<HumanImmediateControl> immediate_control(HumanControlRoute route) noexcept {
+  switch(route) {
+  case HumanControlRoute::status:
+    return HumanImmediateControl::status;
+  case HumanControlRoute::interrupt:
+    return HumanImmediateControl::interrupt;
+  case HumanControlRoute::side_question:
+    return HumanImmediateControl::side_question;
+  default:
+    return {};
+  }
+}
 std::optional<HumanImmediateControl> human_immediate_candidate(std::string text) {
-  if(!control::slash_candidate(text, false)) return {};
+  if(!valid_human_text(text) || !control::slash_candidate(text, false)) return {};
   auto command = control::lex_command(std::move(text));
-  if(command.name == "btw") return side_question(std::move(command.raw)) ? std::optional{HumanImmediateControl::side_question} : std::nullopt;
-  if(!command.arguments.empty()) return {};
-  if(command.name == "interrupt") return HumanImmediateControl::interrupt;
-  if(command.name == "status") return HumanImmediateControl::status;
-  return {};
+  auto kind = declared_command(command.name);
+  return immediate_control(command_plan(std::move(command), kind).route);
 }
 
 HumanReply human_text_result(std::optional<DialogueStep> step) {
@@ -826,6 +860,15 @@ public:
     }
     return catalog;
   }
+  HumanControlPlan classify_control(std::string text) const {
+    if(!on_owner() || !generation_ || !mount_ || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
+      return {HumanControlRoute::unavailable, {}};
+    if(!control::slash_candidate(text, false)) return {HumanControlRoute::ordinary, std::move(text)};
+    auto command = control::lex_command(std::move(text));
+    auto pin = routes_.resolve({control::RouteKind::command, command.name});
+    auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
+    return command_plan(std::move(command), kind);
+  }
   HumanResidentStep begin_resident_control(HumanLine line) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>())
       return HumanResidentReply{HumanFailed{HumanError::not_ready}};
@@ -1246,6 +1289,7 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
 }
 HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
+HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }
 HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
 HumanResidentStep HumanDialogueSession::resume_resident_control(HumanResidentContinuation next, CatalogueControlResult result, DialogueEpochResult observed) {
   return impl_->resume_resident_control(std::move(next), std::move(result), std::move(observed));

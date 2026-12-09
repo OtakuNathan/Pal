@@ -503,6 +503,13 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
             assert identity["state"]["persona"]["display_name"] == "Original Pal"
             registry = await config.request("control.inspect", {})
             assert registry["state"]["command_count"] == 11 and registry["state"]["alias_count"] == 2
+            before_controls = len(seen)
+            status = await control(" /StAtUs@Pal ")
+            assert status["active_turns"] == 0
+            for invalid in ("/STATUS extra", "/BtW@Pal", "/unknown_command@Pal"):
+                refused = await send(invalid)
+                assert refused[-1]["type"] == "error", refused
+            assert len(seen) == before_controls
             # Native CLI follows the exact live runtime lease to the relocated
             # configuration listener instead of reading the database fallback.
             cli = await asyncio.create_subprocess_exec(str(executable), "identity", "show", "--runtime-root",
@@ -543,7 +550,7 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
                 # catalogue refresh of the unchanged built-in image set.
                 with sqlite3.connect(db) as connection:
                     _insert_endpoint(connection, url, "mirror")
-                refreshed = await control("/model refresh")
+                refreshed = await control("/REFRESH_LLM_ENDPOINTS@Pal")
                 assert refreshed["event"] == "model_refreshed" and refreshed["generation"] == 2 and refreshed["ready"]
                 advice = await control("/model mirror-offline low")
                 assert advice["event"] == "advice" and advice["confirmable"]
@@ -552,7 +559,7 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
                 think = await control("/think high")
                 assert think["level"] == "high"
                 await answer("second installed question")
-                await answer("/btw transient installed question", transient=True)
+                await answer("/BtW@Pal transient installed question", transient=True)
                 await answer("third installed question")
             final = await send("/quit")
             assert final[-1]["type"] == "done"

@@ -311,6 +311,10 @@ AutoProfileResult HumanDialogueHost::text_auto_profile(std::uint64_t ticket, Aut
   if(!impl_->text_admitted(ticket)) return DialogueFault{DialogueCode::stale};
   return impl_->human->auto_profile(std::move(input));
 }
+HumanControlPlan HumanDialogueHost::classify_text_control(std::uint64_t ticket, std::string text) const {
+  if(!impl_->text_admitted(ticket)) return {HumanControlRoute::unavailable, {}};
+  return impl_->human->classify_control(std::move(text));
+}
 HumanResidentStep HumanDialogueHost::begin_text_control(std::uint64_t ticket, HumanLine line) {
   if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
   return impl_->human->begin_resident_control(std::move(line));

@@ -17,6 +17,7 @@ struct LocalResidentChannelReport {
 // The socket owns exact reply routing; the model receives only text.
 using LocalCatalogueFrames = std::function<void(std::vector<ir::Json>)>;
 using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueFrames)>;
+using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {
   bool running, finalizing, control;
@@ -46,8 +47,8 @@ public:
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
-  [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::RecoveryEndpoint, HumanLoopIngress, LocalCataloguePort, LocalHumanBoundary, LocalStatusPort, LocalSidePort,
-                           LocalConfigurationPort, LocalTurnSettlementRender) noexcept;
+  [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::RecoveryEndpoint, HumanLoopIngress, LocalCataloguePort, LocalControlResolver,
+                           LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort, LocalTurnSettlementRender) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;

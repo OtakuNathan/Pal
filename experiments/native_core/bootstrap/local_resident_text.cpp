@@ -100,6 +100,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<ControlRoute> control_route_, configuration_route_;
   LocalConfigurationPort configuration_port_;
   LocalCataloguePort catalogue_;
+  LocalControlResolver classify_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
   LocalTurnSettlementRender terminal_render_;
@@ -272,36 +273,34 @@ class LocalResidentTextChannel::Impl {
       return;
     }
     if(control::slash_candidate(text, false)) {
-      auto command = control::lex_command(std::move(text));
+      auto command = classify_(std::move(text));
       std::vector<Json> frames;
       bool quit = false;
-      if(command.name == "btw") {
-        if(auto question = human_side_question(std::move(command.raw))) {
-          if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(*question), false);
-          frames = error_reply("Native human control boundary refused.");
-        } else {
-          (void)retire_advice_(route.scope);
-          frames = error_reply("Invalid native side question.");
-        }
-      } else if(command.arguments.empty() && (command.name == "status" || command.name == "interrupt" || command.name == "quit")) {
+      if(command.route == HumanControlRoute::side_question) {
+        if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(command.text), false);
+        frames = error_reply("Native human control boundary refused.");
+      } else if(command.route == HumanControlRoute::invalid_side_question) {
+        (void)retire_advice_(route.scope);
+        frames = error_reply("Invalid native side question.");
+      } else if(command.route == HumanControlRoute::status || command.route == HumanControlRoute::interrupt || command.route == HumanControlRoute::quit) {
         if(!retire_advice_(route.scope)) frames = error_reply("Native human control boundary refused.");
-        else if(command.name == "status") frames = status();
-        else if(command.name == "interrupt") frames = interrupt();
+        else if(command.route == HumanControlRoute::status) frames = status();
+        else if(command.route == HumanControlRoute::interrupt) frames = interrupt();
         else {
           frames = control_reply("Closing native dialogue.");
           quit = true;
         }
-      } else {
+      } else if(command.route == HumanControlRoute::catalogue) {
         // One exact local route owns the control until its terminal
         // receipt. Ordinary generation cannot overtake it.
         control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
         auto admitted =
-            catalogue_(HumanLine{std::move(command.raw), route.scope}, [this, route](std::vector<Json> result) { catalogue_reply(route, std::move(result)); });
+            catalogue_(HumanLine{std::move(command.text), route.scope}, [this, route](std::vector<Json> result) { catalogue_reply(route, std::move(result)); });
         if(admitted != Enqueue::queued)
           catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                           : "Native catalogue control admission refused."));
         return;
-      }
+      } else frames = error_reply("Native human control boundary refused.");
       admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
       if(quit) {
         stop_admission();
@@ -338,6 +337,7 @@ class LocalResidentTextChannel::Impl {
     configuration_.reset();
     ingress_.reset();
     catalogue_ = {};
+    classify_ = {};
     retire_advice_ = {};
     status_ = {};
     side_port_ = {};
@@ -389,7 +389,9 @@ class LocalResidentTextChannel::Impl {
       // A finalizing ordinary turn retains its route but no longer
       // accepts interruption. Do not redirect its queued stop to a
       // side question until the ordinary settlement has retired.
-      if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_)) immediate(std::move(*request));
+      if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
+                                                [this](std::string text) { return immediate_control(classify_(std::move(text)).route); }))
+        immediate(std::move(*request));
       return;
     }
     // A dialogue settlement can precede the common program's final
@@ -415,10 +417,11 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalHumanBoundary retire_advice,
-             LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
+  bool start(uv_loop_t& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress, LocalCataloguePort catalogue,
+             LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
+             LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
+       !catalogue || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -430,6 +433,7 @@ public:
     session_ = std::move(*session);
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
+    classify_ = std::move(classify);
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
     side_port_ = std::move(side_port);
@@ -567,11 +571,11 @@ public:
 };
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress, LocalCataloguePort catalogue,
-                                     LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
-                                     LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
-  return impl_->start(loop, std::move(root), std::move(configured), std::move(ingress), std::move(catalogue), std::move(retire_advice), std::move(status), std::move(side_port),
-                      std::move(configuration_port), std::move(terminal_render));
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::RecoveryEndpoint configured, HumanLoopIngress ingress,
+                                     LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
+                                     LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
+  return impl_->start(loop, std::move(root), std::move(configured), std::move(ingress), std::move(catalogue), std::move(classify), std::move(retire_advice),
+                      std::move(status), std::move(side_port), std::move(configuration_port), std::move(terminal_render));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

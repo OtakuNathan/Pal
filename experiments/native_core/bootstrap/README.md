@@ -1141,6 +1141,16 @@ unchanged. Both the private stdin and local socket presentation paths consume
 the typed receipt. The common Resident uses the same native declaration
 and validates the same route catalogue, including the connected native
 side-question route.
+The same declaration now specifies the typed ingress disposition for
+each mounted command. On the common loop, the retained Human session
+resolves the actual committed RouteRegistry mount/slot and returns an
+owning control plan under the exact host graph loan. Status, interrupt,
+quit and side-question ingress no longer have an independent string
+routing table in the channel. An immediate peer route revalidates that
+resolution just before admission; deferred eligibility is only a hint.
+Unknown or malformed slash requests remain controls and never fall
+through to generation. The independent diagnostic socket uses the
+same fixed declarations for its immediate eligibility classification.
 The synchronous panel also retires the domain reset offer before delivery.
 Displaying the catalogue does not submit a model request,
 change selection or add a message to History. Production plugin command

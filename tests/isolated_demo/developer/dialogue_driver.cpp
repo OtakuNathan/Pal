@@ -609,12 +609,27 @@ void human_session(std::string directory, m::MountInput config) {
     }
   } joiner(&consumer, &session);
   auto call = [&](std::string line) { return session.consume(owner, joiner, {std::move(line), 1}); };
+  check(session.classify_control("/status").route == b::HumanControlRoute::unavailable);
   check(!session.activate(generation));
   check(take<b::HumanFailed>(call("/model")).stage == b::HumanError::not_ready && !joiner.joined);
   check(session.configure_identity("", "native fixed prompt") && !session.configure_identity("", "replace"));
   check(!session.activate(generation));
   check(session.initialize_identity(true, joiner) && !session.initialize_identity(true, joiner));
   check(session.activate(generation) && !session.activate(generation));
+  using R = b::HumanControlRoute;
+  check(session.classify_control(" /StAtUs@Pal ").route == R::status);
+  check(session.classify_control("/InTeRrUpT@Pal").route == R::interrupt);
+  check(session.classify_control("/QUIT@Pal").route == R::quit);
+  auto side = session.classify_control("/BtW@Pal literal question");
+  check(side.route == R::side_question && side.text == "literal question");
+  check(session.classify_control("/btw").route == R::invalid_side_question);
+  check(session.classify_control("/status extra").route == R::catalogue);
+  check(session.classify_control("/llm_refresh@Pal").route == R::catalogue);
+  check(session.classify_control("/unknown@Pal").route == R::catalogue);
+  check(session.classify_control("ordinary /status").route == R::ordinary);
+  check(session.classify_control(std::string("/status\0", 8)).route == R::unavailable);
+  std::thread foreign([&] { check(session.classify_control("/status").route == R::unavailable); });
+  foreign.join();
   auto proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
   check(proposal.direct && !proposal.compact);
   // A new explicit reset draft displaces the model selection. An invalid
@@ -656,6 +671,7 @@ void human_session(std::string directory, m::MountInput config) {
   check(take<b::HumanRefused>(call("/unknown")).reason == b::HumanRefusal::unknown_command && joiner.joined == before);
   check(std::holds_alternative<b::HumanQuit>(call("/quit")) && joiner.joined == before);
   check(session.close() && session.close() && take<b::HumanFailed>(call("/think")).stage == b::HumanError::not_ready);
+  check(session.classify_control("/status").route == R::unavailable);
   check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
   check(owner.close().closed);
 }

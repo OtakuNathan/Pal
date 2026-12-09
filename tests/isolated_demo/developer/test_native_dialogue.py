@@ -852,12 +852,12 @@ def test_native_dialogue_owner(mode, tmp_path):
                             await asyncio.wait_for(finish_preview(main, main_preview, "main second answer"), 30)
                             deadline = time.monotonic() + 5
                             while True:
-                                status = json.loads((await send(observer, "/status"))[0]["text"])
+                                status = json.loads((await send(observer, "/StAtUs@Pal"))[0]["text"])
                                 if status["active_turns"] == 1 and "side question" in status["activity"]:
                                     break
                                 assert time.monotonic() < deadline, status
                                 await asyncio.sleep(0.01)
-                            interrupted = await send(observer, "/interrupt")
+                            interrupted = await send(observer, "/InTeRrUpT@Pal")
                             assert "Interrupt requested" in interrupted[0]["text"]
                             side_release[4].set()
                             remainder = [frame async for frame in side]

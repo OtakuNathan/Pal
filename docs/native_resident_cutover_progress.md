@@ -10254,3 +10254,39 @@ passed with unsuppressed Valgrind error-exit gating on its four
 private process runs; the common socket process reported zero
 definite, indirect or possible losses and zero memory errors.
 No new state machine, no topology changes, no live activation or push.
+
+### Common native human ingress resolves the actual command registry
+
+The common channel no longer independently tests command names to
+decide status, interrupt, quit, side-question and catalogue paths.
+The one constexpr built-in declaration now specifies each typed
+ingress disposition in addition to names, aliases, usage and mounted
+slots. The retained HumanSession resolves the actual committed
+RouteRegistry mount/slot under the exact host graph loan and returns an
+owning plan. Its route observation requires the owning thread, active
+mount and Ready/Consuming session; it never changes the session or
+grants model output authority. Catalogue controls still execute through
+their existing actual session transaction. The physical common socket
+consults this resolver for immediate controls and revalidates a deferred
+eligibility hint before admitting its separate reply route. Standalone
+diagnostic immediate classification uses the same fixed declarations.
+
+Actual direct and relocated bundle fixtures exercise uppercase command
+and bot-suffix normalization, live alias refresh, transient side
+questions and unknown/malformed control refusals without provider
+submission. The common active-side fixture checks mixed-case status
+and interrupt while distinct routes are in flight. The Human session
+driver verifies before-activation, foreign-thread and retired-owner
+refusals and ordinary input separation. No new state topology, no
+change to tool authority or channel/sidecar permissions. The unmounted
+plugin command publication graph remains an integration requirement.
+
+The direct exception-disabled Lease-checked Release build is current.
+Two actual bundle and fourteen targeted native common/independent
+human owner cases passed. Existing generated LocalResidentTextPhase
+relation conformance, five safe TLC models and 27 expected mutant
+counterexamples passed; this is formal topology evidence, with the
+actual route-selection guards separately exercised by runtime tests.
+Two common side-stream processes under unsuppressed Memcheck reported
+zero definite, indirect or possible losses and zero memory access
+errors. No production activation or push.

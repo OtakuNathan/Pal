@@ -97,6 +97,7 @@ public:
   // The retained human controller is reachable only through the exact
   // owner-loop graph loan; no second command registry is constructed.
   [[nodiscard]] AutoProfileResult text_auto_profile(std::uint64_t ticket, AutoProfileInput);
+  [[nodiscard]] HumanControlPlan classify_text_control(std::uint64_t ticket, std::string) const;
   [[nodiscard]] HumanResidentStep begin_text_control(std::uint64_t ticket, HumanLine);
   [[nodiscard]] HumanResidentStep resume_text_control(std::uint64_t ticket, HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_text_control(std::uint64_t ticket);
