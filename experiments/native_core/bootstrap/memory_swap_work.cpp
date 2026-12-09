@@ -66,6 +66,20 @@ Receipt execute(Command command) noexcept {
         } else if constexpr(std::is_same_v<T, Pause>) {
           auto observed = status(std::move(value.root), std::move(value.id), l3::SwapControl::pause, std::move(*now));
           return {{}, std::move(observed)};
+        } else if constexpr(std::is_same_v<T, PrepareGeneration>) {
+          Receipt receipt;
+          receipt.generation =
+              memory::swap_generation::prepare(std::move(value.root), std::move(value.id), std::move(value.facet), std::move(*now), value.resume);
+          return receipt;
+        } else if constexpr(std::is_same_v<T, CreateGeneration>) {
+          Receipt receipt;
+          receipt.generation = memory::swap_generation::create(std::move(value.root), std::move(value.source), std::move(value.source_provider),
+                                                               std::move(value.target_provider), std::move(value.facet), std::move(*now));
+          return receipt;
+        } else if constexpr(std::is_same_v<T, FinishGeneration>) {
+          Receipt receipt;
+          receipt.generation = memory::swap_generation::finish(std::move(value.work), std::move(*now));
+          return receipt;
         } else if constexpr(std::is_same_v<T, Next>) return {runner::next(std::move(value.batch), std::move(*now)), {}};
         else return {runner::interrupt(std::move(value.batch), std::move(*now)), {}};
       },

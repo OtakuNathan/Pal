@@ -37,7 +37,7 @@ inline bool valid_rows(Json const& rows) {
 // One exclusive candidate lease spans the final proof, seal and catalogue
 // commit. The lexical adapter contributes text, never readiness or proof.
 inline Receipt run(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
-                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}) {
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
   using namespace detail;
   Receipt result;
   generation::detail::Candidate target;
@@ -57,7 +57,7 @@ inline Receipt run(std::string root, std::string id, std::string source, std::st
   if(!valid_rows(rows)) return finish(Stage::input);
   if(!fence_access || !(*fence_access)->owns(root, source)) return finish(Stage::fence);
   constexpr auto action = precommit::Action::publish;
-  result.admission = transaction(root, false, [&](sqlite3* catalog) { return admit(catalog, action, id, source, candidate); });
+  result.admission = transaction(root, false, [&](sqlite3* catalog) { return admit(catalog, action, id, source, candidate, expected); });
   if(!ok(result.admission, false)) return finish(Stage::admission);
   auto job = observed(result.admission);
   if(!job || job->verified.empty() || job->verified != job->source_digest) return finish(Stage::admission);

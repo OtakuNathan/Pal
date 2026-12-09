@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/memory_swap_index_runner.hpp"
+#include "../history/memory_swap_generation_runner.hpp"
 #include "../history/memory_swap_status_reader.hpp"
 #include "pal_native/resident.hpp"
 #include <functional>
@@ -25,11 +26,24 @@ struct Interrupt {
 struct Pause {
   std::string root, id;
 };
-using Command = std::variant<Start, Next, Interrupt, Pause, Scan>;
+struct PrepareGeneration {
+  std::string root, id;
+  std::unique_ptr<memory::swap_facet::Operation> facet;
+  bool resume = true;
+};
+struct CreateGeneration {
+  std::string root, source, source_provider, target_provider;
+  std::unique_ptr<memory::swap_facet::Operation> facet;
+};
+struct FinishGeneration {
+  memory::swap_generation::Prepared work;
+};
+using Command = std::variant<Start, Next, Interrupt, Pause, Scan, PrepareGeneration, CreateGeneration, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;
   int work_error = 0;
+  std::optional<memory::swap_generation::Result> generation{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot

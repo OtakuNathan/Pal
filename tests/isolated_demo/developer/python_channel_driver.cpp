@@ -49,6 +49,54 @@ int swap_worker(std::string root, std::string id, std::string mode) {
     return true;
   };
   auto* thread = PyEval_SaveThread();
+  if(mode.starts_with("generation-")) {
+    bool ok = mode == "generation-new"
+                  ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3", factory->make_swap_generation()})
+                  : step(w::PrepareGeneration{root, id, factory->make_swap_generation()});
+    auto present = [&](char const* event) {
+      if(!joined || !joined->generation) return false;
+      auto const& r = *joined->generation;
+      return output(
+          {{"event", event},
+           {"stage", static_cast<int>(r.stage)},
+           {"job", r.job},
+           {"diagnostic", r.diagnostic},
+           {"creation", r.creation ? b::presentation::Json(static_cast<int>(r.creation->extent)) : b::presentation::Json(nullptr)},
+           {"data", r.data ? b::presentation::Json(static_cast<int>(r.data->stage)) : b::presentation::Json(nullptr)},
+           {"physical", r.physical ? b::presentation::Json(static_cast<int>(r.physical->code)) : b::presentation::Json(nullptr)},
+           {"publication", r.publication ? b::presentation::Json(static_cast<int>(r.publication->settlement.extent)) : b::presentation::Json(nullptr)},
+           {"released", r.release && r.release->stage == n::memory::active_fence::Stage::complete},
+           {"work_error", joined->work_error}});
+    };
+    if(ok) ok = present("prepared");
+    if(ok && joined->generation->next && mode != "generation-pause") {
+      if(mode == "generation-wait") {
+        char buffer[32]{};
+        ok = std::fgets(buffer, sizeof(buffer), stdin) != nullptr;
+      }
+      if(ok) {
+        auto work = std::move(*joined->generation->next);
+        ok = step(w::FinishGeneration{std::move(work)}) && present("final");
+      }
+    }
+    if(ok && mode == "generation-pause" && joined->generation->next) {
+      joined->generation->next.reset();
+      ok = step(w::Pause{root, id});
+      if(ok && joined->status) {
+        auto* value = std::get_if<l3::SwapStatusSnapshot>(&*joined->status);
+        ok = value && value->pause_committed;
+        if(value) output({{"event", "paused"}, {"job", value->job}});
+      } else ok = false;
+    }
+    joined.reset();
+    auto loop_code = uv_loop_close(&loop);
+    factory.reset();
+    auto retired = ports->retire(ok && !loop_code);
+    ports.reset();
+    auto closed = guard->close();
+    PyEval_RestoreThread(thread);
+    return ok && retired && closed.ok() && !loop_code ? 0 : 1;
+  }
   bool ok = step(w::Start{root, id, factory->make_swap_index()});
   unsigned batches = 0;
   if(ok) {

@@ -13869,3 +13869,56 @@ remains at 18 legacy construction/effect sites. No production activation
 or remote CI.
 Additional focused generation, native fence, maintenance, resource
 lifetime and import-boundary regressions: 96 passed.
+
+### Independent FF prepublication and physical generation contribution
+
+Added the typed `swap_generation_facet` Portal contract and physical
+language image ABI 10. The built-in SQLiteVec provider contributes
+detached describe, private candidate full/delta preparation, lexical
+data for the Native revision snapshot and committed binding confirmation.
+It cannot allocate/publish a generation or advance a journal. Native
+job creation allocates the durable identity from entropy, reads the
+physical target profile and uses the catalogue create transaction;
+it retains a separate creation receipt. Existing jobs enter through
+the exact launch claim. Copy/first catch-up runs in a no-exception
+FF/libuv worker, returning a move-only prepared continuation with the
+exact raw journal row and no live repository or fence. The final joined
+worker rejects stale continuation rows, holds the actual source fence,
+replays the last delta, verifies both digests, publishes through the
+common exact publication owner, checks the real committed binding and
+joins fence release. Each native admission now accepts the retained
+exact row, rather than relying on a preliminary read check alone.
+
+Seven actual independent worker cases with the real Portal Python
+provider passed: new native job with no table/manager, a late commit and
+correction through the pinned independent legacy process between copy
+and freeze, paused recapture/resume, stale continuation refusal,
+physical identity refusal, catalogue publication rollback, and a
+committed publication whose physical binding fails (no re-publication).
+The rebuilt standalone and physical image ABI 10 passed existing
+relocated-image/registry tests (8) and the selected extension's focused
+suite (91, 19 deselected). Contract mypy (128 files), typed physical
+adapter and formal inventory passed. Actual TLC verified the handoff
+payload model extending the generated phase and four expected mutants
+(unjoined fence admission, wrong retained row, stale publication and
+false success without binding); all prior models and 2816 generated
+transition/guard observations match.
+
+The final direct native precommit/publication fixture passed unsuppressed
+Memcheck. The actual independent physical worker completed publication
+and joined exit under Memcheck (standard FDs only, no invalid accesses);
+the whole-process check exits 99 on the same eight previously isolated
+third-party contexts (240 definite bytes in 3 blocks, zero indirect,
+1696 possible bytes in 15 blocks, pydantic-core and rpds). This
+matches the independent import baseline exactly, not a clean
+whole-process claim. Log:
+`build/native-resident-cutover-direct/swap-generation-worker-memcheck.log`.
+
+The common Resident has not yet mounted this prepared continuation,
+maintenance/sleep admission, replacement provider generation or index
+handoff; the actual public source gate remains refused at 18 old
+construction/effect sites. No production activation or remote CI.
+Final rebuilt common resident recovery/background/worker and ordinary
+dialogue regression: 24 passed. The next common workflow also needs
+exact durable prepublication failure recording (the standalone worker
+currently returns the typed refusal and known durable effect extents).

@@ -1,6 +1,7 @@
 #pragma once
 #include "../history/review_facet.hpp"
 #include "../history/memory_index_refresh.hpp"
+#include "../history/memory_swap_facet.hpp"
 #include <memory>
 
 namespace pal::native_v1::bootstrap {
@@ -26,6 +27,7 @@ public:
   virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
   virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept { return {}; }
   virtual std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept { return {}; }
+  virtual std::unique_ptr<memory::swap_facet::Operation> make_swap_generation() noexcept { return {}; }
   virtual ~ReviewProviderFactory() = default;
 };
 }

@@ -115,6 +115,28 @@ template <> struct py_backend::converter<refresh::Receipt> {
     return refresh::Receipt{static_cast<refresh::Code>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2])};
   }
 };
+namespace gf = ::pal::native_v1::memory::swap_facet;
+template <> struct py_backend::converter<gf::Request> {
+  static PyObject* to(context_t& ctx, gf::Request value) {
+    return Py_BuildValue("(INN)", static_cast<unsigned>(value.kind), Backend::converter<std::string>::to(ctx, std::move(value.candidate)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.payload)));
+  }
+};
+template <> struct py_backend::converter<gf::Reply> {
+  static optional<gf::Reply> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    if(!code || *code > static_cast<unsigned>(gf::Code::unconfirmed)) return {};
+    std::array<std::string, 5> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto value = string_value(ctx, PyTuple_GET_ITEM(row, static_cast<Py_ssize_t>(i + 1)));
+      if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
+      fields[i] = std::move(*value);
+    }
+    return gf::Reply{static_cast<gf::Code>(*code), std::move(fields[0]), std::move(fields[1]),
+                     std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
+  }
+};
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false;
@@ -352,6 +374,20 @@ public:
     });
   }
 };
+class PythonSwapGeneration final : public memory::swap_facet::Operation {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonSwapGeneration(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  memory::swap_facet::Reply invoke(memory::swap_facet::Request request) noexcept override {
+    return checked(memory::swap_facet::Reply{memory::swap_facet::Code::unconfirmed, {}, {}, {}, {}, "Memory provider generation effect unconfirmed."}, [&] {
+      auto name = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::swap_generation_facet, Backend::context_t>(name);
+      return portal::call_swap_generation_facet(port, selection_.root, selection_.provider, selection_.generation, std::move(request), selection_.embedding);
+    });
+  }
+};
 class PythonReviewFactory final : public ReviewProviderFactory {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -366,6 +402,16 @@ public:
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
     if(!refresh_) return {};
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
+  }
+  std::unique_ptr<memory::swap_facet::Operation> make_swap_generation() noexcept override {
+    if(!refresh_) return {};
+    if(!checked(false, [&] {
+         auto name = module_.c_str();
+         auto port = portal::import_from<portal::import_symbols::swap_generation_facet, Backend::context_t>(name);
+         return true;
+       }))
+      return {};
+    return std::unique_ptr<memory::swap_facet::Operation>(new(std::nothrow) PythonSwapGeneration(module_, selection_));
   }
   std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
     if(!refresh_) return {};

@@ -197,7 +197,7 @@ inline int profile(sqlite3* db, Json expected) {
 // The generic entry admits capture/copy/replay only. Verify is called by
 // the actual still-held native fence member, never a caller's boolean.
 inline Receipt run(std::string root, Action action, std::string id, std::string source, std::string candidate, std::string stamp,
-                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}) {
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
   using namespace detail;
   Receipt result;
   auto fail = [&](Stage stage, int system = 0, int sqlite = 0) {
@@ -214,13 +214,13 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
     auto identity = candidate_id();
     if(!identity) return fail(Stage::entropy);
     result.admission = transaction(root, true, [&](sqlite3* db) -> Result {
-      auto value = admit(db, action, id, source, {});
+      auto value = admit(db, action, id, source, {}, expected);
       if(auto* error = std::get_if<RecoveryFault>(&value)) return *error;
       return reserve(db, std::get<Job>(std::move(value)), *identity, stamp);
     });
     if(!ok(result.admission, true)) return fail(Stage::admission);
   } else {
-    result.admission = transaction(root, false, [&](sqlite3* db) { return admit(db, action, id, source, candidate); });
+    result.admission = transaction(root, false, [&](sqlite3* db) { return admit(db, action, id, source, candidate, expected); });
     if(!ok(result.admission, false)) return fail(Stage::admission);
   }
   auto job = observed(result.admission);

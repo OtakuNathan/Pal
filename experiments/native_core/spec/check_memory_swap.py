@@ -204,6 +204,24 @@ def main() -> int:
             module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION PublicationSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=phase)
+        handoff = SPEC / "MemorySwapGenerationHandoff.tla"
+        check(handoff, "generation_handoff", support=phase)
+        source = handoff.read_text()
+        for name, action, guard, substitute, invariant in (
+            ("handoff_unjoined", "Fence", r"/\ joined", "", "JoinedBeforeFence"),
+            ("handoff_wrong_row", "Fence", r"/\ row=token", "", "ExactFenceTicket"),
+            ("handoff_stale_publication", "Publish", r"/\ row=token", "", "ExactPublication"),
+            ("handoff_success_without_binding", "Release", "success'=(published /\ bound)", "success'=published", "SuccessJoined"),
+        ):
+            start = source.index(action + " ==")
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing generation handoff mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / handoff.name
+            module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION HandoffSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant, support=phase)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

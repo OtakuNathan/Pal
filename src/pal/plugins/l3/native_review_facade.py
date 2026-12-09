@@ -240,3 +240,98 @@ def swap_index_facet(root: str, generation: str, request: tuple[str | None, int,
     except Exception as error:
         logging.getLogger(__name__).error("Native memory swap index physical outcome unconfirmed: %s", type(error).__name__)
         return 2, provider_id, "", "Memory swap index physical outcome unconfirmed; inspect before resuming."
+
+
+def swap_generation_facet(root: str, provider_id: str, source: str, request: tuple[int, str, str],
+                          embedding_values: EmbeddingValues) -> tuple[int, str, str, str, str, str]:
+    """A detached physical provider operation, not a job coordinator.
+
+    The C++ owner owns journal admission, copying, cursors, fence and
+    publication. This facet cannot allocate, publish or select a head.
+    """
+    from pal.memory.native_revision_archive import _revision, _lexical_text
+    from pal.shared.text_search import jieba_fts_text
+
+    kind, candidate, payload = request
+    def result(code: int, generation: str = "", profile: str = "", data: str = "",
+               diagnostic: str = "") -> tuple[int, str, str, str, str, str]:
+        return code, provider_id, generation, profile, data, diagnostic
+
+    def valid_generation(value: str) -> bool:
+        return bool(value and len(value) <= 255 and all(c.isascii() and (c.isalnum() or c in "_-") for c in value))
+
+    if (provider_id != "sqlite_vec_l3" or type(kind) is not int or kind not in range(5)
+            or not valid_generation(source)
+            or (kind == 0 and candidate != "") or (kind != 0 and (not valid_generation(candidate) or candidate == source))):
+        return result(1, diagnostic="Invalid physical generation request.")
+    if kind == 3:
+        # The native archive snapshot supplies all five durable fields.
+        # Return only the detached lexical contribution for those rows.
+        try:
+            rows = json.loads(payload)
+            if not isinstance(rows, list) or any(not isinstance(row, str) for row in rows):
+                return result(1, diagnostic="Invalid lexical snapshot.")
+            output = []
+            for raw in rows:
+                row = _revision(raw)
+                text = _lexical_text(row)
+                output.append([*row, jieba_fts_text(text) if text is not None else None])
+            return result(0, candidate, data=json.dumps(output, ensure_ascii=False, allow_nan=False))
+        except Exception as error:
+            logging.getLogger(__name__).error("Native generation lexical contribution failed: %s", type(error).__name__)
+            return result(2, diagnostic="Physical lexical contribution unavailable.")
+
+    if kind in (0, 1, 4) and payload != "":
+        return result(1, diagnostic="Unexpected physical generation payload.")
+    storage = MemoryStorage(Path(root))
+    repo = None
+    provider = None
+    candidate_repo = None
+    try:
+        expected_head = candidate if kind == 4 else source
+        if storage.committed_binding() != (expected_head, provider_id):
+            return result(1, diagnostic="Physical generation head changed.")
+        # Opening is scoped and cannot provision a missing generation.
+        for generation_id in (expected_head,) if kind in (0, 4) else (source, candidate):
+            path = storage.path(generation_id)
+            if (not stat.S_ISREG(path.lstat().st_mode)
+                    or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+                    or not stat.S_ISDIR(path.parent.lstat().st_mode)
+                    or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+                    or not stat.S_ISDIR(storage.root.lstat().st_mode)):
+                return result(1, diagnostic="Physical generation storage unavailable.")
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        if embedding is None:
+            return result(1, diagnostic="Physical embedding configuration unavailable.")
+        repo = storage.open(expected_head, read_only=kind != 4)
+        provider = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo,
+                                     embedding_provider=embedding, use_default_embedding=False, read_only=kind != 4)
+        identity = provider.migration_identity
+        profile = json.dumps(identity, ensure_ascii=False, allow_nan=False)
+        if kind == 0:
+            return result(0, source, profile)
+        if kind == 4:
+            if (storage.committed_binding() != (candidate, provider_id)
+                    or storage.generation_profile(candidate) != identity or not provider.generation_is_bound(candidate)):
+                return result(1, diagnostic="Physical generation binding differs from committed identity.")
+            return result(0, candidate, profile)
+        if storage.is_published(candidate):
+            return result(1, diagnostic="Candidate is not private.")
+        documents = None if kind == 1 else json.loads(payload)
+        if kind == 2 and (not isinstance(documents, list) or any(not isinstance(doc, str) or not doc for doc in documents)):
+            return result(1, diagnostic="Invalid physical replay documents.")
+        candidate_repo = storage.open(candidate)
+        provider.prepare_generation(candidate_repo, documents)
+        if storage.committed_binding() != (source, provider_id) or storage.is_published(candidate):
+            return result(2, diagnostic="Generation changed during physical preparation.")
+        return result(0, candidate, profile)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native generation physical outcome unconfirmed: %s", type(error).__name__)
+        return result(2, diagnostic="Physical generation operation unconfirmed; inspect before resuming.")
+    finally:
+        if candidate_repo is not None:
+            candidate_repo.close()
+        if provider is not None:
+            provider.close()
+        elif repo is not None:
+            repo.close()

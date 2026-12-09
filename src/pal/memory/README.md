@@ -904,3 +904,21 @@ generation retirement and generated Commit transition are one catalogue
 transaction. Reviewed Dreaming continues through its separate approved
 publication path. Independent provider registration/mount and
 prepublication orchestration remain outstanding.
+
+The independent generation worker uses the typed `swap_generation_facet`
+Portal contribution in physical language image ABI 10. Its native start
+operation allocates a job and derives the target profile from the actual
+provider describe receipt. The copy FF command owns snapshot, preparation
+confirmation and the first catch-up. It returns a move-only prepared
+continuation with the exact raw journal row and no live physical
+repository/fence. The final FF command rejects stale continuation rows,
+acquires the actual source fence, performs the last catch-up, verifies
+both digests, requests lexical data for native-observed revision rows,
+publishes and verifies the committed physical binding, and joins fence
+release. A committed publication with failed binding remains committed;
+its separate failure evidence never authorizes re-publication. The
+built-in SQLiteVec provider implementation provides the physical effects;
+it never updates a swap job or chooses the catalogue head. The common
+Resident still needs to own the prepared continuation, maintenance/sleep
+admission, live provider generation replacement, and background index
+handoff; the independent worker alone is not public runtime admission.
