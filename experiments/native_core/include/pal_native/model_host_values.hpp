@@ -85,6 +85,7 @@ struct HostRecoveryRules {
 // The committed observer identity is detached data, not cache evidence.
 struct HostCacheReminderDeclaration {
   std::string mode, binding;
+  bool paid_carrier_capture = false;
 };
 struct HostCacheDeclaration {
   std::string provider, base_url;

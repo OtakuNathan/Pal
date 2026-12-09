@@ -94,6 +94,9 @@ int main() {
   invalid_observer = a;
   invalid_observer.cache_declaration->reminder->mode = "unknown";
   if(owner.prepare({1, {invalid_observer}}).receipt.code != m::HostCatalogCode::invalid) return 106;
+  invalid_observer = a;
+  invalid_observer.cache_declaration->reminder->paid_carrier_capture = true;
+  if(owner.prepare({1, {invalid_observer}}).receipt.code != m::HostCatalogCode::invalid) return 117;
   if(std::get<std::string>(owner.reminder_target({1, 10.}, "a")) != observer_binding) return 107;
   auto view = owner.catalogue_view({1}, "a");
   if(view.code != m::HostCatalogCode::ok || view.selected != "a" || view.effective != "a" || view.entries.size() != 2 || view.entries[0].endpoint != "b" ||
@@ -196,10 +199,18 @@ int main() {
   row.access->input.url = "https://different.invalid";
   if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 40;
   row.access = access;
+  row.cache_declaration =
+      m::HostCacheDeclaration{"fixture", source.base_url, ir::Json::object(), m::HostCacheReminderDeclaration{"explicit", observer_binding, true}};
   auto prepared = bindings.prepare({0, {row}, true});
   m::replay::CatalogBinding first{9, 1, row.endpoint, row.digest};
   if(prepared.receipt.code != m::HostCatalogCode::ok || bindings.bound_mount(first)) return 30;
   if(bindings.commit(std::move(prepared)).code != m::HostCatalogCode::ok) return 31;
+  auto capture_source = bindings.reminder_source(first);
+  if(!capture_source || !capture_source->paid_carrier_capture || capture_source->catalog.owner != first.owner ||
+     capture_source->catalog.generation != first.generation || capture_source->catalog.endpoint != first.endpoint ||
+     capture_source->catalog.digest != first.digest || capture_source->binding != observer_binding ||
+     bindings.reminder_source({8, 1, row.endpoint, row.digest}))
+    return 118;
   auto bound = bindings.bound_mount(first);
   auto bound_access = bindings.bound_access(first);
   if(!bound_access || !m::same_access_source(*bound_access, access) || bindings.bound_access({8, 1, row.endpoint, row.digest})) return 41;
@@ -210,11 +221,14 @@ int main() {
   replaced.headers.push_back({"X-Fixture", "new"});
   row.mount.emplace(replaced);
   row.access->input.profile = "new-declaration";
+  row.cache_declaration->reminder->paid_carrier_capture = false;
   auto replacement = bindings.prepare({1, {row}, true});
   if(!bindings.bound_mount(first) || !m::MountRequest(source).matches(*bindings.bound_mount(first))) return 33;
   if(bindings.commit(std::move(replacement)).code != m::HostCatalogCode::ok || bindings.bound_mount(first)) return 34;
   auto next_binding = bindings.bound_mount({9, 2, row.endpoint, row.digest});
   auto next_access = bindings.bound_access({9, 2, row.endpoint, row.digest});
+  auto next_capture = bindings.reminder_source({9, 2, row.endpoint, row.digest});
+  if(!next_capture || next_capture->paid_carrier_capture || bindings.reminder_source(first)) return 119;
   if(bindings.bound_access(first) || !next_access || !m::same_access_source(*next_access, *row.access) || m::same_access_source(*next_access, *bound_access))
     return 42;
   if(!next_binding || !m::MountRequest(replaced).matches(*next_binding) || m::MountRequest(source).matches(*next_binding)) return 35;

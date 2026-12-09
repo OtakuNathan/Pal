@@ -86,7 +86,7 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
     auto const& cold = *policy.cold;
     if(cold.base_url.empty() || !ir::valid_utf8(cold.base_url) || !ir::valid_utf8(cold.access_profile) || !ir::valid_utf8(cold.replay_family) ||
        !cold.mount_options.is_object() || ir::validate_wire_json(cold.mount_options) || cold.history.scoped != cold.instructions[3] ||
-       cold.history.root_instructions != cold.instructions[0])
+       cold.history.root_instructions != cold.instructions[0] || (cold.paid_carrier_capture && policy.mode != "explicit"))
       return refuse("invalid native cold binding descriptor");
   }
   // Only the typed fields cross the host boundary for these contracts.

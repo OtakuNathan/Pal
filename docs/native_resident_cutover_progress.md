@@ -15079,3 +15079,37 @@ Telegram 0.3.9 wheel passed the real provider artifact validator.
 No deployment, external provider request, or real Telegram send.
 Production source gate still refuses 18 old construction/effect
 sites; economic keep-alive and original full release gates remain.
+
+### Model SO owns paid carrier capability
+
+The actual cold assembly descriptor now publishes a typed
+`paid_carrier_capture` capability together with the corresponding
+private shape options. It is incorporated into the exact compiled
+configuration digest and committed catalogue declaration; the Native
+Model owner's ordinary observation source reads it only from that
+catalogue binding. It is not inferred by Resident from provider, shape,
+model ID, arbitrary request metadata, or the user's current reminder
+setting. An implicit, hybrid or disabled declaration cannot claim this
+explicit-cache capability. Existing legacy catalogue adapters default
+to false. The flag grants neither a physical carrier nor an economic
+action: actual accepted prepared TTLs, final usage, exact physical
+join, and current retained-carrier evidence are still needed.
+
+Model image ABI 100 and ModelHost SONAME 159 were rebuilt with the
+actual checked Release/no-exceptions configuration, including the
+standalone resident and default model images. The real host loads the
+model assembly and probes eight cold cases: admitted Responses and
+Anthropic explicit configurations, unavailable credential authority,
+implicit/hybrid/disabled mode, foreign URL, and an unpriced Anthropic
+model. The bound catalogue driver checks contradictory declarations,
+unpublished and replaced generations, and the exact source capability.
+The endpoint inventory against the pinned independent legacy checkout,
+persisted catalogue publication, actual image capability and ordinary
+join observation tests passed 4/4; native catalogue CTest 1/1.
+Unsuppressed actual image/host Memcheck found zero definite, indirect
+or possible loss and zero access errors, with 328 bytes still reachable
+in two root-registry allocations. No state-machine topology changed.
+Production `run` remains refused (18 old call/construction sites).
+No request was submitted to an external provider and no paid keep-alive
+was scheduled. The next paid-cache obligation is retaining the exact
+ordinary physical join and proving the Book's capture inputs.

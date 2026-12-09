@@ -545,6 +545,7 @@ int main(int argc, char** argv) {
                      {"affinity", policy.affinity},
                      {"wire_options", std::move(policy.wire_options)},
                      {"cold_options", policy.cold ? policy.cold->mount_options : ir::Json(nullptr)},
+                     {"paid_carrier_capture", policy.cold && policy.cold->paid_carrier_capture},
                      {"effort_allowed", std::move(allowed)},
                      {"effort_append", std::move(row.policy.effort_append)},
                      {"route",
@@ -863,6 +864,38 @@ int main(int argc, char** argv) {
       m::ModelHostPort host(2);
       check(bool(host.begin_delay({40000}).status)); // destructor joins abandoned timer
     }
+    return 0;
+  }
+
+  if(argc == 3 && std::string_view(argv[1]) == "--paid-capability") {
+    m::ModelHostPort host(2);
+    check(bool(host.status()));
+    auto observe = [&](std::string provider, std::string model, std::string shape, std::string url, ir::Json cache, bool secrets, bool expected,
+                       std::string option) {
+      m::BindingPolicyQuery query{std::move(provider), std::move(model), std::move(shape), std::move(url), {{"prompt_cache", std::move(cache)}}};
+      query.credential_ref = "FIXTURE_NOT_A_SECRET";
+      query.context_window = 100000;
+      query.strict_endpoint = true;
+      query.cold = m::ColdBindingRequest{"fixture-origin", {"low", "high"}, false, secrets};
+      auto result = host.binding_policy({argv[2], std::move(query)});
+      check(bool(result) && result.value.valid && result.value.cold.has_value());
+      auto const& cold = *result.value.cold;
+      check(cold.paid_carrier_capture == expected);
+      check(cold.mount_options.value(option, false) == expected);
+    };
+    auto response = [&](ir::Json cache, bool secrets, bool expected, std::string url = "https://api.openai.com/v1") {
+      observe("openai", "gpt-6.2-sol", "openai_response", std::move(url), std::move(cache), secrets, expected, "response_keepalive");
+    };
+    response({{"mode", "explicit"}}, true, true);
+    response({{"mode", "explicit"}}, false, false);
+    response({{"mode", "implicit"}}, true, false);
+    response({{"mode", "hybrid"}}, true, false);
+    response({{"enabled", false}}, true, false);
+    response({{"mode", "explicit"}}, true, false, "https://fixture.invalid/v1");
+    observe("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", {{"mode", "explicit"}}, true, true, "anthropic_keepalive");
+    observe("anthropic", "claude-sonnet-5-5", "anthropic_messages", "https://api.anthropic.com", {{"mode", "explicit"}}, true, false, "anthropic_keepalive");
+    check(bool(host.shutdown()));
+    std::cout << "paid carrier capability passed\n";
     return 0;
   }
 

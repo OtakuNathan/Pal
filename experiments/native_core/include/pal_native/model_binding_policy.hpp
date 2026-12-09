@@ -45,6 +45,9 @@ struct BindingColdPolicy {
   replay::HistoryAdmission history{};
   std::array<bool, 5> instructions{};
   std::optional<ir::ReasoningContext> reasoning_context;
+  // The selected assembly can offer a physical paid-cache carrier.
+  // This is capability, not proof of a paid anchor or permission to renew.
+  bool paid_carrier_capture = false;
   bool recovery_enabled = false;
   std::uint64_t recovery_upper = 0, recovery_attempts = 0;
 };

@@ -11,6 +11,7 @@ struct CaptureSource {
   replay::CatalogBinding catalog;
   std::string binding;
   CacheLifetimeQuery lifetime;
+  bool paid_carrier_capture = false;
 };
 struct Capture {
   CaptureSource source;

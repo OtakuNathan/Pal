@@ -348,12 +348,18 @@ inline std::optional<BindingColdPolicy> cold_plan(BindingPolicyQuery const& quer
     options["anthropic_cache_policy"] = {{"gateway", e.gateway}, {"minimum", e.minimum},     {"threshold", e.threshold},
                                          {"read", e.read},       {"anchor_write", e.anchor}, {"frontier_write", e.frontier}};
     options["anthropic_cache_binding"] = e.generation;
-    if(paid("1h")) options["anthropic_keepalive"] = true;
+    if(paid("1h")) {
+      options["anthropic_keepalive"] = true;
+      out.paid_carrier_capture = true;
+    }
   }
   if(policy.marker) {
     auto const& marker = *policy.marker;
     options["cache_marker_policy"] = {{"mode", policy.mode}, {"gateway", marker.gateway}, {"lookup_limit", marker.limit}};
-    if(policy.mode == "explicit" && responses && paid("30m")) options["response_keepalive"] = true;
+    if(policy.mode == "explicit" && responses && paid("30m")) {
+      options["response_keepalive"] = true;
+      out.paid_carrier_capture = true;
+    }
     if(policy.mode == "explicit" && !marker.gateway && policy.route.compact == "openai_responses")
       options["compact_cache_marker_policy"] = {{"lookup_limit", marker.limit}, {"profile", policy.affinity_profile}, {"empty_scope", "pal:resident"}};
   }

@@ -245,3 +245,15 @@ database.close()
     observed = subprocess.run([*command[:-1], "reminder-catalogue", binding], capture_output=True, text=True, timeout=60,
                               env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
     assert observed.returncode == 0 and "cold reminder observation passed" in observed.stdout, (observed.stdout, observed.stderr)
+
+
+def test_actual_model_image_owns_paid_carrier_capability():
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("actual model image build is required")
+    image_root = Path(root).resolve()
+    result = subprocess.run([str(image_root / "native_model_host_driver"), "--paid-capability",
+                             str(image_root / "pal_model_default_assembly.so")],
+                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "paid carrier capability passed" in result.stdout
