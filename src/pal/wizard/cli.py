@@ -597,13 +597,13 @@ def _run_setup_upgrade_offline(*, runtime_root: Path, embedding_remote_only: boo
     from pal.bunshin.managed_workspace import migrate_proactive_data
     migrate_proactive_data(resolved_root)
     from pal.memory.embedding_migration import upgrade_legacy_embeddings
-    from pal.memory.storage import MemoryStorage
+    from pal.memory.offline import select_offline_storage
 
-    memory_storage = MemoryStorage(resolved_root)
-    memory_storage.migrate(db_path)
     try:
+        memory_storage = select_offline_storage(resolved_root)
+        memory_storage.migrate(db_path)
         embedding_result = upgrade_legacy_embeddings(memory_storage, db_path, remote_only=embedding_remote_only)
-    except (RuntimeError, ValueError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError, ImportError) as exc:
         print(f"  Memory embedding upgrade could not proceed: {exc}")
         return 2
     if embedding_result and embedding_result["status"] != "ok":

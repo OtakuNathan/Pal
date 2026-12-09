@@ -745,3 +745,25 @@ snapshot/reservation, seal/publication and configuration extents. An
 already completed run acknowledges its record without rewriting it.
 There is no new handwritten lifecycle topology; all the durable events
 are accepted through the EmbeddingMigrationPhase relation above.
+
+### Native embedding declaration and legacy provenance admission
+
+`embedding_start.hpp` adds the actual migrate and legacy upgrade entries
+to the same scoped facet coordinator. It owns bounded non-follow patch
+file input, exact before/target configuration digests, initial run ID,
+source generation observation and initial journal publication. The
+independent advisory planner and this owner share
+`embedding_url_policy.hpp`, a provider-URL parser with no I/O. A build
+without the library parser explicitly refuses URL edits. Before any new
+candidate or provider open, resume re-renders the durable target and
+requires its exact stored digest.
+
+Legacy provenance checks inspect the actual generation database and, for
+the established split layout, the original monolithic database. An
+already identified or empty generation returns an explicit no-work
+receipt without binding a provider. The upgrade resumes an incomplete
+unpatched legacy migration, rejects a conflicting configured migration,
+and uses the current journal's exact predecessor for policy changes.
+The provider's description operation only produces its typed identity
+from the detached resolved settings; no provider network operation is
+needed until index execution. The other facet operations remain as above.

@@ -11038,3 +11038,68 @@ existing cold Python CLI/upgrade edge before the Native journal start;
 the actual provider/index implementation remains a plugin facet.
 The independent full resident composition and release acceptance
 remain open. No online provider request, production activation or push.
+
+### Native embedding declaration, upgrade admission and provider configuration
+
+The actual `migrate`, `resume` and legacy embedding-upgrade operations
+now enter the same native coordinator (Portal capability revision 2).
+C++ reads the exact bounded/no-follow patch file, validates the typed
+settings and URL fields using the standalone planner's shared libcurl
+URL policy, renders the actual target config, allocates the run
+identity, observes the source and commits the initial journal. A
+build without that parser must refuse URL edits; no Python validation
+fallback is selected. Resume checks the rendered durable target
+digest again before any candidate allocation/provider open. The
+native legacy upgrade also checks actual generation/monolithic
+embedding provenance, owns the incomplete-run and remote-only
+admission, and returns a distinct no-work receipt without obtaining
+a provider.
+
+The provider facet receives the exact resolved nine-value
+configuration DTO; it does not reload or merge Python configuration.
+Its cold description produces the actual provider identity without
+network I/O. The caller-bound Memory storage owner now comes from one
+shared offline factory for both `pal memory` and the Memory portion
+of `pal setup --upgrade`. A selected Native owner includes the
+generation importer and catalogue contracts; an invalid Native ABI
+refuses rather than retrying through portable Memory. Actual
+generation and monolithic upgrades exercise this entrypoint.
+The portable declaration/resume explicitly reject Native storage.
+No change to unrelated setup domains or new lifecycle topology.
+
+The actual standalone executable/driver and Release Portal edge
+rebuilt. 95 focused standalone journal, configuration, L3 and
+start/upgrade cases passed, including invalid/duplicate and non-follow
+patch inputs, shared URL refusal, changed durable target digest,
+actual candidate reservation, and explicit no-work upgrade. All 17
+standalone coordinator fixtures passed the Valgrind definite,
+indirect, possible loss and access-error gates. 138 actual focused
+Memory, generation, catalogue, role-memory, setup, endpoint and CLI
+regressions passed with the rebuilt edge and independent drivers.
+The Native start and resume regression forbids the old Python
+configuration, declaration, orchestration and verification helpers;
+the actual DTO order is verified with nondefault provider tuning.
+A second migration preserves the previous run archive and source pin.
+Mypy 125 source files and 22 architecture checks passed, as did
+repository formal inventory and actual Jacquard relation/TLC checks
+(all 48 observations, two safe models and three expected mutants).
+
+The initial Python dictionary DTO converter showed small CPython
+key-name definite-loss records on the new callback stack in minimal
+Memcheck. Replaced that converter with a fixed typed tuple. On the
+final artifact, the one-versus-32 actual scoped declaration/callback
+lifetimes had zero loss records on the new callback stack and zero
+access diagnostics; every callback was released. The interpreter
+still reports unsuppressed definite/possible loss (245,617/432 and
+245,544/505 bytes respectively, identical combined 246,049 bytes,
+zero indirect); these are not growing with callback cycles. No
+suppression added. This does not certify the full third-party Python
+provider process, whose preceding unsuppressed Memcheck discrepancy
+remains an open release gate.
+
+This closes the admitted offline embedding migration business owner
+and setup's Memory handoff. Provider-specific vector/index and
+embedding calls remain the existing extension facet. The complete
+resident Memory service, other configuration controls and formal
+production bootstrap are not thereby claimed complete. No live
+provider request, activation, push or remote CI.

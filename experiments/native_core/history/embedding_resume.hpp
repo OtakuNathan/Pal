@@ -3,6 +3,7 @@
 #include "generation_reindex.hpp"
 #include "generation_data.hpp"
 #include "l3_inventory_record.hpp"
+#include "embedding_url_policy.hpp"
 #include <ctime>
 #include <cmath>
 
@@ -16,12 +17,13 @@ using Json = ir::Json;
 // One explicit provider facet, bound for the duration of this offline
 // human operation. It cannot select the generation, commit the head,
 // change the journal or update runtime configuration.
-enum class Action { open, prepare, refresh, retrieval, close };
+enum class Action { open, prepare, refresh, retrieval, close, describe };
 struct Request {
   Action action;
   std::string generation{}, patch{}, digest{}, document{}, text{};
   bool remote_only = false, rebuild = false;
   std::uint64_t batch = 0;
+  std::optional<config::RuntimeConfig> configuration{};
 };
 struct Reply {
   bool ok = false;
@@ -45,12 +47,14 @@ enum class Stage {
   verification,
   publication,
   configuration,
-  cleanup
+  cleanup,
+  not_needed
 };
 struct EffectEvidence {
   p::Extent recovered_guard = p::Extent::not_applied, recovered_marker = p::Extent::not_applied;
   p::Extent snapshot = p::Extent::not_applied, reservation = p::Extent::not_applied;
   p::Extent seal = p::Extent::not_applied, publication = p::Extent::not_applied, configuration = p::Extent::not_applied;
+  p::Extent declaration = p::Extent::not_applied;
 };
 struct Receipt {
   Stage stage = Stage::complete;
@@ -74,6 +78,39 @@ inline std::optional<std::string> current(std::string root) {
   auto selected = l3::detail::committed(db->get());
   auto* value = std::get_if<std::string>(&selected);
   return value ? std::optional<std::string>(std::move(*value)) : std::nullopt;
+}
+// One actual rendered target configuration, including the provider's
+// unchanged transport tuning. The plugin never reparses config.toml.
+enum class ResolveCode { invalid_patch, invalid_url, url_validator_unavailable, configuration };
+using Resolve = std::variant<config::EmbeddingRender, ResolveCode>;
+inline std::string resolve_error(ResolveCode code) {
+  switch(code) {
+  case ResolveCode::invalid_patch:
+    return "Invalid typed embedding settings";
+  case ResolveCode::invalid_url:
+    return "Embedding URLs must be valid HTTP(S) without embedded credentials";
+  case ResolveCode::url_validator_unavailable:
+    return "Native embedding URL validator unavailable";
+  case ResolveCode::configuration:
+    return "Native target embedding configuration cannot be rendered";
+  }
+  return "Native embedding configuration refused";
+}
+inline Resolve resolve(std::string source, Json patch) {
+  if(!patch.is_object()) return ResolveCode::invalid_patch;
+  if(patch.empty()) {
+    auto loaded = config::parse_runtime_config(source);
+    if(loaded.code != config::LoadCode::loaded) return ResolveCode::configuration;
+    return config::EmbeddingRender{std::move(source), std::move(loaded.value)};
+  }
+  auto edits = cfg::decode(patch.dump());
+  if(!edits) return ResolveCode::invalid_patch;
+  auto urls = embedding_url_policy::validate(*edits);
+  if(urls == embedding_url_policy::Code::invalid) return ResolveCode::invalid_url;
+  if(urls == embedding_url_policy::Code::unavailable) return ResolveCode::url_validator_unavailable;
+  auto rendered = config::render_embedding_config(std::move(source), std::move(*edits));
+  auto* target = std::get_if<config::EmbeddingRender>(&rendered);
+  return target ? Resolve(std::move(*target)) : Resolve(ResolveCode::configuration);
 }
 inline std::optional<metadata::Profile> profile(Json value) {
   if(!value.is_object()) return {};
@@ -199,6 +236,16 @@ inline Receipt run(std::string root, unsigned batch, std::unique_ptr<Facet> face
   auto digest = configuration ? cfg::digest(configuration->text) : std::nullopt;
   if(!digest || (*digest != before && *digest != target))
     return refuse(Stage::observation, "Runtime configuration changed since planning; reconcile before resuming");
+  std::optional<config::RuntimeConfig> provider_config;
+  if(!candidate || *head != *candidate) {
+    auto rendered = resolve(configuration->text, record["patch"]);
+    if(auto* error = std::get_if<ResolveCode>(&rendered)) return refuse(Stage::observation, resolve_error(*error));
+    auto target_config = std::get<config::EmbeddingRender>(std::move(rendered));
+    auto planned_digest = cfg::digest(target_config.bytes);
+    if(!planned_digest || *planned_digest != target)
+      return refuse(Stage::observation, "Rendered embedding configuration differs from the durable target digest");
+    provider_config = std::move(target_config.configuration);
+  }
   if(auto error = configuration->file.close()) return refuse(Stage::observation, "Native configuration close refused", 0, error);
   if(auto error = directory.close()) return refuse(Stage::observation, "Native runtime directory close refused", 0, error);
 
@@ -225,6 +272,7 @@ inline Receipt run(std::string root, unsigned batch, std::unique_ptr<Facet> face
     auto expected_digest = record.value("model_digest", std::string{});
     Request request{Action::open, *candidate, record["patch"].dump(), expected_digest};
     request.remote_only = record.value("remote_only", false);
+    request.configuration = std::move(provider_config);
     opened = true;
     auto bound = facet->invoke(std::move(request));
     if(!bound.ok) return refuse(Stage::provider, std::move(bound.error));

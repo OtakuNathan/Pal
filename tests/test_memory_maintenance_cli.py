@@ -1,6 +1,7 @@
 from tests.core_factory import build_core
 import argparse
 import asyncio
+from contextlib import closing
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -268,15 +269,15 @@ def test_native_resumed_ollama_migration_refuses_a_different_fallback_model(stor
     _resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch, native_module)
 
 
-@pytest.mark.parametrize("legacy_layout", ["generation", "monolithic"])
-def test_setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(
-        stored_memory, monkeypatch, legacy_layout):
+def _setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(
+        stored_memory, monkeypatch, legacy_layout, module=None):
     from pal.core.runtime_config import RuntimeConfig
     from pal.memory.embedding_space import read_space
     from pal.memory.service import MemoryService
     from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
     from pal.wizard.cli import run_setup_upgrade
 
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: module)
     root, storage, _ = stored_memory
     config = (root / "config.toml").read_bytes()
     source = storage.open(read_only=True)
@@ -329,6 +330,17 @@ def test_setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(
     assert run_setup_upgrade(runtime_root=root) == 0
     assert storage.current() == failed["candidate_generation"]
     assert (root / "config.toml").read_bytes() == config
+
+
+
+@pytest.mark.parametrize("legacy_layout", ["generation", "monolithic"])
+def test_setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(stored_memory, monkeypatch, legacy_layout):
+    _setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(stored_memory, monkeypatch, legacy_layout)
+
+
+@pytest.mark.parametrize("legacy_layout", ["generation", "monolithic"])
+def test_native_setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(stored_memory, monkeypatch, legacy_layout, native_module):
+    _setup_upgrade_rebuilds_unidentified_embeddings_and_resumes(stored_memory, monkeypatch, legacy_layout, native_module)
 
 
 def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_receipt(
@@ -429,21 +441,27 @@ def test_native_migration_journal_recovers_committed_head_without_portable_io(st
     root, storage, patch = stored_memory
     old = storage.current()
     run_id = UUID("12345678-1234-5678-1234-567812345678")
-    monkeypatch.setattr(migration, "uuid4", lambda: run_id)
     monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
     archive = root / "memory" / "embedding-migrations"
     mirror = archive / (run_id.hex + ".json")
     mirror.mkdir(parents=True)
     original_read = migration._read_journal
+    raw_patch = json.loads(patch.read_text())
+    before = migration._config_text(root)
+    state = {"run_id": run_id.hex, "stage": "creating", "patch": raw_patch,
+             "source_generation": old, "candidate_generation": None,
+             "target_identity": migration._identity(migration._target_config(root, raw_patch)),
+             "config_before_digest": migration._digest(before),
+             "config_target_digest": migration._digest(migration._render_config(before, raw_patch)),
+             "refreshed": 0, "remote_only": False}
+    # Inject the existing real journal's archive failure before the Native
+    # migration owner is entered; the production owner chooses run IDs.
+    receipt = native_module.embedding_journal(str(root), 2, "", json.dumps(state))
+    assert receipt[0] != 0 and receipt[3] == 1
     monkeypatch.setattr(migration, "_save", lambda *args: pytest.fail("portable journal writer invoked"))
     monkeypatch.setattr(migration, "_read_journal", lambda *args: pytest.fail("portable journal reader invoked"))
     monkeypatch.setattr(migration, "_render_config", lambda *args: pytest.fail("portable config renderer invoked"))
 
-    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
-                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
-    assert asyncio.run(run_memory_cli_async(args)) == 2
-    failed = json.loads(capsys.readouterr().out)
-    assert "extent=1" in failed["error"]
     creating = original_read(root)
     assert creating["candidate_generation"] is None and creating["stage"] == "creating"
     assert creating["run_id"] == run_id.hex and storage.current() == old
@@ -504,7 +522,8 @@ def test_native_resume_recovers_index_batch_without_recomputing_completed_batch(
         return original(self, texts)
 
     monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
-    monkeypatch.setattr(migration, "_resume", lambda *args, **kwargs: pytest.fail("legacy orchestration invoked"))
+    for name in ("_start", "_resume", "_config_text", "_target_config", "_identity", "_render_config"):
+        monkeypatch.setattr(migration, name, lambda *args, **kwargs: pytest.fail("legacy migration owner invoked"))
     monkeypatch.setattr(migration, "_verify", lambda *args: pytest.fail("legacy verification invoked"))
     monkeypatch.setattr(Embeddings, "embed_documents", interrupt)
     args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
@@ -569,24 +588,124 @@ def test_native_embedding_facet_scope_does_not_retain_python_callback(stored_mem
 
     root, portable, patch_file = stored_memory
     storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(native_module))
-    patch = json.loads(patch_file.read_text())
-    journal = storage.catalogue_initializer.embedding_journal.session(root, recover=True)
-    migration._start(root, patch, migration._config_text(root),
-                     migration._identity(migration._target_config(root, patch)), storage=storage, journal=journal)
-
+    with (root / "config.toml").open("a") as stream:
+        stream.write('embedding_ollama_keep_alive = "9m"\nembedding_ollama_remote_timeout_seconds = 7.5\n'
+                     'embedding_ollama_local_timeout_seconds = 95\nembedding_ollama_fallback_cooldown_seconds = 42\n')
     class Facet:
         def __call__(self, request):
+            if request[0] == 5:
+                configuration = request[9]
+                assert configuration == ("new", "v2", "search_text_v1", "http://127.0.0.1:11434", (), "9m", 7.5, 95.0, 42.0)
+                return True, "", json.dumps({"provider_id": "fixture", "model_name": configuration[0],
+                    "model_revision": configuration[1] or None,
+                    "text_processing_version": configuration[2],
+                    "configuration_fingerprint": "fixture:new"}), "", 0
             return (True, "", "", "", 0) if request[0] == 4 else (False, "fixture refusal", "", "", 0)
 
-    for _ in range(4):
+    for index in range(4):
         facet = Facet()
         before = sys.getrefcount(facet)
         ref = weakref.ref(facet)
         owner = native_module.EmbeddingMigration(str(root))
-        result = owner.resume(1, facet)
+        result = owner.migrate(str(patch_file), 1, facet) if index == 0 else owner.resume(1, facet)
         assert result[0] == 6 and "fixture refusal" in result[2]
         assert sys.getrefcount(facet) == before
         del owner, result, facet
         gc.collect()
         assert ref() is None
     assert storage.current() == portable.current() == "initial"
+
+
+@pytest.mark.parametrize("raw", ['{"local_base_url":"http://user:private@example.invalid"}',
+                                 '{"remote_base_urls":["file:///tmp/fixture"]}',
+                                 '{"model_name":"old","model_name":"new"}'])
+def test_native_migrate_refuses_invalid_patch_without_declaration(stored_memory, native_module, monkeypatch, capsys, raw):
+    from pal.memory.cli import run_memory_cli_async
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    patch.write_text(raw)
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    output = capsys.readouterr().out
+    assert "private" not in output
+    assert not migration.journal_path(root).exists() and storage.current() == old
+
+
+@pytest.mark.parametrize("layout", ["generation", "monolithic"])
+def test_native_upgrade_owns_provenance_declaration_and_resume(stored_memory, native_module, monkeypatch, layout):
+    from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.memory.service import MemoryService
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    root, portable, _ = stored_memory
+    before = (root / "config.toml").read_bytes()
+    with closing(portable.open(read_only=True)) as source:
+        repo = portable.candidate(source)
+    try:
+        provider = SQLiteVecL3Plugin(service=MemoryService(), repository=repo,
+                                    embedding_provider=Embeddings(RuntimeConfig.load(root)))
+        provider.prepare_generation(repo)
+        assert provider.refresh_indexes()["refreshed"] == 2
+        portable.publish_reindexed(repo, source_generation=portable.current(), profile=provider.migration_identity)
+        repo.database.execute_sql("DELETE FROM memory_embedding_space")
+        if layout == "monolithic":
+            legacy_root = root / "legacy"
+            legacy_root.mkdir()
+            portable.snapshot(repo, legacy_root / "pal.sqlite3")
+            (legacy_root / "config.toml").write_bytes(before)
+    finally:
+        repo.close()
+    if layout == "monolithic":
+        root = legacy_root
+        portable = MemoryStorage(root)
+        portable.migrate(root / "pal.sqlite3")
+    storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(native_module))
+    source = storage.current()
+    original = Embeddings.embed_documents
+    for name in ("_has_unidentified_embeddings", "_start", "_resume", "_config_text", "_target_config", "_identity"):
+        monkeypatch.setattr(migration, name, lambda *args, **kwargs: pytest.fail("legacy migration owner invoked"))
+    def unavailable(self, texts):
+        raise RuntimeError("fixture embedding endpoint unavailable")
+    monkeypatch.setattr(Embeddings, "embed_documents", unavailable)
+    failed = migration.upgrade_legacy_embeddings(storage, root / "pal.sqlite3")
+    assert failed["status"] == "error" and failed["native_receipt"]["declaration"] == 1
+    assert storage.current() == source and (root / "config.toml").read_bytes() == before
+    monkeypatch.setattr(Embeddings, "embed_documents", original)
+    completed = migration.upgrade_legacy_embeddings(storage, root / "pal.sqlite3")
+    assert completed["status"] == "ok"
+    assert completed["state"]["candidate_generation"] == failed["state"]["candidate_generation"] == storage.current()
+    assert (root / "config.toml").read_bytes() == before
+    with closing(storage.open(read_only=True)) as repo:
+        assert repo.inventory()["ready_embeddings"] == 2
+    monkeypatch.setattr(migration, "build_ollama_embedding_provider_from_config", lambda *args: pytest.fail("provider opened for no-work upgrade"))
+    assert migration.upgrade_legacy_embeddings(storage, root / "pal.sqlite3") is None
+
+
+def test_native_second_migration_keeps_prior_run_and_source_pin(stored_memory, native_module, monkeypatch, capsys):
+    from pal.memory.cli import run_memory_cli_async
+
+    root, storage, patch = stored_memory
+    initial = storage.current()
+    storage.pin("reader")
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    first = migration._read_journal(root)
+    assert first["stage"] == "completed" and storage.current() == first["candidate_generation"]
+    archive = root / "memory" / "embedding-migrations"
+    first_record = archive / (first["run_id"] + ".json")
+    first_backup = archive / (first["run_id"] + ".config-before.toml")
+    retained = (first_record.read_bytes(), first_backup.read_bytes())
+    patch.write_text(json.dumps({"model_name": "third", "model_revision": "v3"}))
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    second = migration._read_journal(root)
+    assert second["stage"] == "completed" and second["run_id"] != first["run_id"]
+    assert second["source_generation"] == first["candidate_generation"]
+    assert second["config_before_digest"] == first["config_target_digest"]
+    assert storage.current() == second["candidate_generation"] and storage.pinned("reader") == initial
+    assert (first_record.read_bytes(), first_backup.read_bytes()) == retained

@@ -1236,6 +1236,12 @@ BEGIN_CLASS(pal_live, EmbeddingMigration)
     BEGIN_MEMBER_CALLABLE_GROUP(resume)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, unsigned, CALLABLE(embedding_index_facet))
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(migrate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, std::string, unsigned, CALLABLE(embedding_index_facet))
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(upgrade)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, std::string, bool, CALLABLE(embedding_index_facet))
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CALLABLE_GROUP(embedding_journal)

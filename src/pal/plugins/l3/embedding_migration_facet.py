@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+from typing import Protocol, cast
+
+from pal.core.runtime_config import RuntimeConfig
 
 from pal.memory.embedding import EmbeddingProviderPort, OllamaEmbeddingProvider, OllamaFallbackEmbeddingProvider
 from pal.memory.native_embedding_resume import Action, Reply, Request
@@ -12,10 +15,15 @@ from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 
 
+class _IdentityProvider(EmbeddingProviderPort, Protocol):
+    model_revision: str | None
+    text_processing_version: str
+
+
 class EmbeddingIndexFacet:
     """An exact candidate repository, never the migration journal or head."""
 
-    def __init__(self, storage: MemoryStorage, build_provider: Callable[[dict[str, str | list[str]]], EmbeddingProviderPort]) -> None:
+    def __init__(self, storage: MemoryStorage, build_provider: Callable[[RuntimeConfig], EmbeddingProviderPort]) -> None:
         self._storage = storage
         self._build = build_provider
         self._repo: MemoryDurableRepository | None = None
@@ -23,20 +31,35 @@ class EmbeddingIndexFacet:
 
     def __call__(self, request: Request) -> Reply:
         try:
-            operation, generation, patch, digest, document, text, remote_only, rebuild, batch = request
+            operation, generation, _patch, digest, document, text, remote_only, rebuild, batch, configuration = request
             action = Action(operation)
             if action is Action.CLOSE:
                 self.close()
                 return True, "", "", "", 0
-            if action is Action.OPEN:
+            if action in (Action.DESCRIBE, Action.OPEN):
                 if self._repo is not None:
                     raise RuntimeError("Embedding facet already owns a candidate")
-                self._repo = self._storage.open(generation)
-                embedder = self._build(json.loads(patch))
+                if configuration is None:
+                    raise RuntimeError("Embedding facet requires a typed provider configuration")
+                model, revision, processing, local, remotes, keep_alive, remote_timeout, local_timeout, cooldown = configuration
+                embedder = self._build(RuntimeConfig(
+                    runtime_root=self._storage.root.parent, embedding_ollama_model_name=model, embedding_model_revision=revision,
+                    embedding_text_processing_version=processing, embedding_ollama_local_base_url=local,
+                    embedding_ollama_remote_base_urls=remotes, embedding_ollama_keep_alive=keep_alive,
+                    embedding_ollama_remote_timeout_seconds=remote_timeout, embedding_ollama_local_timeout_seconds=local_timeout,
+                    embedding_ollama_fallback_cooldown_seconds=cooldown,
+                ))
                 if remote_only:
                     if not isinstance(embedder, OllamaFallbackEmbeddingProvider):
                         raise RuntimeError("Remote-only embedding requires a configured remote Ollama endpoint")
                     embedder.restrict_to_remote()
+                if action is Action.DESCRIBE:
+                    identity = cast(_IdentityProvider, embedder)
+                    profile = {"provider_id": identity.provider_id, "model_name": identity.model_name,
+                               "model_revision": identity.model_revision, "text_processing_version": identity.text_processing_version,
+                               "configuration_fingerprint": identity.configuration_fingerprint}
+                    return True, "", json.dumps(profile), "", 0
+                self._repo = self._storage.open(generation)
                 providers = embedder.providers if isinstance(embedder, OllamaFallbackEmbeddingProvider) else (embedder,)
                 ollama = tuple(provider for provider in providers if isinstance(provider, OllamaEmbeddingProvider))
                 if ollama:

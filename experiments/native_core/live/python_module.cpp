@@ -23,7 +23,7 @@
 #include "../history/generation_reindex.hpp"
 #include "../history/embedding_configuration.hpp"
 #include "../history/embedding_journal.hpp"
-#include "../history/embedding_resume.hpp"
+#include "../history/embedding_start.hpp"
 #include "../history/revision_archive.hpp"
 #include "../history/generation_retention.hpp"
 #include "../history/generation_fence.hpp"
@@ -559,6 +559,8 @@ class EmbeddingMigration {
 public:
   explicit EmbeddingMigration(std::string root) : root_(std::move(root)) {}
   template <class Callback>::pal::native_v1::memory::embedding_resume::Receipt resume(unsigned batch, Callback& callback);
+  template <class Callback>::pal::native_v1::memory::embedding_resume::Receipt migrate(std::string file, unsigned batch, Callback& callback);
+  template <class Callback>::pal::native_v1::memory::embedding_resume::Receipt upgrade(std::string file, bool remote_only, Callback& callback);
 };
 ::pal::native_v1::memory::embedding_journal::Receipt embedding_journal(std::string root, unsigned operation, std::string expected, std::string record) {
   WithoutGil unlock;
@@ -1721,7 +1723,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_REINDEX_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_CONFIGURATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_JOURNAL_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_RESUME_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_RESUME_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVISION_ARCHIVE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_RETENTION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 1) != 0 ||

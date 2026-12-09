@@ -766,8 +766,8 @@ digest, immutable run/candidate fields and actual publication/configuration
 facts before committing. A mirror failure after head commit is explicit;
 resume repairs the mirror rather than resubmitting an uncertain write.
 
-`MEMORY_EMBEDDING_RESUME_ENABLED=1` admits the complete Native resume
-coordinator. The actual offline migration/upgrade hands it one bounded
+`MEMORY_EMBEDDING_RESUME_ENABLED=2` admits the complete Native migration
+and resume coordinator. The actual offline migration/upgrade hands it one bounded
 SQLiteVec embedding facet. The facet prepares and refreshes its own
 indexes, performs its provider-specific pinned model identity/retrieval
 operations and closes its repository; Native owns candidate allocation,
@@ -776,3 +776,17 @@ publication, configuration settlement and the durable phase decisions.
 The portable Python resume implementation is no longer callable with an
 admitted Native storage owner. No new public tool or provider transport
 is introduced.
+
+
+The Native declaration owner reads the exact patch file, validates
+its strict settings and provider URL policy, renders the exact proposed
+config, creates the run identity and commits the initial journal under
+the same storage lease. It also owns generation/monolithic legacy
+embedding provenance detection and the explicit no-work upgrade
+outcome. The standalone advisory planner and the active migration use
+the same libcurl URL parser (which makes no network request); a build
+without that parser refuses URL edits rather than using a Python
+fallback. The provider receives the resolved nine embedding
+configuration values, not a second read of runtime config. The
+`pal memory` maintenance CLI and the Memory portion of `pal setup
+--upgrade` select the same offline storage owner before mutation.
