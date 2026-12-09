@@ -15807,3 +15807,57 @@ effect sites (not 18 separate modules), and the executable does not
 advertise production run. Full extension/effect graph, active artifact
 ownership, Bunshin, legacy retirement, and end-to-end release acceptance
 remain open. No activation, push, or production traffic.
+
+### Cold terminal Artifact retirement evidence on the actual resident
+
+The common human graph now observes legacy terminal Artifact ownership
+during authenticated cold History recovery, while its existing exact
+runtime/package lease is continuously held. This is a passive
+composition without an Artifact writer or fresh artifact admission.
+The read-only SQLite observation queries only the exact existing
+History reference IDs in scope pal:resident in one transaction. No
+external asset path is opened, no content is read, and no row is
+modified. The required terminal tombstone is the legacy manager's
+retired status, zero path/size custody, exactly complete cleanup
+metadata, and absence of representation and hot-state rows.
+
+The detached typed evidence is retained with ColdMemory, not in
+semantic IR or persistent checkpoint metadata. The actual shared
+Compact/Reset retirement guard checks coverage of the exact current
+references before retirement. Unknown, partial, foreign, malformed
+or still-owned records confer no proof. A failed database observation
+does not prevent ordinary historical dialogue; it yields explicit
+reference-owner refusal when retirement would require missing proof.
+Other snapshot/result reference obligations are unchanged. The
+bounded passive graph has no writer that can recreate the observed
+terminal handlers under the held lease. A future live Artifact owner
+must instead provide its own actual protection/retirement transaction,
+not reuse this passive observation as authority.
+
+Checked Release/no-exceptions resident, ColdMemory checkpoint driver
+and Dialogue driver rebuilt. All 16 actual private resident fixtures
+passed against the pinned independent legacy historical wire oracle:
+existing unavailable sentinel and missing database refusal, completed
+retirement with Compact and Reset, and refusals for pending cleanup
+(including Reset), retiring state, another scope, retained path/size,
+cleanup error, owned-source marker, representation, hot state, partial
+ID coverage, malformed JSON, and duplicate cleanup metadata. Both
+successful retirement operations preserve the original daily archive
+and permit subsequent generation. Refusals preserve the raw L1,
+submit no Compact generation, stage no archive, and permit the next
+ordinary turn. Artifact database rows are asserted unchanged throughout
+each schema-bearing fixture.
+
+Focused CTest Memory/Dialogue owner tests 8/8; generated DialoguePhase
+conformance and reference retirement TLC two positive checks and two
+expected counterexamples passed. Unsuppressed Valgrind terminal
+Compact and pending Reset refusal fixtures 2/2; across the four logged
+common-resident lifetimes no definite/indirect/possible loss, no
+memory-access errors, and exactly three standard descriptors at exit.
+Evidence: build/native-resident-cutover-direct/retired-artifact-evidence/.
+
+This closes the existing fully-cleaned historical Artifact retirement
+case, not live non-image ingestion/protection or general extension
+publication. No new lifecycle state machine. Source admission still
+refuses 18 construction/effect sites; production run is not advertised.
+No production activation, real model submission, or push.

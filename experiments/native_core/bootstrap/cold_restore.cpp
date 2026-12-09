@@ -1,6 +1,7 @@
 #include "cold_restore.hpp"
 #include "checkpoint.hpp"
 #include "../persistence/values.hpp"
+#include "pal_native/sqlite_helpers.hpp"
 #include <algorithm>
 #include <array>
 #include <openssl/rand.h>
@@ -10,7 +11,76 @@
 #endif
 
 namespace pal::native_v1::bootstrap {
+bool RetiredArtifactEvidence::covers(std::vector<std::string> const& required) const noexcept {
+  return required.empty() ||
+         (code == RetiredArtifactReadCode::observed && std::ranges::all_of(required, [&](auto const& id) { return std::ranges::binary_search(ids, id); }));
+}
 namespace {
+// This is a cold, read-only observation under the same exclusive package
+// lease held continuously by the passive Human host. The graph has no
+// Artifact writer and cannot admit a new artifact reference. A terminal
+// legacy record has no handler left to release. Read only the referenced
+// IDs, never the asset paths. A missing, malformed or still-owned record
+// confers no proof. No asset access or persistent row mutation is involved.
+RetiredArtifactEvidence observe_retired_artifacts(PassiveArtifactDatabase source, std::vector<std::string> ids) {
+  if(ids.empty()) return {RetiredArtifactReadCode::observed};
+  sqlite3* raw = nullptr;
+  int code = sqlite3_open_v2(source.path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
+  sqlite::Database database(raw);
+  auto failure = [](RetiredArtifactReadCode kind, int detail) { return RetiredArtifactEvidence{kind, detail}; };
+  if(code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  // The schema, not a user-supplied descriptor status, is the authority.
+  // JSON shape matches the completed tombstone written by ArtifactManager.
+  // CASE prevents JSON evaluation against a malformed blob.
+  constexpr auto sql = R"sql(
+SELECT artifact_id FROM artifact_records AS a
+WHERE a.artifact_id COLLATE BINARY=?1 AND a.scope_key COLLATE BINARY='pal:resident' AND a.status COLLATE BINARY='retired'
+  AND (SELECT count(*) FROM artifact_records AS other WHERE other.artifact_id COLLATE BINARY=?1)=1
+  AND (SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('artifact_records','artifact_representations','artifact_hot_states'))=3
+  AND a.original_path='' AND a.normalized_path=''
+  AND typeof(a.original_size_bytes)='integer' AND a.original_size_bytes=0
+  AND typeof(a.normalized_size_bytes)='integer' AND a.normalized_size_bytes=0
+  AND NOT EXISTS(SELECT 1 FROM artifact_representations AS r WHERE r.artifact_id=a.artifact_id)
+  AND NOT EXISTS(SELECT 1 FROM artifact_hot_states AS h WHERE h.artifact_id=a.artifact_id)
+  AND CASE WHEN json_valid(a.metadata_blob) THEN
+      json_type(a.metadata_blob)='object'
+      AND (SELECT count(*) FROM json_each(a.metadata_blob))=3
+      AND json_extract(a.metadata_blob,'$.managed_cleanup')='complete'
+      AND json_type(a.metadata_blob,'$.retired_at')='text'
+      AND length(json_extract(a.metadata_blob,'$.retired_at'))>0
+      AND json_type(a.metadata_blob,'$.retirement_reason')='text'
+      AND length(json_extract(a.metadata_blob,'$.retirement_reason'))>0
+      ELSE 0 END
+)sql";
+  sqlite3_stmt* prepared = nullptr;
+  code = sqlite3_prepare_v2(raw, sql, -1, &prepared, nullptr);
+  sqlite::Statement statement(prepared);
+  if(code != SQLITE_OK) return failure(RetiredArtifactReadCode::schema, code);
+  RetiredArtifactEvidence result{RetiredArtifactReadCode::observed};
+  std::ranges::sort(ids);
+  for(auto const& id : ids) {
+    if((code = sqlite::bind_text(prepared, 1, id)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+    code = sqlite3_step(prepared);
+    if(code == SQLITE_ROW) {
+      auto row = sqlite::column_text(prepared, 0);
+      if(!row.valid || !row.value || *row.value != id) return failure(RetiredArtifactReadCode::schema, SQLITE_MISMATCH);
+      code = sqlite3_step(prepared);
+      if(code == SQLITE_ROW) return failure(RetiredArtifactReadCode::schema, SQLITE_CONSTRAINT);
+      if(code == SQLITE_DONE) result.ids.push_back(id);
+    }
+    if(code != SQLITE_DONE) return failure(RetiredArtifactReadCode::storage, code);
+    if((code = sqlite3_reset(prepared)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  }
+  if((code = sqlite3_finalize(statement.release())) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if((code = sqlite3_close(database.release())) != SQLITE_OK) {
+    sqlite3_close_v2(raw);
+    return failure(RetiredArtifactReadCode::storage, code);
+  }
+  return result;
+}
+
 using namespace history;
 using namespace persistence;
 // Only known passive predecessor module sets and readable Memory
@@ -209,6 +279,14 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
   result.history_failure = candidate->records->publish(history.records.ticket);
   if(!result.history_failure) return result;
   candidate->conversation_turns = std::move(history.records.conversation_turns);
+  if(input.passive_artifacts) {
+    auto artifacts = candidate->records->compact_references<ir::ArtifactRef>();
+    if(!artifacts.outcome) {
+      result.history_failure = std::move(artifacts.outcome);
+      return result;
+    }
+    candidate->retired_artifacts = observe_retired_artifacts(std::move(*input.passive_artifacts), std::move(artifacts.ids));
+  }
 
   result.code = ColdRestoreCode::cut;
   if(history.stamp) {

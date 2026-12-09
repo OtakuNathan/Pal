@@ -7,6 +7,19 @@
 #include <memory>
 
 namespace pal::native_v1::bootstrap {
+// Cold proof of legacy terminal artifact records. Only the selected passive
+// graph, under its held runtime/package lease, may acquire this evidence.
+// No file content, path or handler authority is derived from these IDs.
+enum class RetiredArtifactReadCode { unobserved, observed, storage, schema };
+struct RetiredArtifactEvidence {
+  RetiredArtifactReadCode code = RetiredArtifactReadCode::unobserved;
+  int sqlite_code{};
+  std::vector<std::string> ids{}; // sorted unique exact terminal IDs
+  [[nodiscard]] bool covers(std::vector<std::string> const& required) const noexcept;
+};
+struct PassiveArtifactDatabase {
+  std::string path;
+};
 // These are detached resident-affine owners. Installing them into a live
 // runtime requires the existing cross-module restore and reference-protection
 // transaction; constructing them confers no file, tool or execution authority.
@@ -16,6 +29,7 @@ struct ColdMemory {
   std::unique_ptr<history::CutAuthority> cut;
   history::cold_record::RecoveryReferences references;
   std::vector<std::string> conversation_turns;
+  RetiredArtifactEvidence retired_artifacts;
 };
 
 // The supported built-in passive module schemas. Actual installed
@@ -45,6 +59,7 @@ struct ColdRestoreInput {
   std::vector<std::string> replay_shapes; // registered replay identities of the composition
   std::string repair_root;
   ColdRosterUpgrade roster_upgrade = ColdRosterUpgrade::none;
+  std::optional<PassiveArtifactDatabase> passive_artifacts{};
 };
 
 enum class ColdRestoreCode {

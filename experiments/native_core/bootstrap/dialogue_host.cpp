@@ -633,7 +633,8 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                                 "",
                                                                 installed  ? ColdRosterUpgrade::declared_passive_v2
                                                                 : manifest ? ColdRosterUpgrade::none
-                                                                           : ColdRosterUpgrade::passive_execution_v2},
+                                                                           : ColdRosterUpgrade::passive_execution_v2,
+                                                                PassiveArtifactDatabase{db}},
                                                4);
   auto& owner = *impl.owner;
   auto started = joiner.finish(owner, owner.start());

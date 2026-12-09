@@ -1197,12 +1197,13 @@ if(PAL_NATIVE_BUILD_IR)
             PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
         target_link_libraries(pal_native_prompt_owner PUBLIC pal_native_ir
             PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
+        find_package(SQLite3 3.24 REQUIRED)
         add_library(pal_native_cold_restore STATIC bootstrap/cold_restore.cpp bootstrap/memory_checkpoint.cpp)
         set_target_properties(pal_native_cold_restore PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_cold_restore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
             PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
         target_link_libraries(pal_native_cold_restore PUBLIC pal_native_ir pal_native_manifest pal_native_checkpoint_read
-            PRIVATE pal_native_archive_redaction pal_native_model_compile_mode OpenSSL::Crypto ${CMAKE_DL_LIBS} ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            PRIVATE pal_native_archive_redaction pal_native_model_compile_mode OpenSSL::Crypto SQLite::SQLite3 ${CMAKE_DL_LIBS} ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(PAL_NATIVE_BUILD_TESTS)
             add_executable(native_memory_checkpoint_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_checkpoint_driver.cpp)

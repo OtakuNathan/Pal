@@ -23,9 +23,16 @@ MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memor
   if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
   if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
   if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
-  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
-     !memory.references.references.empty() || memory.references.legacy)
+  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.legacy.empty() || !memory.references.references.empty() ||
+     memory.references.legacy)
     return {MemoryCheckpointCode::reference_owner};
+  if(!memory.retired_artifacts.covers(artifacts.ids)) {
+    auto const& evidence = memory.retired_artifacts;
+    auto diagnostic = evidence.code == RetiredArtifactReadCode::storage || evidence.code == RetiredArtifactReadCode::schema
+                          ? "terminal artifact proof read failed (SQLite " + std::to_string(evidence.sqlite_code) + ")"
+                          : "missing terminal artifact retirement evidence";
+    return {MemoryCheckpointCode::reference_owner, {}, {TableCode::unsupported, std::move(diagnostic)}};
+  }
   return {};
 }
 MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)

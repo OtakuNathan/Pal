@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
@@ -94,7 +95,14 @@ async def _resident(root, executable, commands):
             assert all(frame["request_id"] == identity for frame in frames)
             return frames
 
-        replies = [await send(line) for line in (*commands, "/quit")]
+        replies = []
+        for line in (*commands, "/quit"):
+            if line == "/reset-confirmed":
+                offer = await send("/reset")
+                assert offer[-1]["type"] == "done", offer
+                line = offer[0]["text"].splitlines()[-1]
+                assert line.startswith("/reset confirm ")
+            replies.append(await send(line))
         assert replies[-1][-1]["type"] == "done"
         await asyncio.wait_for(proc.wait(), 30)
         assert proc.returncode == 0, (await errors).decode()
@@ -111,11 +119,62 @@ async def _resident(root, executable, commands):
             print(stderr)
 
 
-@pytest.mark.parametrize("ownership", ["unavailable", "unowned"])
+def _seed_terminal_artifacts(db, ownership):
+    """Use the real legacy model schema and completed tombstone fields."""
+    from pal.artifact.models import ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel
+    from pal.foundation.persistence import PalV2Database
+
+    database = PalV2Database(db)
+    database.initialize((ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel))
+    try:
+        metadata = {"retired_at": "2026-01-02T00:00:00+00:00",
+                    "retirement_reason": "hot_ttl_expired", "managed_cleanup": "complete"}
+        for artifact_id in ("historical-doc", "historical-missing"):
+            ArtifactRecordModel.create(artifact_id=artifact_id, scope_key="pal:resident", turn_id="closed-fixture",
+                                       kind="text", status="retired", metadata_blob=metadata)
+        first = ArtifactRecordModel.artifact_id == "historical-doc"
+        if ownership in ("pending", "pending_reset"):
+            ArtifactRecordModel.update(metadata_blob={**metadata, "managed_cleanup": "pending"}).where(first).execute()
+        elif ownership == "retiring":
+            ArtifactRecordModel.update(status="retiring").where(first).execute()
+        elif ownership == "foreign":
+            ArtifactRecordModel.update(scope_key="other:conversation").where(first).execute()
+        elif ownership == "retains_path":
+            ArtifactRecordModel.update(original_path="never-opened-sentinel", original_size_bytes=1).where(first).execute()
+        elif ownership == "cleanup_error":
+            ArtifactRecordModel.update(metadata_blob={**metadata, "cleanup_error": "fixture"}).where(first).execute()
+        elif ownership == "owned_source":
+            ArtifactRecordModel.update(metadata_blob={**metadata, "_owned_source_root": "never-opened-sentinel"}).where(first).execute()
+        elif ownership == "representation":
+            ArtifactRepresentationModel.create(representation_id="rep-fixture", artifact_id="historical-doc",
+                                               representation_kind="text")
+        elif ownership == "hot":
+            ArtifactHotStateModel.create(hot_id="hot-fixture", artifact_id="historical-doc", scope_key="pal:resident",
+                                         last_accessed_at="fixture", expires_at="fixture", hard_expires_at="fixture")
+        elif ownership == "mixed":
+            ArtifactRecordModel.delete().where(first).execute()
+        elif ownership == "malformed":
+            database.peewee_db.execute_sql("UPDATE artifact_records SET metadata_blob='not json' WHERE artifact_id='historical-doc'")
+        elif ownership == "duplicate_metadata":
+            database.peewee_db.execute_sql("UPDATE artifact_records SET metadata_blob=? WHERE artifact_id='historical-doc'",
+                                           ('{"retired_at":"fixture","retirement_reason":"fixture","managed_cleanup":"pending","managed_cleanup":"complete"}',))
+    finally:
+        database.close()
+
+
+def _artifact_rows(db):
+    with sqlite3.connect(db) as connection:
+        return [connection.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                for table in ("artifact_records", "artifact_representations", "artifact_hot_states")]
+
+
+@pytest.mark.parametrize("ownership", ["unavailable", "unowned", "retired", "retired_reset", "pending", "pending_reset",
+                                       "retiring", "foreign", "retains_path", "cleanup_error", "owned_source",
+                                       "representation", "hot", "mixed", "malformed", "duplicate_metadata"])
 def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, provider, ownership):
     root = tmp_path / "r"
     url, seen = provider
-    _seed(root, url)
+    db = _seed(root, url)
     executable = _build() / "pal-native"
     started = _run(executable, root, "first private historical question\n/quit\n")
     assert started[1]["event"] == "reply"
@@ -129,6 +188,10 @@ def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, pr
     messages[index] = raw
     assert journal.save(checkpoint) and journal.sequence == 2
     journal.close()
+    has_schema = ownership not in ("unavailable", "unowned")
+    if has_schema:
+        _seed_terminal_artifacts(db, ownership)
+        original_artifact_rows = _artifact_rows(db)
 
     ready, restored = asyncio.run(_resident(root, executable, ["question after historical attachment"]))
     assert ready["checkpoint"] == 2
@@ -141,11 +204,12 @@ def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, pr
                      for m in t["messages"] if m["message_id"] == raw["message_id"])
     assert persisted["parts"] == raw["parts"]
 
-    if ownership == "unowned":
+    if ownership not in ("unavailable", "retired", "retired_reset"):
         # Ordinary historical display is independent of reference release.
         # This composition cannot retire any still-owned artifact; refuse
         # before any model submission or archive side effect and stay ready.
-        ready, refused = asyncio.run(_resident(root, executable, ["/compact", "question after refused compact"]))
+        command = "/reset-confirmed" if ownership == "pending_reset" else "/compact"
+        ready, refused = asyncio.run(_resident(root, executable, [command, "question after refused compact"]))
         assert ready["checkpoint"] == 5
         assert refused[0][-1]["type"] == "error"
         assert '"checkpoint_code":11' in refused[0][-1]["error_text"], refused
@@ -157,6 +221,21 @@ def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, pr
                          for m in t["messages"] if m["message_id"] == raw["message_id"])
         assert persisted["parts"] == raw["parts"]
         assert not list((root / "data/conversation-history").glob("*.jsonl"))
+        if has_schema:
+            assert _artifact_rows(db) == original_artifact_rows
+        return
+
+    if ownership == "retired_reset":
+        ready, reset = asyncio.run(_resident(root, executable, ["/reset-confirmed", "question after reset"]))
+        assert ready["checkpoint"] == 5
+        assert reset[0][-1]["type"] == "done", reset
+        assert reset[1][-1]["type"] == "llm_done" and "answer 3" in json.dumps(reset[1]), reset
+        assert len(seen) == 3 and "historical-doc" not in json.dumps(seen[-1])
+        assert "first private historical question" not in json.dumps(seen[-1])
+        assert _artifact_rows(db) == original_artifact_rows
+        archive = [json.loads(line) for file in (root / "data/conversation-history").glob("*.jsonl")
+                   for line in file.read_text().splitlines()]
+        assert any(row.get("message_id") == raw["message_id"] for row in archive)
         return
 
     ready, compacted = asyncio.run(_resident(root, executable, ["/compact", "question after compact"]))
@@ -174,3 +253,5 @@ def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, pr
     row = next(item for item in archive if item.get("message_id") == raw["message_id"])
     assert row["text"] == "first private historical question between historical references  final historical caption"
     assert "historical-doc" not in row["text"]
+    if has_schema:
+        assert _artifact_rows(db) == original_artifact_rows
