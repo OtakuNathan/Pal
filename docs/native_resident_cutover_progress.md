@@ -13580,3 +13580,33 @@ the direct durable pause driver both passed: zero definite, indirect
 or possible loss, zero reported errors; only standard FDs at exit.
 Logs: `build/native-resident-cutover-direct/swap-pause-final2-memcheck-*.log`.
 Source admission still refuses at 18 old construction/effect sites.
+
+### Native durable launch admission for selected memory migration
+
+The swap-store ABI 3 owns prepare/claim for actual selected manager
+launch, explicit resume and recovery admission. It observes job and
+committed head in one transaction, ignores terminal and automatically
+paused work, supersedes stale work without provider lookup, and refuses
+foreign prepublication ownership. Runnable admission gives the manager a
+detached exact row/head observation (not a one-use scheduler ticket).
+After retaining the exact provider modules, the manager claims against
+that same row/head and actual target identity/profile; only explicit
+paused admission updates pause/error and timestamp. The original raw
+JSON and opaque wide number lexemes are preserved. The portable
+implementation remains separate. The manager still owns its single-worker
+guard and worker lifecycle; independent swap-resume and the full Native
+migration runner remain open.
+
+Validation: actual ABI 3 extension and standalone resident rebuilt.
+80 focused selected bridge/portable/native store and binding tests passed
+(19 deselected); 9 actual standalone dialogue and memory index refresh
+regressions passed. Direct exception-free launch/pause Memcheck tests
+passed (2), with zero error exit; exact stale-row/head, target profile,
+explicit pause admission and foreign ownership refusal exercised.
+Generated phase conformance covered 2816 native transition/guard
+observations. Actual launch custody TLC passed with four expected
+mutant counterexamples; MemoryBackendSwap and MemorySwapRecovery passed
+with the expected LateWriter negative. Contract mypy (128 files),
+targeted memory modules and formal inventory passed. Source admission
+still refuses at 18 legacy construction/effect sites. No production
+activation or remote CI.
