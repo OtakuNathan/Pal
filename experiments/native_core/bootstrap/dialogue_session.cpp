@@ -477,7 +477,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     std::string request;
     DialogueTicket ticket;
     std::uint64_t token;
-    std::string choice_token{};
+    std::string choice_token{}, cancel_token{};
   };
   control::PendingControls pending_;
   std::optional<Draft> draft_;
@@ -585,7 +585,16 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     auto facts = observe(DraftKind::reset);
     if(facts.code != control::PendingCode::ok || facts.stage != control::PendingStage::waiting)
       return {pending_failure(facts.code == control::PendingCode::ok ? control::PendingCode::invalid : facts.code), true};
-    return {HumanResetOffered{draft_->request, offer.sequence}};
+    // A newly presented card always has fresh opaque choices, even when
+    // the same textual reset offer is renewed by the domain.
+    auto confirm = identifier(), cancel = identifier();
+    if(!confirm || !cancel || *confirm == *cancel) {
+      auto code = discard(DraftKind::reset);
+      return {code == control::PendingCode::ok ? HumanReply{HumanFailed{HumanError::reset_prepare}} : HumanReply{pending_failure(code)}, true};
+    }
+    draft_->choice_token = std::move(*confirm);
+    draft_->cancel_token = std::move(*cancel);
+    return {HumanResetOffered{draft_->request, offer.sequence, draft_->choice_token, draft_->cancel_token}};
   }
   using ResetApproval = std::variant<DialogueResetInput, HumanRefused, HumanFailed>;
   ResetApproval reset_approval(std::vector<std::string> args) {
@@ -980,6 +989,18 @@ public:
     // A card selection has no authority to change the current human
     // scope or replace an existing draft. Match the issued card and its
     // one pending permit before entering the ordinary confirm route.
+    if(line.reset_choice) {
+      if(!line.text.empty() || line.choice || !line.reset_interactive || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::reset ||
+         draft_->request != line.reset_choice->identity || line.reset_choice->token.empty())
+        return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      if(draft_->cancel_token == line.reset_choice->token) {
+        if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+        if(!resident_phase_.dispatch<RE::DiscardReset>()) return resident_finish(HumanFailed{HumanError::not_ready});
+        return HumanResidentQuery{ResetDiscardRequest{}, HumanResetCleanup{HumanResetCancelled{}}};
+      }
+      if(draft_->choice_token != line.reset_choice->token) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      line.text = "/reset confirm " + draft_->request;
+    }
     if(line.choice) {
       if(!line.text.empty() || !line.interactive || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
          draft_->request != line.choice->identity || draft_->choice_token.empty() || draft_->choice_token != line.choice->token)
@@ -1111,8 +1132,11 @@ public:
     if(auto* cleanup = std::get_if<HumanResetCleanup>(&continuation)) {
       auto* cleared = std::get_if<ResetDiscarded>(&result);
       if(!cleared) return resident_finish(HumanFailed{HumanError::reset_prepare});
-      if(cleared->failure)
-        return resident_finish(std::move(cleanup->reply), KeepDialogueRecipe{}, HumanFailed{HumanError::reset_prepare, {}, std::move(cleared->failure)});
+      if(cleared->failure) {
+        auto failure = HumanFailed{HumanError::reset_prepare, {}, std::move(cleared->failure)};
+        if(std::holds_alternative<HumanResetCancelled>(cleanup->reply)) return resident_finish(std::move(failure));
+        return resident_finish(std::move(cleanup->reply), KeepDialogueRecipe{}, std::move(failure));
+      }
       return resident_finish(std::move(cleanup->reply));
     }
     if(auto* profile = std::get_if<HumanProfileRead>(&continuation)) {
@@ -1319,7 +1343,7 @@ public:
 
 private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
-    if(!input.scope || input.choice) return HumanFailed{HumanError::invalid_input};
+    if(!input.scope || input.choice || input.reset_choice) return HumanFailed{HumanError::invalid_input};
     // A pending confirmation belongs to one admitted human scope.
     // Changing scope retires it before any command is classified.
     // Do not forward scope to the History or Model owner.

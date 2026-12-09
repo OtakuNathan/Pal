@@ -155,9 +155,12 @@ class CommonTextService final : public LoopService {
       value["timer_owner"] = "paid_heartbeat_and_compact";
     }
   }
-  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool cache_mounted = false) {
+  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool reset_interactive, bool cache_mounted = false) {
     std::optional<HumanModelChoice> card;
     bool compact = false;
+    std::optional<HumanResetOffered> reset;
+    if(reset_interactive)
+      if(auto* offer = std::get_if<HumanResetOffered>(&value.reply)) reset = *offer;
     if(interactive)
       if(auto* advice = std::get_if<HumanAdvice>(&value.reply); advice && advice->card) {
         card = std::move(advice->card);
@@ -189,6 +192,20 @@ class CommonTextService final : public LoopService {
                         {"revision", card->identity},
                         {"expires_at", nullptr},
                         {"buttons", Json::array({Json::array({Json{{"label", label}, {"token", std::move(card->token)}}})})},
+                        {"items", Json::array()},
+                        {"inputs", Json::array()}};
+        frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
+      }
+    }
+    if(reset && frames.size() == 2 && std::holds_alternative<channel::Completed>(frames.back())) {
+      if(auto* text = std::get_if<channel::TextDelta>(&frames.front())) {
+        Json projection{{"interaction_id", reset->request_id},
+                        {"interaction_kind", "reset_confirmation"},
+                        {"text", std::move(text->text)},
+                        {"revision", "reset_card_" + reset->confirm_token},
+                        {"expires_at", nullptr},
+                        {"buttons", Json::array({Json::array({Json{{"label", "Confirm Reset"}, {"token", std::move(reset->confirm_token)}}}),
+                                                 Json::array({Json{{"label", "Cancel"}, {"token", std::move(reset->cancel_token)}}})})},
                         {"items", Json::array()},
                         {"inputs", Json::array()}};
         frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
@@ -760,6 +777,7 @@ class CommonTextService final : public LoopService {
        (resident_view_ && resident_view_().barriers.contains("memory_maintenance")))
       return Enqueue::full;
     auto interactive = line.interactive;
+    auto reset_interactive = line.reset_interactive;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
       // A command panel consumes any pending human draft just as the
@@ -773,14 +791,15 @@ class CommonTextService final : public LoopService {
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }
       auto proposal = take_proposal(reply->reply);
-      done({control_frames(std::move(*reply), interactive, bool(cache_owner_)), std::move(proposal)});
+      done({control_frames(std::move(*reply), interactive, reset_interactive, bool(cache_owner_)), std::move(proposal)});
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(std::move(step));
     continuation_.emplace(std::move(query.next));
     auto admitted = effects_.catalogue(
         std::move(query.input),
-        [this, done = std::move(done), interactive](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
+        [this, done = std::move(done), interactive, reset_interactive](CatalogueControlResult result,
+                                                                       DialogueEpochResult observed) mutable -> CatalogueControlProgress {
           auto next = std::exchange(continuation_, {});
           if(!next) return DialogueControlPublication{DropDialogueRecipe{}, {}};
           auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
@@ -797,7 +816,7 @@ class CommonTextService final : public LoopService {
                observed && observed->configuration.storage && observed->configuration.storage.extent == m::settings::Extent::committed &&
                observed->configuration.previous && observed->configuration.current)
               cache_owner_->changed(*observed->configuration.previous, *observed->configuration.current);
-          auto frames = control_frames(std::move(final), interactive, bool(cache_owner_));
+          auto frames = control_frames(std::move(final), interactive, reset_interactive, bool(cache_owner_));
           return DialogueControlPublication{
               std::move(recipe), generation,
               [done = std::move(done), frames = std::move(frames), proposal = std::move(proposal)](std::optional<DialogueCode> failed) mutable {

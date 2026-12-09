@@ -286,6 +286,22 @@ def test_model_confirmation_selection_requires_its_own_capability():
         assert queue.close()
 
 
+def test_reset_confirmation_selection_requires_its_own_capability():
+    from dataclasses import replace
+
+    ordinary = _envelope("endpoint", "reset-choice")
+    selected = replace(ordinary, event=replace(ordinary.event, event_kind=EventKind.INTERACTION_RESULT))
+    body = ("reset_confirmation", "model-card", "private-choice", None)
+    for capable in (False, True):
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=True, reset_confirmation=capable)
+        assert not queue.offer(ordinary, "actor", body)
+        assert not queue.offer(selected, "actor", ("reset_confirmation", "model-card", "private-choice", "unexpected"))
+        assert queue.offer(selected, "actor", body) is capable
+        if capable:
+            assert queue.take_input()[3] == body
+        assert queue.close()
+
+
 def test_physical_queue_keeps_normalized_image_body_detached_from_reply_target():
     queue = NativePhysicalQueue("endpoint", lambda: None)
     try:

@@ -348,6 +348,23 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        card = SPEC / "HumanResetCardSafety.tla"
+        check(card, "resident_reset_card", phase)
+        for name, before, after, invariant in (
+            ("resident_reset_card_old_revision", r"/\ selected'=card /\ expected'=card", r"/\ expected'=card", "ExactRevision"),
+            ("resident_reset_card_wrong_scope", r"/\ caller'=scope /\ expectedScope'=scope", r"/\ expectedScope'=scope", "ExactCardScope"),
+            ('resident_reset_card_cancel_commits', 'IF action\'="confirm" THEN "ProfileQuery" ELSE "DiscardReset"', '"ProfileQuery"', 'CancelNeverResets'),
+            ('resident_reset_card_retires_without_join', '/\\ domain\'=FALSE /\\ last\'="finish"', '/\\ domain\'=domain /\\ last\'="finish"', 'JoinedBeforeReady'),
+        ):
+            source = card.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / card.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
         reset = SPEC / "HumanResidentResetSafety.tla"
         check(reset, "resident_reset", phase)
         for name, before, after, invariant in (

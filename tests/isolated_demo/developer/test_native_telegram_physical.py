@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.10"
+VERSION = "0.3.11"
 
 
 def _endpoint_row(db):
@@ -196,6 +196,41 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
 
 
+def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, provider):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+    result = _installed_run(tmp_path, root, "reset-confirmation-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_reset_callback"]
+    assert len(callbacks) == 9, callbacks
+    assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5, 8)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (4, 6, 7)), callbacks
+    messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert sum("Reset cancelled." in item for item in messages) == 1
+    assert any("no_confirmation" in item for item in messages)
+    keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
+    assert len(keyboards) == 4 and all(item["labels"] == ["Confirm Reset", "Cancel"] for item in keyboards)
+    assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
+    assert len(seen) == 3
+    wire = [json.dumps(body) for body in seen]
+    assert "private conversation before reset" in wire[0] and "private conversation before reset" in wire[1]
+    assert "private continuation after cancelled reset" in wire[1]
+    assert "private conversation after confirmed reset" in wire[2] and "private conversation before reset" not in wire[2]
+    assert "private continuation after cancelled reset" not in wire[2]
+    assert all("reset_confirmation" not in body and "rr1:" not in body for body in wire)
+    archive = [json.loads(line) for path in (root / "data/conversation-history").glob("*.jsonl") for line in path.read_text().splitlines()]
+    assert any(row.get("text") == "private conversation before reset" for row in archive)
+    assert any(row.get("text") == "private continuation after cancelled reset" for row in archive)
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
 def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     root = tmp_path / "runtime"
     db = _seed(root, "http://127.0.0.1:1")
@@ -346,6 +381,24 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, deriv
         prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route, "action": action})
     assert _rows(root)[batch] == prior["state"]
     assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+def test_reset_card_requires_two_exact_opaque_choices():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "reset_fixture", "interaction_kind": "reset_confirmation",
+             "text": "Reset working dialogue?", "revision": "reset_card_native-confirm", "expires_at": None,
+             "buttons": [[{"label": "Confirm Reset", "token": "native-confirm"}],
+                         [{"label": "Cancel", "token": "native-cancel"}]], "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "reset_confirmation"
+    for invalid in ({**value, "revision": "other"},
+                    {**value, "buttons": value["buttons"][:1]},
+                    {**value, "buttons": [[{"label": "Confirm Reset", "token": "same"}],
+                                          [{"label": "Cancel", "token": "same"}]]},
+                    {**value, "buttons": [[{"label": "Other", "token": "native-confirm"}], value["buttons"][1]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("update", json.dumps(value))
 
 
 def test_native_memory_card_projection_failure_never_publishes_selection(tmp_path):

@@ -17,7 +17,7 @@ import sys
 import tomllib
 from types import ModuleType
 
-from pal.channel.native_physical_provider import PhysicalProviderRegistry, PhysicalRegistration
+from pal.channel.native_physical_provider import PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
 from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt
 
 _MODULE = "pal.channel.native_installed_provider"
@@ -112,7 +112,7 @@ def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str
         raise
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool]:
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> QueueOpening:
     global _last_ticket
     digits = ticket.removeprefix("physical-")
     if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():

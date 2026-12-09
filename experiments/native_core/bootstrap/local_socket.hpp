@@ -15,7 +15,7 @@ struct HubReceipt;
 namespace pal::native_v1::bootstrap {
 // Human channel presentation only. No network discovery, tool callbacks,
 // arbitrary active sends or model-controlled routing enter this adapter.
-enum class HumanInteractionKind { memory_review, model_confirmation, cache_notice };
+enum class HumanInteractionKind { memory_review, model_confirmation, cache_notice, reset_confirmation };
 struct HumanInteractionSelection {
   std::string id, token;
   std::optional<std::string> input;
@@ -68,6 +68,7 @@ public:
   virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }
+  virtual bool reset_confirmation_capable() const noexcept { return false; }
   virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool cache_hot_result_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
@@ -120,6 +121,7 @@ public:
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
+  [[nodiscard]] bool reset_confirmation_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);

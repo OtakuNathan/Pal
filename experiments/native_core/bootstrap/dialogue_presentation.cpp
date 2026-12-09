@@ -169,6 +169,10 @@ channel::HumanFrame control_text(Json event) {
     else human += "\nUse `/model <endpoint>` to inspect a target model, or `/model <endpoint> <effort>` to assess switching.";
   } else if(name == "compacted") {
     human = "Context compacted.";
+  } else if(name == "reset") {
+    human = "Working dialogue reset. Searchable history is preserved in the archive.";
+  } else if(name == "reset_cancelled") {
+    human = "Reset cancelled.";
   } else if(name == "effort_view") {
     human = "Thinking levels:";
     for(auto const& entry : event["entries"]) {
@@ -804,6 +808,8 @@ DisplayResult present(EventSink const& output, HumanReply value) {
                                                             {"expires_in", 60},
                                                             {"confirm", "/reset confirm " + item.request_id},
                                                             {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
+        } else if constexpr(std::is_same_v<T, HumanResetCancelled>) {
+          return rendered(output(DisplayKind::control, {{"event", "reset_cancelled"}}));
         } else if constexpr(std::is_same_v<T, HumanResetRefused>) {
           return rendered(output(DisplayKind::failure, {{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
         } else if constexpr(std::is_same_v<T, HumanRefreshSourceRefused>) {

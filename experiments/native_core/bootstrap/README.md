@@ -2908,3 +2908,23 @@ physical-language image ABI is 19 and providers explicitly declare
 `cache_hot_result` in addition to the older reminder capability. An older
 provider cannot admit paid hot Compact on its route. The ordinary
 estimated-reminder and paid-heartbeat contracts are unchanged.
+
+### Native human Reset confirmation presentation
+
+The common Resident now joins the existing exact reset offer/profile/
+checkpoint transaction from a physical human card. The card has separately
+issued confirm and cancel tokens, both replaced on each presentation even
+if the textual reset request is renewed. The current scope, pending kind,
+request and exact token are checked before any control transition. Cancel
+discards the human draft and joins the actual domain cleanup receipt before
+presenting success. Confirm consumes the same pending permit as
+`/reset confirm <request-id>`; it does not introduce another reset path.
+
+The generated HumanResidentControlPhase adds Idle -> ResetCleanup for
+explicit cancellation. HumanResetCardSafety models the exact revision,
+scope, one-use selection, cancellation isolation and cleanup join. The
+existing HumanResidentResetSafety also includes the cancel path.
+Physical-language image ABI 20 declares the new reset capability; an older
+provider returning its original shorter capability receipt remains a
+text-only Reset route. The adapter does not interpret arbitrary commands
+or model output as a card selection.

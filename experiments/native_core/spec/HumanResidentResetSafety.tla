@@ -36,6 +36,11 @@ Confirm ==
   /\ used'=[used EXCEPT ![permit]=@+1] /\ permit'=0
   /\ profileJoined'=FALSE /\ profileValid'=FALSE /\ last'="confirm"
   /\ UNCHANGED <<scope,domainPermit,serial,epoch,recipeEpoch,selected,unresolved,stopping>>
+Cancel ==
+  /\ ~stopping /\ ~unresolved /\ Next /\ event'="DiscardReset" /\ state="Idle" /\ permit#0
+  /\ caller' \in Peers /\ caller' = scope /\ priorScope' = scope
+  /\ permit'=0 /\ last'="cancel"
+  /\ UNCHANGED <<scope,domainPermit,serial,used,claim,profileJoined,profileValid,epoch,recipeEpoch,selected,unresolved,stopping>>
 Profile ==
   /\ state="Profile" /\ ~profileJoined /\ profileJoined'=TRUE /\ profileValid' \in BOOLEAN /\ last'="profile"
   /\ UNCHANGED <<state,event,scope,caller,priorScope,permit,domainPermit,serial,used,claim,epoch,recipeEpoch,selected,unresolved,stopping>>
@@ -74,10 +79,10 @@ Close ==
   /\ stopping /\ Next /\ event'="Close" /\ permit'=0 /\ domainPermit'=0 /\ last'="close"
   /\ UNCHANGED <<scope,caller,priorScope,serial,used,claim,profileJoined,profileValid,epoch,recipeEpoch,selected,unresolved,stopping>>
 SafetyNext ==
-  /\ (Offer \/ Publish \/ OfferRefusal \/ Confirm \/ Profile \/ Proceed \/ RejectProfile \/ Discard \/ Commit \/ Refused \/ Rebind \/ Retire \/ Ordinary \/ Stop \/ Close)
+  /\ (Offer \/ Publish \/ OfferRefusal \/ Confirm \/ Cancel \/ Profile \/ Proceed \/ RejectProfile \/ Discard \/ Commit \/ Refused \/ Rebind \/ Retire \/ Ordinary \/ Stop \/ Close)
   /\ before'=state /\ priorEpoch'=epoch
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-ExactScope == last="confirm" => caller=priorScope
+ExactScope == last \in {"confirm","cancel"} => caller=priorScope
 OneConfirmation == \A i \in 1..Limit: used[i]<=1
 ProfileBeforeReset == state \in {"Reset","Rebind"} => profileJoined /\ profileValid /\ domainPermit=0
 RejectedProfilePreservesEpoch == last="profile-refused" => epoch=priorEpoch

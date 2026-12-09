@@ -84,7 +84,7 @@ class Bot:
             raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
-        if markup is None and (mode in ("model-controls", "model-confirmation-card") or mode.startswith("cache-owner-")):
+        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -141,7 +141,7 @@ class App:
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         unpaired = message("unpaired", 9, 999)
-        if mode in ("review-reject", "review-edit", "model-confirmation-card"):
+        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card"):
             unpaired.chat.id = 999
         await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
@@ -299,6 +299,65 @@ class App:
             await emit("/quit", 23)
             closing = await next_event()
             assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
+            return
+        if mode == "reset-confirmation-card":
+            async def emit(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            async def receive(expected):
+                kind, identity, text = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "text" and expected in text.replace("\\", ""), (kind, text)
+                await asyncio.sleep(.05)
+                return text
+
+            async def confirmation(identity):
+                await emit("/reset", identity)
+                text = await receive("Reset working dialogue?")
+                kind, card_id, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and set(buttons) == {"Confirm Reset", "Cancel"}, (kind, buttons)
+                await asyncio.sleep(.05)
+                return card_id, buttons, text
+
+            serial = 0
+            async def click(identity, token, *, thread=7, user=200):
+                nonlocal serial
+                serial += 1
+                async def answer(text):
+                    _event("telegram_reset_callback", serial=serial, text=text)
+                msg = message("", identity, user)
+                msg.message_thread_id = thread
+                query = SimpleNamespace(id=f"reset-fixture-{serial}", from_user=SimpleNamespace(id=user),
+                                        message=msg, answer=answer, data=token)
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+
+            await emit("private conversation before reset", 20)
+            await receive("answer 1")
+            original_id, original_buttons, original_text = await confirmation(21)
+            # Renewing the same textual offer must replace the old card.
+            card_id, buttons, renewed_text = await confirmation(22)
+            assert original_text == renewed_text
+            await click(original_id, original_buttons["Confirm Reset"])
+            await click(card_id + 99, buttons["Confirm Reset"])
+            await click(card_id, buttons["Confirm Reset"], thread=99)
+            await click(card_id, buttons["Confirm Reset"], user=201)
+            await click(card_id, buttons["Cancel"])
+            await receive("Reset cancelled.")
+            await click(card_id, buttons["Confirm Reset"])
+            await emit("private continuation after cancelled reset", 23)
+            await receive("answer 2")
+            stale_id, stale_buttons, _ = await confirmation(24)
+            await emit("/control", 25)
+            await receive("Pal controls:")
+            await click(stale_id, stale_buttons["Confirm Reset"])
+            await receive("no_confirmation")
+            fresh_id, fresh_buttons, _ = await confirmation(26)
+            await click(fresh_id, fresh_buttons["Confirm Reset"])
+            await receive("Working dialogue reset.")
+            await click(fresh_id, fresh_buttons["Cancel"])
+            await emit("private conversation after confirmed reset", 27)
+            await receive("answer 3")
+            await emit("/quit", 28)
+            await receive("Closing native dialogue.")
             return
         if mode == "model-confirmation-card":
             async def emit(text, identity):

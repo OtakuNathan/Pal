@@ -167,3 +167,15 @@ projection may accompany a successful result; its native approval binding
 is published only after the complete physical receipt. An older provider
 which only advertises the reminder card capability does not authorize
 automatic hot Compact.
+
+### Native reset confirmation (0.3.11)
+
+The installed physical provider explicitly advertises the
+`reset_confirmation` capability. The Native Resident owns the exact reset
+offer, human scope, expiry and two one-use opaque choices. Telegram renders
+Confirm Reset and Cancel, maps callbacks only to the matching live card and
+message, and forwards the detached selection. Rendering or callback receipt
+is not confirmation of a successful reset. A renewal replaces the old card;
+a stale, cross-scope or replayed selection cannot reset history. Providers
+without this capability continue to render the existing textual confirmation.
+Neither the card nor callback transport grants model or tool authority.

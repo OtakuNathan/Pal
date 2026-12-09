@@ -801,7 +801,7 @@ public:
                       else if constexpr(std::is_same_v<T, DialogueCompactInput>) return value.generation == catalogue_generation_;
                       else if constexpr(std::is_same_v<T, model::PaidHeartbeat>) return value.key.anchor.catalogue == catalogue_generation_;
                       else
-                        return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest> ||
+                        return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest> || std::is_same_v<T, ResetDiscardRequest> ||
                                std::is_same_v<T, RefreshSourceReadRequest>; // other actions are continuations
                     },
                     input))

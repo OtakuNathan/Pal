@@ -106,6 +106,31 @@ def test_native_model_choice_requires_exact_scope_and_token(tmp_path, provider):
         assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
 
 
+def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, provider):
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment("reset-choice-native"), timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
+    assert len(replies) == 14, replies
+    assert all("no_confirmation" in replies[f"python-private-{index}"] for index in (3, 4, 5, 7, 11)), replies
+    assert "Reset cancelled." in replies["python-private-6"]
+    assert "Working dialogue reset." in replies["python-private-10"]
+    assert len(seen) == 3
+    wire = [json.dumps(body) for body in seen]
+    assert "before reset card" in wire[1] and "after reset cancellation" in wire[1]
+    assert "after reset confirmation" in wire[2] and "before reset card" not in wire[2]
+    assert "after reset cancellation" not in wire[2]
+    assert all("reset_card_" not in body for body in wire)
+
+
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])

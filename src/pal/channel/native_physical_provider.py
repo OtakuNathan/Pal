@@ -48,6 +48,8 @@ class PhysicalProvider(Protocol):
 
 
 ProviderFactory = Callable[[PhysicalBinding, IngressOffer], PhysicalProvider]
+# Ordered exact capability receipt shared by the installed edge and registry.
+QueueOpening = int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,13 +64,14 @@ class PhysicalRegistration:
     model_confirmation: bool = False
     cache_notice: bool = False
     cache_hot_result: bool = False
+    reset_confirmation: bool = False
 
 
 class PhysicalProviderRuntime:
     """One language-owned transport instance, retained until its exact join."""
 
     def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -82,7 +85,7 @@ class PhysicalProviderRuntime:
         self._queue_closed = False
         self._queue_clean = False
         self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
-                                         model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result)
+                                         model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result, reset_confirmation=reset_confirmation)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -199,6 +202,7 @@ class PhysicalProviderRegistry:
                 not registration.provider or not registration.version or not registration.kinds
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
                 or type(registration.model_confirmation) is not bool or type(registration.cache_notice) is not bool
+                or type(registration.reset_confirmation) is not bool or (registration.reset_confirmation and not registration.interactive)
                 or type(registration.cache_hot_result) is not bool or (registration.cache_hot_result and not registration.cache_notice)
                 or ((registration.model_confirmation or registration.cache_notice) and not registration.interactive)
                 or (registration.lifecycle_seconds is not None and
@@ -215,7 +219,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool]:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> QueueOpening:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -236,9 +240,11 @@ class PhysicalProviderRegistry:
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
-                                        cache_hot_result=registration.cache_hot_result)
+                                        cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation)
         self._instances[ticket] = owner
         fd = owner.open()
+        if fd >= 0 and registration.reset_confirmation:
+            return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation, registration.cache_notice, registration.cache_hot_result, True)
         if fd >= 0 and registration.cache_hot_result:
             return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation, True, True)
         if fd >= 0 and registration.cache_notice:

@@ -16,6 +16,7 @@ Next ==
   \/ /\ state = "Idle" /\ state' = "Confirm" /\ event' = "ConfirmQuery"
   \/ /\ state = "Idle" /\ state' = "Profile" /\ event' = "ProfileQuery"
   \/ /\ state = "Idle" /\ state' = "ResetOffer" /\ event' = "ResetOfferQuery"
+  \/ /\ state = "Idle" /\ state' = "ResetCleanup" /\ event' = "DiscardReset"
   \/ /\ state = "Idle" /\ state' = "RefreshSource" /\ event' = "RefreshQuery"
   \/ /\ state = "RefreshSource" /\ state' = "RefreshCommit" /\ event' = "RefreshSourceRead"
   \/ /\ state = "RefreshCommit" /\ state' = "Rebind" /\ event' = "RefreshCommitted"

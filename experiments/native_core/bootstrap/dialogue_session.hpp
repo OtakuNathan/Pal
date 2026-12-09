@@ -16,12 +16,17 @@ namespace pal::native_v1::bootstrap {
 struct HumanModelChoice {
   std::string identity, token;
 };
+struct HumanResetChoice {
+  std::string identity, token;
+};
 struct HumanLine {
   std::string text;
   // Opaque adapter-assigned authority scope, not model metadata.
   std::uint64_t scope = 0;
   std::optional<HumanModelChoice> choice{};
   bool interactive = false;
+  std::optional<HumanResetChoice> reset_choice{};
+  bool reset_interactive = false;
 };
 struct HumanEmpty {};
 struct HumanQuit {};
@@ -113,7 +118,9 @@ struct HumanCompactRefused {
 struct HumanResetOffered {
   std::string request_id;
   std::uint64_t sequence;
+  std::string confirm_token, cancel_token;
 };
+struct HumanResetCancelled {};
 struct HumanResetRefused {
   DialogueFault fault;
 };
@@ -125,11 +132,11 @@ struct HumanAdvice {
 struct HumanRefreshSourceRefused {
   HumanRefreshSourceError reason;
 };
-using HumanReply =
-    std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanLogRequest, HumanLogState, HumanCommandCatalog, DialogueStatus, HumanRefused, HumanFailed,
-                 HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
-                 model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused,
-                 DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt, model::HostCacheConfigurationObservation>;
+using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanLogRequest, HumanLogState, HumanCommandCatalog, DialogueStatus, HumanRefused,
+                                HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt,
+                                model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn,
+                                HumanResetOffered, HumanResetCancelled, HumanResetRefused, DialogueResetReport, HumanRefreshSourceRefused,
+                                model::HostCatalogueRefreshReceipt, model::HostCacheConfigurationObservation>;
 
 // A one-receipt human catalogue operation separates request preparation
 // from receipt interpretation. The owner-loop adapter may suspend on the

@@ -15861,3 +15861,55 @@ case, not live non-image ingestion/protection or general extension
 publication. No new lifecycle state machine. Source admission still
 refuses 18 construction/effect sites; production run is not advertised.
 No production activation, real model submission, or push.
+
+### Actual Native human Reset confirmation on the installed Telegram route
+
+The previously text-only /reset confirmation now mounts on the existing
+Native Human PendingControl owner. An exact reset offer produces distinct
+one-use confirm/cancel tokens; every presentation rotates both even when
+the textual request and domain ticket are renewed. Scope, pending kind,
+identity and token are validated before entering the control transition.
+Confirm uses the existing profile admission and durable reset transaction.
+Cancel retires the local draft, joins the actual domain reset-discard
+receipt, and only then presents success. Neither interaction is visible
+to the model or changes the tool surface. Text confirmation is preserved
+for transports without the explicit new capability.
+
+Generated HumanResidentControlPhase adds the explicit Idle/DiscardReset
+edge. HumanResidentResetSafety includes cancellation, and the new
+HumanResetCardSafety payload model verifies exact revision/scope,
+one-use selection, cancellation isolation and cleanup join. The actual
+relation and all dependent resident/paid hot control models passed:
+10 positive checks, 31 expected mutant counterexamples. Native physical
+language image ABI 20 and Telegram 0.3.11 advertise reset_confirmation
+independently of model confirmation and cache capabilities.
+
+Checked Release/no-exceptions resident and owner drivers rebuilt. The
+initial actual installed Telegram dogfood exposed a missing initial
+ResetDiscardRequest effect admission; fixed it and reran the installed
+fixture successfully. Actual Telegram confirms the renewed card,
+wrong/replayed message, scope, cancelled selection, domain-retired card,
+and the final real reset with archive and next generation. An independent
+native physical queue fixture also injects old revision, wrong scope,
+wrong choice and replay directly, proving that the resident itself
+rejects them even without Telegram's physical presentation guard.
+All 67 Telegram/physical provider module cases, four focused native
+Dialogue reset/control cases, and both direct physical queue selection
+cases passed. Domain mypy 132 files clean; formal inventory passed.
+
+Unsuppressed Memcheck of the actual installed Reset card fixture passed
+its functional assertions, with three standard descriptors at exit,
+zero indirect loss and no memory-access errors. Six loss contexts
+remain in pydantic_core/rpds Python extension allocation stacks
+(240 definite bytes and 1,584 possible bytes). These are the same
+third-party stack families as the independently observed import baseline;
+the possible-loss byte count in this run is 80 larger than the
+previous 1,504-byte import baseline. This is not a whole-process
+zero-leak claim and no losses were suppressed. Logs and exact executable
+hash: build/native-resident-cutover-direct/reset-card-evidence/.
+
+The full generic extension control catalogue and remaining agent
+execution, Artifact ingestion/protection, Bunshin and release gates are
+not claimed complete. Source gate remains at 18 old construction/effect
+sites, and production run is unadvertised. No activation, real provider
+submission, or push.

@@ -24,7 +24,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.10"
+_VERSION = "0.3.11"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -147,6 +147,8 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
             if selection.card.kind == "model_switch_confirmation":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+            elif selection.card.kind == "reset_confirmation":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the reset confirmation.")
             elif selection.card.kind == "cache_warm_deadline":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Use /compact if needed.")
             else:
@@ -338,4 +340,4 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True)
