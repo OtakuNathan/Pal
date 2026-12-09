@@ -12550,3 +12550,73 @@ process lifetimes). Zero definite, indirect or possible loss, zero
 memory-access errors, no suppressions. Reachable allocations remain
 reported in the logs, not counted as freed. Build and validation logs
 are in `build/native-resident-cutover-direct/external-channel-*`.
+
+### Actual optional Portal physical language queue on the common Resident
+
+The common owner now accepts a reusable queued physical transport with
+a uniquely owned typed port. The native slot allocates stable actor
+scopes, owns request/receipt tickets and bounded input/output credits,
+and watches a nonblocking provider notification pipe using libuv.
+Ordinary ingress waits while a physical reply is still reserved.
+This fixed an actual asynchronous failure: a ready next message could
+formerly be interpreted as a failed listener after the previous control
+settled but before its physical delivery. Wrong ticket/extent and
+unresolved delivery refuse clean hub retirement. A one-shot five-second
+receipt deadline applies only while a physical credit is outstanding;
+there is no ingress polling timer or automatic replay.
+
+The optional CPython language adapter binds five exact operations in
+`human_queue_import.def`. The exception-enabled Portal conversion
+boundary translates errors to typed native refusals, and the actual
+transport compiles with exceptions disabled. The Python facade retains
+existing `ChannelEnvelope`/response handles and translates only plain
+text or normalized rich-text parts. Native-facing calls exchange
+bounded queue values; the fixture's physical render happens on its
+separate Python provider thread and publishes an actual receipt.
+The language queue observes Python with the GIL; an arbitrary provider
+must not perform blocking I/O in those calls. There is no alternate
+Native/Python Turn or model runtime, and the standalone executable
+does not link libpython.
+
+The optional test host explicitly registers the local fixture kind in
+the actual independently running Resident. It drives ordinary generation,
+human control classification, delayed physical presentation, exact
+route persistence and a restored successor. The actual model wire
+contains no provider-private metadata or handle. Malformed Portal input,
+a wrong receipt, a deliberately lost receipt and physical render failure
+are distinguished. A failed physical render records a failed receipt
+rather than delivery success; lost/invalid receipts leave unresolved
+hub membership. The same actual queued transport also runs against
+a pure native local fixture without any interpreter.
+
+Focused validation: five optional language integration cases and seven
+external physical provider variants passed on the rebuilt executable;
+19 ordinary Native dialogue cases, 19 preceding bundle/recovery cases
+and five native CTests passed during the same change. Generated-relation
+conformance and actual TLC passed the phase, HumanDeliveryCreditSafety
+and QueuedHumanPhysicalSafety models; eight expected guard mutants
+produced counterexamples. The bounded model does not certify arbitrary
+adapter effects or the provider's own queue/language scheduling.
+
+Unsuppressed Valgrind: the pure native queued fixture passed startup,
+ordinary dialogue, controls, shutdown and cold restore (two process
+lifetimes, zero definite/indirect/possible loss, zero errors). The
+optional embedded Python cases did NOT pass whole-process Memcheck:
+240 bytes definitely lost and 1,584 bytes possibly lost in the first
+language cases, and 240/1,504 bytes on the final lost-receipt case,
+with allocation traces in pydantic_core/CPython. Independent import-only
+measurements reproduced 240 bytes definitely lost and 1,616 bytes
+possibly lost in the venv interpreter; the identical embedded host
+without any Resident or transport reproduced 240/1,776 bytes.
+No access errors were reported in the optional provider runs. These
+are separate third-party import baseline observations, not a whole
+Python-process leak-free claim or a suppression. Logs remain in
+`build/native-resident-cutover-direct/python-channel-*`.
+
+This is actual local human ingress/render through the language Portal,
+not production activation of arbitrary providers. The legacy endpoint
+base and package initialization still import portable contract/service
+definitions; the actual production provider loader, language lifecycle,
+complete rich-image/artifact projection, extension composition and the
+remaining legacy production owner construction sites are still open.
+No production activation, push or remote CI.

@@ -66,6 +66,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION CreditSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+
+        queued = SPEC / "QueuedHumanPhysicalSafety.tla"
+        check(queued, "queued_physical", True)
+        source = queued.read_text()
+        for name, before, after, invariant in (
+            ("queue_overtake", r"/\ route=0 /\ Len(pending)=0", "", "NoOvertake"),
+            ("queue_ticket", r"/\ claim'=Head(pending).ticket", "", "ExactTicket"),
+            ("queue_extent", r"/\ claimExtent'=Head(pending).extent", "", "ExactExtent"),
+            ("queue_debt", "success'=(Len(pending)=0 /\\ ~fault)", "success'=TRUE", "NoSuccessWithoutReceipt"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / queued.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION PhysicalSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

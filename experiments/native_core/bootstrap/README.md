@@ -2266,3 +2266,16 @@ core owner is introduced into the independent executable. See the
 [channel contract](../channel/README.md#explicit-type-erased-physical-adapter-contract)
 for exact admission and delivery credit semantics. Full dynamic
 language/provider composition is still a separate completion gate.
+
+### Optional Portal language adapter composition
+
+Build with `PAL_NATIVE_BUILD_CHANNEL_LANGUAGE_EDGE=ON` to obtain
+`pal_native_python_human_queue` and, when tests are enabled,
+`native_python_channel_driver`. The driver is an explicit private
+fixture host, not a replacement public CLI. It initializes CPython
+only in this optional executable and supplies the resulting typed
+external factory to the real common Resident. No alternate domain
+loop is created. The independent `pal-native` target remains
+unlinked to libpython. See the [queued physical contract](../channel/README.md#queued-language-provider-edge).
+The production provider registry/loading and life-cycle integration,
+including language-package import dependencies, remain an open gate.

@@ -1799,7 +1799,7 @@ def test_resident_bootstrap_library(tmp_path, provider, fresh_native):
         ]
 
 
-@pytest.mark.parametrize("mode", ["external-only", "mixed", "bad-route", "setup-refused", "bad-receipt", "lost-receipt"])
+@pytest.mark.parametrize("mode", ["external-only", "mixed", "bad-route", "setup-refused", "bad-receipt", "lost-receipt", "queued-native"])
 def test_common_resident_external_physical_provider(tmp_path, provider, mode):
     """The real common Native owner drives a distinct typed physical adapter."""
     executable = _build() / "native_resident_bootstrap_driver"
@@ -1829,11 +1829,12 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
     assert not seen
 
     entry = {"bad-route": "dialogue-external-invalid-route", "setup-refused": "dialogue-external-refused",
-             "bad-receipt": "dialogue-external-invalid-receipt", "lost-receipt": "dialogue-external-lost-receipt"}.get(mode, "dialogue-external-fixture")
+             "bad-receipt": "dialogue-external-invalid-receipt", "lost-receipt": "dialogue-external-lost-receipt",
+             "queued-native": "dialogue-queued-fixture"}.get(mode, "dialogue-external-fixture")
     command = _command(executable, root, entry=entry)
     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
         command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
-    for iteration in range(2 if mode in ("external-only", "mixed") else 1):
+    for iteration in range(2 if mode in ("external-only", "mixed", "queued-native") else 1):
         result = subprocess.run(command, capture_output=True, text=True, env=_environment(), timeout=45)
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             print(result.stderr)
@@ -1881,6 +1882,6 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         route = load_user_route(root / "channel" / "last_user_route.json")
         assert route.endpoint_id == "fixture-external" and route.channel_kind == "fixture_provider"
         assert route.correlation_id == "fixture-private-2"
-        assert route.control_scope_key == "fixture:fixture-external:actor"
+        assert route.control_scope_key == ("fixture-external:fixture-actor" if mode == "queued-native" else "fixture:fixture-external:actor")
         assert route.reply_target == {"opaque_peer": "private-fixture-peer", "private_request": "fixture-private-2"}
     assert len(seen) == 2

@@ -1,0 +1,336 @@
+#include "queued_human_transport.hpp"
+#include "dialogue_ingress.hpp"
+#include <deque>
+#include <map>
+#include <limits>
+#include <new>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstdio>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error The native queued transport must be exception disabled
+#endif
+
+namespace pal::native_v1::bootstrap {
+namespace {
+constexpr std::size_t limit = 64, field_limit = 64 * 1024;
+constexpr std::size_t extent_limit = 16 * 1024 * 1024;
+constexpr std::uint64_t receipt_timeout_ms = 5000;
+bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= field_limit && value.find('\0') == value.npos; }
+std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
+  if(frames.empty() || frames.size() > limit) return {};
+  std::size_t count = 0;
+  for(auto const& frame : frames) {
+    auto size = std::visit(
+        [](auto const& part) -> std::size_t {
+          using T = std::decay_t<decltype(part)>;
+          if constexpr(std::is_same_v<T, channel::TextDelta>) return part.text.size();
+          else if constexpr(std::is_same_v<T, channel::PresentationFailure>) return part.diagnostic.size();
+          else return 0;
+        },
+        frame);
+    if(size >= extent_limit || count > extent_limit - (size + 1)) return {};
+    count += size + 1; // logical UTF-8 payload plus one frame marker
+  }
+  return count;
+}
+class QueuedTransport final : public HumanPhysicalTransport {
+  struct Active {
+    HumanReplyRoute route;
+    std::string request, target, actor;
+    bool terminal = false, preview = false;
+  };
+  struct Credit {
+    std::uint64_t ticket;
+    HumanReplyRoute route;
+    std::size_t extent;
+    LocalDeliveryKind kind;
+    std::uint64_t deadline;
+  };
+  uv_loop_s* loop_;
+  channel::ExternalChannelDeclaration declaration_;
+  std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1;
+  std::unique_ptr<HumanQueuePort> port_;
+  std::deque<QueuedHumanInput> input_;
+  std::map<std::string, std::uint64_t, std::less<>> actors_;
+  std::map<std::uint64_t, Active> active_;
+  std::deque<Credit> pending_;
+  std::deque<LocalDeliveryReceipt> receipts_;
+  uv_poll_t poll_{};
+  uv_timer_t deadline_{};
+  unsigned handles_to_join_ = 0;
+  bool deadline_initialized_ = false;
+  int fd_ = -1;
+  bool opened_ = false, poll_initialized_ = false, closing_ = false, joined_ = false, failure_ = false, clean_ = true;
+  std::function<void()> wake_;
+  void notify() noexcept {
+    if(wake_) wake_();
+  }
+  void fault() noexcept {
+    failure_ = true;
+    clean_ = false;
+    if(poll_initialized_) (void)uv_poll_stop(&poll_);
+    if(deadline_initialized_) (void)uv_timer_stop(&deadline_);
+    notify();
+  }
+  void arm_deadline() noexcept {
+    if(!deadline_initialized_ || closing_ || failure_) return;
+    if(pending_.empty()) {
+      if(uv_timer_stop(&deadline_)) fault();
+      return;
+    }
+    uv_update_time(loop_);
+    auto now = uv_now(loop_);
+    auto left = pending_.front().deadline > now ? pending_.front().deadline - now : 0;
+    if(uv_timer_start(
+           &deadline_,
+           [](uv_timer_t* timer) {
+             auto* self = static_cast<QueuedTransport*>(timer->data);
+             self->pump();
+             if(!self->pending_.empty()) {
+               uv_update_time(self->loop_);
+               if(self->pending_.front().deadline <= uv_now(self->loop_)) {
+                 std::fputs("Native physical queue: delivery receipt deadline expired; extent unresolved\n", stderr);
+                 self->fault();
+               } else self->arm_deadline();
+             }
+           },
+           left, 0))
+      fault();
+  }
+  void join_handle() noexcept {
+    if(--handles_to_join_) return;
+    if(port_ && !port_->close()) clean_ = false;
+    joined_ = true;
+    notify();
+  }
+  void pump() noexcept {
+    if(closing_ || failure_ || !opened_) return;
+    for(unsigned i = 0; i < limit && input_.size() < limit; ++i) {
+      auto taken = port_->take_input();
+      if(auto* error = std::get_if<QueueRead>(&taken)) {
+        if(*error == QueueRead::failed) fault();
+        break;
+      }
+      auto message = std::get<QueuedHumanInput>(std::move(taken));
+      if(!field(message.actor) || !field(message.request) || !field(message.reply_target)) {
+        fault();
+        break;
+      }
+      if(auto* plain = std::get_if<std::string>(&message.body); plain && plain->size() > history::human_text_limit) {
+        fault();
+        break;
+      }
+      input_.push_back(std::move(message));
+      notify();
+    }
+    for(unsigned i = 0; i < limit && receipts_.size() < limit; ++i) {
+      auto taken = port_->take_receipt();
+      if(auto* error = std::get_if<QueueRead>(&taken)) {
+        if(*error == QueueRead::failed) fault();
+        break;
+      }
+      auto receipt = std::get<QueuedHumanReceipt>(std::move(taken));
+      if(pending_.empty() || receipt.ticket != pending_.front().ticket || receipt.written > pending_.front().extent ||
+         (receipt.code == LocalDeliveryCode::ok && receipt.written != pending_.front().extent)) {
+        fault();
+        break;
+      }
+      auto credit = pending_.front();
+      auto active = active_.find(credit.route.request);
+      if(active == active_.end() || active->second.route != credit.route) {
+        fault();
+        break;
+      }
+      pending_.pop_front();
+      arm_deadline();
+      if(credit.kind == LocalDeliveryKind::terminal) active_.erase(active);
+      else active->second.preview = false;
+      receipts_.push_back({receipt.code, credit.route, receipt.written, credit.extent, 0, 0, credit.kind});
+      notify();
+    }
+  }
+  bool actor_busy(std::string_view actor) const noexcept {
+    for(auto const& [_, route] : active_)
+      if(route.actor == actor) return true;
+    return false;
+  }
+  std::optional<LocalSocketMessage> accept(QueuedHumanInput input) noexcept {
+    auto found = actors_.find(input.actor);
+    if(found == actors_.end()) {
+      if(actors_.size() >= limit || next_scope_ > human_scope_mask) {
+        fault();
+        return {};
+      }
+      found = actors_.emplace(input.actor, prefix_ + next_scope_++).first;
+    }
+    if(!next_request_ || active_.size() >= limit) {
+      fault();
+      return {};
+    }
+    HumanReplyRoute route{found->second, next_request_++};
+    auto request = input.request;
+    active_.emplace(route.request, Active{route, std::move(input.request), std::move(input.reply_target), std::move(input.actor)});
+    return LocalSocketMessage{{route, std::move(input.body)}, std::move(request)};
+  }
+  LocalDeliveryAdmission send(HumanReplyRoute route, std::optional<std::string> request, channel::HumanFrames frames, LocalDeliveryKind kind) noexcept {
+    auto found = active_.find(route.request);
+    if(closing_ || failure_ || found == active_.end() || found->second.route != route || (request && *request != found->second.request))
+      return {LocalDeliveryCode::wrong_route, route, 0, kind};
+    auto& value = found->second;
+    if(value.terminal || (kind == LocalDeliveryKind::preview && value.preview) || pending_.size() >= limit) return {LocalDeliveryCode::busy, route, 0, kind};
+    auto size = extent(frames);
+    if(!size || !next_ticket_) return {LocalDeliveryCode::frame_limit, route, 0, kind};
+    auto ticket = next_ticket_;
+    auto code = port_->submit({ticket, value.request, value.target, std::move(frames), *size, kind});
+    if(code != LocalDeliveryCode::ok) {
+      if(code != LocalDeliveryCode::busy) fault();
+      return {code, route, 0, kind};
+    }
+    ++next_ticket_;
+    uv_update_time(loop_);
+    pending_.push_back({ticket, route, *size, kind, uv_now(loop_) + receipt_timeout_ms});
+    arm_deadline();
+    if(kind == LocalDeliveryKind::terminal) value.terminal = true;
+    else value.preview = true;
+    notify();
+    return {code, route, *size, kind};
+  }
+
+public:
+  QueuedTransport(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port)
+      : loop_(&loop), declaration_(std::move(declaration)), prefix_(prefix), port_(std::move(port)) {}
+  ~QueuedTransport() override {
+    if((poll_initialized_ || deadline_initialized_) && !joined_) std::terminate();
+  }
+  bool start(std::string root, std::optional<std::string> binding) noexcept override {
+    if(binding || opened_ || closing_ || !port_) return false;
+    if(!port_->open(std::move(root), declaration_)) return false;
+    opened_ = true;
+    fd_ = port_->wake_fd();
+    const auto flags = fd_ < 0 ? -1 : ::fcntl(fd_, F_GETFL);
+    if(flags < 0 || !(flags & O_NONBLOCK) || uv_poll_init(loop_, &poll_, fd_)) return false;
+    poll_initialized_ = true;
+    poll_.data = this;
+    if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+         auto* self = static_cast<QueuedTransport*>(handle->data);
+         if(status < 0) {
+           self->fault();
+           return;
+         }
+         // A byte announces that at least one queue can be observed. Do not
+         // assume a one-to-one relationship between notices and values.
+         char bytes[256];
+         auto n = ::read(self->fd_, bytes, sizeof(bytes));
+         if(n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+           self->fault();
+           return;
+         }
+         self->pump();
+       }))
+      return false;
+    if(uv_timer_init(loop_, &deadline_)) return false;
+    deadline_initialized_ = true;
+    deadline_.data = this;
+    pump(); // preloaded values are valid even before the first wake
+    return true;
+  }
+  bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
+  bool reserved() const noexcept override { return !active_.empty(); }
+  std::size_t buffered_messages() const noexcept override { return input_.size(); }
+  LocalSocketInput take() noexcept override {
+    if(failure_) return LocalSocketError::listener_failed;
+    if(!opened_ || closing_) return LocalSocketError::stopped;
+    if(input_.empty() || reserved()) return LocalSocketError::pending;
+    auto message = std::move(input_.front());
+    input_.pop_front();
+    pump();
+    if(failure_) return LocalSocketError::listener_failed;
+    auto accepted = accept(std::move(message));
+    if(!accepted) return LocalSocketError::listener_failed;
+    return std::move(*accepted);
+  }
+  std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept override {
+    if(failure_ || !opened_ || closing_) return {};
+    for(auto it = input_.begin(); it != input_.end(); ++it) {
+      auto* plain = std::get_if<std::string>(&it->body);
+      if(!plain || actor_busy(it->actor)) continue;
+      auto kind = resolver ? resolver(*plain) : human_immediate_candidate(*plain);
+      if(!kind || (*kind == HumanImmediateControl::interrupt && !interrupt) || (*kind == HumanImmediateControl::side_question && !side)) continue;
+      auto message = std::move(*it);
+      input_.erase(it);
+      pump();
+      if(failure_) return {};
+      if(auto accepted = accept(std::move(message))) return LocalImmediateRequest{std::move(*accepted), *kind};
+      return {};
+    }
+    return {};
+  }
+  LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, channel::HumanFrames frames) noexcept override {
+    return send(route, std::move(request), std::move(frames), LocalDeliveryKind::terminal);
+  }
+  LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string request, channel::HumanFrames frames) noexcept override {
+    return deliver(route, std::move(request), std::move(frames));
+  }
+  LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override {
+    return send(route, {}, {channel::TextDelta{std::move(text)}}, LocalDeliveryKind::preview);
+  }
+  std::optional<LocalDeliveryReceipt> take_delivery() noexcept override {
+    if(receipts_.empty()) return {};
+    auto receipt = receipts_.front();
+    receipts_.pop_front();
+    pump();
+    return receipt;
+  }
+  bool output_pending() const noexcept override { return (!failure_ && !pending_.empty()) || !receipts_.empty(); }
+  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string) noexcept override {
+    auto found = active_.find(route.request);
+    if(found == active_.end() || found->second.route != route || found->second.request != request) return {};
+    return HumanRouteFacts{found->second.target, endpoint + ":" + found->second.actor};
+  }
+  void close_wakeup(std::function<void()> wake) noexcept override { wake_ = std::move(wake); }
+  bool close_started() const noexcept override { return closing_; }
+  void begin_close() noexcept override {
+    if(closing_) return;
+    closing_ = true;
+    clean_ = clean_ && pending_.empty() && receipts_.empty();
+    input_.clear();
+    active_.clear();
+    handles_to_join_ = unsigned(poll_initialized_) + unsigned(deadline_initialized_);
+    if(!handles_to_join_) {
+      if(port_ && !port_->close()) clean_ = false;
+      joined_ = true;
+      notify();
+      return;
+    }
+    auto closed = [](uv_handle_t* handle) { static_cast<QueuedTransport*>(handle->data)->join_handle(); };
+    if(poll_initialized_) {
+      if(uv_poll_stop(&poll_)) clean_ = false;
+      uv_close(reinterpret_cast<uv_handle_t*>(&poll_), closed);
+    }
+    if(deadline_initialized_) {
+      if(uv_timer_stop(&deadline_)) clean_ = false;
+      uv_close(reinterpret_cast<uv_handle_t*>(&deadline_), closed);
+    }
+  }
+  std::optional<bool> finish_close() noexcept override {
+    if(!joined_) return {};
+    wake_ = {};
+    return clean_;
+  }
+  bool close() noexcept override {
+    begin_close();
+    while(!joined_)
+      if(!uv_run(loop_, UV_RUN_ONCE) && !joined_) std::terminate();
+    return finish_close().value_or(false);
+  }
+};
+}
+std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix,
+                                                                    std::unique_ptr<HumanQueuePort> port) noexcept {
+  if(!port) return {};
+  return std::unique_ptr<HumanPhysicalTransport>(new(std::nothrow) QueuedTransport(loop, std::move(declaration), prefix, std::move(port)));
+}
+}

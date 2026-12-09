@@ -1106,10 +1106,14 @@ public:
     return slots_.empty() ? channel::HubReceipt{} : slots_.front()->lifecycle(directory_);
   }
   [[nodiscard]] bool ready() const noexcept {
-    return !admitted() || std::ranges::any_of(slots_, [](auto const& slot) { return slot->transport->ready(); });
+    return !admitted() || (!reserved() && std::ranges::any_of(slots_, [](auto const& slot) { return slot->transport->ready(); }));
   }
   [[nodiscard]] LocalSocketInput take() {
-    if(!admitted() || reserved()) return LocalSocketError::listener_failed;
+    if(!admitted()) return LocalSocketError::listener_failed;
+    // A physically admitted terminal can still be in flight after its
+    // business route settles. Another ready provider must wait, not stop
+    // the entire resident as though a listener had failed.
+    if(reserved()) return LocalSocketError::pending;
     bool again = false;
     for(std::size_t n = 0; n < slots_.size(); ++n) {
       auto index = (cursor_ + n) % slots_.size();

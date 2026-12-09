@@ -240,3 +240,12 @@ native mode owns the cached route and atomic disk publication, reporting
 the exact failure/publication extent through Portal. This operation
 retains the synchronous call contract (the native binding releases the
 GIL).
+
+The optional independent Native provider composition also exposes the
+narrow `native_physical_queue.NativePhysicalQueue` facade: it accepts
+normalized human envelopes, keeps their response handles provider-local,
+and exchanges detached human input and presentation with the typed Portal
+physical adapter. Its native-facing methods transfer bounded queue values
+only. A provider lane renders and returns a distinct delivery receipt;
+the native Resident owns human control routing and turn lifecycle.
+This facade is not yet installed by the production provider manager.

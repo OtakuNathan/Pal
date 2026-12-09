@@ -318,3 +318,43 @@ dynamic provider loader. The associated bounded logical checks are
 `check_local_socket_group.py` and `check_human_delivery_credit.py`;
 generated relation conformance does not establish arbitrary adapter
 I/O correctness.
+
+### Queued language-provider edge
+
+`bootstrap/queued_human_transport.hpp` separates the physical queue
+contract from both the resident reducer and the language binding. One
+unique transport maps provider actor/request identities to native scopes
+and exact replies. It owns bounded normalized ingress, delivery credits,
+and a nonblocking pipe watch; no polling timer is used for ingress.
+A one-shot libuv deadline exists only while a delivery receipt is
+outstanding. A missing receipt retains unresolved credit and refuses
+clean retirement rather than replaying an unknown delivery.
+
+`bootstrap/human_queue_import.def` declares five Portal operations:
+open, take input, submit presentation, take receipt, close. The optional
+CPython backend translates Portal conversion/exception failures before
+returning to the exception-disabled transport. The ordinary standalone
+executable does not link that backend or libpython. The optional host
+retains the interpreter for the adapter lifetime. Its queue calls acquire
+the GIL and must be bounded; actual I/O/rendering runs on the provider's
+own lane. This does not claim GIL-free language observation.
+
+`src/pal/channel/native_physical_queue.py` is a physical facade over the
+existing normalized `ChannelEnvelope` and `ResponseHandle` contracts.
+It retains the private reply handle, delivers detached text or rich-text
+parts through the contract, and schedules typed presentation on a provider
+lane. Returning from enqueue is not delivery; only the provider's render
+completion publishes a receipt for the exact native ticket and logical
+UTF-8/frame extent. Encoding-specific wire byte counts are not inferred.
+A failed render produces an explicit failure receipt. Existing concrete
+endpoint code supplies its own render and lifecycle hooks; the local
+fixture does not implement actual Telegram/WebSocket provider startup,
+image/artifact conversion, dynamic plugin mounting or proactive delivery.
+Provider methods must leave the native queue operations nonblocking.
+
+Ordinary admission is fenced while any physical slot still reserves its
+reply route. A queued next message is then pending, not a listener error.
+This matters when a terminal was accepted but physical delivery has not
+joined. The existing generated LocalResidentTextPhase relation and
+QueuedHumanPhysicalSafety model cover bounded ordering, exact ticket and
+extent, and unresolved debt.
