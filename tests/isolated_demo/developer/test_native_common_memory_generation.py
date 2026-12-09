@@ -143,6 +143,8 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
                     candidate=copying_status["state"]["candidate_generation"]
                     assert candidate
                     if mode=="new":
+                        with pytest.raises(SidecarRpcError, match="Memory provider lifecycle is busy"):
+                            await client.request("memory.attach", {"name":"sqlite_vec_l3"})
                         duplicate=await client.request("memory.swap-resume",{"job_id":job_id})
                         assert duplicate==copying_status
                         copying=await send("ordinary dialogue while copying","copy-turn")

@@ -70,6 +70,28 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        mounts = SPEC / "MemoryReviewMountCustody.tla"
+        check(mounts, "actual_mount_custody")
+        source = mounts.read_text()
+        for name, old, new, invariant in (
+            ("mount_stale_anchor", r'proof /\ catalogue="A"', 'proof', "ExactPublication"),
+            ("mount_unproved", r'proof /\ catalogue="A"', 'catalogue="A"', "ExactPublication"),
+            ("mount_stale_ticket", r'/\ receipt=claimed', '', "ExactPublication"),
+            ("mount_active_detach", r'/\ target="B" /\ catalogue="A"', r'/\ catalogue="A"', "ActiveProtected"),
+            ("mount_stale_detach", r'/\ target="B" /\ catalogue="A"', r'/\ target="B"', "ExactRetirement"),
+            ("mount_publish_before_join", "UNCHANGED <<catalogue,visible,activeMounted,joined,seenProof,seenAnchor,seenToken>>",
+             "/\\ visible'=claimed' /\\ UNCHANGED <<catalogue,activeMounted,joined,seenProof,seenAnchor,seenToken>>", "UnpublishedClaim"),
+            ("mount_unjoined_shutdown", r'Shutdown == /\ ~joined /\ ~pending', r'Shutdown == /\ ~joined', "JoinedRetirement"),
+        ):
+            if old not in source:
+                raise RuntimeError(f"mount mutation missing: {name}")
+            path = work / name
+            path.mkdir()
+            module = path / mounts.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
     return 0
 
 

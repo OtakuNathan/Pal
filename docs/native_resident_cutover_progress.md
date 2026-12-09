@@ -14201,3 +14201,49 @@ Remaining Memory: dynamic declared-provider attach/detach using
 the actual native roster, cross-provider prepublication effects,
 unsolicited external notice and independent composition. No
 production activation or remote CI.
+
+### Actual live declared Memory provider attach/detach
+
+Added the existing human-only configuration methods `memory.attach`
+and `memory.detach` and direct Native CLI routes, not model tools.
+They use the same exact Native Memory configuration lease and
+idle admission as existing lifecycle operations; active review,
+side work, dialogue or migration prevents admission. Physical image
+ABI 13 distinguishes a selected generation binding from an explicitly
+unbound factory registration. The active provider cannot be detached.
+An active attach rechecks the actual physical bound repository under
+its original L3 mount ticket. An inactive declared provider gets an
+owning factory and exact generated membership claim, held unpublished
+during its FF physical observation. The worker validates the committed
+anchor before and after the observation; a refused, malformed or
+changed receipt withdraws exactly that pending claim. An unbound
+factory cannot mint physical review, refresh, indexing or migration
+operations. The native roster presents it as a mounted capability,
+not an active generation. Detach and idempotent operations re-observe
+the actual committed anchor and check exact membership before
+retirement; a provider which became committed cannot be detached
+by its stale unbound ticket. Shutdown joins pending attachment,
+withdraws every exact membership, and retires the shared language
+image only after its owned factories and operations are gone.
+
+Actual live provider lifecycle fixtures exercised native attach CLI,
+the pinned independent legacy detach CLI, active protection, repeated
+idempotent mount/detach and fresh mount, failed physical proof and
+rollback, invalid unbound-ready receipt, changed catalogue during
+attach or before detach, missing declared module, refusal to invoke an
+unbound provider, and shutdown during a held physical observation.
+Final related actual regressions passed, including the new refusal
+during the real online generation copy. Direct configuration directory
+driver passed with zero heap blocks and only standard descriptors
+at exit under unsuppressed Valgrind Memcheck. Generated L3 binding
+relation and phase/safety TLC plus seven new mount custody mutants and
+all eight existing mutants passed. Configuration directory TLC and
+three expected mutants passed. Contract mypy (128 files), formal
+inventory and diff checks passed.
+
+Remaining Memory: live addition of previously undeclared provider
+modules through the actual plugin ownership contract, cross-provider
+prepublication generation work, unsolicited external notice, and final
+independent composition. This stage does not implement arbitrary
+module import commands or widen model/tool permissions. No deployment
+or remote CI.

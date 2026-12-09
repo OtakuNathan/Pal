@@ -179,6 +179,19 @@ Json identity_response(identity::ServiceReply value) {
             {"state", std::move(*state)}}}};
 }
 Json configuration_response(ConfigurationReply reply) {
+  if(auto* lifecycle = std::get_if<ProviderLifecycleReceipt>(&reply)) {
+    if(lifecycle->code != ProviderLifecycleCode::complete)
+      return {{"type", "response"},
+              {"ok", false},
+              {"error",
+               {{"kind", "sidecar"},
+                {"message", std::move(lifecycle->diagnostic)},
+                {"details", {{"extent", lifecycle->code == ProviderLifecycleCode::refused ? 0 : 2}, {"provider_id", std::move(lifecycle->provider)}}}}}};
+    return {
+        {"type", "response"},
+        {"ok", true},
+        {"result", {{"status", "ok"}, {"activation", "live"}, {"state", {{"provider_id", std::move(lifecycle->provider)}, {"mounted", lifecycle->mounted}}}}}};
+  }
   if(auto* failure = std::get_if<configuration::Fault>(&reply))
     return {{"type", "response"},
             {"ok", false},
@@ -368,7 +381,10 @@ Json configuration_response(ConfigurationReply reply) {
       if(std::ranges::find(ids, roster->provider) == ids.end()) ids.push_back(roster->provider);
       std::ranges::sort(ids);
       Json items = Json::array();
-      for(auto const& id : ids) items.push_back({{"provider_id", id}, {"mounted", roster->mounted && id == roster->provider}});
+      for(auto const& id : ids)
+        items.push_back({{"provider_id", id},
+                         {"mounted", (roster->mounted && id == roster->provider) ||
+                                         std::ranges::find(roster->mounted_declarations, id) != roster->mounted_declarations.end()}});
       state = {{"active_provider_id", roster->mounted ? Json(roster->provider) : Json(nullptr)},
                {"committed_provider_id", std::move(roster->provider)},
                {"items", std::move(items)}};

@@ -248,6 +248,7 @@ struct ConfigurationRequest {
   std::optional<model::cache_configuration::Patch> cache;
   std::optional<memory::index_refresh::Request> refresh;
   std::optional<memory::l3_inventory::SwapStatusQuery> swap;
+  std::optional<ProviderLifecycleRequest> provider{};
 };
 struct SessionReady {};
 struct Refusal {
@@ -333,6 +334,19 @@ Parsed parse_configuration_frame(std::string bytes) {
       if(patch.empty()) return Refusal{std::move(request), "configure requires at least one setting"};
     }
     return ConfigurationRequest{std::move(request), *query, std::move(patch)};
+  }
+  if(memory_provider_query(*query)) {
+    auto name = params->find("name");
+    if(params->size() != 1 || name == params->end() || !name->is_string() || !memory::valid_provider_id(name->get_ref<std::string const&>()))
+      return Refusal{std::move(request), "Memory provider name is required"};
+    return ConfigurationRequest{std::move(request),
+                                *query,
+                                {},
+                                {},
+                                {},
+                                ProviderLifecycleRequest{name->get<std::string>(), *query == ConfigurationQuery::memory_attach
+                                                                                       ? ProviderLifecycleAction::attach
+                                                                                       : ProviderLifecycleAction::detach}};
   }
   if(*query == ConfigurationQuery::memory_swap_start) {
     auto name = params->find("name");
@@ -823,7 +837,8 @@ public:
                                            configuration->query,
                                            std::move(configuration->cache),
                                            std::move(configuration->refresh),
-                                           std::move(configuration->swap)};
+                                           std::move(configuration->swap),
+                                           std::move(configuration->provider)};
         }
         auto request = std::get<Request>(std::move(parsed));
         if(++request_ == 0) {

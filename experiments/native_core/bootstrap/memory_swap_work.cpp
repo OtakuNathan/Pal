@@ -39,6 +39,11 @@ l3::Outcome status(std::string root, std::string id, l3::SwapControl action = l3
   if(!directory.valid()) return l3::Fault{l3::Stage::catalogue, 0, errno};
   return l3::swap_status(std::move(root), std::move(directory), {std::move(id), action, std::move(timestamp)});
 }
+bool observed_binding(memory::index_refresh::Binding expected) {
+  auto observed = l3::providers(expected.root, persistence::Descriptor(::open(expected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+  auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
+  return binding && binding->provider == expected.provider && binding->generation == expected.generation;
+}
 Receipt execute(Command command) noexcept {
   auto now = stamp();
   if(!now) return {{}, {}, UV_EIO};
@@ -48,22 +53,24 @@ Receipt execute(Command command) noexcept {
         if constexpr(std::is_same_v<T, BindReview>) {
           Receipt receipt;
           auto selected = std::move(value.selection);
-          auto observe = [&] {
-            auto observed =
-                l3::providers(selected.root, persistence::Descriptor(::open(selected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
-            auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
-            return binding && binding->provider == selected.provider && binding->generation == selected.generation;
-          };
-          if(!value.facet || !observe()) {
+          const bool bound = !selected.generation.empty();
+          auto anchor = value.committed ? std::move(*value.committed) : memory::index_refresh::Binding{selected.root, selected.provider, selected.generation};
+          if(anchor.root != selected.root || anchor.generation.empty() ||
+             (bound ? anchor.provider != selected.provider || anchor.generation != selected.generation : anchor.provider == selected.provider) ||
+             !value.facet || !observed_binding(anchor)) {
             receipt.binding = ReviewBindingProof{ReviewBindingCode::refused, {}, {}, {}, false, "Native committed Memory binding changed"};
             return receipt;
           }
           auto proof = value.facet->invoke();
           if(proof.code == ReviewBindingCode::complete &&
              (proof.provider != selected.provider || proof.generation != selected.generation || proof.repository_generation != selected.generation ||
-              !proof.ready || !proof.diagnostic.empty() || !observe()))
+              proof.ready != bound || !proof.diagnostic.empty() || !observed_binding(anchor)))
             proof = {ReviewBindingCode::unconfirmed, {}, {}, {}, false, "Physical Memory binding observation differs from committed identity"};
           receipt.binding = std::move(proof);
+          return receipt;
+        } else if constexpr(std::is_same_v<T, CheckReview>) {
+          Receipt receipt;
+          if(observed_binding(value.committed)) receipt.catalogue_binding = std::move(value.committed);
           return receipt;
         } else if constexpr(std::is_same_v<T, Start>) {
           const bool automatic = bool(value.recovery);

@@ -1007,8 +1007,7 @@ slot observation. This repeats only read-only status, never a launch,
 resume or pause effect. The SQLiteVec
 implementation continues to own all its physical embedding/index
 rules; another declared provider can implement the same typed receipt
-contract without a new core branch. Cross-provider prepublication
-generation transfer and generic live attach/detach are still open.
+contract without a new core branch. Cross-provider prepublication generation transfer remains open.
 
 Physical language image ABI 12 requires the review binding facet.
 Cold mounting is no longer inferred from a successful import: the
@@ -1027,5 +1026,32 @@ replace the active factory under its exact mount ticket, rather than
 issuing a duplicate provider action. Runtime admission and published
 roster facts require that same directory membership and selection.
 Shutdown withdraws the exact mount after all operation joins, before
-retiring the physical language image. The native owner still needs
-human live attach/detach of non-selected declarations.
+retiring the physical language image.
+
+Physical language ABI 13 admits an explicitly unbound registration
+proof for a non-selected provider. The native resident exposes the
+existing human-only `memory.attach` and `memory.detach` configuration
+methods (and the corresponding `pal-native memory attach/detach NAME`
+CLI commands) under the exact Memory configuration lease. An attach
+is refused while dialogue, review, model side work or a migration owns
+the required lane. An active attach re-observes its existing bound
+repository, not a second generation. Active detach is forbidden until
+a managed migration changes the selection. An inactive declared
+provider gets an exact membership claim and an independent factory;
+the FF observation is made against the unchanged committed binding.
+Only a valid unbound proof publishes the claim. An unbound factory
+owns no generation and cannot mint review/index/generation operations.
+Its mounting does not modify catalogue selection or provision storage.
+Repeated attach/detach is idempotent; a failed proof rolls back only
+the exact pending claim. Before detach, the worker re-observes the
+committed binding, and native withdrawal checks the exact ticket.
+The roster lists attached unbound capabilities without representing
+them as active backends. Shutdown joins a pending attachment before
+withdrawing the exact inactive and active factory memberships. The
+stateless Python factory owns no persistent physical repository;
+retirement releases its owning values, while the stable optional
+interpreter retains normal module import caching until image retirement.
+No arbitrary module loading is exposed: only the previously declared
+provider IDs can be mounted. Adding new declarations to a live plugin
+roster and transferring generation ownership across providers remain
+distinct work.

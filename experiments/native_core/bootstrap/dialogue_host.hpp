@@ -113,8 +113,9 @@ public:
                                                            bool cache_idle, std::optional<memory::index_refresh::Request> = {},
                                                            std::unique_ptr<memory::index_refresh::Operation> = {},
                                                            std::optional<memory::l3_inventory::SwapStatusQuery> = {});
-  [[nodiscard]] std::optional<ConfigurationReply> begin_text_background_swap(std::uint64_t ticket, ConfigurationQuery, bool cache_idle, bool joined_pause = false);
-  [[nodiscard]] ConfigurationReply finish_text_background_swap(std::uint64_t ticket, ConfigurationReply);
+  [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle,
+                                                                           bool joined_pause = false);
+  [[nodiscard]] ConfigurationReply finish_text_memory_effect(std::uint64_t ticket, ConfigurationReply);
   [[nodiscard]] ConfigurationStep resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake);
   [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();

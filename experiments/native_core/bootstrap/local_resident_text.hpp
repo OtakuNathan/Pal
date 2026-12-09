@@ -63,7 +63,7 @@ using LocalTurnSettlementRender = std::function<channel::HumanFrames(DialogueTur
 using LocalConfigurationDone = std::function<void(ir::Json, std::function<void(bool)>)>;
 using LocalConfigurationPort =
     std::function<Enqueue(ConfigurationQuery, std::optional<model::cache_configuration::Patch>, std::optional<memory::index_refresh::Request>,
-                          std::optional<memory::l3_inventory::SwapStatusQuery>, bool, LocalConfigurationDone)>;
+                          std::optional<memory::l3_inventory::SwapStatusQuery>, std::optional<ProviderLifecycleRequest>, bool, LocalConfigurationDone)>;
 using LocalSideRender = std::function<channel::HumanFrames(std::string)>;
 using LocalSideDone = std::function<void(LocalSideRender)>;
 struct LocalSidePort {

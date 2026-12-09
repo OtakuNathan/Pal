@@ -142,6 +142,7 @@ struct LocalConfigurationMessage {
   std::optional<model::cache_configuration::Patch> cache;
   std::optional<memory::index_refresh::Request> refresh;
   std::optional<memory::l3_inventory::SwapStatusQuery> swap;
+  std::optional<ProviderLifecycleRequest> provider{};
 };
 using LocalConfigurationInput = std::variant<LocalConfigurationMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
 class LocalConfigurationSocket final {

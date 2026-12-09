@@ -291,7 +291,7 @@ class LocalResidentTextChannel::Impl {
         auto facts = ingress_->view();
         bool cache_idle = !pending_ && !side_route_ && !control_route_ && facts.serving && std::holds_alternative<Idle>(facts.phase) && !facts.pending_users;
         auto admitted = configuration_port_(
-            request->query, std::move(request->cache), std::move(request->refresh), std::move(request->swap), cache_idle,
+            request->query, std::move(request->cache), std::move(request->refresh), std::move(request->swap), std::move(request->provider), cache_idle,
             [this, route](Json response, std::function<void(bool)> notice) { configuration_reply(route, std::move(response), std::move(notice)); });
         if(admitted != Enqueue::queued)
           configuration_reply(route,

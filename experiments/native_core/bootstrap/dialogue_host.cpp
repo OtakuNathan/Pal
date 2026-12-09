@@ -340,21 +340,25 @@ bool HumanDialogueHost::abandon_text_control(std::uint64_t ticket) { return impl
 bool HumanDialogueHost::retire_text_advice(std::uint64_t ticket, std::uint64_t scope) {
   return impl_->text_admitted(ticket) && impl_->human->retire_resident_advice(scope);
 }
-std::optional<ConfigurationReply> HumanDialogueHost::begin_text_background_swap(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle,
-                                                                                bool joined_pause) {
+std::optional<ConfigurationReply> HumanDialogueHost::begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle,
+                                                                              bool joined_pause) {
   namespace l3 = memory::l3_inventory;
   if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease ||
-     (query != ConfigurationQuery::memory_swap_cancel && query != ConfigurationQuery::memory_swap_resume && query != ConfigurationQuery::memory_swap_start))
+     (!memory_provider_query(query) && query != ConfigurationQuery::memory_swap_cancel && query != ConfigurationQuery::memory_swap_resume &&
+      query != ConfigurationQuery::memory_swap_start))
     return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(query);
   if(auto* fault = std::get_if<configuration::Fault>(&route)) return ConfigurationReply{*fault};
   impl_->configuration_lease.emplace(std::get<configuration::Lease>(std::move(route)));
   if(impl_->configuration_lease->domain() != configuration::Domain::memory) return impl_->settle_configuration(ConfigurationUnavailable{});
-  if(!(joined_pause && query == ConfigurationQuery::memory_swap_cancel) && (!cache_idle || impl_->human->consuming()))
+  if(!(joined_pause && query == ConfigurationQuery::memory_swap_cancel) && (!cache_idle || impl_->human->consuming())) {
+    if(memory_provider_query(query))
+      return impl_->settle_configuration(ProviderLifecycleReceipt{ProviderLifecycleCode::refused, {}, false, "Native Memory provider lifecycle is busy"});
     return impl_->settle_configuration(MemoryInspectionReceipt{query, l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_BUSY}}});
+  }
   return {};
 }
-ConfigurationReply HumanDialogueHost::finish_text_background_swap(std::uint64_t ticket, ConfigurationReply reply) {
+ConfigurationReply HumanDialogueHost::finish_text_memory_effect(std::uint64_t ticket, ConfigurationReply reply) {
   if(!impl_->text_admitted(ticket) || !impl_->configuration_lease || impl_->configuration_lease->domain() != configuration::Domain::memory)
     return ConfigurationUnavailable{};
   return impl_->settle_configuration(std::move(reply));
@@ -376,7 +380,8 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t tick
       if(patch || refresh || operation || swap) return ConfigurationReply{ConfigurationUnavailable{}};
       return impl_->human->begin_configuration(query);
     case configuration::Domain::memory:
-      if(patch || !impl_->memory_inspection || memory_swap_query(query) != bool(swap)) return ConfigurationReply{ConfigurationUnavailable{}};
+      if(memory_provider_query(query) || patch || !impl_->memory_inspection || memory_swap_query(query) != bool(swap))
+        return ConfigurationReply{ConfigurationUnavailable{}};
       if(swap) {
         const bool pausing = query == ConfigurationQuery::memory_swap_cancel;
         // Only the common background slot can request an idempotent
@@ -486,7 +491,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
     case configuration::Domain::model:
       return ConfigurationUnavailable{}; // cache requires the typed patch port
     case configuration::Domain::memory: {
-      if(query == ConfigurationQuery::memory_refresh) return ConfigurationUnavailable{};
+      if(query == ConfigurationQuery::memory_refresh || memory_provider_query(query)) return ConfigurationUnavailable{};
       namespace l3 = memory::l3_inventory;
       auto& lane = *impl_->memory_inspection;
       auto failure = [&](persistence::Failure value) -> ConfigurationReply {
@@ -664,7 +669,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                  {D::model, {Q::cache_inspect, Q::cache_configure}},
                                                  {D::memory,
                                                   {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel,
-                                                   Q::memory_swap_resume, Q::memory_swap_start}}});
+                                                   Q::memory_swap_resume, Q::memory_swap_start, Q::memory_attach, Q::memory_detach}}});
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};

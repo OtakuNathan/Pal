@@ -69,10 +69,16 @@ def review_binding_facet(root: str, provider_id: str, generation: str) -> tuple[
     imply that a later embedding request is healthy.
     """
     refused = (1, provider_id, generation, "", False, "Physical Memory repository binding unavailable")
-    if provider_id != "sqlite_vec_l3" or not generation:
+    if provider_id != "sqlite_vec_l3":
         return refused
     storage = MemoryStorage(Path(root), read_only=True)
     try:
+        if not generation:
+            # An unselected factory owns only its declared capability.
+            # It must not open or provision the selected provider's store.
+            if storage.committed_binding()[1] == provider_id:
+                return refused
+            return 0, provider_id, "", "", False, ""
         if storage.committed_binding() != (generation, provider_id):
             return refused
         path = storage.path(generation)

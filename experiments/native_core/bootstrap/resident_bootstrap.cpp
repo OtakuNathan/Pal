@@ -76,6 +76,14 @@ class CommonTextService final : public LoopService {
   std::optional<memory::ResidentL3Directory> review_directory_;
   std::optional<memory::ModuleReceipt> review_mount_;
   std::uint64_t next_review_payload_ = 1;
+  struct DetachedReviewMount {
+    std::string provider;
+    memory::ModuleReceipt membership;
+    std::unique_ptr<ReviewProviderFactory> factory;
+  };
+  std::vector<DetachedReviewMount> detached_review_mounts_;
+  std::optional<DetachedReviewMount> pending_review_mount_;
+  bool review_retirement_failed_ = false;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -219,6 +227,9 @@ class CommonTextService final : public LoopService {
           if(language_)
             for(auto const& entry : language_->reviews) roster->declarations.push_back(entry.provider);
           roster->mounted = review_bound() && review_selection_->provider == roster->provider && review_selection_->generation == roster->generation;
+          for(auto const& mount : detached_review_mounts_)
+            if(mount.provider != roster->provider && exact_review_mount(mount.provider, mount.membership))
+              roster->mounted_declarations.push_back(mount.provider);
         }
     auto done = std::exchange(configuration_done_, {});
     auto response = configuration_response(std::move(reply));
@@ -281,8 +292,22 @@ class CommonTextService final : public LoopService {
   bool swap_running(std::string_view id) const noexcept {
     return (swap_background_ && swap_background_->running(id)) || (generation_background_ && generation_background_->running(id));
   }
+  bool exact_review_mount(std::string provider, memory::ModuleReceipt membership) const {
+    if(!review_directory_ || membership.code != memory::ModuleCode::ok || !membership.ticket || !membership.payload) return false;
+    auto registered = review_directory_->lookup(std::move(provider));
+    return registered.code == memory::ModuleCode::ok && registered.ticket == membership.ticket && registered.payload == membership.payload;
+  }
+  memory::ModuleReceipt claim_review_mount(std::string provider) {
+    if(!review_directory_ || next_review_payload_ == std::numeric_limits<std::uint64_t>::max()) return {memory::ModuleCode::exhausted};
+    return review_directory_->claim({std::move(provider), next_review_payload_++});
+  }
+  bool retire_review_mount(std::string provider, memory::ModuleReceipt membership) {
+    if(!exact_review_mount(provider, membership)) return false;
+    auto retired = review_directory_->release({std::move(provider), membership.ticket});
+    return retired.code == memory::ModuleCode::ok && retired.ticket == membership.ticket && retired.payload == membership.payload;
+  }
   bool review_bound() const {
-    if(!review_provider_ || !review_selection_ || !review_mount_ || !review_directory_) return false;
+    if(!review_provider_ || !review_selection_ || !review_mount_ || !review_directory_ || review_retirement_failed_) return false;
     auto registered = review_directory_->lookup(review_selection_->provider);
     auto selected = review_directory_->selection();
     return registered.code == memory::ModuleCode::ok && registered.ticket == review_mount_->ticket && registered.payload == review_mount_->payload &&
@@ -371,7 +396,7 @@ class CommonTextService final : public LoopService {
                         ? generation_background_->start(
                               std::move(command), std::move(id),
                               [this, query](swap_work::Receipt receipt, swap_work::GenerationBackground::Notice notice) {
-                                finish_configuration(host_->finish_text_background_swap(
+                                finish_configuration(host_->finish_text_memory_effect(
                                                          *ticket_, MemoryInspectionReceipt{query, swap_work::generation_admission_outcome(std::move(receipt))}),
                                                      std::move(notice));
                               })
@@ -380,7 +405,7 @@ class CommonTextService final : public LoopService {
   }
 
   void background_reply(ConfigurationQuery query, memory::l3_inventory::Outcome outcome) {
-    finish_configuration(host_->finish_text_background_swap(*ticket_, MemoryInspectionReceipt{query, std::move(outcome)}));
+    finish_configuration(host_->finish_text_memory_effect(*ticket_, MemoryInspectionReceipt{query, std::move(outcome)}));
   }
   void background_control(ConfigurationQuery query, memory::l3_inventory::SwapStatusQuery swap, bool cache_idle) {
     namespace l3 = memory::l3_inventory;
@@ -396,7 +421,7 @@ class CommonTextService final : public LoopService {
     }
     const bool joined_pause = !resume && !create && (same_generation || same_index);
     const bool idle = (cache_idle || joined_pause) && !review_active_ && swap_background_ && (!swap_busy() || joined_pause);
-    if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
+    if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
     if(create) {
       if(!review_bound() || swap.provider != review_selection_->provider) return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
       return start_generation(query, swap_work::AdmitNewGeneration{{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
@@ -427,11 +452,112 @@ class CommonTextService final : public LoopService {
                                     : swap_background_->pause(std::move(swap.job_id), std::move(done));
     if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
   }
+  void lifecycle_reply(ProviderLifecycleReceipt receipt) { finish_configuration(host_->finish_text_memory_effect(*ticket_, std::move(receipt))); }
+  void lifecycle_refused(std::string provider, std::string diagnostic, ProviderLifecycleCode code = ProviderLifecycleCode::refused) {
+    lifecycle_reply({code, std::move(provider), false, std::move(diagnostic)});
+  }
+  void failed_review_retirement(std::string provider) {
+    review_retirement_failed_ = true;
+    lifecycle_refused(std::move(provider), "Exact Memory provider retirement unconfirmed", ProviderLifecycleCode::unconfirmed);
+    if(stop_) stop_();
+  }
+  void finish_detached_attach(swap_work::Receipt receipt) {
+    if(!pending_review_mount_) return failed_review_retirement({});
+    auto provider = pending_review_mount_->provider;
+    auto membership = pending_review_mount_->membership;
+    auto valid = !receipt.work_error && receipt.binding && receipt.binding->code == ReviewBindingCode::complete && receipt.binding->provider == provider &&
+                 receipt.binding->generation.empty() && receipt.binding->repository_generation.empty() && !receipt.binding->ready &&
+                 receipt.binding->diagnostic.empty() && exact_review_mount(provider, membership);
+    if(!valid) {
+      if(!retire_review_mount(provider, membership)) return failed_review_retirement(std::move(provider));
+      pending_review_mount_.reset();
+      auto diagnostic = receipt.binding ? std::move(receipt.binding->diagnostic) : std::string{};
+      return lifecycle_refused(std::move(provider), diagnostic.empty() ? "Native Memory provider attachment refused" : std::move(diagnostic));
+    }
+    detached_review_mounts_.push_back(std::move(*pending_review_mount_));
+    pending_review_mount_.reset();
+    lifecycle_reply({ProviderLifecycleCode::complete, std::move(provider), true});
+  }
+  void provider_lifecycle(ConfigurationQuery query, ProviderLifecycleRequest request, bool cache_idle) {
+    const bool idle = cache_idle && !review_active_ && !side_active_ && !continuation_ && !swap_busy() && !pending_review_mount_;
+    if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
+    auto registration = language_ ? language_->review(request.provider) : std::nullopt;
+    if(!registration || !review_bound() || !language_->ports)
+      return lifecycle_refused(std::move(request.provider), "Unknown or unavailable Memory provider declaration");
+    bool attaching = request.action == ProviderLifecycleAction::attach;
+    auto anchor = memory::index_refresh::Binding{root_, review_selection_->provider, review_selection_->generation};
+    if(request.provider == anchor.provider) {
+      if(!attaching) return lifecycle_refused(std::move(request.provider), "Complete a managed memory swap before detaching the active backend");
+      // Active attach is an exact read-only re-observation, not a
+      // replacement or a second provider generation.
+      auto pin = begin_review_binding(*review_selection_, *review_mount_);
+      if(pin.code != memory::BindingCode::ok || !pin.operation)
+        return lifecycle_refused(std::move(request.provider), "Native active Memory binding unavailable");
+      auto checked = [this, pin](swap_work::Receipt receipt) mutable {
+        auto provider = pin.provider;
+        auto proof = !receipt.work_error && receipt.binding ? std::move(*receipt.binding) : ReviewBindingProof{};
+        if(!settle_review_binding(std::move(pin), std::move(proof))) {
+          auto remaining = review_directory_->binding();
+          if(remaining.code != memory::BindingCode::ok || remaining.operation) return failed_review_retirement(std::move(provider));
+          return lifecycle_refused(std::move(provider), "Native active Memory binding observation refused");
+        }
+        lifecycle_reply({ProviderLifecycleCode::complete, std::move(provider), true});
+      };
+      auto admitted = swap_work::submit(*configuration_loop_, swap_work::BindReview{*review_selection_, review_provider_->make_binding()}, checked);
+      if(admitted != Enqueue::queued) checked({{}, {}, UV_EBUSY});
+      return;
+    }
+    auto found = std::ranges::find(detached_review_mounts_, request.provider, &DetachedReviewMount::provider);
+    if(!attaching || found != detached_review_mounts_.end()) {
+      // Retiring a factory must not detach a provider which became the
+      // committed owner. Observe the exact current catalogue before
+      // any membership mutation. An already attached request is idempotent.
+      std::optional<memory::ModuleReceipt> expected;
+      if(found != detached_review_mounts_.end()) expected = found->membership;
+      auto finish = [this, request = std::move(request), expected, anchor](swap_work::Receipt receipt) mutable {
+        if(receipt.work_error || receipt.catalogue_binding != anchor)
+          return lifecycle_refused(std::move(request.provider), "Native committed Memory binding changed");
+        auto at = std::ranges::find(detached_review_mounts_, request.provider, &DetachedReviewMount::provider);
+        if(expected) {
+          if(at == detached_review_mounts_.end() || at->membership.ticket != expected->ticket || at->membership.payload != expected->payload ||
+             !exact_review_mount(request.provider, *expected))
+            return failed_review_retirement(std::move(request.provider));
+        } else if(at != detached_review_mounts_.end()) return failed_review_retirement(std::move(request.provider));
+        if(request.action == ProviderLifecycleAction::attach) return lifecycle_reply({ProviderLifecycleCode::complete, std::move(request.provider), true});
+        if(expected) {
+          if(!retire_review_mount(request.provider, *expected)) return failed_review_retirement(std::move(request.provider));
+          detached_review_mounts_.erase(at);
+        }
+        lifecycle_reply({ProviderLifecycleCode::complete, std::move(request.provider), false});
+      };
+      auto admitted = swap_work::submit(*configuration_loop_, swap_work::CheckReview{anchor}, finish);
+      if(admitted != Enqueue::queued) finish({{}, {}, UV_EBUSY});
+      return;
+    }
+    auto selection = *review_selection_;
+    selection.provider = request.provider;
+    selection.generation.clear();
+    auto factory = language_->ports->create_review(registration->module, selection, registration->index_refresh);
+    if(!factory) return lifecycle_refused(std::move(request.provider), "Native Memory provider declaration open refused");
+    auto membership = claim_review_mount(request.provider);
+    if(membership.code != memory::ModuleCode::ok) return lifecycle_refused(std::move(request.provider), "Native Memory provider claim refused");
+    auto operation = factory->make_binding();
+    pending_review_mount_.emplace(DetachedReviewMount{std::move(request.provider), membership, std::move(factory)});
+    auto admitted = swap_work::submit(*configuration_loop_, swap_work::BindReview{std::move(selection), std::move(operation), std::move(anchor)},
+                                      [this](swap_work::Receipt receipt) { finish_detached_attach(std::move(receipt)); });
+    if(admitted != Enqueue::queued) finish_detached_attach({{}, {}, UV_EBUSY});
+  }
   Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
-                        std::optional<memory::l3_inventory::SwapStatusQuery> swap, bool cache_idle, LocalConfigurationDone done) noexcept {
+                        std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool cache_idle,
+                        LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_) return Enqueue::full;
     configuration_done_ = std::move(done);
+    if(provider || memory_provider_query(query)) {
+      if(!provider || patch || refresh || swap || query != provider_method(provider->action)) finish_configuration(ConfigurationUnavailable{});
+      else provider_lifecycle(query, std::move(*provider), cache_idle);
+      return Enqueue::queued;
+    }
     if(swap && (query == ConfigurationQuery::memory_swap_resume || query == ConfigurationQuery::memory_swap_start ||
                 (query == ConfigurationQuery::memory_swap_cancel && swap_busy()))) {
       if(patch || refresh || swap_method(swap->action) != query) finish_configuration(ConfigurationUnavailable{});
@@ -654,7 +780,7 @@ public:
         report({{"event", "error"}, {"stage", "review_provider_open"}});
         return false;
       }
-      auto mount = review_directory_->claim({selected->provider, next_review_payload_++});
+      auto mount = claim_review_mount(selected->provider);
       auto pin = begin_review_binding(*selected, mount);
       if(pin.code != memory::BindingCode::ok || !pin.operation) {
         if(mount.ticket) (void)review_directory_->release({selected->provider, mount.ticket});
@@ -802,8 +928,10 @@ public:
            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
                          [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
            [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
-                  std::optional<memory::l3_inventory::SwapStatusQuery> swap, bool idle,
-                  LocalConfigurationDone done) { return configuration(query, std::move(patch), std::move(refresh), std::move(swap), idle, std::move(done)); },
+                  std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool idle,
+                  LocalConfigurationDone done) {
+             return configuration(query, std::move(patch), std::move(refresh), std::move(swap), std::move(provider), idle, std::move(done));
+           },
            terminal_frames, std::move(external_factory_))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
@@ -872,16 +1000,21 @@ public:
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
     configuration_loop_ = nullptr;
-    bool review_retired = true;
-    if(review_mount_ && review_selection_ && review_directory_) {
-      auto retired = review_directory_->release({review_selection_->provider, review_mount_->ticket});
-      review_retired = retired.code == memory::ModuleCode::ok && retired.ticket == review_mount_->ticket && retired.payload == review_mount_->payload;
+    bool review_retired = !review_retirement_failed_ && !pending_review_mount_;
+    if(review_retired) {
+      for(auto const& mount : detached_review_mounts_)
+        if(!retire_review_mount(mount.provider, mount.membership)) {
+          review_retired = false;
+          break;
+        }
     }
+    if(review_retired && review_mount_ && review_selection_) review_retired = retire_review_mount(review_selection_->provider, *review_mount_);
     if(review_directory_) {
       auto directory = review_directory_->read();
       review_retired = review_retired && directory.code == memory::ModuleCode::ok && directory.rows.empty();
     }
     if(review_retired) {
+      detached_review_mounts_.clear();
       review_provider_.reset();
       review_selection_.reset();
       review_mount_.reset();

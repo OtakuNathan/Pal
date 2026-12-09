@@ -427,14 +427,15 @@ public:
     return std::unique_ptr<ReviewBindingOperation>(new(std::nothrow) PythonReviewBinding(module_, selection_));
   }
   std::unique_ptr<ReviewProviderOperation> make() noexcept override {
+    if(selection_.generation.empty()) return {};
     return std::unique_ptr<ReviewProviderOperation>(new(std::nothrow) PythonReviewOperation(module_, selection_));
   }
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
-    if(!refresh_) return {};
+    if(!refresh_ || selection_.generation.empty()) return {};
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
   }
   std::unique_ptr<memory::swap_facet::Operation> make_swap_generation() noexcept override {
-    if(!refresh_) return {};
+    if(!refresh_ || selection_.generation.empty()) return {};
     if(!checked(false, [&] {
          auto name = module_.c_str();
          auto port = portal::import_from<portal::import_symbols::swap_generation_facet, Backend::context_t>(name);
@@ -444,7 +445,7 @@ public:
     return std::unique_ptr<memory::swap_facet::Operation>(new(std::nothrow) PythonSwapGeneration(module_, selection_));
   }
   std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
-    if(!refresh_) return {};
+    if(!refresh_ || selection_.generation.empty()) return {};
     if(!checked(false, [&] {
          auto module = module_.c_str();
          auto port = portal::import_from<portal::import_symbols::swap_index_facet, Backend::context_t>(module);

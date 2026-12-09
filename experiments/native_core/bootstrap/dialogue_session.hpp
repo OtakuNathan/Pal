@@ -205,7 +205,7 @@ struct MemoryInspectionReceipt {
 };
 using ConfigurationReply =
     std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus, model::cache_configuration::Receipt,
-                 model::HostCacheConfigurationObservation, MemoryInspectionReceipt, configuration::Fault>;
+                 model::HostCacheConfigurationObservation, MemoryInspectionReceipt, ProviderLifecycleReceipt, configuration::Fault>;
 struct ConfigurationReadWait {
   ConfigurationQuery query;
   std::uint64_t sequence;

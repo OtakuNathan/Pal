@@ -38,7 +38,7 @@ struct Snapshot {
 };
 struct ProviderSnapshot {
   std::string generation, provider;
-  std::vector<std::string> declarations{};
+  std::vector<std::string> declarations{}, mounted_declarations{};
   bool mounted = false;
 };
 using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt, SwapStatusSnapshot, SwapWorkerFault>;

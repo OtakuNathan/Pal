@@ -13,6 +13,10 @@ namespace swap_work {
 struct BindReview {
   ReviewProviderSelection selection;
   std::unique_ptr<ReviewBindingOperation> facet;
+  std::optional<memory::index_refresh::Binding> committed{};
+};
+struct CheckReview {
+  memory::index_refresh::Binding committed;
 };
 struct Start {
   std::string root, id;
@@ -64,8 +68,8 @@ struct FinishGeneration {
   memory::swap_generation::Prepared work;
   NoticeAuthority authority;
 };
-using Command = std::variant<BindReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration, AdmitNewGeneration,
-                             CopyGeneration, AbortGeneration, FinishGeneration>;
+using Command = std::variant<BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration,
+                             AdmitNewGeneration, CopyGeneration, AbortGeneration, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;
@@ -74,6 +78,7 @@ struct Receipt {
   std::optional<NoticeAuthority> notice{};
   std::optional<memory::fence::Receipt> recovered_fence{};
   std::optional<ReviewBindingProof> binding{};
+  std::optional<memory::index_refresh::Binding> catalogue_binding{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot
