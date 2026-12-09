@@ -2,6 +2,7 @@
 #include "endpoint_configuration.hpp"
 #include "local_endpoint.hpp"
 #include "../config/plugin_roster.hpp"
+#include "../config/channel_provider_roster.hpp"
 #include <set>
 
 namespace pal::native_v1::channel {
@@ -28,6 +29,7 @@ namespace pal::native_v1::channel {
   std::optional<bool> sink_enabled;
   namespace plugins = config::plugins;
   std::optional<plugins::Roster> roster;
+  std::optional<plugins::RuntimeChannelRoster> provider_roster;
   std::set<std::string> bindings;
   for(auto& row : rows) {
     if(!row.enabled || row.detached) continue;
@@ -46,6 +48,10 @@ namespace pal::native_v1::channel {
           if(auto* fault = std::get_if<plugins::RosterFault>(&observed))
             return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
           roster.emplace(std::get<plugins::Roster>(std::move(observed)));
+          auto physical = plugins::observe_channel_provider_roster(root);
+          if(auto* fault = std::get_if<plugins::RosterFault>(&physical))
+            return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
+          provider_roster.emplace(std::get<plugins::RuntimeChannelRoster>(std::move(physical)));
         }
         // A disabled or pending-removal provider stays unmounted even if
         // a factory exists. Conflicting declarations are not resolved by
@@ -56,17 +62,36 @@ namespace pal::native_v1::channel {
           if(claimant != roster->rows.end()) return LocalSelectionFailure{C::ambiguous};
           claimant = item;
         }
-        if(claimant == roster->rows.end()) return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
-        if(!claimant->enabled || claimant->removal_pending) {
-          ++selected.unmounted;
-          continue;
+        auto physical = provider_roster->end();
+        for(auto item = provider_roster->begin(); item != provider_roster->end(); ++item) {
+          if(std::ranges::find(item->channel_types, row.kind) == item->channel_types.end()) continue;
+          if(physical != provider_roster->end() || claimant != roster->rows.end()) return LocalSelectionFailure{C::ambiguous};
+          physical = item;
         }
-        if(adapter == external.end() || adapter->provider != claimant->manifest.id || adapter->version != claimant->manifest.version)
-          return LocalSelectionFailure{C::provider_registration};
-        // This common graph currently mounts standalone physical channel
-        // facets, not a general plugin dependency/service graph. Do not
-        // silently grant declared plugin or port dependencies.
-        if(!claimant->manifest.requires_plugins.empty() || !claimant->manifest.requires_ports.empty()) return LocalSelectionFailure{C::provider_dependency};
+        if(physical != provider_roster->end()) {
+          if(std::ranges::any_of(roster->rows, [&](auto const& item) { return item.manifest.id == physical->id; })) return LocalSelectionFailure{C::ambiguous};
+          // The selected adapter must match the installed provider's
+          // exact Native contract, not an arbitrary same-kind module.
+          if(!physical->enabled) {
+            ++selected.unmounted;
+            continue;
+          }
+          if(adapter == external.end() || adapter->provider != physical->id || adapter->version != physical->version ||
+             adapter->module != physical->native_module)
+            return LocalSelectionFailure{C::provider_registration};
+        } else {
+          if(claimant == roster->rows.end()) return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
+          if(!claimant->enabled || claimant->removal_pending) {
+            ++selected.unmounted;
+            continue;
+          }
+          if(adapter == external.end() || adapter->provider != claimant->manifest.id || adapter->version != claimant->manifest.version)
+            return LocalSelectionFailure{C::provider_registration};
+          // This common graph currently mounts standalone physical channel
+          // facets, not a general plugin dependency/service graph. Do not
+          // silently grant declared plugin or port dependencies.
+          if(!claimant->manifest.requires_plugins.empty() || !claimant->manifest.requires_ports.empty()) return LocalSelectionFailure{C::provider_dependency};
+        }
       }
       if(adapter == external.end()) return LocalSelectionFailure{C::unsupported};
       if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};

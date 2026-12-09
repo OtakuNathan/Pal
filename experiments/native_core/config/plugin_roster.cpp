@@ -1,4 +1,5 @@
 #include "plugin_roster.hpp"
+#include "channel_provider_roster.hpp"
 #include "plugin_dependency.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/json_tokens.hpp"
@@ -190,6 +191,112 @@ std::optional<RosterFault> scan(fs::path root, Source source, std::vector<Manife
   }
   return {};
 }
+
+bool module_name(std::string_view value) {
+  if(!safe_text(std::string(value))) return false;
+  bool first = true;
+  for(unsigned char c : value) {
+    if(c == '.') {
+      if(first) return false;
+      first = true;
+      continue;
+    }
+    const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    if(!letter && (first || c < '0' || c > '9')) return false;
+    first = false;
+  }
+  return !first;
+}
+bool provider_archive(std::string name) {
+  for(auto& c : name)
+    if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return name.starts_with('.') || name.find(".bak") != name.npos || name.find(".backup") != name.npos || name.find("-backup-") != name.npos ||
+         name.find(".packaged-backup-") != name.npos;
+}
+using RuntimeManifestRead = std::variant<RuntimeChannelManifest, RosterFault>;
+RuntimeManifestRead read_channel_manifest(fs::path path) {
+  constexpr auto source = Source::third_party;
+  auto file = bounded_file(path, source, RosterStage::file);
+  if(auto* fault = std::get_if<RosterFault>(&file)) return *fault;
+  auto parsed = toml::parse(std::string_view(std::get<std::string>(file)));
+  if(!parsed) {
+    auto location = parsed.error().source().begin;
+    return RosterFault{RosterStage::syntax, source, {}, 0, location.line, location.column};
+  }
+  auto& table = parsed.table();
+  auto id = table["provider_id"].value<std::string>();
+  auto version = table["version"].value<std::string>();
+  auto bad = [&]() -> RuntimeManifestRead { return RosterFault{RosterStage::declaration, source, id && package_id(*id) ? *id : std::string{}}; };
+  if(!id && table.contains("provider_id")) return bad();
+  if(!version && table.contains("version")) return bad();
+  if(!id) id = path.parent_path().filename().string();
+  if(!version) version = "0.1.0";
+  if(!package_id(*id) || !safe_text(*version)) return bad();
+  RuntimeChannelManifest out{*id, std::move(*version)};
+  if(table.contains("enabled") || table.contains("enabled_by_default")) {
+    auto* enabled = table[table.contains("enabled") ? "enabled" : "enabled_by_default"].as_boolean();
+    if(!enabled) return bad();
+    out.enabled = enabled->get();
+  }
+  // Old packages have no declarative native channel surface. They may
+  // remain installed, but cannot provide a fabricated native contract.
+  if(!table.contains("native_physical")) return out;
+  auto* native = table["native_physical"].as_table();
+  if(!native || native->size() != 2) return bad();
+  auto module = (*native)["module"].value<std::string>();
+  auto* types = (*native)["endpoint_types"].as_array();
+  if(!module || !module_name(*module) || !types || types->empty() || types->size() > 64) return bad();
+  std::set<std::string> seen;
+  for(auto const& node : *types) {
+    auto type = node.value<std::string>();
+    if(!type || !package_id(*type) || *type == "socket" || *type == "null" || !seen.insert(*type).second) return bad();
+    out.channel_types.push_back(std::move(*type));
+  }
+  out.native_module = std::move(*module);
+  return out;
+}
+}
+RuntimeChannelRosterResult observe_channel_provider_roster(fs::path root) {
+  constexpr auto source = Source::third_party;
+  bool missing = false;
+  for(auto folder : {root / "channel", root / "channel/providers"}) {
+    if(auto fault = directory_kind(std::move(folder), source, missing)) return *fault;
+    if(missing) return RuntimeChannelRoster{};
+  }
+  auto folder = root / "channel/providers";
+  std::vector<fs::path> paths;
+  auto add = [&](fs::path path) -> std::optional<RosterFault> {
+    std::error_code ec;
+    auto observed = fs::symlink_status(path, ec);
+    if(absent(observed, ec)) return {};
+    if(ec || !fs::is_regular_file(observed)) return RosterFault{RosterStage::file, source, {}, ec.value()};
+    if(paths.size() >= 4096) return RosterFault{RosterStage::directory, source, {}, EFBIG};
+    paths.push_back(std::move(path));
+    return {};
+  };
+  if(auto fault = add(folder / "provider.toml")) return *fault;
+  std::error_code ec;
+  fs::directory_iterator it(folder, ec), end;
+  for(; !ec && it != end; it.increment(ec)) {
+    if(provider_archive(it->path().filename().string())) continue;
+    auto status = it->symlink_status(ec);
+    if(ec) break;
+    if(fs::is_symlink(status)) return RosterFault{RosterStage::directory, source};
+    if(!fs::is_directory(status)) continue;
+    if(auto fault = add(it->path() / "provider.toml")) return *fault;
+  }
+  if(ec) return RosterFault{RosterStage::directory, source, {}, ec.value()};
+  std::ranges::sort(paths);
+  RuntimeChannelRoster result;
+  std::set<std::string> ids;
+  for(auto& path : paths) {
+    auto parsed = read_channel_manifest(std::move(path));
+    if(auto* failure = std::get_if<RosterFault>(&parsed)) return *failure;
+    auto row = std::get<RuntimeChannelManifest>(std::move(parsed));
+    if(!ids.insert(row.id).second) return RosterFault{RosterStage::duplicate, source, std::move(row.id)};
+    result.push_back(std::move(row));
+  }
+  return result;
 }
 RosterResult observe_roster(fs::path root, Snapshot preferences) {
   bool missing = false;

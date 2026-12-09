@@ -14417,3 +14417,50 @@ Final related cross-provider, cold prepublication, provider lifecycle
 and common generation regression: 47 passed. The cold refusal keeps
 its original diagnostic even if the newly observed route disappears
 before final work; it cannot be promoted to notice-free authority.
+
+### Actual runtime-installed channel package admission and physical import
+
+The common configured Resident now observes the real
+`channel/providers` installation directory in addition to generic
+plugin channel declarations, under the retained root/package lease
+and the same SQLite endpoint inventory transaction. The exception-free
+cold TOML reader observes only manifest identity/version/enabled and
+an explicit `native_physical` channel contract (types and module).
+It does not import a legacy provider entrypoint or read credentials.
+Duplicate physical/plugin claims, malformed or symlinked manifests,
+and wrong adapter identity/version/module refuse before any physical
+effect; archive directories do not claim an endpoint. Disabled actual
+installed declarations do not initialize Python.
+
+The optional language image can now bind the standard installed
+package layout through `pal.channel.native_installed_provider`.
+After matching the Native-selected provider identity, it loads only
+the package-local `native_physical.py` contribution in an isolated
+namespace and checks its explicit registration against the manifest.
+A normal physical registration retains its native mount ticket until
+the existing exact queue/cleanup receipt; relative imports work
+without shadowing installed SDK modules, and no legacy provider
+manager or runtime entrypoint is constructed. Physical declarations
+remain stable until the language image retires, not an implicit
+online package reload.
+
+Actual standalone Native image tests now exercise the real installed
+manifest path and installed package-relative contribution, including
+disabled/no-interpreter, conflicting declarations, wrong module,
+wrong version, legacy-only package, archive, symlink, missing or
+wrong registration and partial startup cleanup. Combined related
+Channel/physical-provider/plugin-roster regressions: 87 passed.
+Rechecked installed contribution cases: 5 passed. Unsuppressed
+Memcheck disabled installed provider case passed with no error or
+definite loss. Strict mypy now includes the three physical facade
+modules (131 source files); formal inventory and diff checks passed.
+Architecture checks: 22 passed, one existing dynamic-access inventory
+gate still fails on unmodified old Channel/Core/Execution/LLM sources;
+no new facade entry was reported, and the baseline was not broadened.
+
+Shipped Telegram and WebSocket provider implementations still need to
+supply the explicit native physical contribution and full parity;
+the installed-package machinery is now actual, not a fixture plugin
+manifest substitute. Explicit cold language registry and final
+public Native service composition remain existing gates. No deployment
+or remote CI.

@@ -55,7 +55,7 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
     for(auto& kind : entry.kinds) {
       if(!field(kind) || kind == "socket" || kind == "null") return LanguageRegistryCode::invalid;
       if(!kinds.insert(kind).second) return LanguageRegistryCode::conflicting;
-      result.kinds.push_back({kind, entry.provider, entry.version});
+      result.kinds.push_back({kind, entry.provider, entry.version, entry.module});
     }
   }
   if(!ports || (registrations.empty() && reviews.empty())) return LanguageRegistryCode::invalid;

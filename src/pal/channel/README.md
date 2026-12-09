@@ -303,3 +303,39 @@ rechecks the identical persisted route before freeze. A cold instance
 does not fabricate a previous provider handle from disk. Real deployed
 provider registrations still need to opt in and implement physical
 delivery/flush.
+
+### Installed physical provider contribution
+
+The independent Native Channel owner also observes runtime-installed
+`<runtime_root>/channel/providers/*/provider.toml` declarations. Such
+packages are distinct from generic plugins. An installed provider
+may opt into the physical facade with an exact manifest extension:
+
+```toml
+[native_physical]
+module = "pal.channel.native_installed_provider"
+endpoint_types = ["example_channel"]
+```
+
+Its normal explicit `provider_id`, `version` and `enabled` fields
+remain authoritative. The initial Native language registry must bind
+the exact provider/version/module/kind. Cold observation is read-only,
+under the retained root/package lease and same endpoint inventory
+snapshot; disabled providers remain unmounted, duplicate claims
+refuse, archive directories do not participate, and a legacy package
+without a declared native contract is not silently adapted.
+
+For a normally installed package (directory named by its provider ID),
+`native_installed_provider` loads only its fixed
+`native_physical.py` contribution under an isolated package namespace.
+The contribution exports `native_registration()` returning the
+existing `PhysicalRegistration` with the exact declared identities and
+the actual provider factory. Relative imports stay in the package;
+the legacy manager entrypoint is not invoked. Registration is
+declarative, and the factory's physical startup/render/cleanup remain
+on the provider lane through the same registry, queue and receipt
+contract. An attempted mount is retained until exact cleanup joins.
+The language image retains the loaded package declarations until
+retirement; online new-generation publication is a separate contract.
+This implements the installed package loading path, not an assertion
+that each shipped provider already supplies that contribution.

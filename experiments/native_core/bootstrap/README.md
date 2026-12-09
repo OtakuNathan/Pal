@@ -2599,3 +2599,15 @@ prepublication recovery still requires absence of a persisted route;
 a cold provider without its observed physical handle cannot deliver
 from disk alone. Actual deployed provider registration is not asserted
 by private fixture acceptance.
+
+### Runtime-installed channel provider declarations
+
+The configured channel selector recognizes both generic plugin channel
+contributions and the existing runtime-installed provider manifest
+directory. Native physical declarations explicitly bind endpoint types,
+provider/version and adapter module; a conflicting claimant is refused
+before loading the optional language image. Disabled providers do not
+initialize the image. The installed package adapter uses the fixed
+package-local native physical registration, never the legacy service
+entrypoint. See the Channel README for the package contract and
+remaining provider activation boundary.

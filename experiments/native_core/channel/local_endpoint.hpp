@@ -25,7 +25,7 @@ struct NullSinkDeclaration {
 };
 // An explicitly supplied adapter declaration, not a discovered network target.
 struct ExternalChannelKind {
-  std::string kind, provider, version;
+  std::string kind, provider, version, module{};
 };
 struct ExternalChannelDeclaration {
   std::string endpoint, kind, provider, version;

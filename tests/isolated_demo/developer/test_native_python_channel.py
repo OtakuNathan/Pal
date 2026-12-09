@@ -514,3 +514,181 @@ print(json.dumps(encoded.payload["messages"][0]["content"]))
     assert historical == first
     assert "Follow up after image." in json.dumps(seen[1])
     assert all("private-fixture-peer" not in json.dumps(body) and "python-private-" not in json.dumps(body) for body in seen)
+
+
+def _runtime_provider_manifest(root, *, provider_id="fixture-provider", version="1.0.0",
+                               module="tests.isolated_demo.developer.python_channel_fixture",
+                               enabled=True, folder="fixture-provider", native=True):
+    directory = root / "channel" / "providers" / folder
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = directory / "provider.toml"
+    manifest.write_text(
+        f'provider_id={json.dumps(provider_id)}\nversion={json.dumps(version)}\n'
+        'entrypoint="not_an_importable_fixture_entrypoint.py"\n'
+        f'enabled={str(enabled).lower()}\n'
+        + ('[native_physical]\nendpoint_types=["fixture_provider"]\n'
+           f'module={json.dumps(module)}\n' if native else '')
+    )
+    return manifest
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("installed", None), ("installed-root", None), ("archived", None),
+    ("wrong-module", 6), ("wrong-version", 6), ("wrong-owner", 6),
+    ("duplicate-runtime", 3), ("duplicate-plugin", 3), ("duplicate-id", 5),
+    ("legacy-only", 5), ("malformed", 5), ("symlink", 5),
+])
+def test_actual_installed_channel_provider_declaration(tmp_path, provider, mode, expected):
+    url, seen = provider
+    root = tmp_path / "runtime"
+    db = _seed(root, url)
+    manifest = _runtime_provider_manifest(
+        root, native=mode != "legacy-only", folder="" if mode == "installed-root" else "fixture-provider",
+        module="not_an_importable_fixture_adapter" if mode == "wrong-module" else "tests.isolated_demo.developer.python_channel_fixture",
+        version="2.0.0" if mode == "wrong-version" else "1.0.0",
+        provider_id="unrelated" if mode == "wrong-owner" else "fixture-provider",
+    )
+    if mode == "archived":
+        _runtime_provider_manifest(root, folder="fixture-provider.packaged-backup-old")
+        _runtime_provider_manifest(root, folder=".temporary")
+        _runtime_provider_manifest(root, folder="another-provider", provider_id="other", native=False)
+    elif mode == "duplicate-runtime":
+        _runtime_provider_manifest(root, folder="second", provider_id="second")
+    elif mode == "duplicate-plugin":
+        _manifest(root, provider_id="second")
+    elif mode == "duplicate-id":
+        _runtime_provider_manifest(root, folder="second")
+    elif mode == "malformed":
+        manifest.write_text("[native_physical\n")
+    elif mode == "symlink":
+        content = manifest.read_bytes()
+        manifest.unlink()
+        outside = tmp_path / "outside.toml"
+        outside.write_bytes(content)
+        manifest.symlink_to(outside)
+    before_manifest = manifest.read_bytes()
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        original = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment(), timeout=30)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    if expected is None:
+        assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
+        assert messages[0]["channel_endpoints"] == ["fixture-external"]
+        assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
+    else:
+        assert result.returncode == 1 and not seen, (messages, result.stderr)
+        assert messages[0]["stage"] == "configured_channel" and messages[0]["channel_code"] == expected, messages
+        assert not (root / "physical-lifecycle.jsonl").exists()
+        assert not any(item["event"] == "ready" for item in messages)
+    assert manifest.read_bytes() == before_manifest
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
+
+
+def test_disabled_installed_channel_provider_never_imported(tmp_path, provider):
+    import asyncio
+    from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+
+    url, seen = provider
+    root = tmp_path / "runtime"
+    db = _seed(root, url)
+    _runtime_provider_manifest(root, enabled=False, module="not_an_importable_fixture_adapter")
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root, socket=True)
+    registry = _language_registry(tmp_path / "language.json", module="not_an_importable_fixture_adapter")
+
+    async def run():
+        env = _edge_environment()
+        env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+        args = _native_image_args(_build(), root, registry)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--track-fds=yes", *args]
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, env=env)
+        err = asyncio.create_task(proc.stderr.read())
+        writer = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["channel_endpoints"] == ["fixture-socket"], ready
+            assert ready["unmounted_channels"] == 1
+            maps = Path(f"/proc/{proc.pid}/maps")
+            if maps.exists():
+                assert "libpython" not in maps.read_text()
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            writer.write(pack_socket_message({"type": "slash_command", "request_id": "quit", "text": "/quit"}))
+            await writer.drain()
+            while (await asyncio.wait_for(read_socket_message(reader), 10))["type"] != "done":
+                pass
+            closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 20))
+            assert closed["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 20) == 0, await err
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                diagnostic = (await err).decode(errors="replace")
+                assert "ERROR SUMMARY: 0 errors" in diagnostic, diagnostic
+                assert "definitely lost: 0 bytes" in diagnostic or "All heap blocks were freed" in diagnostic, diagnostic
+        finally:
+            if writer:
+                writer.close()
+                await writer.wait_closed()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            await err
+
+    asyncio.run(run())
+    assert not seen and not (root / "physical-lifecycle.jsonl").exists()
+
+
+@pytest.mark.parametrize("mode", ["normal", "missing-contribution", "wrong-registration", "symlink-contribution", "start-failure"])
+def test_actual_installed_physical_package_contribution(tmp_path, provider, mode):
+    import shutil
+
+    url, seen = provider
+    root = tmp_path / "runtime"
+    db = _seed(root, url)
+    module = "pal.channel.native_installed_provider"
+    manifest = _runtime_provider_manifest(root, module=module)
+    folder = manifest.parent
+    # Physical code really lives in the installed package and imports a
+    # relative module. The invalid legacy entrypoint is never imported.
+    shutil.copyfile(Path(__file__).with_name("python_channel_fixture.py"), folder / "physical_impl.py")
+    contribution = folder / "native_physical.py"
+    source = (
+        "from .physical_impl import Provider\n"
+        "from pal.channel.native_physical_provider import PhysicalRegistration\n"
+        "def native_registration():\n"
+        f"    return PhysicalRegistration('fixture-provider', {'2.0.0' if mode == 'wrong-registration' else '1.0.0'!r}, ('fixture_provider',), Provider)\n"
+    )
+    if mode == "symlink-contribution":
+        outside = tmp_path / "outside.py"
+        outside.write_text(source)
+        contribution.symlink_to(outside)
+    elif mode != "missing-contribution":
+        contribution.write_text(source)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        original = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+    registry = _language_registry(tmp_path / "language.json", module=module)
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment(mode), timeout=30)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    trace = root / "physical-lifecycle.jsonl"
+    if mode == "normal":
+        assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
+        assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-external"]
+        assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
+        phases = [json.loads(line)["phase"] for line in trace.read_text().splitlines()]
+        assert phases == ["start", "render", "render", "render", "quiesce", "stop"]
+    else:
+        assert result.returncode == 1 and not seen, (messages, result.stderr)
+        assert not any(item["event"] == "ready" for item in messages)
+        if mode == "start-failure":
+            phases = [json.loads(line)["phase"] for line in trace.read_text().splitlines()]
+            assert phases == ["start", "quiesce", "stop"]
+        else:
+            assert not trace.exists()
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
