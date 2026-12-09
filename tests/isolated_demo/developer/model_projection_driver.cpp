@@ -115,11 +115,21 @@ template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
   check(result.has_value());
   return std::move(*result);
 }
-m::Joined join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false, bool accept = false, bool cancel_joined = false) {
+m::Joined join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false, bool accept = false, bool cancel_joined = false,
+               bool expect_private_replay = false) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto next = run(loop, service.next({id}));
     if(std::holds_alternative<m::Completed>(next) || std::holds_alternative<m::Failure>(next)) {
       check(std::holds_alternative<m::Failure>(next) == expect_failure);
+      if(expect_private_replay) {
+        auto* completed = std::get_if<m::Completed>(&next);
+        check(completed && completed->response && completed->response->finish_reason == ir::Finish::length);
+        auto const& message = completed->response->message;
+        check(message.controls.recovery_replay == ir::RecoveryReplay::preserve && message.replay);
+        check(!message.metadata.contains("preserve_replay_for_output_recovery"));
+        check(ir::MessageView(message, ir::MetadataSelection::model).metadata.size() == 0);
+        check(ir_test::take(ir::encode_message(message))["metadata"]["preserve_replay_for_output_recovery"] == true);
+      }
       if(cancel_joined) check(std::holds_alternative<m::CancelSignalled>(run(loop, service.cancel({id}))));
       auto disposition = accept && !expect_failure && !cancel_joined ? m::GenerationDisposition::accept : m::GenerationDisposition::discard;
       auto closed = run(loop, service.close({id, disposition}));
@@ -140,9 +150,10 @@ int main(int argc, char** argv) {
   check(argc == 4 || argc == 5);
   auto option = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
   if(argc == 5)
-    check(option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" || option == "marker-gateway-explicit" ||
-          option == "marker-gateway-hybrid" || option == "anthropic-economic" || option == "anthropic-economic-gateway" ||
-          option == "anthropic-economic-scoped" || option == "anthropic-economic-keepalive" || option == "anthropic-economic-keepalive-gateway");
+    check(option == "deepseek-replay" || option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" ||
+          option == "marker-gateway-explicit" || option == "marker-gateway-hybrid" || option == "anthropic-economic" ||
+          option == "anthropic-economic-gateway" || option == "anthropic-economic-scoped" || option == "anthropic-economic-keepalive" ||
+          option == "anthropic-economic-keepalive-gateway");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -155,7 +166,7 @@ int main(int argc, char** argv) {
     auto http = std::make_shared<HostHttp>(loop, storage);
     m::Registry registry;
     auto images = std::filesystem::path(argv[1]).parent_path();
-    auto assembly = images / "pal_model_default_assembly.so";
+    auto assembly = images / (option == "deepseek-replay" ? "pal_model_deepseek_assembly.so" : "pal_model_default_assembly.so");
     auto strategy = images / "pal_model_common_strategies.so";
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
@@ -410,10 +421,14 @@ int main(int argc, char** argv) {
         auto cpu_end = std::clock();
         if(cpu_start != std::clock_t(-1) && cpu_end >= cpu_start)
           prepare_cpu_ns = static_cast<std::uint64_t>(double(cpu_end - cpu_start) * 1e9 / CLOCKS_PER_SEC);
-        if(action == "bad_projection" || action == "no_storage" || action == "storage_refused" || step.value("expect_unsupported", false)) {
+        if(action == "bad_projection" || action == "no_storage" || action == "storage_refused" || step.value("expect_unsupported", false) ||
+           step.value("expect_replay_refusal", false)) {
           auto* failure = std::get_if<m::Failure>(&generated);
           check(failure && failure->extent == m::Extent::not_submitted);
           if(action == "storage_refused") check(failure->kind == m::FailureKind::unavailable && !failure->diagnostic.empty());
+          else if(step.value("expect_replay_refusal", false))
+            check((failure->kind == m::FailureKind::unsupported || failure->kind == m::FailureKind::invalid_request) &&
+                  failure->diagnostic.find("private recovery replay") != std::string::npos);
           else check(failure->kind == m::FailureKind::unsupported);
         } else {
           auto* opened = std::get_if<m::StreamOpened>(&generated);
@@ -507,7 +522,7 @@ int main(int argc, char** argv) {
             pending.push_back({opened->id, std::move(first)});
           } else {
             auto joined = join(loop, service, opened->id, step.value("fail_join", false), economic && !step.value("reject_response", false),
-                               step.value("cancel_joined", false));
+                               step.value("cancel_joined", false), option == "deepseek-replay");
             if(joined.anthropic && joined.anthropic->keepalive_available) {
               offered = joined.anthropic->ticket;
               offered_this = true;

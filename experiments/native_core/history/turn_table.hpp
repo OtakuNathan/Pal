@@ -1939,21 +1939,13 @@ public:
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
     if(ir::invalid_model_context(message)) return TableOutcome{TableCode::unsupported, "invalid authored context identity"};
-    bool tool_context = ir::authored_tool_context(message);
     facts.effort_update |= message.controls.has_effort();
     facts.observe_replay(message);
-    bool normalize = message.owner.conversation.present();
-    for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(!tool_context && ir::model_wire_field(it.key())) {
-        if(it.key() == "preserve_replay_for_output_recovery" &&
-           (!active_generation || !it->is_boolean() || !it->get<bool>() || message.role != ir::Role::assistant || !message.replay ||
-            message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
-          return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
-        continue;
-      }
-      normalize = true;
-    }
-    return normalize;
+    if(message.controls.recovery_replay != ir::RecoveryReplay::none &&
+       (!active_generation || message.controls.recovery_replay != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || !message.replay ||
+        message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
+      return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
+    return message.owner.conversation.present() || !message.metadata.empty();
   }
   static ir::Message normalized_message(ir::Message const& source) {
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);

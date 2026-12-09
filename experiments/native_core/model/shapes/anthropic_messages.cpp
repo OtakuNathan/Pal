@@ -97,7 +97,7 @@ struct AnthropicConverter {
     if(audit)
       if(auto error = audit->begin()) return error;
     for(auto const& m : batch) {
-      bool hidden_fragment = m.metadata.is_true("preserve_replay_for_output_recovery");
+      bool hidden_fragment = m.recovery_replay() == ir::RecoveryReplay::preserve;
       // Ordinary history never allocates or calls a replay-review object.
       // Only the first private R fragment opens the model-owned fold.
       if(hidden_fragment && config.response_hooks && !state.recovery.bound()) {

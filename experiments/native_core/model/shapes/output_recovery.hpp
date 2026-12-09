@@ -139,7 +139,7 @@ template <class Converter> RecoveryResult transform(RecoveryTransform command, s
     auto& message = result.message;
     bool keep = recovery_policy::committed_tools(lease::access::make_ro(std::as_const(message)));
     bool calls = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); });
-    bool preserve = repair::truthy(repair::field(message.metadata, "preserve_replay_for_output_recovery"));
+    bool preserve = message.controls.recovery_replay == ir::RecoveryReplay::preserve;
     if(!keep) {
       std::erase_if(message.parts, [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); });
       if(calls && !preserve && message.replay) {

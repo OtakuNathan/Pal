@@ -117,10 +117,12 @@ inline Json effort_record(EffortUpdate const& update) {
   return value;
 }
 enum class CacheBoundary { none, continuity_start };
+enum class RecoveryReplay { none, preserve, malformed };
 inline bool legacy_continuity_starts(Json const& value) noexcept { return (value.is_number() && value == 0) || (value.is_boolean() && !value.get<bool>()); }
 struct MessageModelControls {
   EffortEvent effort;
   CacheBoundary cache_boundary = CacheBoundary::none;
+  RecoveryReplay recovery_replay = RecoveryReplay::none;
   [[nodiscard]] bool has_effort() const noexcept { return !std::holds_alternative<std::monostate>(effort); }
   bool operator==(MessageModelControls const&) const = default;
 };
@@ -318,6 +320,13 @@ struct MessageOwnerRecord {
   std::optional<Json> legacy_continuity_record;
   ConversationRecord conversation;
   ProviderCommitRecord committed_items;
+  std::optional<Json> legacy_recovery_replay;
+  // Adaptation is evidence of the response hook, not provider wire input.
+  std::variant<std::monostate, bool, Json> protocol_adaptation;
+  [[nodiscard]] bool protocol_adapted() const noexcept {
+    auto* value = std::get_if<bool>(&protocol_adaptation);
+    return value && *value;
+  }
 };
 struct Message {
   Role role = Role::user;
@@ -466,10 +475,8 @@ inline bool authored_tool_context(Message const& message) noexcept {
     if(c < '0' || c > '9') return false;
   return true;
 }
-// Generic owner annotations are never protocol authority. Only the
-// legacy aliases with actual wire meaning survive the trusted model view.
-// Effort and continuity have dedicated typed fields on Message.
-inline bool model_wire_field(std::string_view key) noexcept { return key == "preserve_replay_for_output_recovery"; }
+// Generic owner annotations are never protocol authority. The model
+// projection carries only the dedicated typed strategy controls.
 inline bool invalid_model_context(Message const& message) noexcept {
   if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
      (message.metadata.contains("source_tool_call_id") || message.metadata.contains("source_tool_name")))
@@ -481,7 +488,6 @@ inline bool invalid_model_context(Message const& message) noexcept {
   }
   return message.semantic_kind == "runtime_context_artifact" && (message.role != Role::user || message.replay);
 }
-inline bool model_local_field(Message const& message, std::string_view key) noexcept { return authored_tool_context(message) || !model_wire_field(key); }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
 class MessageBatch {
@@ -544,7 +550,7 @@ class MetadataView {
   MetadataSelection selection_;
   bool tool_context_ = false;
   friend struct MessageView;
-  bool visible(std::string_view key) const noexcept { return selection_ == MetadataSelection::all || (!tool_context_ && model_wire_field(key)); }
+  bool visible(std::string_view) const noexcept { return selection_ == MetadataSelection::all; }
   template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
     using R = std::invoke_result_t<F, Message const&>;
     if(auto* local = std::get_if<LocalRead>(&source_)) return local->read(std::move(fn));
@@ -579,12 +585,8 @@ public:
   }
   bool tool_context() const noexcept { return tool_context_; }
   std::size_t size() const {
-    return read_fields([this](Json const& fields) {
-      if(selection_ == MetadataSelection::all) return fields.size();
-      std::size_t count = 0;
-      for(auto it = fields.begin(); it != fields.end(); ++it) count += visible(it.key());
-      return count;
-    });
+    if(selection_ != MetadataSelection::all) return 0;
+    return read_fields([](Json const& fields) { return fields.size(); });
   }
   [[nodiscard]] bool contains(std::string_view key) const {
     return visible(key) && read_fields([key](Json const& fields) { return fields.contains(key); });
@@ -613,13 +615,8 @@ public:
     return read_field(key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
   }
   Json materialize() const {
-    return read_fields([this](Json const& fields) {
-      if(selection_ == MetadataSelection::all) return fields;
-      Json out = Json::object();
-      for(auto it = fields.begin(); it != fields.end(); ++it)
-        if(visible(it.key())) out[it.key()] = it.value();
-      return out;
-    });
+    if(selection_ != MetadataSelection::all) return Json::object();
+    return read_fields([](Json const& fields) { return fields; });
   }
 };
 struct MessageView {
@@ -652,8 +649,28 @@ struct MessageView {
   [[nodiscard]] bool valid_model_controls() const noexcept {
     return metadata.read_message([](Message const& message) {
       return !message.controls.effort.valueless_by_exception() &&
-             (message.controls.cache_boundary == CacheBoundary::none || message.controls.cache_boundary == CacheBoundary::continuity_start);
+             (message.controls.cache_boundary == CacheBoundary::none || message.controls.cache_boundary == CacheBoundary::continuity_start) &&
+             (message.controls.recovery_replay == RecoveryReplay::none || message.controls.recovery_replay == RecoveryReplay::preserve ||
+              message.controls.recovery_replay == RecoveryReplay::malformed);
     });
+  }
+  [[nodiscard]] bool has_invalid_context_identity() const noexcept {
+    return metadata.read_message([](Message const& message) { return invalid_model_context(message); });
+  }
+  [[nodiscard]] bool valid_owner_replay_controls() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      if(message.owner.legacy_recovery_replay &&
+         (message.controls.recovery_replay != RecoveryReplay::malformed || *message.owner.legacy_recovery_replay == true))
+        return false;
+      if(message.controls.recovery_replay != RecoveryReplay::none && message.metadata.contains("preserve_replay_for_output_recovery")) return false;
+      if(!std::holds_alternative<std::monostate>(message.owner.protocol_adaptation) &&
+         (message.role != Role::assistant || message.metadata.contains("protocol_tool_inventory_adapted")))
+        return false;
+      return !message.owner.protocol_adaptation.valueless_by_exception();
+    });
+  }
+  [[nodiscard]] RecoveryReplay recovery_replay() const noexcept {
+    return metadata.read_message([](Message const& message) { return message.controls.recovery_replay; });
   }
   [[nodiscard]] bool continuity_start() const noexcept {
     return metadata.read_message([](Message const& message) { return message.controls.cache_boundary == CacheBoundary::continuity_start; });
@@ -689,11 +706,14 @@ struct MessageView {
       return nullptr;
     });
   }
-  // Legacy model-envelope export. The typed event is encoded only here.
+  // Legacy envelope export. An all-record view preserves its extension
+  // data for the old detached ABI; the model view has no generic metadata.
   [[nodiscard]] Json semantic_fields() const {
     auto fields = metadata.materialize();
     if(has_effort_update()) fields["pal_effort_update"] = effort_identity();
     if(continuity_start()) fields["continuity_part_index"] = 0;
+    auto recovery = recovery_replay();
+    if(recovery != RecoveryReplay::none) fields["preserve_replay_for_output_recovery"] = recovery == RecoveryReplay::preserve;
     return fields;
   }
   // Cold compatibility export only. The ordinary metadata projection
@@ -703,6 +723,9 @@ struct MessageView {
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         export_conversation_record(fields, message.owner.conversation);
+        if(message.owner.legacy_recovery_replay) fields["preserve_replay_for_output_recovery"] = *message.owner.legacy_recovery_replay;
+        if(auto* adapted = std::get_if<bool>(&message.owner.protocol_adaptation)) fields["protocol_tool_inventory_adapted"] = *adapted;
+        else if(auto* raw = std::get_if<Json>(&message.owner.protocol_adaptation)) fields["protocol_tool_inventory_adapted"] = *raw;
         if(!std::holds_alternative<std::monostate>(message.owner.committed_items))
           fields["committed_items"] = export_provider_commitments(message.owner.committed_items);
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;

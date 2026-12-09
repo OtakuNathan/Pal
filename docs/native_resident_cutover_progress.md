@@ -10163,3 +10163,49 @@ processes under Valgrind had zero definite, indirect or possible
 loss and zero memory errors; the two-process old opaque receipt
 fixture also passed with unsuppressed Memcheck error-exit gating.
 No production activation or push.
+
+### Retire the generic message-Metadata admission from all native Shapes
+
+The last provider-private wire alias is imported into the explicit
+`RecoveryReplay` strategy control (absent, preserve, malformed).
+DeepSeek hook adaptation is a separate typed owner receipt.
+The legacy converter/export retains exact old values, including
+malformed spelling, without manufacturing a valid recovery fact.
+The loaded DeepSeek assembly, native response transform, replay
+guard and Anthropic codec now consume the typed control directly.
+
+Native Shape validation no longer counts or whitelists message
+Metadata fields. The model-selected MetadataView has constant empty
+visibility. History/count projection no longer enumerates generic keys
+to decide normalization. The actual provider grammar still checks
+the previously required precise endpoint/model/shape binding, enabled
+hook, role, region and valid recovery fact. Authored context identity,
+role, replay, semantic part and effort/scope guards remain explicit.
+The detached legacy all-record export preserves local extensions; it
+is not the model-facing view. This removes the specific message
+Metadata admission boundary, not the outstanding full resident
+composition or Python compatibility-path debt.
+
+IR SONAME 34, Model Host SONAME 151 and image ABI 97 rebuilt together
+in the direct exception-disabled Lease-checked Release build. All
+image dependencies were verified with readelf and the targeted ninja
+build was current. Tests exercise detached raw/model projections for
+all four actual Shape images, identical provider bytes despite
+arbitrary owner annotations, same-selection L cache reuse, and
+unbound/malformed recovery refusals with zero provider submissions.
+The actual loaded DeepSeek assembly fixture produces a truncated
+private replay with a typed control and exact legacy export. Old
+negative fixtures which equated arbitrary local annotations with
+invalid requests were replaced by genuinely unsupported vision
+inputs; their original cache and no-submission assertions passed.
+
+85 IR codec, 87 L/R projection (70 unaffected cases plus nine new/
+updated cases and eight corrected refusal fixtures), 58 stream/cold
+History, five independent pinned legacy/common resident dialogues,
+16 bundle budget/restore cases and 13 native CTests passed: 264
+distinct targeted checks. The two actual common stream processes
+under Memcheck report zero definite/indirect/possible loss and zero
+memory errors. A test-only concurrent local MessageView lineage was
+caught by Lease and corrected by ending the first view before taking
+the next one. No new state machine or Jacquard transition topology,
+and no production activation or push.

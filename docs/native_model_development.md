@@ -97,7 +97,7 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 请求不该先回 Python，也不能每轮把整个历史重新变成 provider DOM。以 `ResponsesConverter` 为范例：
 
 1. binding 时解析配置并拒绝不可支持的 capability/组合。请求只携带 immutable IR pin、有效 generation policy、绑定等必要 typed 值。
-2. shape-specific `ProjectionState`、`append_projection(config, state, MessageRange)` 将 IR parts、工具定义、scope、role、可见 metadata 和 replay 渲染到目标 shape；shape validation 在转换前/过程中检查语义。模型策略仅提供 facts/规则，shape 自己定位 wire site。
+2. shape-specific `ProjectionState`、`append_projection(config, state, MessageRange)` 将 IR parts、工具定义、scope、role、typed strategy controls 和 replay 渲染到目标 shape；shape validation 在转换前/过程中检查语义。模型策略仅提供 facts/规则，shape 自己定位 wire site。
 3. `ProjectionCache<Converter>` 在 image 内实例化。冻结 L 的缓存键基于 `FrozenLeftRef::Identity`、slice identity（包括区间、region overlay、metadata selection）、实际 policy、projection purpose 和 omit_updates。不是只看 message 数目或一个字符串 hash。
 4. `freeze_projection` 由 `WireArray` / `WireString`、`WireWriter`、`WireStorage` 把可复用部分封成 immutable upload chunks；保留需要拼接的逗号、数组边界、字符串转义/seam。有稳定 L 和可增量扩展的 active input 缓存，追加 R 不重新扫描或编码 L。
 5. 对真正变化的 suffix，继续 append、生成 body root、补 model-specific marker/策略结果，最终 `projection_payload` / `finalize_projection_generation` / `projection_splices` / `assemble_wire` 组装 `http::Request`（必要时为 `ChunkBody`）。HttpIo 只发送 bytes/chunks/headers；不理解 JSON。
@@ -108,6 +108,8 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 旁路 satellite metadata 保留在历史/IR，对模型投影使用定义好的可见性规则；用户 message 正文为不透明语义输入，不因为看起来像 JSON 而递归解释其中的字段。
 
 流式 item commitment 属于 Model/History 的提交回执，不是 Shape 请求字段。IR ABI 33 / Model Host SONAME 150 / image ABI 96 将它收进 `MessageOwnerRecord::committed_items`，已知 item kind 用 enum，保留 absent 与明确空列表的区别。Legacy converter 读写原 `committed_items` 键，不规范旧记录只保留原有数据，不据此授权恢复。Shape 和语义计数视图不再按这个键准入或物化它。修改 IR layout 必须一起重新构建 Host、Shape、策略及 assembly images；不可混装旧 image。
+
+当前 IR SONAME 34 / Model Host SONAME 151 / image ABI 97 将最后一个 wire metadata alias `preserve_replay_for_output_recovery` 迁为 `RecoveryReplay` 强类型策略事实（absent/preserve/malformed）；hook 的 `protocol_tool_inventory_adapted` 属于 owner 回执。旧 JSON 拼写仅留在兼容导入/导出，真实恢复仍需精确 endpoint/model/shape replay 绑定、允许的 response hook 及活动区间，非法恢复事实在提交前拒绝。Model MetadataView 不再枚举任何本地 key，Shape 不按无关 owner 字段准入；旧 detached all-record export 保留数据用于回归/持久化，不是模型投影。
 
 ## 6. JSON parse/DFA 到底怎样构建
 

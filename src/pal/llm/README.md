@@ -60,6 +60,17 @@ do not admit, serialize, or validate this local receipt as a wire field.
 The actual response recovery policy and legacy unsigned-draft repair
 consume typed local evidence. Rebuild all matching dynamic images.
 
+The remaining private-recovery marker is now a typed strategy fact
+(`RecoveryReplay`, IR SONAME 34 / Model Host SONAME 151 / image ABI 97).
+The protocol adaptation receipt belongs to the response owner.
+Legacy spelling stays at the record converter; a malformed recovery
+fact is never interpreted as a valid private replay. Shape validation
+no longer counts or whitelists generic Metadata fields: actual roles,
+parts, scoped instructions, authored-context identity and exact replay
+binding are still checked. The model metadata projection has constant
+empty visibility; the explicit legacy all-record envelope preserves
+local fields. All dynamic images must match the updated layout.
+
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding
 policy, not a second model-name/URL preset table in Python. The facade

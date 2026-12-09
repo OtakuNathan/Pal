@@ -415,6 +415,7 @@ Status validate_message(MessageView m) {
 std::optional<EffortUpdate> parse_effort_record(Json const& raw);
 std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
 Status validate_message_record(MessageView m) {
+  IR_REQUIRE(m.valid_owner_replay_controls(), "invalid owner replay control record");
   IR_REQUIRE(m.valid_owner_commitments(), "invalid owner commitment record");
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
   IR_REQUIRE(m.valid_owner_summary(), "invalid owner text summary record");
@@ -670,6 +671,29 @@ Status import_provider_commitments(Message& message) {
   else message.owner.committed_items = std::move(raw);
   return {};
 }
+Status import_replay_controls(Message& message) {
+  if(authored_tool_context(message)) return {};
+  if(auto found = message.metadata.find("preserve_replay_for_output_recovery"); found != message.metadata.end()) {
+    IR_REQUIRE(message.controls.recovery_replay == RecoveryReplay::none && !message.owner.legacy_recovery_replay, "duplicate recovery replay control");
+    auto raw = std::move(*found);
+    message.metadata.erase(found);
+    if(raw.is_boolean() && raw.get<bool>()) message.controls.recovery_replay = RecoveryReplay::preserve;
+    else {
+      message.controls.recovery_replay = RecoveryReplay::malformed;
+      message.owner.legacy_recovery_replay = std::move(raw);
+    }
+  }
+  if(message.role == Role::assistant) {
+    if(auto found = message.metadata.find("protocol_tool_inventory_adapted"); found != message.metadata.end()) {
+      IR_REQUIRE(std::holds_alternative<std::monostate>(message.owner.protocol_adaptation), "duplicate protocol adaptation record");
+      auto raw = std::move(*found);
+      message.metadata.erase(found);
+      if(raw.is_boolean()) message.owner.protocol_adaptation = raw.get<bool>();
+      else message.owner.protocol_adaptation = std::move(raw);
+    }
+  }
+  return {};
+}
 Status import_legacy_model_controls(Message& message) {
   if(authored_tool_context(message)) return {};
   if(auto boundary = message.metadata.find("continuity_part_index"); boundary != message.metadata.end()) {
@@ -738,6 +762,7 @@ Result<Message> decode_message(Json v) {
   IR_STATUS(import_conversation_record(m));
   IR_STATUS(import_legacy_model_controls(m));
   IR_STATUS(import_provider_commitments(m));
+  IR_STATUS(import_replay_controls(m));
   IR_STATUS(validate_message_record(m));
   return m;
 }
@@ -934,6 +959,7 @@ Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
     IR_STATUS(import_conversation_record(m));
     IR_STATUS(import_legacy_model_controls(m));
     IR_STATUS(import_provider_commitments(m));
+    IR_STATUS(import_replay_controls(m));
     IR_STATUS(validate_message_record(m));
   }
   return MessageBatch(std::move(values));
@@ -1413,6 +1439,7 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
 Result<ResponseRef> NativeValues::seal_response(Response response) {
   IR_STATUS(import_conversation_record(response.message));
   IR_STATUS(import_provider_commitments(response.message));
+  IR_STATUS(import_replay_controls(response.message));
   IR_STATUS(validate_response(response));
   return ResponseRef(std::make_shared<const Response>(std::move(response)));
 }

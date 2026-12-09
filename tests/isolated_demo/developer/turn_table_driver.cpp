@@ -513,6 +513,29 @@ void frozen_span_contract() {
     check(std::get<ir::Json>(ir::encode_message(restored)) == old_message);
     check(std::get<ir::Json>(ir::encode_semantic_message(ir::MessageView(restored, ir::MetadataSelection::model))) == old_semantic);
   }
+  // A genuine recovery control has typed presence and still refuses
+  // settled history. Arbitrary legacy spelling stays on the owner.
+  for(auto raw : {ir::Json(true), ir::Json(false), ir::Json("legacy"), ir::Json(nullptr)}) {
+    auto record = old_message;
+    record["metadata"]["preserve_replay_for_output_recovery"] = raw;
+    record["metadata"]["protocol_tool_inventory_adapted"] = true;
+    auto restored = std::get<ir::Message>(ir::decode_message(record));
+    {
+      auto view = ir::MessageView(restored, ir::MetadataSelection::model);
+      check(view.metadata.size() == 0);
+      check(view.recovery_replay() == (raw == true ? ir::RecoveryReplay::preserve : ir::RecoveryReplay::malformed));
+      auto projected = view.legacy_owner_fields();
+      check(projected["preserve_replay_for_output_recovery"] == (raw == true));
+      check(!projected.contains("protocol_tool_inventory_adapted"));
+    }
+    check(restored.owner.protocol_adapted());
+    auto exported = std::get<ir::Json>(ir::encode_message(restored));
+    check(exported["metadata"]["preserve_replay_for_output_recovery"] == raw);
+    check(exported["metadata"]["protocol_tool_inventory_adapted"] == true);
+    ProjectionFacts facts;
+    auto invalid = TurnTable::wire_needs_normalization(restored, facts);
+    check(std::get<TableOutcome>(invalid).code == TableCode::unsupported);
+  }
   check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 

@@ -85,22 +85,19 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
         m.instruction_scope == ir::Scope::next_user_message && features.scoped_instructions && (m.role == ir::Role::system || m.role == ir::Role::developer);
     if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || (m.instruction_scope != ir::Scope::persistent && !scoped))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
-    // Local settlement evidence lives on the Message owner record and
-    // is never a converter admission criterion.
-    auto fields = m.metadata.size();
-    if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
-    if(m.metadata.contains("preserve_replay_for_output_recovery")) {
-      if(!config.response_hooks || !m.metadata.is_true("preserve_replay_for_output_recovery") || m.role != ir::Role::assistant || !m.replay ||
+    if(m.has_invalid_context_identity()) return invalid_shape_request("invalid authored context identity");
+    // Only the typed recovery control can change the provider grammar.
+    // Owner annotations are not converter admission criteria.
+    if(m.recovery_replay() != ir::RecoveryReplay::none) {
+      if(!config.response_hooks || m.recovery_replay() != ir::RecoveryReplay::preserve || m.role != ir::Role::assistant || !m.replay ||
          !m.read_replay([&](ir::Replay const& replay) {
            return replay.endpoint_id == config.endpoint_id && replay.model_id == config.model_id && replay.shape.value == config.shape.value;
          }) ||
          m.prompt_region == ir::Region::stable_system || m.prompt_region == ir::Region::settled_history)
         return invalid_shape_request("invalid private recovery replay");
-      --fields;
     }
     if(m.has_effort_update() && (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter effort update not supported");
-    if(fields) return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) { return replay_identity(replay, config); })))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter replay lineage not supported");
     std::set<std::string_view> calls;

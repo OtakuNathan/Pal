@@ -115,8 +115,8 @@ inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput cons
   bool right = false;
   for(auto slice : input->slices())
     for(auto message : slice.messages()) {
-      if(message.instruction_scope != ir::Scope::persistent || message.state != ir::State::complete || message.replay ||
-         !message.valid_model_controls() || message.continuity_start() || message.malformed_effort_update())
+      if(message.instruction_scope != ir::Scope::persistent || message.state != ir::State::complete || message.replay || !message.valid_model_controls() ||
+         message.continuity_start() || message.malformed_effort_update())
         return {};
       if(message.role == ir::Role::system || message.role == ir::Role::developer) {
         if(right || message.prompt_region != ir::Region::stable_system || message.has_effort_update()) return {};
@@ -228,21 +228,12 @@ struct HistoryFacts {
       scoped = true;
       invalid_part |= message.role != ir::Role::system && message.role != ir::Role::developer;
     }
-    auto const& meta = message.metadata;
-    bool tool_context = meta.tool_context();
-    if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
-       (meta.contains("source_tool_call_id") || meta.contains("source_tool_name")) && !tool_context)
-      invalid_context = true;
-    if(message.semantic_kind == "runtime_context_artifact" && (message.role != ir::Role::user || message.replay)) invalid_context = true;
-    if(message.semantic_kind == "runtime_generated_closure" &&
-       (message.role != ir::Role::assistant || message.replay || message.parts.size() != 1 || !std::holds_alternative<ir::Text>(message.parts[0]) ||
-        (meta.contains("pal_authored") && !meta.is_true("pal_authored"))))
-      invalid_context = true;
+    invalid_context |= message.has_invalid_context_identity();
     effort |= message.has_effort_update();
-    bool recover = !tool_context && meta.contains("preserve_replay_for_output_recovery");
+    bool recover = message.recovery_replay() != ir::RecoveryReplay::none;
     if(recover) {
       private_recovery = true;
-      invalid_private_recovery |= !meta.is_true("preserve_replay_for_output_recovery") || message.role != ir::Role::assistant || !message.replay ||
+      invalid_private_recovery |= message.recovery_replay() != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || !message.replay ||
                                   message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history;
     }
     if(message.replay) {

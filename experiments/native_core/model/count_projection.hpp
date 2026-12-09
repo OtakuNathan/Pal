@@ -19,16 +19,11 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
   bool normalize = false;
   for(auto const& message : tail) {
     if(ir::invalid_model_context(message)) return invalid("invalid authored context identity");
-    for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(ir::model_local_field(message, it.key())) normalize = true;
-      else if(it.key() == "preserve_replay_for_output_recovery" && it->is_boolean() && it->get<bool>() && message.role == ir::Role::assistant &&
-              message.state == ir::State::complete && message.replay && message.prompt_region != ir::Region::stable_system &&
-              message.prompt_region != ir::Region::settled_history) {
-        // Retain the provider-private marker for the bound model review.
-        // This structural projection is not replay or submission authority.
-        continue;
-      } else return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
-    }
+    if(message.controls.recovery_replay != ir::RecoveryReplay::none &&
+       (message.controls.recovery_replay != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || message.state != ir::State::complete ||
+        !message.replay || message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
+      return host_failure(FailureKind::unsupported, Extent::not_submitted, "invalid private recovery replay");
+    normalize |= !message.metadata.empty();
   }
   if(!layout.preamble.empty()) {
     auto parsed = ir::parse_json(layout.preamble);

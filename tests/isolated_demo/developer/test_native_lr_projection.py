@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR, WireShape
+from pal.llm.ir import ImagePartIR, LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR, ThinkingLevel, WireShape
 from pal.llm.serde import message_to_payload, request_to_payload
 from pal.llm.shapes import codec_for_shape
 from pal.llm.shapes.base import ShapeContext
@@ -63,7 +63,7 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False, heartbeat_response=False):
+def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False, heartbeat_response=False, reply=None):
     seen = []
     lock = threading.Lock()
 
@@ -82,7 +82,7 @@ def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(
             failed = index in fail_at
             data = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "fixture"}}
                               if failed else {"input_tokens": 41}
-                              if self.path.endswith(("/input_tokens", "/count_tokens")) else response(shape)).encode()
+                              if self.path.endswith(("/input_tokens", "/count_tokens")) else reply if reply is not None else response(shape)).encode()
             if heartbeat_response and not failed and json.loads(raw).get("max_tokens") in (0, 1):
                 data = json.dumps({"id": "heartbeat", "type": "message", "role": "assistant",
                     "content": [], "usage": {"input_tokens": 12, "output_tokens": 0,
@@ -134,7 +134,7 @@ def test_frozen_left_warm_promotion_replacement_and_binding(build, shape):
     req = lambda values: replace(base, messages=tuple(values))
     root = stamp(1)
     replacement = stamp(3, 1)
-    bad = (replace(text(MessageRole.USER, "invalid projection", "bad"), metadata={"unknown_policy": True}),)
+    bad = (LLMMessageIR(MessageRole.USER, (ImagePartIR("data:image/png;base64,Zml4dHVyZQ==", "image/png"),), message_id="bad"),)
     open_group = (LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("unclosed", "lookup", {}),), message_id="open"),)
     steps = [
         entry("full", req(left + right)),
@@ -321,11 +321,12 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
         return dict(entry("detached", request, segment=segment), ranges=[(0, 1)],
                     model_metadata=model, expect_unsupported=refused)
     rows, bodies = exchange(build, shape, [
-        step((tagged,)), step(model=False, refused=True), step(), step((unknown,)), step(model=False, refused=True),
+        step((tagged,)), step(), step(model=False), step(model=False), step((unknown,)), step(model=False),
     ])
-    assert [row["admissions"] for row in rows] == [1, 0, 1, 1, 0]
-    assert rows[2]["reused"] >= 100_000 and rows[2]["sealed"] < 10_000
-    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
+    assert [row["admissions"] for row in rows] == [1] * 6
+    assert rows[1]["reused"] >= 100_000 and rows[1]["sealed"] < 10_000
+    assert rows[3]["reused"] >= 100_000 and rows[3]["sealed"] < 10_000
+    assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
     assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
 
     # Typed conversation owner data is excluded independently of the
@@ -336,10 +337,10 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
     rows, bodies = exchange(build, shape, [
         step((conversation,)), step(model=False), step(),
         step((replace(conversation, metadata={**conversation.metadata, "future_policy": True}),)),
-        step(model=False, refused=True),
+        step(model=False),
     ])
-    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 0]
-    assert len(bodies) == 4 and all(body == bodies[0] for body in bodies)
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 1]
+    assert len(bodies) == 5 and all(body == bodies[0] for body in bodies)
 
     skill = replace(user, semantic_kind="runtime_context_skill",
                     metadata={"skill_id": "first", "title": "Skill", "source_provider": "module",
@@ -361,9 +362,37 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
                                           "memory_candidates": [{"title": "candidate"}], "compaction_diagnostics": ["old diagnostic"]})
     unknown = replace(document, metadata={**document.metadata, "future_policy": True})
     rows, bodies = exchange(build, shape, [step((summary,)), step((archive,)), step((document,)),
-                                          step((unclassified,)), step((unknown,)), step(model=False, refused=True)])
-    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 1, 0]
-    assert len(bodies) == 5 and all(body == bodies[0] for body in bodies)
+                                          step((unclassified,)), step((unknown,)), step(model=False)])
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 1, 1]
+    assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
+
+
+def test_loaded_deepseek_image_publishes_typed_private_replay(build):
+    shape = WireShape.ANTHROPIC_MESSAGES
+    base = tool_request()
+    request = replace(base, tools=(), messages=(text(MessageRole.USER, "question", "user"),),
+                      policy=replace(base.policy, thinking_level=ThinkingLevel.OFF))
+    # A truncated response fragment, not a requested or executable tool action.
+    reply = {"id": "fixture-response", "role": "assistant", "model": "offline",
+             "content": [{"type": "text", "text": "visible prefix\n<｜DSML｜tool_calls>"}],
+             "stop_reason": "max_tokens", "usage": {"input_tokens": 7, "output_tokens": 12}}
+    rows, bodies = exchange(build, shape, [entry("full", request)], marker="deepseek-replay", reply=reply)
+    assert len(bodies) == 1 and rows[0]["admissions"] == 1
+    assert "preserve_replay_for_output_recovery" not in bodies[0].decode()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_private_replay_control_refuses_unbound_user_message(build, shape):
+    base = tool_request()
+    user = text(MessageRole.USER, "normal input", "user")
+    steps = []
+    for raw in (True, False, "noncanonical"):
+        marked = replace(user, metadata={"preserve_replay_for_output_recovery": raw})
+        request = replace(base, tools=(), messages=(marked,))
+        steps.append(dict(entry("full", request), expect_replay_refusal=True))
+    rows, bodies = exchange(build, shape, steps)
+    assert not bodies and all(row["admissions"] == 0 for row in rows)
+
 
 
 @pytest.mark.parametrize("shape", list(WireShape))
@@ -381,7 +410,7 @@ def test_active_right_sealed_ranges_reuse_left_and_append_wire_chunks(build, sha
     call = (LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("observed", "lookup", {"q": "value"}),), message_id="call"),)
     result = (LLMMessageIR(MessageRole.TOOL, (ToolResultIR("observed", "lookup", "result body"),), message_id="result"),)
     replacement = (replace(first[0], parts=(TextPartIR("changed " * 20_000),)), first[1])
-    bad = (replace(text(MessageRole.USER, "bad", "bad"), metadata={"unknown_policy": True}),)
+    bad = (LLMMessageIR(MessageRole.USER, (ImagePartIR("data:image/png;base64,Zml4dHVyZQ==", "image/png"),), message_id="bad"),)
     tail = (text(MessageRole.USER, "new authored tail", "tail", region=PromptRegionIR.ACTIVE_DYNAMIC),)
     base = tool_request()
 
