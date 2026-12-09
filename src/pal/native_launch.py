@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import sys
 import sysconfig
+from typing import TypeVar
+
+T = TypeVar("T")
 
 
 def installed_executable() -> Path:
@@ -67,12 +70,17 @@ def launch_configuration(argv: list[str]) -> int | None:
     parser = argparse.ArgumentParser(prog="pal " + " ".join(route))
     configure_native_configuration_arguments(parser, route)
     args = parser.parse_args(argv[len(route):])
+
+    def unique(option: str, values: list[T] | None) -> T | None:
+        # Only declared append/count options can carry duplicates.
+        if values and len(values) > 1:
+            parser.error("duplicate option: " + option)
+        return values[0] if values else None
+
     if native_only:
         from pal.cli_paths import default_runtime_root
-        for name, value in vars(args).items():
-            if (isinstance(value, list) and len(value) > 1) or ((name.startswith("clear_") or name == "set_active") and value > 1):
-                parser.error("duplicate option: --" + name.replace("_", "-"))
-        root = (args.runtime_root[0] if args.runtime_root else default_runtime_root()).expanduser().resolve()
+        supplied = unique("--runtime-root", args.runtime_root)
+        root = (supplied if supplied is not None else default_runtime_root()).expanduser().resolve()
     else:
         root = args.runtime_root.expanduser().resolve()
     command = [str(executable), *route]
@@ -80,35 +88,45 @@ def launch_configuration(argv: list[str]) -> int | None:
         command.append(args.endpoint_id)
     command.extend(["--runtime-root", str(root)])
     if route in {("llm", "add"), ("llm", "check-replacement"), ("llm", "replace")}:
-        command.extend(["--declaration", str(args.declaration[0].expanduser())])
-        if route == ("llm", "add") and args.set_active:
-            command.append("--set-active")
+        declaration = unique("--declaration", args.declaration)
+        if declaration is None:
+            parser.error("--declaration is required")
+        command.extend(["--declaration", str(declaration.expanduser())])
+        if route == ("llm", "add"):
+            if args.set_active > 1:
+                parser.error("duplicate option: --set-active")
+            if args.set_active:
+                command.append("--set-active")
     if route == ("llm", "update"):
-        for name in ("display_name", "notes", "priority"):
-            values = getattr(args, name)
-            if values:
-                command.extend(["--" + name.replace("_", "-"), values[0]])
-        for name in ("clear_display_name", "clear_notes"):
-            if getattr(args, name):
-                command.append("--" + name.replace("_", "-"))
-    json_output = getattr(args, "json", False)
+        for option, values in (("--display-name", args.display_name), ("--notes", args.notes),
+                               ("--priority", args.priority)):
+            value = unique(option, values)
+            if value is not None:
+                command.extend([option, value])
+        for option, count in (("--clear-display-name", args.clear_display_name),
+                              ("--clear-notes", args.clear_notes)):
+            if count > 1:
+                parser.error("duplicate option: " + option)
+            if count:
+                command.append(option)
+    json_output = not native_only and route != ("llm", "delete") and args.json
     if json_output:
         command.append("--json")
-    if hasattr(args, "timeout_seconds"):
+    if NATIVE_CONFIGURATION_ROUTES[route]:
         command.extend(["--timeout-seconds", str(args.timeout_seconds)])
     if route == ("llm", "delete"):
         command.append(args.endpoint_id)
-    if getattr(args, "name", None) is not None:
+    elif route == ("memory", "inspect") and args.name is not None:
         command.append(args.name)
-    if getattr(args, "patch_file", None) is not None:
+    elif route == ("memory", "embedding", "plan"):
         command.extend(["--patch-file", str(args.patch_file)])
-    if getattr(args, "all", False):
+    elif route == ("llm", "list") and args.all:
         command.append("--all")
-    if route == ("core", "cache-reminder", "configure"):
-        for name in ("mode", "lead_seconds", "min_prefix_tokens"):
-            value = getattr(args, name)
+    elif route == ("core", "cache-reminder", "configure"):
+        for option, value in (("--mode", args.mode), ("--lead-seconds", args.lead_seconds),
+                              ("--min-prefix-tokens", args.min_prefix_tokens)):
             if value is not None:
-                command.extend(["--" + name.replace("_", "-"), str(value)])
+                command.extend([option, str(value)])
         if args.enabled is not None:
             command.append("--enabled" if args.enabled else "--no-enabled")
     try:

@@ -10817,3 +10817,29 @@ builtin manifests without loading their implementations, preserve
 database bytes and refuse malformed declarations. No new runtime
 topology, no deployment or push. The full Native extension graph
 remains open.
+
+### Whole standalone Native build gate after bootstrap/channel configuration
+
+At source commit `a3c4968e` the complete configured independent Release
+build (Lease checking on, Model exceptions disabled, Python live/app
+targets off) rebuilt all targets and passed CTest **99/99**, including
+all four shape images and the independent bootstrap installation gate.
+The actual binary SHA-256 is
+`a99fc7c958a35fab2db31e9e11fb308aa4d4ea044612549e467f2ff98cada54c`.
+This is a local standalone artifact result, not a full production
+admission. The formal inventory/relations check and selected mypy
+contract check (120 source files) passed.
+
+The architecture check initially found unreviewed reflection probes
+in old transitional owners and the Python CLI handoff. The handoff
+now uses the declared route and explicit argument fields, including
+typed duplicate-option handling; no dynamic attribute probing
+remains in `native_launch.py`. The actual public launcher/LLM CLI
+suite passed 39/39 after the change. The dynamic access test still
+reports 30 remaining sites in other transitional modules; its
+baseline is unchanged. Other selected boundary/ownership/source
+audit tests passed (28). The production source gate still reports
+18 legacy construction/effect sites; no release or push is admitted.
+A wider tracked isolated developer suite is being run against the
+actual standalone artifacts separately; its final outcome is not
+yet certified by this record.
