@@ -75,7 +75,7 @@ def provider(request, compact_gate, tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
-            if mode in {"cache_paid", "cache_paid_cancel"}:
+            if mode in {"cache_paid", "cache_paid_cancel", "cache_paid_failed", "cache_paid_reasoning"}:
                 assert self.path.endswith("/responses") and not body.get("tools")
                 heartbeat = len(seen) > 1
                 if heartbeat and mode == "cache_paid_cancel":
@@ -88,6 +88,11 @@ def provider(request, compact_gate, tmp_path):
                           "usage": {"input_tokens": 50000, "output_tokens": 1 if heartbeat else 3,
                                     "input_tokens_details": {"cached_tokens": 49000 if heartbeat else 40000,
                                                              "cache_write_tokens": 0 if heartbeat else 9000}}}
+                if heartbeat and mode == "cache_paid_failed":
+                    answer.pop("usage")
+                if heartbeat and mode == "cache_paid_reasoning":
+                    answer["input_transformations"] = [{"id": "rs_fixture", "action": "removed", "type": "reasoning",
+                                                        "reason": "prefix_mismatch"}]
                 data = json.dumps(answer).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

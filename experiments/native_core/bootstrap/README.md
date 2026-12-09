@@ -2864,3 +2864,11 @@ Keep-alive configuration now reports `activation: partial`,
 `timer_owner: paid_heartbeat` on the actual selected Native graph.
 Automatic hot Compact and post-failed-renewal fallback remain
 unmounted obligations; no claim of full keep-alive equivalence.
+
+A joined stopped heartbeat now also admits the exact failed-renewal
+human reminder path. Its original paid expiry caps the still-current
+estimated deadline, and the failure is never reinterpreted as an
+automatic retry. The new observation must prove the same anchor and
+an explicitly ineligible paid account, including at physical notice
+delivery. The two fixed reasons are unconfirmed renewal and provider
+reasoning removal. Automatic hot Compact remains unmounted.

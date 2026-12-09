@@ -511,7 +511,7 @@ def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
             assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_enabled'").fetchone() == ("false",)
 
 
-@pytest.mark.parametrize("provider", ["cache_paid", "cache_paid_cancel"], indirect=True)
+@pytest.mark.parametrize("provider", ["cache_paid", "cache_paid_cancel", "cache_paid_failed", "cache_paid_reasoning"], indirect=True)
 def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
     from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
     root = tmp_path / "runtime"
@@ -538,13 +538,20 @@ def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
     deployment.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "execution"],
         "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_paid_assembly")],
         "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
-    cancelled = request.node.callspec.params["provider"] == "cache_paid_cancel"
-    result = _installed_run(tmp_path, root, "cache-owner-paid-cancel" if cancelled else "cache-owner-paid", derived=True, deployment=deployment)
+    mode = request.node.callspec.params["provider"]
+    cancelled = mode == "cache_paid_cancel"
+    fallback = mode in {"cache_paid_failed", "cache_paid_reasoning"}
+    fixture = "cache-owner-" + mode.replace("cache_", "", 1).replace("_", "-")
+    result = _installed_run(tmp_path, root, fixture, derived=True, deployment=deployment)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0, (events, result.stderr)
-    assert len(seen) == (2 if cancelled else 3), (seen, events, result.stderr)
+    assert len(seen) == (2 if cancelled or fallback else 3), (seen, events, result.stderr)
     assert seen[0]["max_output_tokens"] == 64 and all(body["max_output_tokens"] == 16 for body in seen[1:])
-    expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)" if cancelled else "Cache keepalive: 2 attempts (2 successful, 0 failed)"
-    assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
-    assert not any(e["event"] == "telegram_keyboard" for e in events)
+    if fallback:
+        cards = [e["message_id"] for e in events if e["event"] == "telegram_keyboard"]
+        assert len(cards) == 1 and cards == [e["message_id"] for e in events if e["event"] == "telegram_keyboard_revoked"]
+    else:
+        expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)" if cancelled else "Cache keepalive: 2 attempts (2 successful, 0 failed)"
+        assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
+        assert not any(e["event"] == "telegram_keyboard" for e in events)
     assert not any(e["event"] == "telegram_send" and "PING" in e["text"] for e in events)

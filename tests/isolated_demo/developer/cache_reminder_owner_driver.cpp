@@ -33,7 +33,9 @@ struct Harness {
   std::vector<std::string> diagnostics;
   std::function<void(std::optional<c::Owner::Observation>)> probe;
   std::uint64_t next = 1, refuse_at = 0;
-  unsigned busy = 0, shows = 0;
+  unsigned busy = 0, shows = 0, paid_runs = 0;
+  b::cache_paid::Owner::Done paid_done;
+  std::optional<std::uint64_t> shown_remaining;
   std::optional<b::CacheNoticeFallback> shown_reason;
   std::optional<b::CacheNoticeSubmission> show_result, withdrawal_result;
   c::Owner owner;
@@ -61,13 +63,26 @@ struct Harness {
             },
             [this](p::channel::UserRoute, b::CacheNoticeProjection value, std::function<void(bool)> done) {
               ++shows;
-              if(auto* card = std::get_if<b::CacheNoticeCard>(&value)) shown_reason = card->fallback;
+              if(auto* card = std::get_if<b::CacheNoticeCard>(&value)) {
+                shown_reason = card->fallback;
+                shown_remaining = card->remaining_seconds;
+              }
               auto result = std::holds_alternative<b::CacheNoticeCard>(value) ? show_result : withdrawal_result;
               if(result) return *result;
               done(true);
               return b::CacheNoticeSubmission::accepted;
             },
-            [this](std::string diagnostic) { diagnostics.push_back(std::move(diagnostic)); }) {}
+            [this](std::string diagnostic) { diagnostics.push_back(std::move(diagnostic)); },
+            [this](m::PaidHeartbeat input, b::cache_paid::Owner::Done done) {
+              REQUIRE(input.key.turn == "turn" && input.key.account == 2 && !paid_done);
+              ++paid_runs;
+              paid_done = std::move(done);
+              return p::Enqueue::queued;
+            },
+            [](m::PaidHeartbeatCancel, b::cache_paid::Owner::CancelDone done) {
+              done(m::PaidHeartbeatCancelReceipt{true});
+              return p::Enqueue::queued;
+            }) {}
   void complete(std::uint64_t id, p::TimerDisposition disposition) {
     auto found = timers.find(id);
     REQUIRE(found != timers.end());
@@ -81,7 +96,7 @@ struct Harness {
     done(std::move(value));
   }
   void start() {
-    owner.settled(route());
+    owner.settled(route(), "turn");
     owner.pump(true);
     REQUIRE(owner.observing());
   }
@@ -92,7 +107,83 @@ struct Harness {
     REQUIRE(owner.drained() && owner.clean() && timers.empty());
   }
 };
+static c::Owner::Observation paid_observation() {
+  auto value = observation(m::cache_configuration::Mode::keep_alive);
+  auto& estimate = std::get<m::reminder::DeadlinePlan>(*value.deadline);
+  value.paid_deadline = m::keepalive::DeadlinePlan{
+      {estimate.key, 2, 3, "turn"}, m::keepalive::Decision::heartbeat, estimate.notice_at - 0.1, estimate.notice_at + 4., 50000, 0, 0};
+  return value;
+}
+static c::Owner::Observation stopped_observation() {
+  auto value = observation(m::cache_configuration::Mode::keep_alive);
+  value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
+  return value;
+}
+static m::PaidHeartbeatReceipt stopped(std::string reason) {
+  m::PaidHeartbeatReceipt value;
+  value.code = m::PaidHeartbeatCode::stopped;
+  value.extent = m::Extent::submitted;
+  value.account.id = 2;
+  value.account.attempts = 1;
+  value.account.release_carrier = true;
+  value.account.stopped = std::move(reason);
+  value.accounted = true;
+  value.accounting = m::usage::Code::ok;
+  return value;
+}
 int main() {
+  for(auto reason : {b::CacheNoticeFallback::renewal_not_confirmed, b::CacheNoticeFallback::reasoning_removed}) {
+    Harness h;
+    h.start();
+    h.observed(paid_observation());
+    h.owner.pump(true);
+    REQUIRE(h.timers.size() == 1);
+    h.complete(1, p::TimerDisposition::due);
+    h.owner.pump(true);
+    REQUIRE(h.paid_runs == 1 && h.paid_done);
+    std::exchange(h.paid_done, {})(stopped(reason == b::CacheNoticeFallback::reasoning_removed ? "reasoning_removed" : "renewal_not_confirmed"));
+    h.owner.pump(true);
+    REQUIRE(bool(h.probe));
+    h.observed(stopped_observation());
+    h.owner.pump(true);
+    REQUIRE(h.timers.size() == 2);
+    h.complete(3, p::TimerDisposition::due);
+    h.owner.pump(true);
+    h.observed(stopped_observation());
+    h.owner.pump(true);
+    REQUIRE(h.shows == 1 && h.shown_reason == reason && h.shown_remaining && *h.shown_remaining <= 4 && h.paid_runs == 1);
+    h.stop();
+  }
+  for(bool changed_epoch : {false, true}) {
+    Harness h;
+    h.start();
+    h.observed(paid_observation());
+    h.owner.pump(true);
+    h.complete(1, p::TimerDisposition::due);
+    h.owner.pump(true);
+    std::exchange(h.paid_done, {})(stopped("renewal_not_confirmed"));
+    h.owner.pump(true);
+    auto next = changed_epoch ? stopped_observation() : paid_observation();
+    if(changed_epoch) std::get<m::reminder::DeadlinePlan>(*next.deadline).key.epoch = "other";
+    h.observed(std::move(next));
+    h.owner.pump(true);
+    REQUIRE(h.timers.empty() && !h.shows && h.paid_runs == 1);
+    h.stop();
+  }
+  {
+    Harness h;
+    h.start();
+    h.observed(paid_observation());
+    h.owner.pump(true);
+    h.complete(1, p::TimerDisposition::due);
+    h.owner.pump(true);
+    h.owner.activity();
+    std::exchange(h.paid_done, {})(stopped("renewal_not_confirmed"));
+    h.owner.pump(true);
+    REQUIRE(h.timers.empty() && !h.shows && !h.probe && h.paid_runs == 1);
+    h.stop();
+  }
+
   {
     Harness h;
     h.start();

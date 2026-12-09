@@ -15420,3 +15420,33 @@ Unsuppressed final log: build/native-resident-cutover-direct/
 paid-installed-memcheck-cancel.log. No external provider request or
 production activation. Post-failed-renewal fallback and paid hot
 Compact remain open; source release gate remains refused.
+
+### Exact post-heartbeat failure reminder
+
+The actual Resident cache owner distinguishes failure of one joined
+paid heartbeat from a general no-eligible-anchor observation. Only
+the exact stopped Book account, joined physical/carrier cleanup and
+accepted accounting receipt may create the failed-renewal notice
+candidate. The candidate carries the old epoch/binding/catalogue and
+immutable paid expiry. A fresh Model observation must still confirm
+that same eligible estimate and an explicitly ineligible paid anchor;
+the notice is capped by both expiries. A new eligible payment, stale
+epoch, unavailable observation, user activity or policy retirement
+does not retain it. The normal due-time notice proof rechecks those
+facts before a physical real card. Reasoning removal has its own
+fixed human-facing explanation. No new payment or replay is
+authorized by this failure path.
+
+Checked Release resident and owner driver rebuilt. Two actual
+installed Telegram/loopback Responses cases remove final usage or
+report reasoning removal from the paid response. Each produces
+exactly one appropriately explained human reminder, joins its
+dismiss/withdrawal and makes exactly two provider requests (one
+ordinary and one heartbeat); no heartbeat text reaches the user.
+The eight prior installed reminder cases and two independent legacy
+deadline oracle cases passed as well (12/12). Owner driver adds
+exact-reason/expiry, replacement, activity and unexpected active
+account cases; owner/lifetime CTest 3/3, actual driver unsuppressed
+Memcheck 0 bytes in use and zero errors. No state topology changed;
+existing verified notice and paid-deadline relations are reused.
+Automatic hot Compact is still outstanding; no deployment.

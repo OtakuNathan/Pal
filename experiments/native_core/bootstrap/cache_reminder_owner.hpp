@@ -49,6 +49,12 @@ private:
   std::optional<channel::UserRoute> latest_;
   std::string latest_turn_;
   std::optional<cache_paid::Owner> paid_;
+  struct FailedRenewal {
+    model::reminder::DeadlineKey key;
+    double expires_at;
+    CacheNoticeFallback reason;
+  };
+  std::optional<FailedRenewal> failed_renewal_;
   std::unique_ptr<Entry> entry_;
   std::optional<Probe> query_;
   std::optional<std::optional<Observation>> query_receipt_;
@@ -107,6 +113,7 @@ private:
       latest_turn_.clear();
     }
     if(paid_) paid_->retire();
+    failed_renewal_.reset();
     requested_ = !forget && latest_.has_value() && !stopping_;
     retire();
   }
@@ -187,7 +194,10 @@ private:
       query_.reset();
       if(initial) {
         requested_ = result == Enqueue::full && latest_.has_value();
-        if(!requested_ && !stopping_) warn("Cache reminder observation admission refused.");
+        if(!requested_) {
+          failed_renewal_.reset();
+          if(!stopping_) warn("Cache reminder observation admission refused.");
+        }
       } else retry();
     }
   }
@@ -240,10 +250,27 @@ private:
     if(stopping_ || request.revision != revision_) return;
     if(!receipt || !receipt->configuration.storage || !receipt->reminder || receipt->reminder->code != model::HostCatalogCode::ok) {
       warn("Cache reminder observation unavailable.");
-      if(!request.initial) retire();
+      if(request.initial) failed_renewal_.reset();
+      else retire();
       return;
     }
     auto* fresh = receipt && receipt->deadline ? std::get_if<model::reminder::DeadlinePlan>(&*receipt->deadline) : nullptr;
+    if(request.initial && failed_renewal_) {
+      // Failure of one exact, physically joined payment is not authority
+      // to retry it, nor to move an estimated reminder to a new epoch.
+      auto failure = std::exchange(failed_renewal_, {});
+      auto policy = fresh ? notice_policy(fresh->mode, std::move(receipt->paid_deadline)) : std::nullopt;
+      if(!fresh || fresh->key != failure->key || policy != CacheNoticeFallback::no_eligible_keepalive_anchor) return;
+      fresh->expires_at = std::min(fresh->expires_at, failure->expires_at);
+      fresh->notice_at = now();
+      if(fresh->expires_at - fresh->notice_at < 1.) return;
+      if(idle && !entry_) open(std::move(request.route), std::move(*fresh), failure->reason);
+      else if(!entry_) {
+        failed_renewal_ = std::move(failure);
+        requested_ = true;
+      }
+      return;
+    }
     if(request.initial && fresh && fresh->mode == model::cache_configuration::Mode::keep_alive && receipt->paid_deadline) {
       if(auto* paid = std::get_if<model::keepalive::DeadlinePlan>(&*receipt->paid_deadline)) {
         if(!idle) {
@@ -269,7 +296,9 @@ private:
       return;
     }
     if(!entry_ || entry_->life->state() != S::Due) return;
-    if(!fresh || !policy || *policy != entry_->card.fallback) {
+    const auto reason = entry_->card.fallback;
+    const bool failed_renewal = reason == CacheNoticeFallback::renewal_not_confirmed || reason == CacheNoticeFallback::reasoning_removed;
+    if(!fresh || !policy || *policy != (failed_renewal ? CacheNoticeFallback::no_eligible_keepalive_anchor : reason)) {
       retire();
       return;
     }
@@ -352,7 +381,18 @@ public:
              receipt.account.renewals > joined->plan.renewals && receipt.account.expires > joined->plan.expires_at)
             requested_ = true;
           else if(receipt.code == model::PaidHeartbeatCode::not_due && receipt.extent == model::Extent::not_submitted) requested_ = true;
-          else warn("Paid cache renewal did not confirm a new deadline.");
+          else {
+            warn("Paid cache renewal did not confirm a new deadline.");
+            if(receipt.code == model::PaidHeartbeatCode::stopped && receipt.account.code == model::keepalive::Code::ok &&
+               receipt.account.id == joined->plan.key.account && !receipt.account.accepted && !receipt.account.in_flight && receipt.account.release_carrier &&
+               receipt.account.attempts > joined->plan.attempts && receipt.accounted && receipt.accounting == model::usage::Code::ok &&
+               !receipt.physical_cleanup && !receipt.carrier_cleanup && joined->plan.expires_at - now() >= 1.) {
+              failed_renewal_.emplace(FailedRenewal{std::move(joined->plan.key.anchor), joined->plan.expires_at,
+                                                    receipt.account.stopped == "reasoning_removed" ? CacheNoticeFallback::reasoning_removed
+                                                                                                   : CacheNoticeFallback::renewal_not_confirmed});
+              requested_ = true;
+            }
+          }
         }
       }
     }

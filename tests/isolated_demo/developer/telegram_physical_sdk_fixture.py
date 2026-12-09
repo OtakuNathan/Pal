@@ -64,6 +64,10 @@ class Bot:
         if isinstance(markup, InlineKeyboardMarkup):
             if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-fallback-dismiss":
                 assert "There is no eligible cache anchor to renew" in kwargs["text"].replace("\\", ""), kwargs["text"]
+            elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-paid-failed":
+                assert "The heartbeat did not confirm a warm-cache renewal" in kwargs["text"].replace("\\", ""), kwargs["text"]
+            elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-paid-reasoning":
+                assert "The provider removed replayed reasoning" in kwargs["text"].replace("\\", ""), kwargs["text"]
             buttons = {button.text: button.callback_data for row in markup.keyboard for button in row}
             _event("telegram_keyboard", message_id=identity, labels=list(buttons))
             self.app.cards.put_nowait(("keyboard", identity, buttons))
@@ -190,6 +194,18 @@ class App:
                     found.add(kind)
 
             await emit("first cache-owner ordinary question", 20)
+            if mode in {"cache-owner-paid-failed", "cache-owner-paid-reasoning"}:
+                text = await next_event()
+                assert text[0] == "text" and "answer 1" in text[2], text
+                kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 12)
+                assert kind == "keyboard" and set(buttons) == {"Compact now", "Dismiss this reminder", "Disable reminders"}
+                await asyncio.sleep(.1)
+                await click(identity, buttons["Dismiss this reminder"])
+                await withdrawal_and_reply(identity, "Cache reminder dismissed")
+                await emit("/quit", 23)
+                closing = await next_event()
+                assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
+                return
             if mode in {"cache-owner-paid", "cache-owner-paid-cancel"}:
                 answer = await next_event()
                 assert answer[0] == "text" and "answer 1" in answer[2], answer
