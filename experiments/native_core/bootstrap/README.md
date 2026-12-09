@@ -2404,3 +2404,38 @@ The common owner retains the runtime/root lease until the exact FF
 receipt, even if a shutdown interrupts the human reply. Such a shutdown
 reports an unresolved control rather than a successful drain. The
 private physical route and stored proposal data are not model input.
+
+### Semantic Compact publishes candidate drafts outside the frozen history
+
+The common human Resident enables the optional Pal continuity
+`memory_candidates` contract for semantic Compact (explicit, automatic
+budget maintenance and portable model handoff). The existing native
+checkpoint validator normalizes those candidates and diagnostics. The
+candidate digest binds the complete validated output, but the installed
+summary contains only the continuity document and rendered context.
+Proposal-free checkpoint identity remains unchanged. Provider-opaque
+Compact is unchanged; it does not fabricate semantic candidates.
+
+Only the exact installed, saved and archive-reconciled Compact receipt
+can release a detached proposal. The human control/turn owner resolves
+its existing authenticated physical route. An FF storage operation
+observes the committed L3 provider and stages the original compact-run
+identity in the existing archive Review catalogue, never creates a
+missing archive, and never submits L3 data. Creation of the Review
+table in the existing catalogue is part of this stage. The final
+human card uses the same review coordinator and token binding as
+`/memory_review`; all durable memory writes still require separate
+human approval. The candidate, card, route and normalization facts
+never enter the semantic summary or a model generation.
+
+For automatic Compact, the ordinary Preflight continuation waits for
+the first exact stage receipt. A failed stage does not undo the
+already committed Compact; the live turn retains the original batch
+and retries it once before its final reply or failed/interrupted
+closure, using the same identity. The physical adapter appends the
+detached card before the existing terminal frame; it does not create
+a second completion or fabricate a successful receipt. Unconfirmed
+publication reports an explicit warning. A successfully staged draft
+can be reopened after restart even if presentation was interrupted.
+The retained failed-stage draft is a live-turn obligation, not a new
+durable outbox across a crash before first successful staging.

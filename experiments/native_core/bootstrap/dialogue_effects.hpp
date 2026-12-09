@@ -15,6 +15,7 @@ struct DialogueTextRecipe {
   bool stream = false;
   std::uint32_t compact_timeout_ms = 30000;
   std::string archive_timezone = "UTC";
+  bool memory_proposals = false;
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;
@@ -52,6 +53,10 @@ public:
   virtual void preview(DialogueTextDelivery) noexcept {}
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}
+  virtual Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept {
+    return Enqueue::invalid;
+  }
+  virtual Enqueue retry_compact_proposals(std::string, std::string, std::function<void()>) noexcept { return Enqueue::invalid; }
   virtual void quiesce() noexcept {}
   virtual ~DialogueTextSink() = default;
 };

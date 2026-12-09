@@ -19,9 +19,11 @@ class SemanticCompactProjection {
   ir::FrozenInput prefix_;
   model::HostCataloguePreparation preparation_;
   std::optional<std::uint64_t> measured_visible_;
+  bool accepts_candidates_;
 
-  SemanticCompactProjection(model::replay::CatalogBinding binding, model::HostCompactRoute route, ir::FrozenInput prefix, model::HostCataloguePreparation input)
-      : binding_(std::move(binding)), route_(route), prefix_(std::move(prefix)), preparation_(std::move(input)) {}
+  SemanticCompactProjection(model::replay::CatalogBinding binding, model::HostCompactRoute route, ir::FrozenInput prefix, model::HostCataloguePreparation input,
+                            bool accepts_candidates)
+      : binding_(std::move(binding)), route_(route), prefix_(std::move(prefix)), preparation_(std::move(input)), accepts_candidates_(accepts_candidates) {}
   static std::uint64_t visible_estimate(std::string_view text) noexcept {
     std::uint64_t ascii = 0, other = 0;
     for(unsigned char c : text) {
@@ -35,7 +37,7 @@ public:
   using Prepared = std::variant<SemanticCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run,
-                                        std::optional<model::HostPortableHandoff> handoff = {}) {
+                                        std::optional<model::HostPortableHandoff> handoff = {}, bool accepts_candidates = false) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff) || !selected.compact_route->visible_tokens)
@@ -60,6 +62,12 @@ public:
         "\nNo external snapshots are available. Retained references must be empty. "
         "The final visible JSON checkpoint must not exceed " +
         std::to_string(route.visible_tokens) + " tokens.";
+    if(accepts_candidates)
+      instruction += "\nOptional memory_candidates: at most five useful durable facts or reusable cases. Empty is valid. "
+                     "All candidates require human approval before durable storage. Each has kind (fact or case), title, summary, source_excerpt; "
+                     "optional why_durable, confidence, task_id, topics. Cases require star with non-empty situation, task, action, result. "
+                     "Facts omit star. Do not extract jokes, speculation, temporary progress, unconfirmed intent or behavior rules; "
+                     "do not propose tasks or procedures unless explicitly requested as memory. Include memory_candidates in the same JSON object.";
     auto scope = "compact:" + run;
     ir::Message tail{ir::Role::user, {ir::Text{std::move(instruction)}}, scope + ":request"};
     tail.semantic_kind = "compaction_request";
@@ -74,7 +82,7 @@ public:
     input.require_active_route = true;
     input.semantic_checkpoint = true;
     input.portable_handoff = std::move(handoff);
-    return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(input));
+    return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(input), accepts_candidates);
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   using Binding = std::variant<model::BoundGenerateOpening, model::HostCataloguePrepared, model::Failure>;
@@ -116,7 +124,7 @@ public:
     }
     if(!measured_visible_ || !ir::valid_utf8(document) || visible_estimate(document) > *measured_visible_)
       return CompactCandidateFailure{history::checkpoint::Code::validation, "semantic compact visible output exceeds bound"};
-    auto validated = prepare_compact_text(document);
+    auto validated = prepare_compact_text(document, accepts_candidates_);
     if(auto* failure = std::get_if<CompactCandidateFailure>(&validated)) return std::move(*failure);
     auto value = std::get<CompactTextCandidate>(std::move(validated));
     if(visible_estimate(value.rendered) > *measured_visible_)

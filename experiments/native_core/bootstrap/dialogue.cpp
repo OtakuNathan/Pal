@@ -853,6 +853,18 @@ class DialogueOwner::Impl {
       }
     }
     report.ready = healthy && !report.cleanup;
+    // A candidate becomes a separate owner-side proposal only after
+    // the exact Compact installation, checkpoint and archive receipt.
+    if(report.ready && report.installed && report.checkpoint && report.checkpoint->transport.ok() && report.checkpoint->reply.failure.ok() &&
+       report.reconciliation && archive_complete(*report.reconciliation) && !report.failure && !report.candidate_failure && !report.cancelled) {
+      if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate)) {
+        report.proposal_diagnostics = text->value.proposal_diagnostics;
+        if(text->value.proposal) {
+          text->value.proposal->batch = "compact_" + current.input.run;
+          report.proposal = std::move(text->value.proposal);
+        }
+      }
+    }
     if(handoff_) {
       const bool complete = report.ready && report.installed && report.checkpoint && report.checkpoint->transport.ok() &&
                             report.checkpoint->reply.failure.ok() && report.reconciliation && archive_complete(*report.reconciliation) && !report.failure &&
@@ -915,7 +927,8 @@ class DialogueOwner::Impl {
     } else {
       auto projection = SemanticCompactProjection::prepare(
           current.source, std::move(selected), std::move(policy), input.limits, input.run,
-          handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt);
+          handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt,
+          current.input.memory_proposals);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
@@ -2019,8 +2032,15 @@ public:
     if(auto* error = std::get_if<DialogueFault>(&captured)) return finish_handoff(true, std::move(*error));
     auto [source, fixed] = std::get<std::pair<pr::CompactProjection, ir::MessageBatch>>(std::move(captured));
     handoff.fixed = std::move(fixed);
-    auto step = start_compact({handoff.options.run, handoff.timestamp, handoff.options.timezone, handoff.proposal.target.generation, handoff.request.policy,
-                               handoff.request.limits, handoff.options.timeout_ms},
+    auto step = start_compact({handoff.options.run,
+                               handoff.timestamp,
+                               handoff.options.timezone,
+                               handoff.proposal.target.generation,
+                               handoff.request.policy,
+                               handoff.request.limits,
+                               handoff.options.timeout_ms,
+                               {},
+                               handoff.options.memory_proposals},
                               std::move(source));
     if(auto* error = std::get_if<DialogueFault>(&step)) return finish_handoff(true, std::move(*error));
     return step;

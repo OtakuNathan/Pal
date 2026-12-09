@@ -605,7 +605,8 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         }
         successor = persisted_authors(*profile);
       }
-      confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms, std::move(successor)});
+      confirmed.handoff.emplace(
+          DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms, std::move(successor), options_.review});
     }
     if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
     return selection_result(joiner.finish(owner, owner.control(std::move(confirmed))));
@@ -637,7 +638,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     std::optional<std::vector<prompt::EpochContribution>> successor;
     if(identity_->persisted()) successor = persisted_authors(*profile);
     return compact_result(joiner.finish(owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(),
-                                                              options_.compact_ms, std::move(successor)})));
+                                                              options_.compact_ms, std::move(successor), options_.review})));
   }
   HumanReply compact_result(std::optional<DialogueStep> step) {
     if(!step) return HumanFailed{HumanError::compact_wait};
@@ -806,7 +807,8 @@ public:
                          options_.request_ms,
                          options_.stream && route->supports_streaming,
                          options_.compact_ms,
-                         identity_->archive_timezone()},
+                         identity_->archive_timezone(),
+                         options_.review},
                         std::move(epoch)};
   }
   PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
@@ -929,7 +931,7 @@ public:
       if(facts.stage == control::PendingStage::confirm) {
         auto id = identifier();
         if(!id) return resident_finish(HumanFailed{HumanError::handoff_prepare});
-        confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms});
+        confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms, {}, options_.review});
         if(!resident_phase_.dispatch<RE::ProfileQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
         // The producer starts only after the effect port reserves the
         // entire control. The exact human permit survives this read.
@@ -956,7 +958,8 @@ public:
       auto id = identifier();
       if(!id) return resident_finish(HumanFailed{HumanError::compact_prepare});
       auto timezone = args.empty() ? identity_->archive_timezone() : std::move(args[0]);
-      auto work = DialogueCompactInput{std::move(*id), std::move(*now), std::move(timezone), generation_, policy(), limits(), options_.compact_ms};
+      auto work =
+          DialogueCompactInput{std::move(*id), std::move(*now), std::move(timezone), generation_, policy(), limits(), options_.compact_ms, {}, options_.review};
       if(!resident_phase_.dispatch<RE::ProfileQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       return HumanResidentQuery{IdentityPromptRead{}, HumanProfileRead{std::move(work), {}}};
     }

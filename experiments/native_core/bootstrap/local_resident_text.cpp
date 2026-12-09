@@ -138,6 +138,12 @@ class LocalResidentTextChannel::Impl {
     std::optional<DialogueTextDiagnostic> diagnostic;
     std::string preview_prefix;
     bool preview_paused = false;
+    std::vector<ReviewResponse> proposals;
+    struct FailedProposal {
+      CompactProposalDraft draft;
+      ReviewResponse failure;
+    };
+    std::vector<FailedProposal> failed_proposals;
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -171,6 +177,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<ControlRoute> control_route_, configuration_route_;
   LocalConfigurationPort configuration_port_;
   LocalCataloguePort catalogue_;
+  std::optional<channel::HumanFrames> catalogue_stage_;
   LocalReviewPort review_;
   // Only published cards can authorize an exact selection. Scope is
   // allocated by the physical owner, not supplied by the peer.
@@ -339,25 +346,68 @@ class LocalResidentTextChannel::Impl {
     auto frames = request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(std::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
   }
-  void catalogue_reply(HumanReplyRoute route, channel::HumanFrames frames) {
-    if(!on_owner() || !socket_ || !control_route_ || control_route_->route.scope != route.scope || control_route_->route.request != route.request) return;
+  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted) {
+    // The durable revision remains authoritative; a bounded recent-card
+    // table resolves only issued physical selections.
+    std::erase_if(review_bindings_, [&](auto const& entry) { return entry.binding.batch == binding.batch; });
+    if(admitted && !binding.actions.empty()) {
+      if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
+      review_bindings_.push_back({route.scope, std::move(binding)});
+    }
+  }
+  static ReviewResponse proposal_warning(std::string text) {
+    return {{channel::TextDelta{"\n\nMemory proposal publication unconfirmed: " + std::move(text)}}, {}};
+  }
+  static std::vector<ReviewBinding> append_proposals(channel::HumanFrames& frames, std::vector<ReviewResponse> proposals) {
+    std::vector<ReviewBinding> bindings;
+    if(proposals.empty() || frames.empty()) return bindings;
+    auto terminal = std::move(frames.back());
+    frames.pop_back();
+    for(auto& response : proposals) {
+      for(auto& frame : response.frames) {
+        if(std::holds_alternative<channel::Completed>(frame)) continue;
+        if(auto* failure = std::get_if<channel::PresentationFailure>(&frame))
+          frames.emplace_back(channel::TextDelta{"\n\nMemory proposal publication unconfirmed: " + std::move(failure->diagnostic)});
+        else frames.push_back(std::move(frame));
+      }
+      if(response.binding) bindings.push_back(std::move(*response.binding));
+    }
+    frames.push_back(std::move(terminal));
+    return bindings;
+  }
+  void catalogue_reply(HumanReplyRoute route, channel::HumanFrames frames, std::vector<ReviewResponse> proposals = {}) {
+    if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
-    admission(socket_->deliver(route, std::move(exact->external), std::move(frames)));
+    auto bindings = append_proposals(frames, std::move(proposals));
+    auto admitted = socket_->deliver(route, std::move(exact->external), std::move(frames));
+    for(auto& binding : bindings) publish_binding(route, std::move(binding), admitted.accepted());
+    admission(std::move(admitted));
     wake();
+  }
+  void catalogue_result(HumanReplyRoute route, CatalogueResponse response) {
+    if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
+    if(!response.proposal) return catalogue_reply(route, std::move(response.frames));
+    auto authority = socket_->user_route(route, control_route_->external, session_);
+    if(!authority) return catalogue_reply(route, std::move(response.frames), {proposal_warning("human route unavailable")});
+    catalogue_stage_.emplace(std::move(response.frames));
+    ReviewRequest work{response.proposal->batch, {}, socket_->interaction_capable(route), std::move(response.proposal)};
+    auto admitted = review_(std::move(work), std::move(*authority), [this, route](ReviewResponse staged) {
+      if(!catalogue_stage_ || !control_route_ || control_route_->route != route) return;
+      auto frames = std::exchange(catalogue_stage_, {});
+      if(!staged.ok) ++report_.proposal_stage_failed;
+      catalogue_reply(route, std::move(*frames), {std::move(staged)});
+    });
+    if(admitted != Enqueue::queued) {
+      auto frames = std::exchange(catalogue_stage_, {});
+      ++report_.proposal_stage_failed;
+      catalogue_reply(route, std::move(*frames), {proposal_warning("native staging admission refused")});
+    }
   }
   void review_reply(HumanReplyRoute route, ReviewResponse response) {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
     auto admitted = socket_->deliver(route, std::move(exact->external), std::move(response.frames));
-    if(response.binding) {
-      // The durable revision is authoritative; a bounded recent-card
-      // table merely resolves already rendered physical selections.
-      std::erase_if(review_bindings_, [&](auto const& entry) { return entry.binding.batch == response.binding->batch; });
-      if(admitted.accepted() && !response.binding->actions.empty()) {
-        if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
-        review_bindings_.push_back({route.scope, std::move(*response.binding)});
-      }
-    }
+    if(response.binding) publish_binding(route, std::move(*response.binding), admitted.accepted());
     admission(std::move(admitted));
     wake();
   }
@@ -453,7 +503,7 @@ class LocalResidentTextChannel::Impl {
         // receipt. Ordinary generation cannot overtake it.
         control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
         auto admitted = catalogue_(HumanLine{std::move(command.text), route.scope},
-                                   [this, route](channel::HumanFrames result) { catalogue_reply(route, std::move(result)); });
+                                   [this, route](CatalogueResponse result) { catalogue_result(route, std::move(result)); });
         if(admitted != Enqueue::queued)
           catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                           : "Native catalogue control admission refused."));
@@ -547,6 +597,7 @@ class LocalResidentTextChannel::Impl {
     ingress_.reset();
     catalogue_ = {};
     review_ = {};
+    catalogue_stage_.reset();
     review_bindings_.clear();
     classify_ = {};
     retire_advice_ = {};
@@ -729,6 +780,62 @@ public:
     if(admitted.accepted()) target->preview_prefix += value.text;
     else target->preview_paused = true;
   }
+  void record_stage(CompactProposalDraft proposal, ReviewResponse response) {
+    if(!pending_) return;
+    if(response.ok) pending_->proposals.push_back(std::move(response));
+    else {
+      ++report_.proposal_stage_failed;
+      pending_->failed_proposals.push_back({std::move(proposal), std::move(response)});
+    }
+  }
+  Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft proposal, std::function<void()> done) noexcept {
+    if(!on_owner() || !socket_ || !done || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message)
+      return Enqueue::invalid;
+    auto route = pending_->route;
+    auto authority = socket_->user_route(route, pending_->external, session_);
+    if(!authority) {
+      record_stage(std::move(proposal), proposal_warning("human route unavailable"));
+      return Enqueue::invalid;
+    }
+    ReviewRequest work{proposal.batch, {}, socket_->interaction_capable(route), proposal};
+    auto admitted = review_(std::move(work), std::move(*authority), [this, route, proposal, done = std::move(done)](ReviewResponse staged) mutable {
+      if(pending_ && pending_->route == route) record_stage(std::move(proposal), std::move(staged));
+      done();
+    });
+    if(admitted != Enqueue::queued) record_stage(std::move(proposal), proposal_warning("native staging admission refused"));
+    return admitted;
+  }
+  void retry_next_proposal(HumanReplyRoute route, std::function<void()> done) {
+    // At most one retry per failed draft, in order, using its original
+    // stable identity and exact physical human route. No provider submit.
+    while(pending_ && pending_->route == route && !pending_->failed_proposals.empty()) {
+      auto failed = std::move(pending_->failed_proposals.front());
+      pending_->failed_proposals.erase(pending_->failed_proposals.begin());
+      ++report_.proposal_stage_retried;
+      auto authority = socket_->user_route(route, pending_->external, session_);
+      if(authority) {
+        ReviewRequest work{failed.draft.batch, {}, socket_->interaction_capable(route), std::move(failed.draft)};
+        auto admitted = review_(std::move(work), std::move(*authority), [this, route, done](ReviewResponse staged) mutable {
+          if(pending_ && pending_->route == route) {
+            if(!staged.ok) ++report_.proposal_stage_failed;
+            pending_->proposals.push_back(std::move(staged));
+          }
+          retry_next_proposal(route, std::move(done));
+        });
+        if(admitted == Enqueue::queued) return;
+      }
+      ++report_.proposal_stage_failed;
+      pending_->proposals.push_back(std::move(failed.failure));
+    }
+    done();
+  }
+  Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()> done) noexcept {
+    if(!on_owner() || !socket_ || !done || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message ||
+       pending_->failed_proposals.empty())
+      return Enqueue::invalid;
+    retry_next_proposal(pending_->route, std::move(done));
+    return Enqueue::queued;
+  }
   Reply::Result enqueue(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding)
       return DeliveryRejected{"native text reply route is stale"};
@@ -739,7 +846,10 @@ public:
       return DeliveryRejected{"native presentation prefix mismatch"};
     }
     value.text.erase(0, pending_->preview_prefix.size());
-    auto observed = socket_->deliver(pending_->route, std::move(pending_->external), answer_reply(std::move(value.text)));
+    auto frames = answer_reply(std::move(value.text));
+    auto bindings = append_proposals(frames, std::move(pending_->proposals));
+    auto observed = socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames));
+    for(auto& binding : bindings) publish_binding(pending_->route, std::move(binding), observed.accepted());
     admission(observed);
     if(!observed.accepted()) return DeliveryRejected{"native local outbox refused reply"};
     return OutboxAccepted{std::move(value.binding)};
@@ -759,7 +869,12 @@ public:
                                                 : "Native human request did not produce a reply.";
         frames = value.kind == ExitKind::interrupted && value.memory == MemoryStatus::closed ? interrupted_reply() : error_reply(std::move(description));
       }
-      admission(socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames)));
+      for(auto& failed : pending_->failed_proposals) pending_->proposals.push_back(std::move(failed.failure));
+      pending_->failed_proposals.clear();
+      auto bindings = append_proposals(frames, std::move(pending_->proposals));
+      auto admitted = socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames));
+      for(auto& binding : bindings) publish_binding(pending_->route, std::move(binding), admitted.accepted());
+      admission(std::move(admitted));
     }
     pending_.reset();
     wake();
@@ -816,6 +931,13 @@ Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noex
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
 void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }
+Enqueue LocalResidentTextChannel::stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft proposal,
+                                                         std::function<void()> done) noexcept {
+  return impl_->stage_compact_proposal(std::move(binding), std::move(message), std::move(proposal), std::move(done));
+}
+Enqueue LocalResidentTextChannel::retry_compact_proposals(std::string binding, std::string message, std::function<void()> done) noexcept {
+  return impl_->retry_compact_proposals(std::move(binding), std::move(message), std::move(done));
+}
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }
 void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(std::move(done)); }
 LocalResidentChannelReport LocalResidentTextChannel::report() const { return impl_->report(); }

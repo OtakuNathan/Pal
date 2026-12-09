@@ -13056,3 +13056,68 @@ Compact candidate publication, recall, broader plugin/producer
 composition and the legacy production entry remain open. The
 public run gate still lists 18 legacy construction/effect sites.
 No production activation or remote CI.
+
+### Actual semantic Compact publishes separate human memory proposals
+
+The common Native human Resident now enables the existing optional
+Pal continuity memory-candidate schema for explicit, automatic-budget
+and portable-handoff semantic Compact. Candidate normalization uses
+the existing native validator (including optional malformed-item
+diagnostics and candidate count limit). The candidate identity binds
+the full validated document; proposal-free identity is unchanged.
+The installed summary's rendered text and structured owner summary
+exclude both candidate and normalization fields. Provider-opaque
+Compact remains distinct and does not fabricate candidates.
+
+After the real Compact history installation, durable checkpoint and
+archive-reconciliation receipt, the Dialogue owner releases one
+detached proposal with the stable compact-run identity. The actual
+human control or active-turn owner resolves its exact physical route.
+The FF storage worker observes the committed SQLite provider and
+stages the existing Review catalogue transaction, provisioning only
+the Review table within an existing archive. No model data selects a
+provider or gains submission authority. The resulting card and token
+binding are the existing Native Review presentation; nothing is
+submitted to L3 before a separate human final decision.
+
+Automatic Compact completion does not release the subsequent model
+preflight until the first exact staging receipt. On a failure, the
+already committed Compact is not rolled back; the failed original
+draft remains in the live turn and is retried once using identical
+identity before its final reply or failed/interrupted closure.
+Staging refusals and retries are counted in the owner close audit.
+A publication failure produces a human warning without replacing the
+Compact or model outcome with a fabricated failure/success. One
+terminal physical batch carries the detached cards and the existing
+terminal; a successfully staged draft remains accessible after cold
+restart. Unsuccessful staging before a crash remains a live-turn
+retention limitation, not a claimed durable cross-restart outbox.
+
+Actual private runtime fixtures compare the complete staged state
+and card against pinned independent Python legacy normalization and
+stage behavior. They cover manual Compact, cold restore, automatic
+Compact with durable draft observed before the next real model
+request, a deliberately refused first stage followed by exact retry
+at final reply, retry after resumed model refusal, portable model
+handoff, malformed optional candidates, invalid Compact and
+persistent stage refusal. The real L3 repository contains no new
+facts, mutations or provider receipts from candidate publication.
+Candidate title/body/source do not enter subsequent ordinary model
+requests, including after cold restore.
+
+The focused generated DialoguePhase conformance and proposal/auto
+Compact TLC suites passed five positive models and sixteen expected
+mutant counterexamples (including early stage, wrong human route,
+premature continuation, lost failed draft, wrong retry identity and
+semantic contamination). The full production composition and other
+Memory service operations remain open. Public run admission remains
+unchanged; no production activation or remote CI.
+
+Final focused validation: 26 actual Compact-proposal/Review cases,
+11 existing automatic Compact cases, 16 related dialogue variants
+and 14 rebuilt native CTests passed. Actual Memcheck on manual/cold
+restore, automatic stage, retry, handoff and final failed-generation
+retry lifetimes reported zero definite, indirect or possible loss
+and zero access errors, without suppressions. Logs:
+`build/native-resident-cutover-direct/compact-proposal-*`.
+The source gate still reports 18 legacy construction/effect sites.

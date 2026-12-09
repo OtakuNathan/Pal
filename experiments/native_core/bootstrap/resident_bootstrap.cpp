@@ -100,6 +100,11 @@ class CommonTextService final : public LoopService {
         HumanReply{std::move(value)});
     return human_frames(std::move(events), shown, std::move(prefix));
   }
+  static std::optional<CompactProposalDraft> take_proposal(HumanReply& reply) {
+    if(auto* compact = std::get_if<DialogueCompactReport>(&reply)) return std::move(compact->proposal);
+    if(auto* handoff = std::get_if<DialogueHandoffReport>(&reply); handoff && handoff->compact) return std::move(handoff->compact->proposal);
+    return {};
+  }
   static channel::HumanFrames control_frames(HumanResidentReply value) {
     std::vector<DisplayEvent> events;
     auto output = [&events](DisplayKind kind, Json body) {
@@ -218,7 +223,7 @@ class CommonTextService final : public LoopService {
     advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle));
     return Enqueue::queued;
   }
-  Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
+  Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
     if(continuation_) return Enqueue::full;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
@@ -233,7 +238,8 @@ class CommonTextService final : public LoopService {
           else reply->reply = HumanFailed{HumanError::not_ready};
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }
-      done(control_frames(std::move(*reply)));
+      auto proposal = take_proposal(reply->reply);
+      done({control_frames(std::move(*reply)), std::move(proposal)});
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(std::move(step));
@@ -251,20 +257,21 @@ class CommonTextService final : public LoopService {
           auto final = std::get<HumanResidentReply>(std::move(advanced));
           auto recipe = std::move(final.recipe);
           auto generation = final.catalogue_generation;
+          auto proposal = take_proposal(final.reply);
           auto frames = control_frames(std::move(final));
-          return DialogueControlPublication{std::move(recipe), generation,
-                                            [done = std::move(done), frames = std::move(frames)](std::optional<DialogueCode> failed) mutable {
-                                              if(failed) {
-                                                Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
-                                                if(!frames.empty()) {
-                                                  if(auto* prior = std::get_if<channel::PresentationFailure>(&frames.back()))
-                                                    diagnostic["prior_error"] = std::move(prior->diagnostic);
-                                                  frames.pop_back(); // replace the single terminal
-                                                }
-                                                frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostic.dump()});
-                                              }
-                                              done(std::move(frames));
-                                            }};
+          return DialogueControlPublication{
+              std::move(recipe), generation,
+              [done = std::move(done), frames = std::move(frames), proposal = std::move(proposal)](std::optional<DialogueCode> failed) mutable {
+                if(failed) {
+                  Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
+                  if(!frames.empty()) {
+                    if(auto* prior = std::get_if<channel::PresentationFailure>(&frames.back())) diagnostic["prior_error"] = std::move(prior->diagnostic);
+                    frames.pop_back(); // replace the single terminal
+                  }
+                  frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostic.dump()});
+                }
+                done({std::move(frames), std::move(proposal)});
+              }};
         });
     if(admitted != Enqueue::queued) {
       continuation_.reset();
@@ -379,7 +386,7 @@ public:
     channel_directory_.emplace();
     if(!socket->start(
            loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
-           [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
+           [this](HumanLine line, LocalCatalogueDone done) { return catalogue(std::move(line), std::move(done)); },
            [this](ReviewRequest request, channel::UserRoute route, LocalReviewDone done) {
              return review(std::move(request), std::move(route), std::move(done));
            },
@@ -412,8 +419,8 @@ public:
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || !done) return Enqueue::full;
-    auto provider = review_provider_ ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
-    if(review_provider_ && !provider) return Enqueue::full;
+    auto provider = !request.stage && review_provider_ ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     review_active_ = true;
     auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider),
                                       [this, done = std::move(done)](ReviewResponse response) mutable {
@@ -553,7 +560,9 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                          {"configuration_failed", service.channel_close.configuration_failed},
                          {"route_writes", service.channel_close.route_writes},
                          {"route_committed", service.channel_close.route_committed},
-                         {"route_write_failed", service.channel_close.route_write_failed}})
+                         {"route_write_failed", service.channel_close.route_write_failed},
+                         {"proposal_stage_failed", service.channel_close.proposal_stage_failed},
+                         {"proposal_stage_retried", service.channel_close.proposal_stage_retried}})
              ? ResidentBootstrapCode::clean
              : ResidentBootstrapCode::output_failed;
 }

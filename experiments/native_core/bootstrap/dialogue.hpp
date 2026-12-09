@@ -185,6 +185,7 @@ struct DialogueHandoffOptions {
   // Read only upon explicit compact confirmation. The detached next
   // preamble is for post-compact advice, never the source projection.
   std::optional<std::vector<prompt::EpochContribution>> next_authors{};
+  bool memory_proposals = false;
 };
 struct DialogueConfirmSelection {
   DialogueTicket advice;
@@ -213,6 +214,7 @@ struct DialogueCompactInput {
   model::budget::Limits limits;
   std::uint32_t timeout_ms;
   std::optional<std::vector<prompt::EpochContribution>> next_authors{};
+  bool memory_proposals = false;
 };
 struct DialogueCompactReport {
   std::string run;
@@ -234,6 +236,8 @@ struct DialogueCompactReport {
   std::optional<MemoryArchiveReconcileJoin> reconciliation;
   std::optional<model::usage::Code> accounting_failure;
   model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
+  std::optional<CompactProposalDraft> proposal;
+  std::size_t proposal_diagnostics = 0;
 };
 struct DialogueHandoffReport {
   bool ready = false;

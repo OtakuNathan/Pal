@@ -202,6 +202,7 @@ class DialogueTextEffects::Impl {
   std::optional<DialogueWait> waiting_;
   std::optional<IdentityPromptWait> identity_wait_;
   AutoProfilePort auto_profile_;
+  std::optional<DialogueActiveCompact> compact_stage_receipt_;
   bool auto_cancelled_ = false;
   struct Side {
     std::string binding, message;
@@ -474,6 +475,42 @@ class DialogueTextEffects::Impl {
     }
     return fault_pending({FaultKind::closure_pending, Extent::uncertain, "missing native record boundary"});
   }
+  void deliver_sealed_reply(Ticket ticket) {
+    if(!active_ || !pending_) return;
+    auto* work = std::get_if<Request<Reply>>(&*pending_);
+    if(!work || !same(work->ticket, ticket)) return;
+    auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
+    if(!closing || !active_->text) return fault_pending({FaultKind::stale, Extent::not_applied, "no exact sealed native answer"});
+    auto accepted = std::move(*active_->text);
+    active_->text.reset();
+    std::string body;
+    body.reserve(accepted.source.bytes);
+    for(auto const& part : accepted.source.response->message.parts)
+      if(auto* text = std::get_if<ir::Text>(&part)) body += text->text;
+    if(body.size() != accepted.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native accepted text extent changed"});
+    else if(!closing->prompt_debug) complete<Reply>(sink_->enqueue({active_->binding, active_->message, std::move(body)}));
+    else {
+      auto delivered = sink_->enqueue({active_->binding, active_->message, body});
+      if(std::holds_alternative<DeliveryRejected>(delivered)) complete<Reply>(std::move(delivered));
+      else start_reply_debug(closing->ticket, active_->lease.turn_id, std::move(body), std::move(delivered));
+    }
+  }
+  void complete_active_compact(DialogueActiveCompact value) {
+    if(auto* opened = std::get_if<DialogueOpened>(&value.next)) {
+      active_->boundary = *opened;
+      return complete<Compact>(Compact::Result{CompactionInstalled{}});
+    }
+    auto observed = extent(value.report.extent);
+    auto terminal = std::visit([](auto item) -> DialogueStep { return std::move(item); }, std::move(value.next));
+    return fail_step<Compact>(std::move(terminal), observed);
+  }
+  void finish_compact_stage(Ticket ticket) {
+    if(!pending_ || !compact_stage_receipt_) return;
+    auto* work = std::get_if<Request<Compact>>(&*pending_);
+    if(!work || !same(work->ticket, ticket)) return;
+    auto value = std::exchange(compact_stage_receipt_, {});
+    complete_active_compact(std::move(*value));
+  }
   void consume(DialogueStep step) {
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->delta && active_ && pending_ && std::holds_alternative<Request<Generate>>(*pending_)) {
@@ -520,13 +557,17 @@ class DialogueTextEffects::Impl {
     }
     if(std::holds_alternative<Request<Compact>>(*pending_)) {
       if(auto* compacted = std::get_if<DialogueActiveCompact>(&step)) {
-        if(auto* opened = std::get_if<DialogueOpened>(&compacted->next)) {
-          active_->boundary = *opened;
-          return complete<Compact>(Compact::Result{CompactionInstalled{}});
+        if(compacted->report.proposal) {
+          auto proposal = std::move(*compacted->report.proposal);
+          compacted->report.proposal.reset();
+          auto ticket = std::get<Request<Compact>>(*pending_).ticket;
+          compact_stage_receipt_.emplace(std::move(*compacted));
+          auto admitted =
+              sink_->stage_compact_proposal(active_->binding, active_->message, std::move(proposal), [this, ticket] { finish_compact_stage(ticket); });
+          if(admitted == Enqueue::queued) return;
+          return finish_compact_stage(ticket);
         }
-        auto observed = extent(compacted->report.extent);
-        auto terminal = std::visit([](auto value) -> DialogueStep { return std::move(value); }, std::move(compacted->next));
-        return fail_step<Compact>(std::move(terminal), observed);
+        return complete_active_compact(std::move(*compacted));
       }
       return fail_step<Compact>(std::move(step), Extent::not_applied);
     }
@@ -592,7 +633,7 @@ class DialogueTextEffects::Impl {
       return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
     consume(owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), recipe_->archive_timezone, recipe_->policy.generation,
                                             recipe_->policy.request, recipe_->limits, recipe_->compact_timeout_ms,
-                                            std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
+                                            std::get<std::vector<prompt::EpochContribution>>(std::move(value)), recipe_->memory_proposals}));
   }
   void begin(Request<Open>& request) {
     auto user = std::move(request.input.opening);
@@ -821,8 +862,19 @@ public:
     if(auto* open = std::get_if<Request<Open>>(&*pending_)) {
       if(active_) fault_pending({FaultKind::stale, Extent::not_applied, "existing native record"});
       else begin(*open);
-    } else if(std::holds_alternative<Request<CloseTurn>>(*pending_)) continue_close();
-    else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
+    } else if(std::holds_alternative<Request<CloseTurn>>(*pending_)) {
+      // A failed or interrupted model round can have a committed Compact
+      // proposal too. Retry its staged owner data before final closure.
+      auto admitted = active_ ? sink_->retry_compact_proposals(active_->binding, active_->message,
+                                                               [this, ticket] {
+                                                                 if(pending_) {
+                                                                   auto* work = std::get_if<Request<CloseTurn>>(&*pending_);
+                                                                   if(work && same(work->ticket, ticket)) continue_close();
+                                                                 }
+                                                               })
+                              : Enqueue::invalid;
+      if(admitted != Enqueue::queued) continue_close();
+    } else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
     else if(auto* preflight = std::get_if<Request<Preflight>>(&*pending_)) {
       auto* opened = std::get_if<DialogueOpened>(&active_->boundary);
       if(opened && preflight->input.mode == RoundMode::ordinary) consume(owner_->preflight(opened->ticket));
@@ -857,19 +909,9 @@ public:
          text.source.bytes != active_->text->source.bytes)
         fault_pending({FaultKind::stale, Extent::not_applied, "no exact sealed native answer"});
       else {
-        auto accepted = std::move(*active_->text);
-        active_->text.reset();
-        std::string body;
-        body.reserve(accepted.source.bytes);
-        for(auto const& part : accepted.source.response->message.parts)
-          if(auto* text = std::get_if<ir::Text>(&part)) body += text->text;
-        if(body.size() != accepted.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native accepted text extent changed"});
-        else if(!closing->prompt_debug) complete<Reply>(sink_->enqueue({active_->binding, active_->message, std::move(body)}));
-        else {
-          auto delivered = sink_->enqueue({active_->binding, active_->message, body});
-          if(std::holds_alternative<DeliveryRejected>(delivered)) complete<Reply>(std::move(delivered));
-          else start_reply_debug(closing->ticket, active_->lease.turn_id, std::move(body), std::move(delivered));
-        }
+        auto ticket = std::get<Request<Reply>>(*pending_).ticket;
+        auto admitted = sink_->retry_compact_proposals(active_->binding, active_->message, [this, ticket] { deliver_sealed_reply(ticket); });
+        if(admitted != Enqueue::queued) deliver_sealed_reply(ticket);
       }
     } else fault_pending({FaultKind::unsupported, Extent::not_applied, "human text owner does not accept this effect"});
     return Enqueue::queued;
@@ -887,7 +929,7 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_ || side_ || side_wait_ || (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
+    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
       return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;

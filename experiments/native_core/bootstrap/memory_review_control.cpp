@@ -1,5 +1,6 @@
 #include "memory_review_control.hpp"
 #include "../history/review_coordinator.hpp"
+#include "../history/l3_inventory.hpp"
 #include "../history/review_presentation.hpp"
 #include "pal_native/static_flow.hpp"
 #include <filesystem>
@@ -65,18 +66,29 @@ OpenResult open_review(OpenJob job) {
   auto memory = fs::path(job.root) / "memory";
   std::error_code error;
   auto directory = fs::symlink_status(memory, error);
-  if(absent_path(directory, error)) return absent(std::move(job.request.batch));
+  if(absent_path(directory, error))
+    return job.request.stage ? OpenResult{OpenCode::storage, "Native memory proposal storage unavailable."} : absent(std::move(job.request.batch));
   if(error || !fs::is_directory(directory)) return {OpenCode::storage, "Native memory review directory unavailable."};
   auto catalog = memory / "archive.sqlite3";
   auto observed = fs::symlink_status(catalog, error);
-  if(absent_path(observed, error)) return absent(std::move(job.request.batch));
+  if(absent_path(observed, error))
+    return job.request.stage ? OpenResult{OpenCode::storage, "Native memory proposal catalog unavailable."} : absent(std::move(job.request.batch));
   if(error || !fs::is_regular_file(observed)) return {OpenCode::storage, "Native memory review catalog unavailable."};
 
   // The coordinator executes unchanged on this FF work receipt's
   // storage-owner thread. No foreign DB object or synchronous secondary
   // lane is constructed on the resident owner.
+  std::string stage_provider;
+  if(job.request.stage) {
+    // Observe the actual selected provider on the FF storage worker;
+    // the committed review source never chooses its own provider.
+    namespace l3 = memory::l3_inventory;
+    auto observed = l3::providers(job.root, persistence::Descriptor(::open(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    if(!std::holds_alternative<l3::ProviderSnapshot>(observed)) return {OpenCode::storage, "Native memory proposal has no admitted committed provider."};
+    stage_provider = "sqlite_vec_l3";
+  }
   r::Store store;
-  auto initialized = store.configure({catalog.string(), false, false, true});
+  auto initialized = store.configure({catalog.string(), false, false, true, bool(job.request.stage)});
   if(initialized.code == r::Code::missing) return absent(std::move(job.request.batch));
   if(!initialized.ok()) return {OpenCode::storage, "Native memory review catalog refused."};
   auto route = Json{{"endpoint_id", job.route.endpoint},
@@ -87,7 +99,9 @@ OpenResult open_review(OpenJob job) {
   const bool opening = !job.request.action;
   std::string view = "overview", candidate, field;
   bool submit = false;
-  c::Command command{opening ? c::Kind::get : c::Kind::apply,
+  c::Command command{job.request.stage ? c::Kind::stage
+                     : opening         ? c::Kind::get
+                                       : c::Kind::apply,
                      std::move(job.request.batch),
                      {},
                      {},
@@ -96,6 +110,20 @@ OpenResult open_review(OpenJob job) {
                      std::move(job.timestamp),
                      job.route.correlation.value_or("native-review-open"),
                      opening};
+  if(job.request.stage) {
+    auto proposal = std::move(*job.request.stage);
+    auto diagnostics = s::parsed(proposal.diagnostics);
+    if(proposal.batch != command.batch || stage_provider.empty() || !diagnostics || !diagnostics->is_array())
+      return {OpenCode::malformed, "Native memory proposal source unavailable."};
+    command.provider = std::move(stage_provider);
+    command.candidates = std::move(proposal.candidates);
+    command.source = Json{{"source_kind", "pal_compact"},
+                          {"source_ref", proposal.batch},
+                          {"source_label", "Pal compact"},
+                          {"normalization_diagnostics", std::move(*diagnostics)}}
+                         .dump();
+    command.flag = false; // not a legacy all-at-once authorization
+  }
   if(job.request.action) {
     auto action = std::move(*job.request.action);
     submit = action.decision == "submit" || action.decision == "retry";
@@ -139,7 +167,7 @@ OpenResult open_review(OpenJob job) {
                                               : "Native memory review cleanup or settlement unconfirmed."};
   if(unavailable) return {OpenCode::unavailable, "Memory review provider receipt unavailable; no proposal submission was attempted."};
   if(!receipt.storage.ok()) {
-    if(receipt.storage.code == r::Code::missing && !approval_saved) return absent("specified");
+    if(receipt.storage.code == r::Code::missing && !approval_saved && !job.request.stage) return absent("specified");
     return {OpenCode::storage, approval_saved ? "Final review approval was saved; submission settlement unconfirmed. Reopen before retrying."
                                               : "Native memory review transaction refused."};
   }
@@ -294,14 +322,15 @@ struct ReviewReceiver {
       else frames.emplace_back(channel::TextDelta{std::move(value.text)});
       frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
     } else frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, std::move(value.text)});
-    (*done)(ReviewResponse{std::move(frames), std::move(value.binding)});
+    (*done)(ReviewResponse{std::move(frames), std::move(value.binding), value.code == OpenCode::ok});
   }
 };
 }
 Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, std::unique_ptr<ReviewProviderOperation> provider,
                           LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
-  if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos || (request.action && request.batch.empty()))
+  if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos ||
+     (request.action && request.batch.empty()) || (request.stage && (request.action || request.batch.empty())))
     return Enqueue::invalid;
   static constexpr auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
   auto completion = std::unique_ptr<LocalReviewDone>(new(std::nothrow) LocalReviewDone(std::move(done)));

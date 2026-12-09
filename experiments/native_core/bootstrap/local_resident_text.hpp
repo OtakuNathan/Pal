@@ -13,11 +13,16 @@ struct LocalResidentChannelReport {
   bool configuration_closed = false, configuration_failure = false;
   std::uint64_t configuration_accepted = 0, configuration_delivered = 0, configuration_failed = 0;
   std::uint64_t route_writes = 0, route_committed = 0, route_write_failed = 0;
+  std::uint64_t proposal_stage_failed = 0, proposal_stage_retried = 0;
 };
 // Actual private AF_UNIX human transport on the common Resident loop.
 // The socket owns exact reply routing; the model receives only text.
-using LocalCatalogueFrames = std::function<void(channel::HumanFrames)>;
-using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueFrames)>;
+struct CatalogueResponse {
+  channel::HumanFrames frames;
+  std::optional<CompactProposalDraft> proposal;
+};
+using LocalCatalogueDone = std::function<void(CatalogueResponse)>;
+using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueDone)>;
 struct ReviewAction {
   std::string revision, decision, candidate, field;
   bool input_required = false;
@@ -27,6 +32,7 @@ struct ReviewRequest {
   std::string batch;
   std::optional<ReviewAction> action;
   bool interactive = false;
+  std::optional<CompactProposalDraft> stage;
 };
 struct ReviewBinding {
   std::string batch;
@@ -35,6 +41,7 @@ struct ReviewBinding {
 struct ReviewResponse {
   channel::HumanFrames frames;
   std::optional<ReviewBinding> binding;
+  bool ok = false;
 };
 using LocalReviewDone = std::function<void(ReviewResponse)>;
 using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute, LocalReviewDone)>;
@@ -75,6 +82,8 @@ public:
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;
   void settled(DialogueTextSettlement) noexcept override;
+  Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept override;
+  Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept override;
   void quiesce() noexcept override;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.

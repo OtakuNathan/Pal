@@ -26,7 +26,7 @@ struct Status {
 };
 struct Open {
   std::string path;
-  bool ephemeral = false, read_only = false, existing_only = false;
+  bool ephemeral = false, read_only = false, existing_only = false, create_review_schema = false;
 };
 struct Row {
   std::string batch, source_hash, state, updated_at;
@@ -199,7 +199,7 @@ public:
     auto opened = open(value);
     if(auto* error = std::get_if<Status>(&opened)) return *error;
     auto candidate = std::get<sqlite::Database>(std::move(opened));
-    if(value.existing_only) {
+    if(value.existing_only && !value.create_review_schema) {
       auto query = prepare(candidate.get(), "SELECT type FROM sqlite_schema WHERE name='memory_reviews'");
       if(auto* error = std::get_if<Status>(&query)) return *error;
       auto statement = std::get<sqlite::Statement>(std::move(query));

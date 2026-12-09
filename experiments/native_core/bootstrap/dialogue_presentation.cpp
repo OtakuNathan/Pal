@@ -370,6 +370,7 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
              {"installed", value.installed},
              {"extent", static_cast<int>(value.extent)},
              {"ready", value.ready}};
+  if(value.proposal_diagnostics) event["proposal_diagnostics"] = value.proposal_diagnostics;
   if(value.opaque_joins) event["opaque_joins"] = value.opaque_joins;
   if(!complete) {
     if(value.opaque_refusal) {
