@@ -10843,3 +10843,26 @@ audit tests passed (28). The production source gate still reports
 A wider tracked isolated developer suite is being run against the
 actual standalone artifacts separately; its final outcome is not
 yet certified by this record.
+
+The tracked isolated developer regression finished: 1289 passed,
+277 skipped, three setup errors from the side-question fixture missing
+its existing `compact_gate` import. Fixed that import and reran all
+11 side-question cases successfully. Supplying the actual built
+independent IR/budget/secret/redaction/HTTP/WebSocket/subscription
+drivers recovered 144 formerly skipped cases (218 passed / 47
+skipped in the targeted rerun). Explicitly supplying the pinned
+legacy oracle checkout recovered four more wire comparison cases.
+
+Accounting across the 1569 tracked cases (without double-counting
+reruns): **1440 passed, 127 remaining skips, two not admitted by the
+independent full-CLI oracle prerequisite**. The remaining skips
+are 117 opt-in Python/Portal-extension tests absent from this
+standalone-only build, eight nonapplicable non-Responses compact
+cases, and two opt-in performance checks. The two full-CLI oracle
+cases require an entirely clean source tree with matching built
+artifacts; the shared worktree has an unrelated tracked edit, which
+was preserved, and production Native `run` remains explicitly
+unadmitted. They are not counted as passing, nor was a matching
+artifact fabricated. These results certify the independent local
+build/implemented functionality only, not the original complete
+production graph or the four ordinary CI batches.

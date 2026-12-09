@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from tests.isolated_demo.developer.test_native_bundle_deployment import provider, _seed, _run
+from tests.isolated_demo.developer.test_native_bundle_deployment import compact_gate, provider, _seed, _run
 from tests.isolated_demo.developer.test_native_endpoint_inspect import app
 
 
