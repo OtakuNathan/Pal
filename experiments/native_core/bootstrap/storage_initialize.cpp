@@ -1,6 +1,7 @@
 #include "runtime_root_lease.hpp"
 #include "../identity/service.hpp"
 #include "../config/plugin_preferences.hpp"
+#include "../channel/endpoint_configuration.hpp"
 #include "../model/endpoint_inventory.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cstdio>
@@ -88,7 +89,7 @@ std::string schema() {
     CREATE TABLE user_preferences(preference_id TEXT PRIMARY KEY NOT NULL,style_preference TEXT,timezone TEXT,preferences_blob JSON NOT NULL,
       created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
     )sql" +
-         config::plugins::bundle_schema;
+         config::plugins::bundle_schema + channel::configuration::schema;
 }
 Result prepare(std::string path, std::string stamp) {
   {
@@ -126,6 +127,9 @@ Result prepare(std::string path, std::string stamp) {
   if(auto* fault = std::get_if<config::plugins::Fault>(&plugins)) return {"plugin_configuration", 0, fault->sqlite_code};
   auto roster = std::get<config::plugins::Snapshot>(std::move(plugins));
   if(!roster.bundle_table_present || !roster.preferences.empty() || !roster.bundles.empty()) return {"plugin_configuration"};
+  auto channels = channel::configuration::inspect(path);
+  if(auto* fault = std::get_if<channel::configuration::Fault>(&channels)) return {"channel_configuration", 0, fault->sqlite_code};
+  if(!std::get<channel::configuration::Inventory>(channels).empty()) return {"channel_configuration"};
   return {};
 }
 

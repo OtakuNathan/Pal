@@ -36,6 +36,7 @@ def profiles(root):
         assert persona[-2] == persona[-1] and prefs[-2] == prefs[-1]
         assert db.execute("SELECT count(*) FROM llm_endpoints").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM pal_runtime_settings").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM channel_endpoints").fetchone() == (0,)
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         return persona[:-3] + (json.loads(persona[-3]),), prefs[:-3] + (json.loads(prefs[-3]),)
 
@@ -69,12 +70,13 @@ from pathlib import Path
 import sqlite3, sys
 from pal.foundation.persistence import PalV2Database
 from pal.identity.models import PalPersonaModel, UserPreferencesModel
+from pal.channel.models import ChannelEndpointModel
 from pal.identity.repository import IdentityRepository
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
 from pal.llm.schema import assert_llm_endpoint_schema_current
 path = Path(sys.argv[1])
 db = PalV2Database(path)
-db.initialize((PalPersonaModel, UserPreferencesModel, LLMEndpointModel, PalRuntimeSettingModel))
+db.initialize((PalPersonaModel, UserPreferencesModel, LLMEndpointModel, PalRuntimeSettingModel, ChannelEndpointModel))
 try:
     IdentityRepository().ensure_defaults()
 finally:

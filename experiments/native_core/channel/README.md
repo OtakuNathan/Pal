@@ -202,3 +202,19 @@ collision, and failed write. Successful rows are compared with the
 independently pinned Python wizard/repository transaction; configured
 but unmounted rows are preserved. The existing generated Hub lifecycle
 and directory guards remain unchanged.
+
+
+### Shared cold channel configuration contract
+
+Fresh Native storage creates the legacy-compatible `channel_endpoints`
+table and unique kind/binding constraint before publishing its staged
+database. It verifies the empty roster through the same Native reader
+used by the common Resident's recovery endpoint transaction. The
+generic configuration inventory contains only typed endpoint identity,
+kind, enabled and detached facts, never provider-private binding data
+or presentation settings. Recovery selection then verifies the exact
+local upsert fields and complete inventory within the writer transaction;
+unexpected trigger writes, invalid roster facts and failed settlement
+refuse rather than claiming a published channel. Unrelated rows and
+their private configuration remain untouched. Configured endpoints do
+not imply live transport mounts, which remain a distinct owner contract.

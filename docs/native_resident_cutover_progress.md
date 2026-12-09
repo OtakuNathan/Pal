@@ -10720,3 +10720,40 @@ functional cases (effort, model selection, handoff, three cross-shape
 routes, reset and checkpoint migration in both serial and common
 graphs). Two explicit performance-only comparisons were deselected;
 no new performance claim is made.
+
+### Fresh Native root reaches the actual common Resident
+
+Closed the missing channel configuration schema in Native
+`init-storage`. The same native typed channel configuration reader
+now verifies the staged empty database and supplies the coherent
+desired endpoint inventory in the actual cold recovery-channel writer.
+The legacy-compatible schema retains the unique kind/binding
+constraint. The general inventory never reads provider-private
+binding metadata or settings. The actual recovery upsert now checks
+the exact affected local fields, full desired inventory and total
+write count before commit, with foreign-key checking and failure
+settlement. Invalid desired-state facts, ignored/re-written recovery
+rows and writes to other rows refuse; unrelated data remains unchanged.
+
+The actual independent common Resident library now starts on a
+fresh private directory initialized solely by the native storage
+command and native first model selection, with no Python schema
+provisioning. The same existing local socket contract serves a real
+ordinary dialogue, status, close and authenticated restart. The
+private test verifies the persisted recovery endpoint and that the
+conversation reaches the independent synthetic provider with no tool
+submission. The legacy schema/profile oracle, existing configured
+channel parity and startup refusal tests still pass.
+
+The exception-disabled Lease-checked Release artifacts rebuilt.
+121 focused Native bundle, fresh storage, plugin configuration,
+initial selection and public launcher checks passed without skips.
+No new state topology, external transport, tool surface or runtime
+activation. Other configured channel providers remain unmounted,
+and the full production admission remains open.
+All 13 dedicated configured-channel and independent composition cases
+also passed native-process Valgrind loss/error gating. The fresh-root
+case initially exposed a test-side pipe backpressure during Valgrind's
+post-close diagnostics; draining the process streams while joining
+made both independently linked restart cases pass with zero reported
+errors, without changing Native lifecycle behavior.

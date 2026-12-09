@@ -1316,11 +1316,12 @@ pal-native init-storage --runtime-root <new-private-directory>
 
 This is a cold schema/defaults preparation step, not the full legacy
 setup wizard. It creates the shared endpoint, runtime-setting, persona,
-preference and plugin-bundle tables using their existing durable columns
-and identity constraints, then delegates identity defaults to the existing
+preference, plugin-bundle and channel-endpoint tables using their existing
+durable columns and identity constraints, then delegates identity defaults to the existing
 native identity owner. It validates the optional existing TOML configuration,
-the completed empty endpoint catalogue and the empty plugin configuration. No endpoint, credential, model,
-checkpoint, plugin or OS service is provisioned or activated.
+the completed empty endpoint catalogue, plugin configuration and channel
+configuration. No endpoint, credential, model, checkpoint, plugin or OS
+service is provisioned or activated.
 
 The root must be owned by the caller and inaccessible to group/other
 users; it may contain an ordinary explicit `config.toml` and only the
@@ -1344,7 +1345,9 @@ failure reports its durable extent rather than assuming absence.
 After initialization, the independent bundle supports an unselected
 model state and can use the explicit endpoint-declaration insertion
 operation and initial model selection (or manual selection through the
-resident). Legacy storage migration and
+resident). The actual common Resident can then initialize its fixed local
+recovery channel and join the first dialogue and checkpoint without a
+Python provisioning step. Legacy storage migration and
 the rest of the production setup lifecycle remain distinct gates.
 
 ### Cold plugin configuration observation

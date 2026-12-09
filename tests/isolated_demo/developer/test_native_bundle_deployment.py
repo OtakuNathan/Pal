@@ -1229,7 +1229,8 @@ print(json.dumps([{"file": ConversationTextJournal(Path("."), row["configured"] 
     assert json.loads(result.stdout) == [{"file": row["file"], "zone": row["zone"]} for row in records]
 
 
-@pytest.mark.parametrize("mode", ["empty", "custom", "relocated", "collision", "schema", "write_refused"])
+@pytest.mark.parametrize("mode", ["empty", "custom", "relocated", "collision", "schema", "write_refused",
+                                  "invalid_enabled", "invalid_identity", "insert_rewrite", "other_write", "ignore"])
 def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
     import asyncio
     import sys
@@ -1242,7 +1243,7 @@ def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
     root = tmp_path / "r"
     db = _seed(root, url)
     binding = str(root.resolve() / "pal.sock")
-    expected_id = "custom-recovery" if mode in ("custom", "write_refused") else "socket_default"
+    expected_id = "custom-recovery" if mode in ("custom", "write_refused", "other_write", "ignore") else "socket_default"
 
     def add(connection, identity, kind, path, enabled=1, detached=None):
         connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1253,7 +1254,7 @@ def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
         add(connection, "extra-channel", "null", "private-discard")
         add(connection, "disabled-channel", "null", "private-disabled", 0)
         add(connection, "detached-channel", "null", "private-detached", 1, "detached")
-        if mode in ("custom", "write_refused"):
+        if mode in ("custom", "write_refused", "other_write", "ignore"):
             add(connection, expected_id, "socket", binding, 0, "detached")
         elif mode == "relocated":
             add(connection, expected_id, "socket", str(tmp_path / "old" / "pal.sock"), 0, "detached")
@@ -1263,6 +1264,21 @@ def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
             connection.execute("CREATE TRIGGER refuse_recovery BEFORE UPDATE ON channel_endpoints WHEN OLD.endpoint_id='custom-recovery' BEGIN SELECT RAISE(ABORT,'private refusal'); END")
         if mode == "schema":
             connection.execute("DROP TABLE channel_endpoints")
+        elif mode == "invalid_enabled":
+            connection.execute("UPDATE channel_endpoints SET enabled=2 WHERE endpoint_id='extra-channel'")
+        elif mode == "invalid_identity":
+            add(connection, "", "null", "private-invalid-identity")
+        elif mode == "insert_rewrite":
+            connection.execute("CREATE TRIGGER rewrite_recovery AFTER INSERT ON channel_endpoints "
+                               "WHEN NEW.endpoint_id='socket_default' BEGIN UPDATE channel_endpoints "
+                               "SET binding_key='private-rewritten' WHERE endpoint_id=NEW.endpoint_id; END")
+        elif mode == "other_write":
+            connection.execute("CREATE TRIGGER extra_write AFTER UPDATE ON channel_endpoints "
+                               "WHEN OLD.endpoint_id='custom-recovery' BEGIN UPDATE channel_endpoints "
+                               "SET enabled=0 WHERE endpoint_id='extra-channel'; END")
+        elif mode == "ignore":
+            connection.execute("CREATE TRIGGER ignored_recovery BEFORE UPDATE ON channel_endpoints "
+                               "WHEN OLD.endpoint_id='custom-recovery' BEGIN SELECT RAISE(IGNORE); END")
 
     def rows(path):
         with sqlite3.connect(path) as connection:
@@ -1679,7 +1695,8 @@ def test_bundle_refuses_noncanonical_legacy_memory_identity(tmp_path, provider, 
     assert len(seen) == 1 and open_resident_journal(root, read_only=True).read() == before
 
 
-def test_resident_bootstrap_library(tmp_path, provider):
+@pytest.mark.parametrize("fresh_native", [False, True])
+def test_resident_bootstrap_library(tmp_path, provider, fresh_native):
     """Independent executable links the actual composition, not the old CLI consumer."""
     import select
     import socket
@@ -1691,7 +1708,20 @@ def test_resident_bootstrap_library(tmp_path, provider):
     assert executable.is_file(), "independent Resident Bootstrap driver is required"
     url, seen = provider
     root = tmp_path / "r"
-    _seed(root, url)
+    if fresh_native:
+        from tests.isolated_demo.developer.test_native_storage_initialize import invoke as initialize
+        from tests.isolated_demo.developer.test_native_endpoint_insert import declaration
+        from tests.isolated_demo.developer.test_native_initial_selection import insert
+
+        root.mkdir(mode=0o700)
+        result = initialize(root)
+        assert result.returncode == 0, result.stderr
+        result = insert(root, {**declaration(), "base_url": url, "credential_ref": "PAL_SYNTHETIC_HOST_KEY"})
+        assert result.returncode == 0, result.stderr
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            assert db.execute("SELECT count(*) FROM channel_endpoints").fetchone() == (0,)
+    else:
+        _seed(root, url)
     command = _command(executable, root, entry="dialogue-resident-socket")
     for iteration in range(2):
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -1729,7 +1759,13 @@ def test_resident_bootstrap_library(tmp_path, provider):
             closed = json.loads(process.stdout.readline())
             assert closed["event"] == "closed" and closed["common_resident"], closed
             assert closed["outbox_accepted"] == closed["delivered"]
-            assert process.wait(timeout=30) == 0, process.stderr.read()
+            # Valgrind may emit more than a pipe buffer during process
+            # teardown. Join while draining stderr instead of waiting for
+            # an exit whose diagnostics cannot yet be written.
+            _, errors = process.communicate(timeout=45)
+            assert process.returncode == 0, errors
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                assert "ERROR SUMMARY: 0 errors" in errors
             assert not (root / "pal.sock").exists()
         finally:
             if process.poll() is None:
@@ -1737,3 +1773,7 @@ def test_resident_bootstrap_library(tmp_path, provider):
                 process.wait(timeout=10)
     assert len(seen) == 2 and all(not body.get("tools") for body in seen)
     assert "independent composition question 0" in json.dumps(seen[1])
+    with sqlite3.connect(root / "pal.sqlite3") as db:
+        assert db.execute("SELECT endpoint_id,channel_kind,enabled,detached_at FROM channel_endpoints").fetchall() == [
+            ("socket_default", "socket", 1, None)
+        ]
