@@ -11593,3 +11593,43 @@ independent resident. The configuration response explicitly retains
 observation is not a claim of live timer activation. The source
 gate still refuses 18 transitional construction/effect sites.
 No production activation, push or remote CI.
+
+### Provider-opaque Compact prompt-debug ownership
+
+The actual Native opaque Compact program now carries the opt-in
+debug identity only on its existing explicit physical submission
+credit. It uses the detached, already measured source projection on
+the Model FF lane; description, source count, successor count and
+disabled logging do not emit a diagnostic or materialize history for
+debug. The request uses the existing private semantic diagnostic sink.
+The joined opaque outcome records its exact response identity,
+submission extent and observed proposal/refusal/cancellation, not
+opaque output bytes, marker, provider diagnostics, or raw replay.
+A provider proposal is not asserted to be an installed candidate.
+An immediate physical preparation refusal has an observed refusal
+record. Diagnostic sink errors remain separately reported and do
+not change submission or installation authority.
+
+The existing Native Compact program and generated transition relation
+are unchanged. The async model host receipt/command ABI advances to
+SONAME 157. The independent executable and rich Portal extension
+both rebuilt and link that version.
+
+Nine actual opaque Compact CLI regressions and seven adjacent native
+dialogue/Compact regressions passed, with unchanged provider operation
+count and wire comparison. The fixture checks a provider refusal,
+a proposal with rejected successor, a later installed candidate,
+matching request/outcome identities, redaction of the previously
+committed opaque window, private file permissions, default-off on
+restart, and a refused symlink destination during both a rejected
+candidate and a successful installation. Three dialogue CTests and
+149 rich Compact/model settings regressions passed (one skip).
+The actual provider-refusal and unsafe-destination cases also passed
+Memcheck across five host lifetimes with zero definite, indirect or
+possible loss and zero access errors without suppressions. Raw log:
+`build/native-resident-cutover-direct/opaque-debug-memcheck.log`.
+
+This closes opaque Compact's diagnostic branch; the distinct final
+delivered-reply diagnostic and complete production owner composition
+remain open. No provider-network calls, production activation,
+push or remote CI.

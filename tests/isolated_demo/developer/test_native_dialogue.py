@@ -2680,15 +2680,32 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
             result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=60,
                                     env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
-                                         "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
+                                         "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "PAL_LOG_ROOT": str(tmp_path / "private-debug")})
             assert result.returncode == expected_exit, (result.stdout, result.stderr, seen)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
         if refuse.startswith("opaque-profile"):
             failure = refuse.endswith("refusal")
-            commands = "first question\n/compact\n" + ("second question\n/compact\n" if failure else "") + "/quit\n"
+            if failure:
+                # Both a refused candidate and a committed one retain their
+                # real result when the opt-in sink is unsafe.
+                target = tmp_path / "untouched-debug-target"
+                target.write_bytes(b"untouched")
+                debug_root = tmp_path / "private-debug"
+                debug_root.mkdir(mode=0o700)
+                (debug_root / "pal.log").symlink_to(target)
+                commands = ("first question\n/log start\n/compact\n/log end\n"
+                            "second question\n/log start\n/compact\n/log end\n/quit\n")
+            else:
+                commands = "first question\n/compact\n/quit\n"
             first = invoke(commands)
+            if failure:
+                diagnostics = [event for event in first if event["event"] == "prompt_log_failed"]
+                assert len(diagnostics) == 2 and all(event["diagnostic_only"] for event in diagnostics)
+                assert target.read_bytes() == b"untouched"
+                assert [event["enabled"] for event in first if event["event"] == "log_state"] == [True, False, True, False]
+                first = [event for event in first if event["event"] not in ("prompt_log_failed", "log_state")]
             assert first[1]["checkpoint"] == 1
             if failure:
                 assert first[2]["event"] == "compact_failed" and first[2]["ready"] and not first[2]["installed"], first
@@ -2807,7 +2824,25 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             messages = [row for row in archived if row["type"] == "message"]
             assert len(messages) == len({row["message_id"] for row in messages}) == 2
             return
-        first = invoke("/compact\nfirst question\n/compact\n/compact\n/status\n/quit\n")
+        first = invoke("/compact\nfirst question\n/log start\n/compact\n/compact\n/log end\n/status\n/quit\n")
+        assert [event["enabled"] for event in first if event["event"] == "log_state"] == [True, False]
+        first = [event for event in first if event["event"] != "log_state"]
+        log_path = tmp_path / "private-debug" / "pal.log"
+        def debug_records():
+            logged = log_path.read_text()
+            lines = logged.splitlines()
+            requests = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL PROMPT DEBUG ==="]
+            outcomes = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL LLM OUTCOME ==="]
+            assert "SYNTHETIC_WINDOW" not in logged and "private-fixture-key" not in logged
+            assert len(requests) == len(outcomes)
+            assert [r["response_id"] for r in requests] == [r["response_id"] for r in outcomes]
+            return requests, outcomes
+        requests, outcomes = debug_records()
+        assert len(requests) == 2
+        assert all("first question" in json.dumps(r) for r in requests)
+        assert [r["opaque_outcome"] for r in outcomes] == (["refused", "proposal"] if refuse == "submit" else ["proposal", "proposal"])
+        assert all(r["submission_extent"] == 2 for r in outcomes)
+        assert log_path.stat().st_mode & 0o777 == 0o600
         assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "status", "closed"], first
         assert first[2]["checkpoint"] == 1
         failed = first[3]
@@ -2826,13 +2861,20 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         assert total["failed_attempt_count"] == (1 if refuse == "submit" else 0)
         assert total["input_tokens"] == (100 if refuse == "submit" else 180)
         assert total["output_tokens"] == (45 if refuse == "submit" else 86)
-        second = invoke("/compact\n/model fixture-offline off\n/think high\nsecond question\n/compact\n/quit\n")
+        second = invoke("/compact\n/model fixture-offline off\n/think high\nsecond question\n/log start\n/compact\n/log end\n/quit\n")
+        assert [event["enabled"] for event in second if event["event"] == "log_state"] == [True, False]
+        second = [event for event in second if event["event"] != "log_state"]
+        requests, outcomes = debug_records()
+        assert len(requests) == 3 and len({r["response_id"] for r in requests}) == 3
+        assert "second question" in json.dumps(requests[-1]) and outcomes[-1]["opaque_outcome"] == "proposal"
+        final_log = log_path.read_bytes()
         assert [event["event"] for event in second] == ["ready", "compact_refused", "advice", "effort", "reply", "compacted", "closed"], second
         assert second[0]["restored"] and second[0]["checkpoint"] == 2
         assert second[2]["compact_required"] and not second[2]["confirmable"]
         assert second[3]["level"] == "high"
         assert second[4]["checkpoint"] == 3 and second[5]["checkpoint"] == 4 and second[5]["opaque_joins"] == 3
         third = invoke("third question\n/quit\n")
+        assert log_path.read_bytes() == final_log
         assert third[0]["restored"] and third[0]["checkpoint"] == 4
         assert third[1] == {"event": "reply", "text": "private third answer", "checkpoint": 5}
         assert compacts == 3 and ordinary == 3

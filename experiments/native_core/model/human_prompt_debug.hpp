@@ -65,6 +65,25 @@ inline PromptDebugCode request(ir::RequestRef value, std::string id) {
   body["response_id"] = std::move(id);
   return append("=== PAL PROMPT DEBUG ===\n" + body.dump() + "\n=== END PAL PROMPT DEBUG ===\n");
 }
+inline PromptDebugCode opaque_outcome(OpaqueDebugOutcome value, Extent extent, std::string id) {
+  // Opaque output, marker, diagnostics and replay data never enter this record.
+  std::string_view outcome = "unavailable";
+  switch(value) {
+  case OpaqueDebugOutcome::proposal:
+    outcome = "proposal";
+    break;
+  case OpaqueDebugOutcome::refused:
+    outcome = "refused";
+    break;
+  case OpaqueDebugOutcome::cancelled:
+    outcome = "cancelled";
+    break;
+  case OpaqueDebugOutcome::unavailable:
+    break;
+  }
+  ir::Json body{{"response_id", std::move(id)}, {"submission_extent", static_cast<int>(extent)}, {"opaque_outcome", outcome}};
+  return append("=== PAL LLM OUTCOME ===\n" + body.dump() + "\n=== END PAL LLM OUTCOME ===\n");
+}
 inline PromptDebugCode outcome(ir::ResponseRef value, Extent extent, std::string id) {
   ir::Json body{{"response_id", std::move(id)}, {"submission_extent", static_cast<int>(extent)}};
   if(value) {

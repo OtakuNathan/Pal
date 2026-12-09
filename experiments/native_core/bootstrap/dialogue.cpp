@@ -1063,7 +1063,12 @@ class DialogueOwner::Impl {
     auto& current = *compact_;
     if(!current.opaque_attempt || current.stream) return finish_compact(false, fault(DialogueCode::invariant));
     if(submit && current.opaque_submission_credit) return opaque_abort(fault(DialogueCode::invariant));
-    auto operation = model_operation<E::DriveOpaque>(DialogueOperation::opaque_drive, m::BoundOpaqueAdvance{*current.opaque_attempt, {}, submit});
+    auto operation = model_operation<E::DriveOpaque>(DialogueOperation::opaque_drive,
+                                                     m::BoundOpaqueAdvance{*current.opaque_attempt,
+                                                                           {},
+                                                                           submit,
+                                                                           m::GenerationAccounting::none,
+                                                                           submit && current.prompt_debug ? current.input.run + ":response" : std::string{}});
     if(auto* error = std::get_if<DialogueFault>(&operation)) return opaque_abort(std::move(*error));
     current.opaque_carrier_submit = submit;
     if(submit) {
@@ -1074,8 +1079,18 @@ class DialogueOwner::Impl {
   }
   DialogueStep opaque_join_stream() {
     auto& current = *compact_;
-    auto operation = current.opaque_carrier_submit ? model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncHumanClose{*current.stream})
-                                                   : model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncClose{*current.stream});
+    auto outcome = current.report.cancelled ? m::OpaqueDebugOutcome::cancelled
+                   : current.report.failure ? m::OpaqueDebugOutcome::refused
+                                            : m::OpaqueDebugOutcome::proposal;
+    auto operation = current.opaque_carrier_submit
+                         ? model_operation<E::JoinOpaque>(DialogueOperation::opaque_join,
+                                                          m::AsyncHumanClose{*current.stream,
+                                                                             current.prompt_debug,
+                                                                             {},
+                                                                             current.report.extent,
+                                                                             current.prompt_debug ? current.input.run + ":response" : std::string{},
+                                                                             outcome})
+                         : model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncClose{*current.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       current.report.cleanup = std::move(*error);
       return finish_compact(false);
@@ -1097,6 +1112,7 @@ class DialogueOwner::Impl {
     if(auto* carrier = std::get_if<m::HostOpened>(&value)) {
       if(current.stream || !current.opaque_attempt) return finish_compact(false, fault(DialogueCode::invariant));
       current.stream = carrier->id;
+      if(m::prompt_debug_failed(carrier->debug_failure) && !m::prompt_debug_failed(report.debug_failure)) report.debug_failure = carrier->debug_failure;
       return opaque_observe();
     }
     if(std::holds_alternative<m::CompactSubmitReady>(value)) return opaque_advance(true);
@@ -1165,6 +1181,8 @@ class DialogueOwner::Impl {
   }
   DialogueStep opaque_accounted(m::HumanCloseReceipt value) {
     if(!compact_->opaque_carrier_submit) return finish_compact(false, fault(DialogueCode::invariant));
+    if(m::prompt_debug_failed(value.debug_failure) && !m::prompt_debug_failed(compact_->report.debug_failure))
+      compact_->report.debug_failure = value.debug_failure;
     if(std::holds_alternative<m::Joined>(value.physical)) observe_accounting(compact_->report, std::move(value.accounting));
     return opaque_joined(std::move(value.physical));
   }

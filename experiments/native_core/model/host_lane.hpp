@@ -2309,7 +2309,7 @@ public:
   };
   template <class Done>
   void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
-                             Done done, std::optional<HumanUsageEvidence> accounting = {}) {
+                             Done done, std::optional<HumanUsageEvidence> accounting = {}, std::string debug_id = {}) {
     if(operation != compact::OwnedOp::submit) {
       prepare_aux(std::move(input), std::move(done), {}, std::move(retained), {}, OwnedDescription{attempt, operation, std::move(seed)});
       return;
@@ -2320,11 +2320,29 @@ public:
       return;
     }
     input.target = step.target;
-    prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt, {}, std::move(accounting));
+    // Native opaque submission binds a detached projection with no extra left.
+    // Only the physical submit credit (never description or counting) logs.
+    if(debug_id.empty()) {
+      prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt, {}, std::move(accounting));
+      return;
+    }
+    auto debug = human_debug::request(retained, debug_id);
+    prepare_aux(
+        std::move(input),
+        [debug, debug_id = std::move(debug_id), done = std::move(done)](HostAuxResult value) mutable noexcept {
+          if(auto* opened = std::get_if<HostOpened>(&value)) opened->debug_failure = debug;
+          else if(!debug_id.empty()) {
+            auto* failure = std::get_if<Failure>(&value);
+            human_debug::opaque_outcome(OpaqueDebugOutcome::refused, failure ? failure->extent : Extent::not_submitted, std::move(debug_id));
+          }
+          done(std::move(value));
+        },
+        {}, std::move(retained), attempt, {}, std::move(accounting));
   }
   using CompactDescriptionDone = std::function<void(HostAuxResult)>;
   template <class Done>
-  void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human = false) {
+  void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human = false,
+                              std::string debug_id = {}) {
     if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
        !catalog_current(opening.seed.catalog, opening.seed.endpoint) || !valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained compact description binding"));
@@ -2354,7 +2372,7 @@ public:
       accounting.emplace(HumanUsageEvidence{std::move(*identity)});
     }
     prepare_owned_compact(std::move(args), attempt, operation, std::move(opening.seed), std::move(std::get<ir::RequestRef>(projected)), std::move(done),
-                          std::move(accounting));
+                          std::move(accounting), std::move(debug_id));
   }
   void describe_owned_compact_pair(OwnedCompactPair input, CompactDescriptionDone done) {
     auto id = input.attempt;
@@ -2406,7 +2424,7 @@ public:
         },
         value);
   }
-  void drive_compact_program(compact::AttemptId id, bool submit, CompactDone done) {
+  void drive_compact_program(compact::AttemptId id, bool submit, CompactDone done, std::string debug_id = {}) {
     using E = compact::ProgramEffect;
     auto found = compact_programs_.find(id.value);
     if(found == compact_programs_.end()) {
@@ -2491,7 +2509,7 @@ public:
                 },
                 value);
           },
-          program.account_human);
+          program.account_human, std::move(debug_id));
       return;
     }
     if(effect == E::successor) {
@@ -2513,7 +2531,8 @@ public:
     compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native compact program physical effect not joined or refused"),
                   std::move(done));
   }
-  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false, bool account_human = false) {
+  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false, bool account_human = false,
+                               std::string debug_id = {}) {
     auto id = input.attempt;
     auto found = compact_programs_.find(id.value);
     if(input.start) {
@@ -2538,16 +2557,20 @@ public:
       found->second->pending = std::move(input.measured);
     }
     found->second->busy = true;
-    drive_compact_program(id, input.submit, std::move(done));
+    drive_compact_program(id, input.submit, std::move(done), std::move(debug_id));
   }
   void advance_bound_opaque(BoundOpaqueAdvance input, CompactDone done) {
     auto id = input.attempt;
+    if(!input.debug_submission_id.empty() && (input.start || !input.submit)) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact diagnostic requires submission credit"));
+      return;
+    }
     if(!input.start) {
       if(input.accounting != GenerationAccounting::none) {
         done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact accounting may only bind at start"));
         return;
       }
-      advance_compact_program({id, {}, 0, false, input.submit, false}, std::move(done), true);
+      advance_compact_program({id, {}, 0, false, input.submit, false}, std::move(done), true, false, std::move(input.debug_submission_id));
       return;
     }
     auto opening = std::move(*input.start);
@@ -3689,11 +3712,14 @@ public:
                   producer.complete(ModelAsyncResult(std::in_place_type<HostBudgetOpening>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
-                state_->close_human(value.stream, [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,
-                                                   id = std::move(value.response_id)](HumanCloseReceipt result) mutable noexcept {
-                  if(debug) result.debug_failure = human_debug::outcome(std::move(response), extent, std::move(id));
-                  producer.complete(ModelAsyncResult(std::in_place_type<HumanCloseReceipt>, std::move(result)));
-                });
+                state_->close_human(value.stream,
+                                    [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,
+                                     id = std::move(value.response_id), opaque = value.opaque_outcome](HumanCloseReceipt result) mutable noexcept {
+                                      if(debug)
+                                        result.debug_failure = opaque ? human_debug::opaque_outcome(*opaque, extent, std::move(id))
+                                                                      : human_debug::outcome(std::move(response), extent, std::move(id));
+                                      producer.complete(ModelAsyncResult(std::in_place_type<HumanCloseReceipt>, std::move(result)));
+                                    });
               else if constexpr(std::is_same_v<Input, BoundOpaqueAdvance>)
                 state_->advance_bound_opaque(std::move(value), [producer](CompactProgramResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<CompactProgramResult>, std::move(result)));

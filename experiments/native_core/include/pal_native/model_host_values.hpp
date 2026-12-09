@@ -1129,6 +1129,7 @@ struct BoundOpaqueAdvance {
   std::optional<BoundGenerateOpening> start{};
   bool submit = false;
   GenerationAccounting accounting = GenerationAccounting::none;
+  std::string debug_submission_id; // Only on the explicit submit credit.
 };
 
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
@@ -1172,12 +1173,14 @@ struct AsyncObserve {
 struct AsyncClose {
   HostNumber stream;
 };
+enum class OpaqueDebugOutcome : std::uint8_t { proposal, refused, cancelled, unavailable };
 struct AsyncHumanClose {
   HostNumber stream;
   bool prompt_debug = false;
   ir::ResponseRef response{};
   Extent extent = Extent::unknown;
   std::string response_id;
+  std::optional<OpaqueDebugOutcome> opaque_outcome;
 };
 struct HumanCloseReceipt {
   CloseResult physical;
