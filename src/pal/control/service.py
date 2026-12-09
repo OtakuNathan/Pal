@@ -20,6 +20,7 @@ from pal.control.contracts import (
 from pal.shared import EventKind
 from pal.control.presentation import markdown_literal
 from pal.control.native_routes import ControlRouteKind, NativeCommandRegistry
+from pal.control.native_lexer import InteractionKind
 from typing import cast
 
 @dataclass
@@ -120,6 +121,8 @@ class CommandLexer(Protocol):
     def text(self, text: str) -> tuple[str, tuple[str, ...], str] | None: ...
     def explicit(self, name: str, argv: tuple[str, ...], raw: str) -> tuple[str, tuple[str, ...], str]: ...
     def event(self, event_kind: str, source_kind: str, payload: dict[str, Any]) -> tuple[str, tuple[str, ...], str] | None: ...
+    def interaction_key(self, key: str) -> tuple[InteractionKind, str]: ...
+    def dispatch(self, payload: dict[str, Any], route: ControlRoute | None) -> ControlAction | None: ...
 
 
 @dataclass
@@ -256,7 +259,12 @@ class ControlPlane(ControlPlanePort):
         )
 
     def handle_interaction(self, result: InteractionResult) -> ControlAction | None:
-        key = result.action_key.strip()
+        if self.lexer is not None:
+            kind, key = self.lexer.interaction_key(result.action_key)
+        else:
+            key = result.action_key.strip()
+            kind = (InteractionKind.COMMAND if key == "control.command.run" else
+                    InteractionKind.DISPATCH if key == "control.action.dispatch" else InteractionKind.UNKNOWN)
         if self.registry.native_routes is None:
             spec = self.interaction_handlers.get(key)
         else:
@@ -265,7 +273,7 @@ class ControlPlane(ControlPlanePort):
         if spec is not None:
             action = spec.handler(result)
             return _with_interaction_context(action, result) if action is not None else None
-        if key == "control.command.run":
+        if kind is InteractionKind.COMMAND:
             raw_name = str(result.action_args.get("command_name") or "")
             command_name = (_normalize_command_name(raw_name) if self.lexer is None else
                             self.lexer.explicit(raw_name, (), "")[0])
@@ -275,8 +283,9 @@ class ControlPlane(ControlPlanePort):
                 route=result.route, source_kind="interaction")) if command is not None else None
             if action is not None:
                 return _with_interaction_context(action, result)
-        if key == "control.action.dispatch":
-            action = _action_from_payload(dict(result.action_args), route=result.route)
+        if kind is InteractionKind.DISPATCH:
+            action = (self.lexer.dispatch(dict(result.action_args), result.route) if self.lexer is not None
+                      else _action_from_payload(dict(result.action_args), route=result.route))
             if action is not None:
                 return _with_interaction_context(action, result)
         return _with_interaction_context(ControlAction(

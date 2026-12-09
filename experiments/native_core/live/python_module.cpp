@@ -1572,6 +1572,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_lex_control_text(*state->context, module, ::pal::native_v1::control::lex_command);
     portal::export_lex_explicit_control(*state->context, module, ::pal::native_v1::control::explicit_command);
     portal::export_lex_human_event(*state->context, module, ::pal::native_v1::control::lex_human_event);
+    portal::export_lex_interaction_key(*state->context, module, ::pal::native_v1::control::lex_interaction_key);
+    portal::export_decode_interaction_dispatch(*state->context, module, ::pal::native_v1::control::decode_interaction_dispatch);
     portal::export_derive_human_scope(*state->context, module, ::pal::native_v1::control::derive_scope);
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
@@ -1718,9 +1720,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     if(PyModule_AddIntConstant(object, "OWNER_EVENT_REFS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_SELECTION_COMMIT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_EVENT_GRAMMAR_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTROL_SCOPE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTROL_INTERACTION_GRAMMAR_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_SCOPE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PLUGIN_DATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_DATA_ENABLED", 1) != 0 ||

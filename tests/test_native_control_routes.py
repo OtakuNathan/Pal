@@ -224,6 +224,16 @@ def test_actual_native_bootstrap_uses_native_panel_projection(native_module, tmp
         try:
             plane = handle.core.context.require_port("control:control")
             assert isinstance(plane.registry, NativeCommandRegistry)
+            from pal.control.contracts import InteractionResult
+            import pal.control.service as control_service
+            with monkeypatch.context() as scoped:
+                scoped.setattr(control_service, "_action_from_payload",
+                               lambda *a, **kw: pytest.fail("actual native ControlPlane used portable button grammar"))
+                result = plane.handle_interaction(InteractionResult("fixture-id", "fixture", "control.action.dispatch",
+                    {"action_kind": " fixture.observe ", "args": {"wide": 2**130}}))
+                assert result is not None and result.action_kind == "fixture.observe" and result.target_scope == "control"
+                assert result.args == {"wide": 2**130, "interaction_origin": "button", "interaction_id": "fixture-id", "interaction_kind": "fixture"}
+                assert result.native_action_binding is None and not result.trusted_actor
             spec = ControlCommandSpec("fixture_panel", lambda _: pytest.fail("display invoked parser"),
                                       aliases=("fp",), description="Entry [native]", show_in_panel=True)
             candidate = ModuleHandle("fixture-panel", "fixture", control_commands=(spec,))

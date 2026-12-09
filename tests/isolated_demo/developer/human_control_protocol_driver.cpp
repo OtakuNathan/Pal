@@ -30,4 +30,21 @@ int main() {
   assert(!untrusted.present);
   auto ordinary = lex_human_event({"user.message", "channel", "", "/model", "", false, {}});
   assert(!ordinary.present);
+  auto interaction = lex_interaction_key("　control.action.dispatch\t");
+  assert(interaction.kind == InteractionKind::dispatch && interaction.key == "control.action.dispatch");
+  assert(lex_interaction_key("control.command.run").kind == InteractionKind::command);
+  assert(lex_interaction_key("CONTROL.ACTION.DISPATCH").kind == InteractionKind::unknown);
+  auto decoded = decode_interaction_dispatch({" action ",
+                                              "",
+                                              " target ",
+                                              " note ",
+                                              true,
+                                              false,
+                                              {"action_kind", "target_scope", "target_id", "requires_user_confirmation", "notes", "args", "custom", ""}});
+  assert(decoded.accepted && decoded.action == "action" && decoded.scope == "control" && decoded.target == " target " && decoded.notes == " note " &&
+         decoded.confirmation && !decoded.nested && decoded.retained == std::vector<std::size_t>({5, 6, 7}));
+  auto nested = decode_interaction_dispatch({"action", " model ", "", "", false, true, {"action_kind"}});
+  assert(nested.accepted && nested.scope == "model" && nested.nested && nested.retained.empty());
+  assert(!decode_interaction_dispatch({"　", "", "", "", false, false, {}}).accepted);
+  assert(!decode_interaction_dispatch({"action", "　", "", "", false, false, {}}).accepted);
 }

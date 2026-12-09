@@ -11408,3 +11408,43 @@ process-exit timezone/loader allocations remain). Log:
 
 The complete production composition/source gate is still unadmitted.
 No production activation, push or remote CI.
+
+### Actual native generic human interaction grammar
+
+The same cold-bound human command lexer now requires interaction grammar
+ABI 1. The actual selected Native ControlPlane consumes the typed button
+key classification and generic action decoding receipt. Native owns
+normalized required header fields, scope default, nested versus flat
+argument selection and the reserved header exclusion set. Only header
+spellings and argument-name facts cross Portal. The facade retains the
+original opaque value objects and exact argument positions; it neither
+serializes arbitrary provider payloads nor re-runs the old generic
+parser. Registered interaction parsers and command aliases retain their
+exact original precedence and callback interface. The existing actual
+human button context, authenticated ingress, action generation binding
+and owning domain authorization are unchanged. There is no model-visible
+command or newly admitted operation.
+
+The Release Portal extension and exception-disabled standalone protocol
+driver rebuilt. 61 focused native grammar, scope and registry cases
+passed (including real startup with the portable decoder forbidden and
+mandatory contract binding), plus 200 control, model switch, cache
+reminder, socket and architecture regressions. The independent pinned
+legacy process matched all 240 deterministic interaction cases; the
+generated portable oracle matched 300 additional value combinations.
+Examples retain non-ASCII/opaque argument keys, arbitrary-width values,
+original objects, malformed header refusals, authoritative interaction
+context and exact parser withdrawal. Mypy passed 128 source files. No
+state-machine topology was added or changed.
+
+The standalone protocol CTest passed. Valgrind reported all standalone
+heap blocks freed and zero access errors. Actual CPython/Portal calls in
+1 and 32 cycle process lifetimes both reported zero definite, indirect
+or possible loss and zero errors, with 36 bytes under Valgrind's default
+suppressions and the same reachable interpreter/image allocations in
+both cases. Logs:
+`build/native-resident-cutover-direct/interaction-grammar-memcheck.log`,
+`build/native-resident-cutover-full/interaction-grammar-portal-*-memcheck.log`.
+
+The full independent production composition remains unadmitted.
+No production activation, push or remote CI.

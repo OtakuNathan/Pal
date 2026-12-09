@@ -26,6 +26,17 @@ slash events; ordinary user text and non-channel sources cannot select a
 command through this grammar. Existing provenance admission, registered
 pure parser callbacks and owning domain authorization remain separate.
 
+Native interaction grammar ABI 1 handles the generic human button key
+classification and dispatch envelope in the actual ControlPlane. It
+normalizes required header fields and selects flat argument positions or
+retains the nested argument map. Only header spellings and field-name
+facts cross Portal; opaque argument values, routes and channel provenance
+stay at the language boundary. Registered interaction and command
+parsers retain their original precedence and callback contract. The
+action router still owns exact generation pins, and action authorization
+and callback effects use their existing admission path. A decoded
+button cannot manufacture a trusted actor or native action binding.
+
 Modules declare slash commands in `ModuleHandle.control_commands` and button
 parsers in `control_interactions`. `ControlCommandSpec.handler` and
 `ControlInteractionSpec.handler` are pure parsers returning a `ControlAction`.

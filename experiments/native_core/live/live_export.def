@@ -12,6 +12,12 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(lex_human_event)
     DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::HumanCommandInput)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(lex_interaction_key)
+    DECL_CALLABLE(::pal::native_v1::control::InteractionKey, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(decode_interaction_dispatch)
+    DECL_CALLABLE(::pal::native_v1::control::InteractionDispatch, ::pal::native_v1::control::InteractionDispatchInput)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(derive_human_scope)
     DECL_CALLABLE(::pal::native_v1::control::ScopeResult, ::pal::native_v1::control::ScopeInput)
 END_CALLABLE_GROUP
