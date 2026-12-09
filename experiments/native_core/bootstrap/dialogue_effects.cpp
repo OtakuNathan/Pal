@@ -681,6 +681,10 @@ public:
       value->activity = "faulted";
     return result;
   }
+  std::optional<bool> prompt_log(std::optional<bool> setting) noexcept {
+    if(!on_owner() || active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_) return {};
+    return owner_->prompt_log(setting);
+  }
   bool retire_reset_offer() noexcept {
     return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !side_ && !owner_->cancel_reset_offer();
   }
@@ -849,6 +853,7 @@ Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueContr
   return impl_->catalogue(std::move(input), std::move(done));
 }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
+std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }
 bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }
 Enqueue DialogueTextEffects::begin_side(DialogueTextDelivery input, DialogueSideDone done) noexcept {
   return impl_->begin_side(std::move(input), std::move(done));

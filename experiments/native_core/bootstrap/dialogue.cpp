@@ -168,6 +168,7 @@ class SideOwner {
     bool stop = false;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged;
+    bool prompt_debug = false;
   };
   std::optional<Current> current_;
   template <E Event, class Input> std::variant<DialogueWait, DialogueFault> arm(m::ModelHostPort& model, DialogueOperation operation, Input input) {
@@ -198,7 +199,9 @@ class SideOwner {
   }
   SideStep join(m::ModelHostPort& model) {
     auto& turn = *current_;
-    auto result = arm<E::Join>(model, DialogueOperation::join, m::AsyncHumanClose{*turn.stream});
+    auto result = arm<E::Join>(model, DialogueOperation::join,
+                               m::AsyncHumanClose{*turn.stream, turn.prompt_debug, turn.prompt_debug ? turn.staged : ir::ResponseRef{}, turn.report.extent,
+                                                  turn.prompt_debug ? turn.response : std::string{}});
     if(auto* error = std::get_if<DialogueFault>(&result)) {
       turn.report.cleanup = std::move(*error);
       return finish(false);
@@ -223,9 +226,10 @@ class SideOwner {
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refused = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refused)));
-    auto result = arm<E::Open>(
-        model, DialogueOperation::open,
-        m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.response, turn.streaming}, m::HumanGenerateKind::side_question});
+    auto result = arm<E::Open>(model, DialogueOperation::open,
+                               m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.response, turn.streaming},
+                                                     m::HumanGenerateKind::side_question,
+                                                     turn.prompt_debug});
     if(auto* error = std::get_if<DialogueFault>(&result)) return fail_before_stream(std::move(*error));
     turn.report.extent = m::Extent::unknown;
     return {std::get<DialogueWait>(std::move(result))};
@@ -240,7 +244,9 @@ class SideOwner {
       turn.report.extent = m::Extent::not_submitted;
       return fail_before_stream(fault(DialogueCode::model, std::move(*refused)));
     }
-    turn.stream = std::get<m::HostOpened>(std::move(value)).id;
+    auto accepted = std::get<m::HostOpened>(std::move(value));
+    turn.report.debug_failure = accepted.debug_failure;
+    turn.stream = accepted.id;
     return observe(model);
   }
   SideStep observed(m::ModelHostPort& model, m::Observed value) {
@@ -250,6 +256,7 @@ class SideOwner {
   }
   SideStep joined(m::HumanCloseReceipt value) {
     auto& turn = *current_;
+    if(m::prompt_debug_failed(value.debug_failure) && !m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = value.debug_failure;
     if(auto* error = std::get_if<m::Failure>(&value.physical)) {
       turn.report.cleanup = model_fault(std::move(*error));
       return finish(false);
@@ -265,11 +272,12 @@ public:
   [[nodiscard]] bool busy() const noexcept { return current_.has_value() || pending_.has_value(); }
   [[nodiscard]] bool faulted() const noexcept { return phase_.state() == S::Faulted; }
   [[nodiscard]] SideStep begin(m::ModelHostPort& model, pr::TransientProjection projection, std::string turn, std::string response, std::uint32_t timeout,
-                               bool stream) {
+                               bool stream, bool prompt_debug) {
     if(busy() || phase_.state() != S::Idle) return {fault(DialogueCode::busy)};
     if(!phase_.dispatch<E::Begin>()) return {fault(DialogueCode::invariant)};
     current_.emplace(Current{std::move(projection), std::move(response), timeout, stream, {std::move(turn)}});
     current_->report.transient = true;
+    current_->prompt_debug = prompt_debug;
     auto result = arm<E::Measure>(model, DialogueOperation::prepare, current_->projection.preparation());
     if(auto* error = std::get_if<DialogueFault>(&result)) return fail_before_stream(std::move(*error));
     return {std::get<DialogueWait>(std::move(result))};
@@ -314,6 +322,7 @@ class DialogueOwner::Impl {
   std::uint64_t next_ = 1;
   Phase phase_;
   SideOwner side_;
+  bool prompt_debug_ = false;
   std::unique_ptr<MemoryCheckpoint> journal_;
   std::string repair_root_;
   std::unique_ptr<m::ModelHostPort> model_;
@@ -360,6 +369,7 @@ class DialogueOwner::Impl {
     std::optional<PendingCount> count;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged, accepted;
+    bool prompt_debug = false;
     // The generated phase distinguishes Draft from ClosingRecord.
     std::optional<DialogueTicket> completion;
   };
@@ -586,7 +596,9 @@ class DialogueOwner::Impl {
   }
   DialogueStep join_stream() {
     auto& turn = *turn_;
-    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncHumanClose{*turn.stream});
+    auto operation = model_operation<E::Join>(DialogueOperation::join,
+                                              m::AsyncHumanClose{*turn.stream, turn.prompt_debug, turn.prompt_debug ? turn.staged : ir::ResponseRef{},
+                                                                 turn.report.extent, turn.prompt_debug ? turn.input.response_id : std::string{}});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.cleanup = std::move(*error);
       if(pending_) return fault(DialogueCode::invariant);
@@ -754,8 +766,9 @@ class DialogueOwner::Impl {
     if(!turn.projection) return fail_before_stream(fault(DialogueCode::invariant));
     auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
     if(!current) return fail_before_stream(history_fault(current));
-    auto operation =
-        model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream}});
+    auto operation = model_operation<E::Open>(
+        DialogueOperation::open,
+        m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream}, m::HumanGenerateKind::ordinary, turn.prompt_debug});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -775,6 +788,7 @@ class DialogueOwner::Impl {
       return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
     }
     auto accepted = std::get<m::HostOpened>(std::move(value));
+    turn.report.debug_failure = accepted.debug_failure;
     turn.stream = accepted.id;
     return observe();
   }
@@ -792,6 +806,7 @@ class DialogueOwner::Impl {
 
   DialogueStep joined(m::HumanCloseReceipt value) {
     auto& turn = *turn_;
+    if(m::prompt_debug_failed(value.debug_failure) && !m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = value.debug_failure;
     if(auto* failure = std::get_if<m::Failure>(&value.physical)) {
       turn.report.cleanup = model_fault(std::move(*failure));
       return report_terminal(false);
@@ -1649,7 +1664,12 @@ public:
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
     return side_result(side_.begin(*model_, std::get<pr::TransientProjection>(std::move(captured)), std::move(input.turn), std::move(input.response_id),
-                                   input.timeout_ms, input.stream));
+                                   input.timeout_ms, input.stream, prompt_debug_));
+  }
+  std::optional<bool> prompt_log(std::optional<bool> setting) {
+    if(!on_owner() || phase_.state() != S::Ready || pending_ || turn_ || side_.busy()) return {};
+    if(setting) prompt_debug_ = *setting;
+    return prompt_debug_;
   }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -1674,6 +1694,7 @@ public:
     }
     auto id = input.turn;
     turn_.emplace(Current{std::move(input), {std::move(id)}});
+    turn_->prompt_debug = prompt_debug_;
     auto& turn = *turn_;
     auto opening = memory_->write([&](ColdMemory& state) {
       auto& table = *state.records;
@@ -2302,6 +2323,7 @@ DialogueStep DialogueOwner::abandon_active_compact(DialogueTicket ticket) { retu
 std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { return impl_->offer_reset(); }
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
+std::optional<bool> DialogueOwner::prompt_log(std::optional<bool> setting) { return impl_->prompt_log(setting); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return impl_->checkpoint_opening(ticket); }
 DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->preflight(ticket); }

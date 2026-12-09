@@ -11103,3 +11103,53 @@ embedding calls remain the existing extension facet. The complete
 resident Memory service, other configuration controls and formal
 production bootstrap are not thereby claimed complete. No live
 provider request, activation, push or remote CI.
+
+### Actual human prompt-debug command on the common Native resident
+
+The committed native human route registry now includes `/log [start|end]`.
+Both the direct human session and the physical common Resident socket
+settle it against the single DialogueOwner setting. The setting is
+ephemeral, defaults off on startup and is captured when each ordinary or
+side-question generation opens. Invalid arguments are ordinary human
+refusals, not a fatal stdin failure. The same command registry is
+reported through the actual configuration socket. No command text,
+setting or owner annotation enters the model semantic request.
+
+On the existing FF model lane the private, opt-in diagnostic sink sees
+the actual projected semantic request (including the retained prefix)
+and the observed terminal generation value. The normal disabled path
+does not materialize or encode L. The diagnostic JSON strips owner
+metadata, opaque replay payloads and image sources; it never receives
+HTTP headers or access credentials. The local file destination is
+`PAL_LOG_ROOT/pal.log` (default `/tmp/pal/pal.log`), with an owned
+non-follow directory and private, regular, singly linked file. An
+unsafe or unreadable destination produces a typed diagnostic and a
+safe stderr message, **not a new LLM preparation/admission gate**.
+The actual generation and submission extent are retained independently.
+The owner-loop path performs no filesystem operation for this logging;
+the opted-in model lane file append itself is synchronous. No lifecycle
+topology was added or changed. Model host SONAME is now 154 for the
+changed native receipt/command value layout; Shape and assembly contracts
+are unchanged.
+
+The independent Release exception-disabled executable and dialogue
+driver rebuilt. Seven actual focused regressions passed, including
+direct command admission, the common local socket, concurrent side
+questions, control configuration, reset and streaming. The three native
+dialogue restore/passive-clock CTests passed. The common socket fixture
+checks default-off, explicit start/end, invalid syntax, actual retained
+semantic request and outcome on disk, unchanged cache prefix and
+diagnostic file, cold restart, and symlink refusal which neither touches
+the target nor obstructs the generation. A separate rerun asserted the
+safe stderr diagnostic. Both common socket cases (ordinary and parallel
+side) also passed Memcheck, four actual host lifetimes: zero definite,
+indirect or possible loss and zero reported access errors without
+suppressions. Raw log:
+`build/native-resident-cutover-direct/prompt-debug-final-memcheck.log`.
+
+This is the native ordinary/side prompt and observed model outcome
+diagnostic. The distinct final delivered-reply record, explicit/automatic
+compact diagnostics and extension/Bunshin log notification are not
+claimed migrated by this change. The production source gate still
+identifies 18 old Owner sites. No production activation, provider
+network use, push or remote CI.

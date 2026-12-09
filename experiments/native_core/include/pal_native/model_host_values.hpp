@@ -758,6 +758,10 @@ struct RecoveryProjectionFacts {
   bool active_generation;
   std::optional<LeftAccess> left_access;
 };
+enum class PromptDebugCode : std::uint8_t { not_requested, ok, encoding_failed, write_failed };
+[[nodiscard]] constexpr bool prompt_debug_failed(PromptDebugCode value) noexcept {
+  return value == PromptDebugCode::encoding_failed || value == PromptDebugCode::write_failed;
+}
 struct HostOpened {
   HostNumber id;
   std::uint64_t wire_bytes = 0;
@@ -766,6 +770,7 @@ struct HostOpened {
   std::optional<std::uint64_t> compact_marker_count{};
   bool retry_pending = false; // initial open was explicitly refused; first poll carries exact receipt
   std::optional<RecoveryProjectionFacts> recovery_projection{};
+  PromptDebugCode debug_failure = PromptDebugCode::not_requested;
 };
 struct RetryOptions {
   std::uint32_t limit = 1;
@@ -970,6 +975,7 @@ enum class HumanGenerateKind { ordinary, semantic_compact, side_question };
 struct BoundHumanGenerate {
   BoundRetainedGenerate input;
   HumanGenerateKind kind = HumanGenerateKind::ordinary;
+  bool prompt_debug = false;
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -1147,10 +1153,15 @@ struct AsyncClose {
 };
 struct AsyncHumanClose {
   HostNumber stream;
+  bool prompt_debug = false;
+  ir::ResponseRef response{};
+  Extent extent = Extent::unknown;
+  std::string response_id;
 };
 struct HumanCloseReceipt {
   CloseResult physical;
   usage::Reply accounting{usage::Code::unavailable};
+  PromptDebugCode debug_failure = PromptDebugCode::not_requested;
 };
 struct AsyncCancel {
   HostNumber stream;

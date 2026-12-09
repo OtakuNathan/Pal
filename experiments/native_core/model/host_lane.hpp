@@ -1,4 +1,5 @@
 #pragma once
+#include "human_prompt_debug.hpp"
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
 #include "cache_configuration.hpp"
@@ -3643,7 +3644,9 @@ public:
                   producer.complete(ModelAsyncResult(std::in_place_type<HostBudgetOpening>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
-                state_->close_human(value.stream, [producer](HumanCloseReceipt result) noexcept {
+                state_->close_human(value.stream, [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,
+                                                   id = std::move(value.response_id)](HumanCloseReceipt result) mutable noexcept {
+                  if(debug) result.debug_failure = human_debug::outcome(std::move(response), extent, std::move(id));
                   producer.complete(ModelAsyncResult(std::in_place_type<HumanCloseReceipt>, std::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, BoundOpaqueAdvance>)
@@ -4481,8 +4484,8 @@ private:
     state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
   };
   template <class Done>
-  static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done,
-                                        GenerationAccounting accounting = GenerationAccounting::none) {
+  static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
+                                        bool prompt_debug = false) {
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
       return;
@@ -4501,8 +4504,19 @@ private:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale retained endpoint catalogue generation")));
       return;
     }
-    project_measured_on_lane<HostGenerateResult>(state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
-                                                 start_retained_generation, std::move(done));
+    project_measured_on_lane<HostGenerateResult>(
+        state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
+        [prompt_debug](ModelHostState& state, HostGenerate request, auto complete, ir::RequestRef right) {
+          auto error = prompt_debug ? human_debug::request(right, request.response_id) : PromptDebugCode::not_requested;
+          start_retained_generation(
+              state, std::move(request),
+              [error, complete = std::move(complete)](HostGenerateResult result) mutable {
+                if(auto* opened = std::get_if<HostOpened>(&result)) opened->debug_failure = error;
+                complete(std::move(result));
+              },
+              std::move(right));
+        },
+        std::move(done));
   }
 
   template <class Done> static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
@@ -4525,12 +4539,12 @@ private:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human generation purpose")));
       return;
     }
-    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose);
+    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose, value.prompt_debug);
   }
   template <class Done>
   static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
-                                     GenerationAccounting accounting = GenerationAccounting::none,
-                                     GenerationPurpose purpose = GenerationPurpose::conversation) {
+                                     GenerationAccounting accounting = GenerationAccounting::none, GenerationPurpose purpose = GenerationPurpose::conversation,
+                                     bool prompt_debug = false) {
     auto& opening = value.opening;
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
@@ -4563,7 +4577,7 @@ private:
                                value.stream,
                                {},
                                {purpose, {}}},
-                              std::move(done), accounting);
+                              std::move(done), accounting, prompt_debug);
   }
 
 public:

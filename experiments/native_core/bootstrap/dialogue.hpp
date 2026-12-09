@@ -166,6 +166,7 @@ struct DialogueTurn {
   // Actual assistant RAM publication, independently of closure/save.
   bool history_accepted = false;
   bool history_opened = false;
+  model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -308,6 +309,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
   [[nodiscard]] DialogueStep preflight(DialogueTicket);
   [[nodiscard]] DialogueStep submit(DialogueTicket);

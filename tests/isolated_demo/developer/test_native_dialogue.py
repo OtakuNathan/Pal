@@ -50,7 +50,7 @@ def assert_native_control_panel(panel):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
     assert [item["name"] for item in commands] == [
-        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit",
+        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit",
     ]
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
@@ -99,7 +99,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             status = 200
             answer = ("private first answer" if number == 1 else "private second answer")
             if mode == "cli-common-resident":
-                answer = {1: "discarded cancellation", 2: "private first answer", 3: "", 4: "private fourth answer", 5: "private restarted answer"}[number]
+                answer = {1: "discarded cancellation", 2: "private first answer", 3: "", 4: "private fourth answer", 5: "private restarted answer", 6: "private diagnostic refusal answer"}[number]
             if mode in ("cli-common-compact-switch", "cli-common-compact-profile"):
                 persisted = mode == "cli-common-compact-profile"
                 portable_number = 8 if persisted else 2
@@ -462,6 +462,10 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert current() == "mirror-offline" and len(seen) == 2
                 return
             if mode == "cli-human-session":
+                log_events = invoke("/log\n/log start\n/LOG@Pal END\n/log invalid\n/quit\n")
+                assert [event["event"] for event in log_events] == ["ready", "log_state", "log_state", "log_state", "refused", "closed"]
+                assert [event["enabled"] for event in log_events[1:4]] == [False, True, False]
+                assert not seen
                 panel = invoke("/model mirror-offline low\n/CONTROL@Pal\n/confirm\n/control unexpected\n/status\n/model\n/model mirror-offline\n/model non-existing-endpoint\n/quit\n")
                 assert [item["event"] for item in panel] == ["ready", "advice", "control_panel", "refused", "refused", "status", "models", "effort_view", "refused", "closed"], panel
                 assert_native_control_panel(panel[2])
@@ -520,7 +524,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                         pytest.skip("common resident socket disabled in this build")
                 socket_path = tmp_path / "pal.sock"
                 env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
-                       "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+                       "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key",
+                       "PAL_LOG_ROOT": str(tmp_path / "private-debug")}
                 invocation = command
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
@@ -691,6 +696,14 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert_native_control_panel(json.loads(panel[0]["text"]))
                             assert (await send(first, "/control extra"))[-1]["type"] == "error"
                             assert not seen
+                            log_path = tmp_path / "private-debug" / "pal.log"
+                            async def log_state(command, enabled):
+                                frames = await send(second, command)
+                                assert frames[-1]["type"] == "done", frames
+                                assert json.loads(frames[0]["text"]) == {"event": "log_state", "enabled": enabled}
+                            await log_state("/log", False)
+                            assert (await send(second, "/log invalid"))[-1]["type"] == "error"
+                            assert not log_path.exists() and not seen
                             cancelled = await first.send("cancelled question")
                             assert await asyncio.to_thread(mailbox_entered.wait, 10)
                             status = await send(second, "/status")
@@ -714,9 +727,20 @@ def test_native_dialogue_owner(mode, tmp_path):
                             changed = await send(second, "/think high")
                             assert changed[-1]["type"] == "done" and json.loads(changed[0]["text"])["level"] == "high"
                             assert len(seen) == 1  # no catalogue command reaches the model
+                            assert not log_path.exists()
+                            await log_state("/LOG@Pal START", True)
+                            await log_state("/log", True)
                             success = await send(first, "first question")
                             assert success[0]["text"] == "private first answer" and success[-1]["type"] == "llm_done"
                             assert seen[1][1]["reasoning_effort"] == "high"
+                            assert log_path.stat().st_mode & 0o777 == 0o600
+                            logged = log_path.read_text()
+                            assert logged.count("=== PAL PROMPT DEBUG ===") == 1
+                            assert logged.count("=== PAL LLM OUTCOME ===") == 1
+                            assert "first question" in logged and "private first answer" in logged
+                            assert "/LOG@" not in logged and '"metadata"' not in logged and '"replay"' not in logged
+                            await log_state("/log end", False)
+                            await log_state("/log", False)
                             failure = await send(second, "failing question")
                             assert failure[-1]["type"] == "error"
                             diagnostic = json.loads(failure[-1]["error_text"])[0]
@@ -747,6 +771,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             resumed = await send(second, "after failure")
                             assert resumed[0]["text"] == "private fourth answer" and resumed[-1]["type"] == "llm_done"
                             assert len(seen) == 4 and all(not body.get("tools") for _, body in seen)
+                            assert log_path.read_text() == logged
                             assert seen[2][1]["reasoning_effort"] == "high" and seen[3][1]["reasoning_effort"] == "low"
                             assert all(path == "/v1/chat/completions" for path, _ in seen)
                             with sqlite3.connect(db) as external:
@@ -783,6 +808,21 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 assert "private first answer" in replayed and "private fourth answer" in replayed
                                 assert "discarded cancellation" not in replayed
                                 assert seen[-1][1]["reasoning_effort"] == "low"
+                                assert log_path.read_text() == logged
+                                state = await send(peer, "/log")
+                                assert json.loads(state[0]["text"]) == {"event": "log_state", "enabled": False}
+                                # A diagnostic failure cannot gate a model request.
+                                # The unsafe file destination is refused unchanged.
+                                target = tmp_path / "protected-log-target"
+                                target.write_text("do not change")
+                                log_path.unlink()
+                                log_path.symlink_to(target)
+                                assert (await send(peer, "/log start"))[-1]["type"] == "done"
+                                denied = await send(peer, "diagnostic write refused")
+                                assert denied[-1]["type"] == "llm_done" and len(seen) == 6
+                                assert denied[0]["text"] == "private diagnostic refusal answer"
+                                assert target.read_text() == "do not change"
+                                assert (await send(peer, "/log end"))[-1]["type"] == "done"
                                 # Hold the real settings writer. A second socket may
                                 # observe the pending control while the owner loop
                                 # stays responsive. SIGTERM must drain the exact
@@ -816,12 +856,14 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 stderr = await again_stderr
                                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" or again.returncode:
                                     print(stderr.decode(errors="replace"))
+                            assert b"native private prompt debug log write failed" in stderr
                             return
                         if mode == "cli-common-side":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             side_peer, observer = await connect(), await connect()
                             assert_native_control_panel(json.loads((await send(observer, "/control"))[0]["text"]))
                             assert (await send(observer, "/btw  "))[-1]["type"] == "error"
+                            assert (await send(observer, "/log start"))[-1]["type"] == "done"
 
                             async def begin_preview(peer, question, expected):
                                 request = await peer.send(question)
@@ -845,6 +887,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert json.loads((await send(observer, "/status"))[0]["text"])["active_turns"] == 1
                             side_release[1].set()
                             await asyncio.wait_for(finish_preview(main, main_preview, "main first answer"), 30)
+                            text = (tmp_path / "private-debug" / "pal.log").read_text()
+                            assert text.count("=== PAL PROMPT DEBUG ===") == 2
+                            assert text.count("=== PAL LLM OUTCOME ===") == 2
+                            assert "first transient question" in text and "parallel side answer" in text
+                            assert "first ordinary question" in text and "main first answer" in text
 
                             main, main_preview = await begin_preview(first, "second ordinary question", "main ")
                             side, side_preview = await begin_preview(side_peer, "/btw second transient question", "cance")
@@ -1225,7 +1272,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "think", "compact", "reset", "confirm", "quit"])
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit"])
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 2,
                                 "commands": expected_commands, "source": "resident_control_registry"}}

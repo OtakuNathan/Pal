@@ -247,7 +247,7 @@ public:
     return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
   }
 };
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model, log };
 struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
@@ -266,12 +266,22 @@ constexpr std::array human_commands{
                        "List models, show target thinking levels, or assess a model switch."},
     CommandDeclaration{
         Command::refresh_model, "refresh_llm_endpoint", "/refresh_llm_endpoint", "Refresh the model catalogue.", {"refresh_llm_endpoints", "llm_refresh"}},
+    CommandDeclaration{Command::log, "log", "/log [start|end]", "Show or change prompt debug logging for new human turns."},
     CommandDeclaration{Command::think, "think", "/think [<level>]", "Show or change the thinking level."},
     CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
     CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
     CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit}};
 
+std::optional<HumanLogRequest> log_request(std::vector<std::string> args) {
+  if(args.empty()) return HumanLogRequest{};
+  if(args.size() != 1) return {};
+  for(auto& c : args[0])
+    if(c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+  if(args[0] == "start") return HumanLogRequest{true};
+  if(args[0] == "end") return HumanLogRequest{false};
+  return {};
+}
 std::optional<Command> declared_command(std::string_view name) {
   if(name.empty()) return {};
   for(auto const& declaration : human_commands) {
@@ -920,6 +930,10 @@ public:
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
     if(kind == Command::control && args.empty()) return resident_finish(command_catalogue());
+    if(kind == Command::log) {
+      if(auto request = log_request(std::move(args))) return resident_finish(*request);
+      return resident_finish(HumanRefused{HumanRefusal::log_usage});
+    }
     if((kind == Command::model && args.size() == 1 && args[0] == "refresh") || (kind == Command::refresh_model && args.empty())) {
       if(!refresh_source_) return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable});
       if(!resident_phase_.dispatch<RE::RefreshQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
@@ -1228,6 +1242,12 @@ private:
         if(auto text = side_question(std::move(command.raw))) return run_text(owner, joiner, std::move(*text), std::move(*now), true);
         break;
       }
+      case Command::log:
+        if(auto request = log_request(std::move(args))) {
+          if(auto enabled = owner.prompt_log(request->setting)) return HumanLogState{*enabled};
+          return HumanFailed{HumanError::not_ready};
+        }
+        return HumanRefused{HumanRefusal::log_usage};
       case Command::control:
         if(args.empty()) { return command_catalogue(); }
         break;

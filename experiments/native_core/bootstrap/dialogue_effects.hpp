@@ -140,6 +140,7 @@ public:
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
+  [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>) noexcept;
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;

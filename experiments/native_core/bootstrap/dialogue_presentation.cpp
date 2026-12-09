@@ -286,6 +286,9 @@ Json configuration_response(ConfigurationReply reply) {
   return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", "Native configuration owner unavailable"}}}};
 }
 bool turn_result(EventSink const& output, DialogueTurn value) {
+  if(m::prompt_debug_failed(value.debug_failure) &&
+     !output(DisplayKind::control, {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.debug_failure)}}))
+    return false;
   if(value.transient) {
     const bool clean = !value.cleanup && !value.persistence && !value.outstanding_stream && !value.memory_closed && !value.checkpoint;
     if(clean && value.cancelled && !value.failure && (value.joined || value.extent == m::Extent::not_submitted))
@@ -441,6 +444,8 @@ std::string_view refusal_name(HumanRefusal value) noexcept {
     return "unknown_endpoint";
   case HumanRefusal::switch_advice:
     return "switch_advice";
+  case HumanRefusal::log_usage:
+    return "log_usage";
   case HumanRefusal::no_active_model:
     return "no_active_model";
   }
@@ -504,6 +509,9 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
         else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
         else if constexpr(std::is_same_v<T, DialogueStatus>) return rendered(output(DisplayKind::control, status_json(std::move(item))));
+        else if constexpr(std::is_same_v<T, HumanLogState>) return rendered(output(DisplayKind::control, {{"event", "log_state"}, {"enabled", item.enabled}}));
+        else if constexpr(std::is_same_v<T, HumanLogRequest>)
+          return rendered(output(DisplayKind::failure, {{"event", "error"}, {"stage", "unsettled_log_request"}}));
         else if constexpr(std::is_same_v<T, HumanCommandCatalog>) {
           Json commands = Json::array();
           for(auto& command : item.commands)
@@ -514,6 +522,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         else if constexpr(std::is_same_v<T, HumanRefused>) {
           Json refusal{{"event", "refused"}, {"reason", refusal_name(item.reason)}};
           if(item.reason == HumanRefusal::no_active_model) refusal["message"] = "No active model. Select one with /model.";
+          if(item.reason == HumanRefusal::log_usage) refusal["message"] = "Use /log start or /log end.";
           if(item.identity) {
             Json facts{{"invalid_profile", item.identity->invalid_profile}};
             if(item.identity->storage) facts["storage_code"] = static_cast<int>(*item.identity->storage);

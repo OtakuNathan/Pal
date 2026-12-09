@@ -219,6 +219,12 @@ class CommonTextService final : public LoopService {
       // ordinary control dispatcher does. Retire the domain reset offer
       // before publishing the synchronous reply as well.
       if(std::holds_alternative<HumanCommandCatalog>(reply->reply) && !effects_.retire_reset_offer()) reply->reply = HumanFailed{HumanError::reset_prepare};
+      if(auto* log = std::get_if<HumanLogRequest>(&reply->reply)) {
+        if(effects_.retire_reset_offer()) {
+          if(auto enabled = effects_.prompt_log(log->setting)) reply->reply = HumanLogState{*enabled};
+          else reply->reply = HumanFailed{HumanError::not_ready};
+        } else reply->reply = HumanFailed{HumanError::reset_prepare};
+      }
       done(control_frames(std::move(*reply)));
       return Enqueue::queued;
     }
