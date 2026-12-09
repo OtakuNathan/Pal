@@ -17,6 +17,7 @@ from pal.channel.native_user_route import NativeUserRoute
 from pal.checklist.native_service import NativeChecklistService, native_checklist_factory
 from pal.control.configuration_registry import ConfigurationRoster
 from pal.control.native_lexer import NativeCommandLexer
+from pal.control.native_scope import NativeControlScope
 from pal.control.native_routes import NativeControlRoutes
 from pal.core.native_module_lifecycle import NativeLifecycleDirectory
 from pal.core.native_module_publication import NativeModulePublications
@@ -44,6 +45,7 @@ class NativePassiveOwners:
     ports: NativePortRegistry
     configuration_operations: ConfigurationRoster
     control_lexer: NativeCommandLexer
+    control_scope: NativeControlScope
     control_routes: NativeControlRoutes
     modules: NativeModuleRegistry
     publications: NativeModulePublications
@@ -73,6 +75,7 @@ class NativePassiveOwners:
         ports = NativePortRegistry(module)
         configuration_operations = ConfigurationRoster(NativePortRegistry(module))
         control_lexer = NativeCommandLexer(module)
+        control_scope = NativeControlScope(module)
         control_routes = NativeControlRoutes(module)
         modules = NativeModuleRegistry(module)
         publications = NativeModulePublications(module)
@@ -94,6 +97,6 @@ class NativePassiveOwners:
         configuration = NativeRuntimeConfiguration(module, str(root / "config.toml"))
         user_route = NativeUserRoute(module, str(root))
         identity_factory = native_identity_service_factory(module)
-        return cls(configuration, identity_factory, ports, configuration_operations, control_lexer, control_routes, modules, publications, lifecycles,
+        return cls(configuration, identity_factory, ports, configuration_operations, control_lexer, control_scope, control_routes, modules, publications, lifecycles,
                    prompt_fragments, hubs, buffer_factory, user_route, memory_metadata, memory_fence, memory_catalogue, memory_generation,
                    memory_candidates, memory_providers, memory_review_store_factory, memory_review_policy, checklist_factory, plugin_data_factory, channel_data_factory)

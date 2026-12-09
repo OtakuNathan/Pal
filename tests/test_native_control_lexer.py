@@ -94,3 +94,11 @@ def test_channel_ingress_classifies_only_human_user_text(native_module):
     nonhuman = offer(EventKind.USER_MESSAGE, SourceKind.BUNSHIN, "/status")
     assert nonhuman.event_kind == EventKind.USER_MESSAGE
     assert calls == [("/status", False), ("hello", False)]
+
+
+def test_native_event_grammar_refuses_non_human_slash(native_module):
+    lexer = NativeCommandLexer(native_module)
+    assert lexer.event(EventKind.SLASH_COMMAND, SourceKind.CHANNEL, {"text": "/status"}) == ("status", (), "/status")
+    assert lexer.event(EventKind.SLASH_COMMAND, SourceKind.BUNSHIN, {"text": "/status"}) is None
+    assert lexer.event(EventKind.USER_MESSAGE, SourceKind.CHANNEL, {"text": "/status"}) is None
+    assert lexer.event(EventKind.SLASH_COMMAND, SourceKind.CONTROL, {"command_name": "status", "argv": []}) is None

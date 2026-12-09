@@ -33,7 +33,7 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.contracts import MemoryCompactResult
 
 RESIDENT_COMPACTION_SCOPE = "pal:resident"
-from pal.control.routing import derive_control_scope_key, route_from_channel_envelope
+from pal.control.routing import route_from_channel_envelope
 from pal.core.agent_turn_runtime import AgentTurnRuntime
 from pal.core.contracts import CoreRuntimeState, CoreSnapshot
 from pal.core.scheduling import (
@@ -108,7 +108,7 @@ class TurnManager:
         if delivery_binding is None:
             delivery_binding = channel_envelope.opening_delivery_binding
         if delivery_binding is None:
-            control_scope_key = derive_control_scope_key(
+            control_scope_key = self.context.control_scope_resolver(
                 endpoint_id=channel_envelope.endpoint.endpoint_id,
                 channel_kind=channel_envelope.endpoint.channel_kind,
                 reply_target=channel_envelope.response_handle.reply_target,
@@ -1301,6 +1301,7 @@ class PalCore(MemoryMaintenanceMixin, ResidentControlDelivery, ResidentAgentServ
         return ChannelIngressCompiler(
             artifact_manager=self.context.port_registry.get("artifact:artifact"),
             scope_key=self.state.resident_execution_lifetime_id,
+            scope_resolver=self.context.control_scope_resolver,
         ).compile(channel_envelope)
 
     async def _prepare_channel_turn_async(

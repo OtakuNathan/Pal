@@ -12,6 +12,20 @@ Does not own:
 - module business effects or their domain-specific presentation
 - tool execution, open-ended reasoning or durable truth
 
+Native startup binds the human scope codec and event grammar before
+runtime composition. The same scope resolver is used by channel ingress,
+control events and the core's opening delivery binding. The Native
+scope owner checks explicit target scope and named identity priority;
+it requests canonical scalar spellings only for the legacy fallback
+hash. Named routes never serialize unrelated user text or provider
+metadata. The Python language edge supplies normalized scalar spellings
+so the existing Unicode and arbitrary-width-number compatibility is
+retained. Structured versus text slash grammar and raw text reconstruction
+are Native operations. The Native event grammar only admits channel
+slash events; ordinary user text and non-channel sources cannot select a
+command through this grammar. Existing provenance admission, registered
+pure parser callbacks and owning domain authorization remain separate.
+
 Modules declare slash commands in `ModuleHandle.control_commands` and button
 parsers in `control_interactions`. `ControlCommandSpec.handler` and
 `ControlInteractionSpec.handler` are pure parsers returning a `ControlAction`.

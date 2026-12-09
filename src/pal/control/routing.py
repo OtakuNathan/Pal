@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from pal.control.contracts import ControlRoute
 from pal.shared import ChannelEnvelope
@@ -25,6 +25,12 @@ _TRANSIENT_TARGET_KEYS = {
     "interaction_id",
     "event_id",
 }
+
+
+class ControlScopeResolver(Protocol):
+    def __call__(self, *, endpoint_id: str, channel_kind: str,
+                 reply_target: dict[str, Any] | None = None,
+                 payload: dict[str, Any] | None = None) -> str: ...
 
 
 def derive_control_scope_key(
@@ -83,7 +89,8 @@ def _scope_piece(value: Any) -> str:
     return re.sub(r"\s+", "_", text)[:160]
 
 
-def route_from_channel_envelope(envelope: ChannelEnvelope) -> ControlRoute:
+def route_from_channel_envelope(envelope: ChannelEnvelope, *,
+                                scope_resolver: ControlScopeResolver = derive_control_scope_key) -> ControlRoute:
     opening_binding = envelope.opening_delivery_binding
     if opening_binding is not None:
         return ControlRoute(
@@ -98,7 +105,7 @@ def route_from_channel_envelope(envelope: ChannelEnvelope) -> ControlRoute:
         endpoint_id=envelope.endpoint.endpoint_id,
         channel_kind=envelope.endpoint.channel_kind,
         reply_target=dict(envelope.response_handle.reply_target),
-        control_scope_key=derive_control_scope_key(
+        control_scope_key=scope_resolver(
             endpoint_id=envelope.endpoint.endpoint_id,
             channel_kind=envelope.endpoint.channel_kind,
             reply_target=envelope.response_handle.reply_target,

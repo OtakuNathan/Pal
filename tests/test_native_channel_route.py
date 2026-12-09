@@ -186,6 +186,13 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert len(identities) == 1 and handle.identity_service is identities[0]
             assert runtime.native_hub_directory is bundle.hubs
             assert runtime.native_user_route is bundle.user_route
+            assert handle.core.context.control_scope_resolver is bundle.control_scope
+            assert runtime.ingress_compiler.scope_resolver is bundle.control_scope
+            from pal.shared import EventKind
+            from pal.control.handler import ControlEventHandler
+            handlers = handle.core.context.event_handler_registry.handlers[EventKind.SLASH_COMMAND]
+            assert any(isinstance(entry.handler, ControlEventHandler) and entry.handler.scope_resolver is bundle.control_scope
+                       for entry in handlers)
             assert handle.memory_service.metadata_state is bundle.memory_metadata
             assert handle.memory_service.providers is bundle.memory_providers
             assert handle.memory_service.review_store_factory is bundle.memory_review_store_factory

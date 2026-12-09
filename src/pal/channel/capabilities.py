@@ -872,6 +872,7 @@ def register_with_core(
 
     runtime.ingress_compiler = ChannelIngressCompiler(
         artifact_manager_provider=lambda: context.port_registry.get("artifact:artifact"),
+        scope_resolver=context.control_scope_resolver,
     )
     repository = endpoint_repository if endpoint_repository is not None else ChannelEndpointRepository()
     provider_manager = build_default_channel_provider_manager(

@@ -43,6 +43,7 @@ from pal.memory import L3ProviderSelector, MemoryService, register_with_core as 
 from pal.plugins.host import PluginHost
 from pal.plugins.repository import PluginBundleRepository
 from pal.channel.native_data import NativeChannelEndpointRepository
+from pal.control.routing import derive_control_scope_key
 from pal.shared.text_search import warmup_jieba
 from pal.wizard import PalRegistration, WizardService
 
@@ -257,7 +258,8 @@ def compose_runtime(
                           module_publications=passive.publications if passive is not None else ModulePublications(),
                           lifecycle_owner_registry=passive.lifecycles if passive is not None else ModuleLifecycleOwnerRegistry(),
                           prompt_fragment_registry=passive.prompt_fragments if passive is not None else PromptFragmentRegistry(),
-                          native_model_service=native_profile.model_required)
+                          native_model_service=native_profile.model_required,
+                          control_scope_resolver=passive.control_scope if passive is not None else derive_control_scope_key)
     native_direct_projection = native_profile.direct
     native_projection_requested = native_profile.projection
     native_model_requested = native_profile.model

@@ -8,6 +8,7 @@ from pal.core.event_source_registry import EventSourceRegistry
 from pal.core.control_action_registry import ControlActionHandlerRegistry
 from pal.control.configuration_contracts import ConfigurationPublication
 from pal.control.configuration_registry import ConfigurationRoster
+from pal.control.routing import ControlScopeResolver, derive_control_scope_key
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry, ModuleLifecycleOwnerRegistryPort
 from pal.core.module_registry import ModuleHandle, ModuleRegistry, ModuleRegistryPort
 from pal.core.module_publication import ModulePublications, ModulePublicationsPort
@@ -43,6 +44,7 @@ class MainContext:
     configuration_operations: ConfigurationRoster = field(default_factory=ConfigurationRoster)
     native_model_service: bool = False
     native_control_routes: NativeControlRoutes | None = field(default=None, repr=False)
+    control_scope_resolver: ControlScopeResolver = field(default=derive_control_scope_key, repr=False)
     _command_router: ControlPlanePort | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):

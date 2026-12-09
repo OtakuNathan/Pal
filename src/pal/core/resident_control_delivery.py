@@ -11,7 +11,7 @@ from uuid import uuid4
 from pal.control import interactions as control_interactions
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.control.presentation import markdown_status_block, markdown_status_field
-from pal.control.routing import derive_control_scope_key, route_from_channel_envelope
+from pal.control.routing import route_from_channel_envelope
 from pal.core import control_presentation as core_interactions
 from pal.execution import CapabilityCall
 from pal.foundation import AttachmentSpec, EventEnvelope
@@ -34,7 +34,7 @@ class ResidentControlDelivery:
         opening_binding = channel_envelope.opening_delivery_binding
         if opening_binding is not None:
             return opening_binding.control_scope_key
-        return derive_control_scope_key(
+        return self.context.control_scope_resolver(
             endpoint_id=channel_envelope.endpoint.endpoint_id,
             channel_kind=channel_envelope.endpoint.channel_kind,
             reply_target=channel_envelope.response_handle.reply_target,
@@ -281,7 +281,7 @@ class ResidentControlDelivery:
         return True
 
     def _route_from_channel_envelope(self, channel_envelope: ChannelEnvelope) -> ControlRoute:
-        return route_from_channel_envelope(channel_envelope)
+        return route_from_channel_envelope(channel_envelope, scope_resolver=self.context.control_scope_resolver)
 
     def _route_to_channel_envelope(
         self,

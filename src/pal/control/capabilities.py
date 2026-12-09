@@ -77,7 +77,7 @@ def register_with_core(context: MainContext, control_plane: ControlPlane) -> Mod
 
     provider = ControlIntrospectionProvider(control_plane=control_plane)
     prompt_provider = ControlPromptFragmentProvider(provider=provider)
-    event_handler = ControlEventHandler(control_plane=control_plane)
+    event_handler = ControlEventHandler(control_plane=control_plane, scope_resolver=context.control_scope_resolver)
     source = ControlCatalogSource(control_plane)
     commands = ControlCommands(context, control_plane)
     async def inspect_configuration(params):

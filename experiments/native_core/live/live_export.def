@@ -9,6 +9,13 @@ BEGIN_CALLABLE_GROUP(lex_explicit_control)
     DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::ExplicitCommand)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(lex_human_event)
+    DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::HumanCommandInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(derive_human_scope)
+    DECL_CALLABLE(::pal::native_v1::control::ScopeResult, ::pal::native_v1::control::ScopeInput)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(reduce_channel_hub)
     DECL_CALLABLE(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubReduce)
 END_CALLABLE_GROUP

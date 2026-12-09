@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from pal.foundation import EventEnvelope
-from pal.control.routing import derive_control_scope_key
+from pal.control.routing import ControlScopeResolver, derive_control_scope_key
 from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
 from pal.shared.agent_io import ChannelEnvelope, SlashCommandInput, TurnDeliveryBinding
 from pal.shared.payloads import extract_text_from_payload
@@ -19,6 +19,7 @@ class ChannelIngressCompiler:
     artifact_manager: Any | None = None
     artifact_manager_provider: Callable[[], Any | None] | None = None
     scope_key: str = "pal:resident"
+    scope_resolver: ControlScopeResolver = derive_control_scope_key
 
     def compile(self, envelope: ChannelEnvelope) -> ChannelEnvelope:
         if envelope.event.event_kind not in {EventKind.USER_MESSAGE, EventKind.SLASH_COMMAND}:
@@ -71,16 +72,15 @@ class ChannelIngressCompiler:
                 envelope.event.event_kind == EventKind.SLASH_COMMAND and isinstance(payload, Mapping)) else None,
         )
 
-    @staticmethod
     def _capture_opening_delivery_binding(
-        envelope: ChannelEnvelope,
+        self, envelope: ChannelEnvelope,
         *,
         force: bool,
     ) -> ChannelEnvelope:
         if envelope.opening_delivery_binding is not None and not force:
             return envelope
         payload = envelope.event.payload
-        control_scope_key = derive_control_scope_key(
+        control_scope_key = self.scope_resolver(
             endpoint_id=envelope.endpoint.endpoint_id,
             channel_kind=envelope.endpoint.channel_kind,
             reply_target=envelope.response_handle.reply_target,

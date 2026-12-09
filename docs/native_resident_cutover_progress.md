@@ -11323,3 +11323,51 @@ Channel transport and provider lifecycle logic remain at their existing
 boundaries. The independent complete production graph/source gate
 remains unadmitted with 18 legacy construction/effect sites. No
 production activation, push or remote CI.
+
+### Actual native human scope identity and slash event grammar
+
+The selected Native passive startup now binds the human scope codec and
+typed event grammar in addition to the existing command lexer/registry.
+The actual ChannelIngressCompiler, ControlEventHandler and Core delivery
+binding consume the same admitted scope resolver. C++ owns explicit
+target scope priority, named identity merge, Unicode whitespace
+normalization and scalar fallback SHA-256. Only fixed named identity
+facts cross the ordinary path; a separate typed needs-scalars receipt
+requests the fallback spellings when needed. Named routes do not
+serialize unrelated user content or provider metadata. The language edge
+preserves Python's value spelling/Unicode JSON codec (including wide
+integers and historical nonfinite scalar tokens), and retains the
+original merged key conversion for fallback. There is no new model
+metadata or permission source.
+
+The actual native ControlPlane now consumes one typed human-event
+grammar result for structured argv and raw text commands. The event
+grammar chooses the path, normalizes and reconstructs the actual raw
+text; its native gate accepts only channel slash events. Ordinary user
+text, non-channel sources and model output cannot enter that command
+path. The existing native event provenance admission and registered
+parser/action ownership still apply. Domain-specific and generic
+interaction callbacks are not changed by this migration.
+
+The independent exception-disabled protocol driver and rich Release
+Portal edge built. 138 focused scope/lexer/control/admission/native
+bootstrap regressions and 124 broader control/event/pending/transaction/
+actual runtime/architecture regressions passed. The independently pinned
+legacy process matched all 240 deterministic scope fixtures. The local
+portable oracle also matched 320 generated scope examples and the
+existing 500 generated slash text examples, including Unicode,
+structured tokens, wide numbers, arbitrary user text and fallback hash.
+Tests verify named scopes do not materialize unrelated scalar payloads,
+the actual ingress retains routing outside semantic message metadata,
+and the exact admitted scope resolver reaches both actual channel and
+control adapters at bootstrap. Native grammar rejects non-channel
+slash and ordinary user text. Mypy passed 128 source files.
+
+The standalone CTest passed and its unsuppressed Valgrind run freed all
+heap blocks with zero access errors. One and 32 complete actual Portal
+protocol call lifetimes separately reported zero definite, indirect or
+possible loss and zero errors, without suppressions. This is a pure
+value/grammar contract, not a new state machine or modified Jacquard
+relation. The complete independent production resident/source gate
+remains unadmitted with 18 transitional construction/effect sites.
+No production activation, push or remote CI.

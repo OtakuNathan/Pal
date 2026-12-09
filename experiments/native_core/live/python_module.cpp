@@ -7,6 +7,8 @@
 #include "execution_dispatch_binding.hpp"
 #include "execution_catalog_binding.hpp"
 #include "../control/command_lexer.hpp"
+#include "../control/human_command_protocol.hpp"
+#include "../control/route_scope.hpp"
 #include "control_routes_binding.hpp"
 #include "channel_hub_binding.hpp"
 #include "channel_buffer_binding.hpp"
@@ -975,6 +977,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
 #include "control_lexer_converters.hpp"
+#include "control_protocol_converters.hpp"
 #include "control_routes_converters.hpp"
 #include "channel_hub_converters.hpp"
 #include "channel_buffer_converters.hpp"
@@ -1568,6 +1571,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_is_control_candidate(*state->context, module, ::pal::native_v1::control::slash_candidate);
     portal::export_lex_control_text(*state->context, module, ::pal::native_v1::control::lex_command);
     portal::export_lex_explicit_control(*state->context, module, ::pal::native_v1::control::explicit_command);
+    portal::export_lex_human_event(*state->context, module, ::pal::native_v1::control::lex_human_event);
+    portal::export_derive_human_scope(*state->context, module, ::pal::native_v1::control::derive_scope);
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
     portal::exports::ExecutionCatalog::register_all(*state->context, module);
@@ -1712,7 +1717,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #endif
     if(PyModule_AddIntConstant(object, "OWNER_EVENT_REFS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_SELECTION_COMMIT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_EVENT_GRAMMAR_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTROL_SCOPE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||

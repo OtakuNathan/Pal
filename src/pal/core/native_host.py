@@ -190,6 +190,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
         return ChannelIngressCompiler(
             artifact_manager_provider=lambda: self.context.port_registry.get("artifact:artifact"),
             scope_key=self.state.resident_execution_lifetime_id,
+            scope_resolver=self.context.control_scope_resolver,
         ).compile(envelope)
 
     async def _submit_user(self, envelope: ChannelEnvelope) -> str:
