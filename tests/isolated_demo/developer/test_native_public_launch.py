@@ -212,3 +212,72 @@ def test_public_endpoint_delete_uses_the_native_offline_owner(tmp_path):
     assert refusal.returncode == 2 and not refusal.stdout
     assert "configuration executable is unavailable" in refusal.stderr
     assert dump_state(root) == dump_state(legacy)
+
+
+def test_public_native_endpoint_declaration_and_presentation(tmp_path):
+    import json
+    from pal.packages.process import runtime_lease
+    from tests.isolated_demo.developer.test_native_endpoint_mutation import diagnostic, dump_state, setup
+    from tests.isolated_demo.developer.test_native_endpoint_insert import declaration, row
+    from tests.isolated_demo.developer.test_native_endpoint_presentation import endpoint_rows
+
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (Path(build) / "pal-native").is_file():
+        pytest.skip("private standalone native bundle not built")
+    prefix = tmp_path / "installed"
+    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
+                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
+                               capture_output=True, text=True, timeout=30)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    binary = prefix / "bin/pal-native"
+    root = tmp_path / "runtime"
+    setup(root)
+    before = dump_state(root)
+    candidate = tmp_path / "endpoint declaration.json"
+    declared = declaration()
+    candidate.write_text(json.dumps(declared, ensure_ascii=False))
+
+    args = ("llm", "add", f"--declaration={candidate}", "--runtime-root", root)
+    with runtime_lease(root):
+        refusal = public_configuration(binary, *args)
+    assert refusal.returncode == 2 and diagnostic(refusal)["stage"] == "root_lock"
+    assert dump_state(root) == before
+    actual = public_configuration(binary, *args)
+    assert actual.returncode == 0, actual
+    assert row(root) == declared
+    assert dump_state(root)[1:] == before[1:]
+    assert endpoint_rows(root).keys() == {"fixture-new", *[item[0] for item in before[0]]}
+    inserted = dump_state(root)
+    duplicate = public_configuration(binary, *args)
+    assert duplicate.returncode == 2 and diagnostic(duplicate)["stage"] == "exists"
+    assert dump_state(root) == inserted
+
+    updated = public_configuration(binary, "llm", "update", "--runtime-root", root, "fixture-new",
+                                   "--display-name=新名字", "--clear-notes", "--priority=-5")
+    assert updated.returncode == 0, updated
+    actual_row = endpoint_rows(root)["fixture-new"]
+    assert actual_row["display_name"] == "新名字" and actual_row["notes"] is None and actual_row["priority"] == -5
+    assert actual_row["model_id"] == declared["model_id"] and actual_row["base_url"] == declared["base_url"]
+    assert dump_state(root)[1:] == before[1:]
+    after = dump_state(root)
+
+    for invalid in (
+        ("--priority", "1", "--priority", "2"),
+        ("--clear-notes", "--clear-notes"),
+        ("--notes", "value", "--clear-notes"),
+        ("--wire-shape", "openai_response"),
+        ("--runtime-root", root, "--priority", "1"),
+    ):
+        refusal = public_configuration(binary, "llm", "update", "fixture-new", "--runtime-root", root, *invalid)
+        assert refusal.returncode == 2 and dump_state(root) == after, refusal
+    refusal = public_configuration(binary, "llm", "add", "--runtime-root", root,
+                                   "--declaration", candidate, "--declaration", candidate)
+    assert refusal.returncode == 2 and dump_state(root) == after
+    missing = tmp_path / "uninstalled" / "pal-native"
+    for args in (
+        ("llm", "add", "--declaration", candidate, "--runtime-root", root),
+        ("llm", "update", "fixture-new", "--notes", "not applied", "--runtime-root", root),
+    ):
+        refusal = public_configuration(missing, *args)
+        assert refusal.returncode == 2 and "configuration executable is unavailable" in refusal.stderr
+        assert dump_state(root) == after

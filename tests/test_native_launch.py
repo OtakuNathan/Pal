@@ -60,3 +60,8 @@ def test_installed_native_path_not_selected_from_search_path(monkeypatch, tmp_pa
     monkeypatch.setattr(native_launch.sysconfig, "get_path", lambda name: str(scripts) if name == "scripts" else pytest.fail(name))
     monkeypatch.setenv("PATH", str(tmp_path / "other"))
     assert native_launch.installed_executable() == scripts / "pal-native"
+
+
+def test_native_declaration_route_does_not_intercept_legacy_add(monkeypatch):
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: pytest.fail("legacy add selected native declaration"))
+    assert native_launch.launch_configuration(["llm", "add", "--provider", "fixture", "--model-id", "model"]) is None

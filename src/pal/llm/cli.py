@@ -81,7 +81,10 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
         "  pal llm list\n"
         "  pal llm add --provider deepseek --model-id deepseek-v4-pro --store-api-key --set-active\n"
         "  pal llm add --provider openai --model-id gpt-6-astra --api-key-env OPENAI_API_KEY --no-enabled\n"
-        "  pal llm delete deepseek-deepseek-v4-pro"
+        "  pal llm delete deepseek-deepseek-v4-pro\n"
+        "Native standalone configuration:\n"
+        "  pal llm add --declaration endpoint.json\n"
+        "  pal llm update endpoint-id --display-name 'Display name'"
     )
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     commands = parser.add_subparsers(dest="llm_command", required=True)

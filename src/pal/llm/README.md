@@ -180,6 +180,15 @@ Exposes:
   requires the offline runtime lease, removes only the exact endpoint and
   associated settings, and retains shared credential material. A failed
   Native deletion never retries through the legacy repository.
+- The explicit Native catalogue commands `pal llm add --declaration <row.json>`
+  and `pal llm update <endpoint-id> --display-name ...` (also notes and
+  priority) execute the existing C++ offline insert and presentation
+  transactions through the public CLI. The complete declaration format
+  is documented in the Native bootstrap guide. Neither operation
+  provisions credentials, activates an endpoint, nor rewrites an existing endpoint's wire
+  declaration. Duplicate or unsupported arguments, unavailable runtime
+  lease, or missing executable are refusals. The historical flag-based
+  add/replace wizard remains a separate not-yet-cut-over operation.
 - `/status` for active-model, request, token, cache-hit, reasoning-token, and
   provider-reported cost statistics
 - semantic compaction consumes the same generation stream; bound native strategies use the same endpoint

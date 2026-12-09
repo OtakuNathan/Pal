@@ -35,10 +35,26 @@ NATIVE_CONFIGURATION_ROUTES = {
     ("core", "cache-reminder", "configure"): True,
     ("llm", "list"): False,
     ("llm", "delete"): False,
+    ("llm", "add"): False,
+    ("llm", "update"): False,
 }
 
 
 def configure_native_configuration_arguments(parser: argparse.ArgumentParser, route: tuple[str, ...]) -> None:
+    if route in {("llm", "add"), ("llm", "update")}:
+        # Explicit standalone owner commands. Retain duplicates until the
+        # adapter can reject them instead of silently taking the last value.
+        parser.add_argument("--runtime-root", type=Path, action="append", help=RUNTIME_ROOT_HELP)
+        if route == ("llm", "add"):
+            parser.add_argument("--declaration", type=Path, action="append", required=True)
+        else:
+            parser.add_argument("endpoint_id")
+            for field in ("display-name", "notes"):
+                group = parser.add_mutually_exclusive_group()
+                group.add_argument("--" + field, action="append")
+                group.add_argument("--clear-" + field, action="count", default=0)
+            parser.add_argument("--priority", action="append")
+        return
     if route == ("llm", "delete"):
         # The established deletion command has a human-only receipt.
         parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)

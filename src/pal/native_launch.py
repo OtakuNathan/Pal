@@ -39,7 +39,8 @@ def launch(executable: Path, root: Path) -> int:
 def launch_configuration(argv: list[str]) -> int | None:
     """Replace the process for an admitted installed configuration route.
 
-    An absent standalone artifact retains the portable CLI. A selected
+    An absent standalone artifact retains the portable CLI for shared syntax;
+    explicit Native declaration operations instead refuse. A selected
     native executable's failure never retries through a Python owner.
     """
     import argparse
@@ -48,14 +49,39 @@ def launch_configuration(argv: list[str]) -> int | None:
     route = next((key for key in NATIVE_CONFIGURATION_ROUTES if tuple(argv[:len(key)]) == key), None)
     if route is None:
         return None
+    # This syntax explicitly requests the Native declaration owner; the
+    # old flag-based add is not silently mapped to an incomplete transaction.
+    if route == ("llm", "add") and not any(value == "--declaration" or value.startswith("--declaration=") for value in argv[2:]):
+        return None
+    native_only = route in {("llm", "add"), ("llm", "update")}
     executable = installed_executable()
-    if not os.path.lexists(executable):
+    if not native_only and not os.path.lexists(executable):
         return None
     parser = argparse.ArgumentParser(prog="pal " + " ".join(route))
     configure_native_configuration_arguments(parser, route)
     args = parser.parse_args(argv[len(route):])
-    root = args.runtime_root.expanduser().resolve()
-    command = [str(executable), *route, "--runtime-root", str(root)]
+    if native_only:
+        from pal.cli_paths import default_runtime_root
+        for name, value in vars(args).items():
+            if (isinstance(value, list) and len(value) > 1) or (name.startswith("clear_") and value > 1):
+                parser.error("duplicate option: --" + name.replace("_", "-"))
+        root = (args.runtime_root[0] if args.runtime_root else default_runtime_root()).expanduser().resolve()
+    else:
+        root = args.runtime_root.expanduser().resolve()
+    command = [str(executable), *route]
+    if route == ("llm", "update"):
+        command.append(args.endpoint_id)
+    command.extend(["--runtime-root", str(root)])
+    if route == ("llm", "add"):
+        command.extend(["--declaration", str(args.declaration[0].expanduser())])
+    if route == ("llm", "update"):
+        for name in ("display_name", "notes", "priority"):
+            values = getattr(args, name)
+            if values:
+                command.extend(["--" + name.replace("_", "-"), values[0]])
+        for name in ("clear_display_name", "clear_notes"):
+            if getattr(args, name):
+                command.append("--" + name.replace("_", "-"))
     json_output = getattr(args, "json", False)
     if json_output:
         command.append("--json")

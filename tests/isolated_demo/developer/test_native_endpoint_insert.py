@@ -12,7 +12,7 @@ import pytest
 
 from tests.isolated_demo.developer.test_native_endpoint_inspect import app, seed, invoke as list_endpoints
 from tests.isolated_demo.developer.test_native_endpoint_mutation import diagnostic, dump_state, setup
-from tests.isolated_demo.developer.test_native_bundle_deployment import provider, relocated_bundle, _run
+from tests.isolated_demo.developer.test_native_bundle_deployment import compact_gate, provider, relocated_bundle, _run
 from tests.isolated_demo.developer.test_native_dialogue import create_identity_profile
 
 

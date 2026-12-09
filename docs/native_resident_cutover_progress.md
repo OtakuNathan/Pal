@@ -10445,3 +10445,27 @@ Python Facade suites: 188 passed, no skips, bringing this step to 277
 distinct local checks. This is local transitional edge verification,
 not a reproducible production release from a clean dependency pin.
 No installation, runtime activation or push.
+
+### Native explicit endpoint declaration and presentation through the public CLI
+
+The already implemented native catalogue insertion and presentation-only
+update transactions now have the public launcher syntax `pal llm add
+--declaration <row.json>` and `pal llm update <endpoint-id> ...`.
+There is no Python database or model-business owner on either path.
+The argument-only adapter preserves optional/clear distinctions, rejects
+duplicate options rather than collapsing them, and delegates declaration
+and durable validation to the actual C++ owner. Explicit Native syntax
+refuses a missing executable rather than falling back. Existing
+flag-based add/replace remains unchanged and is not claimed migrated.
+
+The actual installed NativeBootstrap fixture checks before-exec imports,
+offline lease refusal, exact inserted row including opaque declaration
+values, presentation patch, duplicate and invalid-argument refusals,
+and preservation of active settings and credential sentinel bytes.
+The previously imported endpoint integration fixture lacked its
+compact_gate fixture import; corrected it so its actual native
+insert/select/ordinary-generation/restart scenario runs again. All 84
+focused native public launch, insert, presentation, portable CLI and
+launcher tests passed without skips. No new C++ business contract, no
+provider access beyond the existing private loopback fixture, no
+installation of the candidate into the working runtime or push.
