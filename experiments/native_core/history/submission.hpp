@@ -1,5 +1,6 @@
 #pragma once
 #include "message_series.hpp"
+#include "turn_conversation.hpp"
 #include <cmath>
 #include <compare>
 #include <set>
@@ -56,6 +57,7 @@ struct FrozenTurnHeader {
   std::uint64_t revision;
   ir::Json metadata;
   std::uint64_t borrowed_token{};
+  TurnConversationRecord conversation{};
 };
 struct FrozenTurnSpan {
   std::string turn_id;
@@ -182,6 +184,30 @@ template <class Equal> inline bool conversation_equal(ir::ConversationAnnotation
   if(a.index() != b.index()) return false;
   if(auto* value = std::get_if<std::string>(&a)) return *value == std::get<std::string>(b);
   if(auto* value = std::get_if<ir::Json>(&a)) return equal(*value, std::get<ir::Json>(b));
+  return true;
+}
+template <class Equal> inline bool conversation_flag_equal(ConversationFlag const& a, ConversationFlag const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* flag = std::get_if<bool>(&a)) return *flag == std::get<bool>(b);
+  if(auto* raw = std::get_if<ir::Json>(&a)) return equal(*raw, std::get<ir::Json>(b));
+  return true;
+}
+template <class Equal> inline bool conversation_reply_equal(ConversationReplyRow const& a, ConversationReplyRow const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* raw = std::get_if<ir::Json>(&a)) return equal(*raw, std::get<ir::Json>(b));
+  auto const& x = std::get<ConversationReply>(a);
+  auto const& y = std::get<ConversationReply>(b);
+  return x.id == y.id && x.source == y.source && x.text == y.text && conversation_equal(x.timestamp, y.timestamp, equal) &&
+         conversation_flag_equal(x.partial, y.partial, equal) && equal(x.extensions, y.extensions);
+}
+template <class Equal> inline bool turn_conversation_equal(TurnConversationRecord const& a, TurnConversationRecord const& b, Equal equal) noexcept {
+  if(!conversation_flag_equal(a.tracking, b.tracking, equal) || !conversation_equal(a.input_kind, b.input_kind, equal) ||
+     a.replies.index() != b.replies.index())
+    return false;
+  if(auto* raw = std::get_if<ir::Json>(&a.replies)) return equal(*raw, std::get<ir::Json>(b.replies));
+  if(auto* rows = std::get_if<ConversationReplies>(&a.replies))
+    return std::ranges::equal(*rows, std::get<ConversationReplies>(b.replies),
+                              [&](auto const& x, auto const& y) { return conversation_reply_equal(x, y, equal); });
   return true;
 }
 template <class Equal> inline bool interjection_sources_equal(ir::InterjectionSources const& a, ir::InterjectionSources const& b, Equal equal) noexcept {

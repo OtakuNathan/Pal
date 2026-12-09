@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "replay_guard.hpp"
 #include "../history/compact_preamble.hpp"
 #include <array>
 #include <algorithm>

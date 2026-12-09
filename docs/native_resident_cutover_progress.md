@@ -10401,3 +10401,47 @@ Checklist/active Compact/recovery bundle cases, and 58 stream/cold History
 cases passed: 91 distinct focused checks, no skips. The native TurnTable
 driver also passed unsuppressed Valgrind with no definite/indirect/possible
 loss and zero memory access errors. No production activation or push.
+
+### Conversation archive facts are owned by the actual Turn record
+
+Turn construction/import now detaches the three conversation-level
+annotations (tracking, input origin and reply ledger) from the generic
+turn metadata. Canonical reply rows contain owning string identities,
+text, typed timestamp and partial flag. Noncanonical old rows and
+unknown extensions retain their durable representation. Reply
+publication updates that record directly. All live record revisions,
+rollback/cold restore, detached checkpoint and frozen compact headers
+carry the same passive record; exact frozen proofs also compare it.
+Archive projection reads the typed facts without reparsing canonical
+reply JSON. Legacy record, frozen-header and explicit Python selection
+metadata serializers reconstruct the original keys and values. No
+change to reply correlation, archive redaction, authority or lifecycle
+topology.
+
+The actual independent Release bundle and affected drivers were rebuilt.
+Seven relevant CTests, eight independent pinned legacy/common Resident
+dialogue and control comparisons, 16 Checklist/Compact/archive policy
+bundle cases and 58 cold History and ordinary stream cases passed.
+The durable active Compact/archive join fixture additionally passed
+under unsuppressed Valgrind: no definite/indirect/possible loss and no
+memory errors.
+
+The transitional Python edge was also rebuilt against the same actual
+IR SONAME 36 / Model Host SONAME 153 / image ABI 99. This surfaced an
+old dependent-include issue in compact_replay.hpp, corrected by
+including its actual replay guard declaration. The cached live build
+also required the existing local SQLite/TOML/CCTZ dependency paths.
+The pinned shape-only Portal checkout lacks the Python bool converter;
+the live edge used its original local Portal checkout (HEAD
+7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0, with pre-existing uncommitted
+Python backend changes, not changed here). Its python.h and
+python_converters.h SHA-256 respectively:
+8152dbc8ab524ed20e13a06f49343ea4d2cf8e01645295918288a43db22d0a70,
+3d6af035e2e340d38d57eb7e1d5447f96bcfb9b24982377b9f398b37335b2fb3.
+The old test directory's four ABI 80 Shape images were explicitly
+rebuilt before the final run; all four loaded images now depend on IR
+SONAME 36. Complete focused History TurnTable and archive checkpoint
+Python Facade suites: 188 passed, no skips, bringing this step to 277
+distinct local checks. This is local transitional edge verification,
+not a reproducible production release from a clean dependency pin.
+No installation, runtime activation or push.

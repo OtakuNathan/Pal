@@ -881,6 +881,46 @@ void prompt_plan_publication() {
   auto data = pc::first_object("prefix {\"active\":false,\"active\":true} trailing");
   check(data.at("active") == true);
 }
+void turn_conversation_import_export() {
+  using namespace submission_detail;
+  auto original =
+      ir::Json{{"conversation_tracking", true},
+               {"conversation_input_kind", "user"},
+               {"conversation_replies",
+                ir::Json::array(
+                    {{{"message_id", "reply"}, {"source_message_id", "m"}, {"text", "answer"}, {"timestamp", "stamp"}, {"partial", false}, {"extension", 17}},
+                     {{"legacy", nullptr}}})},
+               {"generic", "untouched"}};
+  auto metadata = original;
+  TurnConversationRecord conversation;
+  check(conversation.import(metadata));
+  check(metadata == ir::Json{{"generic", "untouched"}} && conversation.tracked());
+  auto* rows = std::get_if<ConversationReplies>(&conversation.replies);
+  check(rows && rows->size() == 2 && std::holds_alternative<ConversationReply>(rows->front()) && std::holds_alternative<ir::Json>(rows->back()));
+  check(json_equal(conversation.export_fields(metadata), original));
+  auto changed = conversation;
+  std::get<ConversationReply>(std::get<ConversationReplies>(changed.replies).front()).text = "changed";
+  check(!turn_conversation_equal(conversation, changed, frozen_json_equal));
+  auto duplicate = original;
+  check(!conversation.import(duplicate));
+
+  ir::Message message;
+  message.message_id = "m";
+  message.semantic_kind = "user_request";
+  message.parts.emplace_back(ir::Text{"question"});
+  auto sealed = ir::NativeValues::seal_messages({std::move(message)});
+  check(std::holds_alternative<ir::MessageBatch>(sealed));
+  SubmissionSpan span{std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, {}};
+  ArchiveProjection projected;
+  check(bool(project_archive_turn(projected, "turn", conversation, span)));
+  check(projected.rows.size() == 2 && projected.rows[1]["text"] == "answer" && projected.rows[1]["origin"] == "channel_submission");
+  auto malformed = ir::Json{{"conversation_replies", false}, {"conversation_tracking", "old"}, {"conversation_input_kind", nullptr}};
+  auto old = malformed;
+  TurnConversationRecord legacy;
+  check(legacy.import(malformed) && legacy.tracked() && json_equal(legacy.export_fields(malformed), old));
+  ArchiveProjection refused;
+  check(project_archive_turn(refused, "turn", legacy, span).code == TableCode::schema);
+}
 void record_actions() {
   TurnTable table;
   auto base = ir::Json::parse(turn("record", "active", 0, "request"), nullptr, false);
@@ -895,6 +935,14 @@ void record_actions() {
   check(reply.changed && bool(reply.outcome) && reply.references.value && bool(table.publish(reply.ticket)));
   auto second = table.active_record("record", reply.token);
   check(second.revision == 1 && second.raw.value->messages == first.raw.value->messages);
+  check(first.raw.value->metadata.empty() && first.raw.value->conversation.tracked());
+  check(second.raw.value->metadata.empty() && second.raw.value->conversation.tracked());
+  auto const* replies = std::get_if<ConversationReplies>(&second.raw.value->conversation.replies);
+  check(replies && replies->size() == 1);
+  auto const& receipt = std::get<ConversationReply>(replies->front());
+  check(receipt.source == "m" && receipt.text == "reply" && receipt.id == "reply:record:0");
+  auto encoded_reply = ir::Json::parse(table.read("record", reply.token).payload, nullptr, false);
+  check(encoded_reply["metadata"]["conversation_tracking"] == true && encoded_reply["metadata"]["conversation_replies"][0]["timestamp"] == "stamp");
   auto duplicate = table.prepare_record_action("record", ReplyAction{"reply", "different", true}, true);
   check(bool(duplicate.outcome) && !duplicate.changed && duplicate.token.value == reply.token.value && !duplicate.references.value);
   auto missing = table.prepare_record_action("missing", DiscardAction{"absent", true}, false);
@@ -914,6 +962,7 @@ void record_actions() {
   check(rollback.changed && rollback.references.value && bool(table.publish(rollback.ticket)));
   auto restored = table.active_record("record", rollback.token);
   check(restored.revision == third.revision && restored.raw.value->messages == third.raw.value->messages);
+  check(submission_detail::turn_conversation_equal(restored.raw.value->conversation, second.raw.value->conversation, submission_detail::frozen_json_equal));
   check(table.prepare_record_rollback("record", close.rollback, false).outcome.code == TableCode::stale);
   auto pending = ir::Message{};
   pending.role = ir::Role::assistant;
@@ -1761,6 +1810,7 @@ int main(int argc, char** argv) {
   prompt_text_digest();
   typed_checklist_history_details();
   prompt_plan_publication();
+  turn_conversation_import_export();
   record_actions();
 
   TurnTable table;

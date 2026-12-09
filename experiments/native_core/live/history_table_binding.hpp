@@ -21,7 +21,7 @@ inline ::pal::native_v1::history::TableRead read_selected_metadata(::pal::native
   using namespace ::pal::native_v1::history;
   if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
   if(!pin.value) return {{TableCode::invalid, "empty selected turn pin"}, {}};
-  return {{}, pin.value->metadata.dump()};
+  return {{}, pin.value->conversation.export_fields(pin.value->metadata).dump()};
 }
 inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
                                                                   ::pal::native_v1::history::TableNumber position) {

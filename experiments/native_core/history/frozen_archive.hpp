@@ -12,7 +12,7 @@ inline FrozenArchiveRows project_frozen_archive_rows(FrozenSpanPin pin) {
   ArchiveProjection projection;
   for(auto const& turn : pin.value->turns) {
     if(!turn.header) return {{TableCode::invalid, "compact archive source header unavailable"}, {}};
-    auto outcome = project_archive_turn(projection, turn.turn_id, turn.header->metadata, turn.messages);
+    auto outcome = project_archive_turn(projection, turn.turn_id, turn.header->conversation, turn.messages);
     if(!outcome) return {outcome, {}};
   }
   auto finalized = projection.finalize();
