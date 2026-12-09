@@ -231,11 +231,21 @@ not imply live transport mounts, which remain a distinct owner contract.
 ## Cold configured local channel admission
 
 `configured_local_endpoint.hpp` reads the existing validated endpoint
-inventory and exact selected socket binding in one read-only SQLite
+inventory and exact selected socket bindings in one read-only SQLite
 transaction under the root lease. It is distinct from
 `ensure_recovery_endpoint`, which is an explicit wizard transaction.
-The common independent Resident uses the declaration directly, without
-an automatic configuration repair. Unsupported active providers or
+The common independent Resident uses the declarations directly, without
+an automatic configuration repair. Unsupported active providers and
 ambiguous/invalid declarations refuse before normal domain startup.
-This is the one currently mounted independent local adapter, not a
-claim of full provider graph composition.
+
+The local adapter group owns one exclusive HubDirectory writer;
+individual stable listener slots use synchronous borrows only. Each
+slot preserves its existing Jacquard hub generation and joins its own
+physical close receipt. The upper common Resident phase is unchanged.
+Scope identities use disjoint slot namespaces and non-wrapping local
+counters, preventing identical external request IDs or local peer
+numbers from selecting a different endpoint. The configured declaration
+plan and actual group route are covered by `check_local_socket_group.py`
+and the native hub driver. This mounts the entire configured local
+socket group, not the still-incomplete independent dynamic provider
+graph.

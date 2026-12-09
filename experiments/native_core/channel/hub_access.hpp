@@ -3,8 +3,8 @@
 #include <lease/lease.hpp>
 
 namespace pal::native_v1::channel {
-// The stable resident owns HubDirectory. Its one currently mounted local
-// adapter receives unique, same-lane authority until physical retirement.
+// The stable resident owns HubDirectory. Its local adapter group receives unique,
+// same-lane authority until every physical hub has joined.
 // This is not shared ownership or a multi-adapter execution contract.
 using HubDirectoryAccess = lease::access::exclusive_access<HubDirectory>;
 }

@@ -2035,19 +2035,31 @@ Parser refusals also publish their actual physical admission credit.
 For the non-mutating cold channel startup contract, use
 `pal-native dialogue-configured-socket --runtime-root <private-directory>
 [--deployment <manifest.json>]`. The same common Resident graph selects
-the existing enabled, non-detached socket declaration under its retained
-root lease, before opening the dialogue/model/persistence owners. The
-physical adapter requires the exact canonical `<root>/pal.sock` binding.
-Empty inventory, any other active provider, multiple active sockets, an
-invalid roster, or an incompatible binding refuse explicitly. Disabled
-and detached other endpoints stay untouched and unmounted. Only the
-selected socket binding is read; unrelated provider-private settings
-never enter the common graph. The configuration database is opened
-read-only and startup/restart does not run the recovery wizard, change
-endpoint fields or create a replacement declaration. The actual hub and
-reply routes use the configured endpoint ID. No dynamic provider is
-loaded by this candidate. The original `dialogue-resident-socket`
-continues as the explicit recovery comparison path.
+all enabled, non-detached local socket declarations under its retained
+root lease, before opening the dialogue/model/persistence owners. Each
+exact binding must be a unique leaf path inside the canonical private
+runtime root (not necessarily `pal.sock`). Empty inventory, any other
+active provider, over 64 active sockets, an invalid or ambiguous roster,
+or an incompatible binding refuse explicitly. Disabled and detached
+other endpoints stay untouched and unmounted. Only selected socket
+bindings are read; unrelated provider-private settings never enter the
+common graph. The database remains read-only and startup/restart does
+not run the recovery wizard, change endpoint fields or create a
+replacement declaration.
+
+One common local adapter group owns the exclusive HubDirectory lease and
+stable per-endpoint physical listeners. It publishes readiness only
+after every declared hub has mounted. The upper Resident text owner
+consumes one normalized envelope and owns one exact ordinary route;
+per-hub peer scope namespaces are disjoint, and the original request
+IDs may repeat across channels. Immediate human controls and side
+questions can use a different hub while an ordinary turn is in flight.
+The route's endpoint and presentation target remain local. Shutdown
+joins all listener/outbox lifetimes before returning this directory
+loan, retaining unresolved physical/logical debt explicitly. No
+dynamic provider is loaded by this candidate. The original
+`dialogue-resident-socket` continues as the explicit single recovery
+comparison path.
 
 The independent `dialogue-socket` remains a diagnostic comparison path.
 Missing production capabilities are explicitly refused, not silently

@@ -293,10 +293,10 @@ public:
     host_ = std::move(ready.host);
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
-    channel::LocalSocketDeclaration recovery;
+    channel::LocalSocketPlan declarations;
     if(mount_mode_ == channel::LocalMountMode::configured) {
       if(!ready.configured_channel) return false;
-      recovery = std::move(*ready.configured_channel);
+      declarations = std::move(*ready.configured_channel);
     } else {
       auto configured = channel::ensure_recovery_endpoint(std::move(ready.root));
       if(auto* failure = std::get_if<channel::RecoveryConfigFailure>(&configured)) {
@@ -308,11 +308,14 @@ public:
                 {"extent", static_cast<int>(failure->extent)}});
         return false;
       }
-      recovery = std::get<channel::LocalSocketDeclaration>(std::move(configured));
+      declarations.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
-    root_ = recovery.root;
-    auto channel_id = recovery.endpoint;
-    auto unmounted = recovery.unmounted;
+    if(declarations.empty()) return false;
+    root_ = declarations.front().root;
+    auto channel_id = declarations.front().endpoint;
+    auto unmounted = declarations.front().unmounted;
+    std::vector<std::string> channel_ids;
+    for(auto const& declaration : declarations) channel_ids.push_back(declaration.endpoint);
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -339,7 +342,7 @@ public:
     }
     channel_directory_.emplace();
     if(!socket->start(
-           loop, root_, std::move(recovery), lease::access::make_rw(*channel_directory_), std::move(ingress),
+           loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
            [this](std::string text) {
              return host_ && ticket_ ? host_->classify_text_control(*ticket_, std::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
@@ -363,6 +366,7 @@ public:
                    {"common_resident", true},
                    {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
                    {"channel_endpoint", std::move(channel_id)},
+                   {"channel_endpoints", std::move(channel_ids)},
                    {"unmounted_channels", unmounted}});
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {

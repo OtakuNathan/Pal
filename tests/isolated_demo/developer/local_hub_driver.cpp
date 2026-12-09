@@ -266,6 +266,68 @@ void unresolved_delivery() {
   assert(retained.row->lifecycle.value.state == c::HubState::Degraded);
   assert(!retained.row->lifecycle.value.published && !retained.row->lifecycle.value.intent);
 }
+void multiple_hubs() {
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  auto second = root.path() + "/second.sock";
+  {
+    b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
+    assert(!owner.start_group(root.path(), {{root.path(), "first", root.socket()}, {root.path(), "second", second}}));
+    auto fd1 = send_human(root.socket());
+    auto one = opening(&loop.loop, owner);
+    assert(owner.endpoint(one.envelope.route) == "first");
+    assert(owner.deliver(one.envelope.route, one.request_id, {{{"type", "message_end"}}}).accepted());
+    for(unsigned trial = 0; trial < 1000 && owner.output_pending(); ++trial) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      if(auto receipt = owner.take_delivery()) assert(receipt->route == one.envelope.route && receipt->code == b::LocalDeliveryCode::ok);
+    }
+    auto fd2 = send_human(second);
+    auto two = opening(&loop.loop, owner);
+    assert(owner.endpoint(two.envelope.route) == "second");
+    assert(one.request_id == two.request_id && one.envelope.route.request == two.envelope.route.request);
+    assert(one.envelope.route.scope != two.envelope.route.scope);
+    assert(owner.deliver(one.envelope.route, two.request_id, {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
+    assert(owner.deliver(two.envelope.route, two.request_id, {{{"type", "message_end"}}}).accepted());
+    for(unsigned trial = 0; trial < 1000 && owner.output_pending(); ++trial) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      if(auto receipt = owner.take_delivery()) assert(receipt->route == two.envelope.route && receipt->code == b::LocalDeliveryCode::ok);
+    }
+    assert(!owner.output_pending());
+    auto closed = owner.begin_close();
+    for(unsigned trial = 0; trial < 1000 && !closed.ready; ++trial) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      closed = owner.poll_close();
+    }
+    assert(closed.ready && !closed.failure && !std::filesystem::exists(root.socket()) && !std::filesystem::exists(second));
+    assert(!::close(fd1) && !::close(fd2));
+  }
+  auto observed = lease::access::make_ro(std::as_const(directory))->list(false);
+  assert(observed.rows.empty());
+}
+void partial_group_setup_unwinds() {
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  auto second = root.path() + "/second.sock";
+  auto* file = std::fopen(second.c_str(), "w");
+  assert(file && std::fputs("not a socket", file) >= 0 && !std::fclose(file));
+  {
+    b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
+    auto fault = owner.start_group(root.path(), {{root.path(), "first", root.socket()}, {root.path(), "second", second}});
+    assert(fault && fault->stage == b::LocalHubStage::transport_setup);
+    assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
+    auto closed = owner.begin_close();
+    for(unsigned trial = 0; trial < 1000 && !closed.ready; ++trial) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      closed = owner.poll_close();
+    }
+    assert(closed.ready && !closed.failure);
+    assert(!std::filesystem::exists(root.socket()) && std::filesystem::is_regular_file(second));
+  }
+  assert(lease::access::make_ro(std::as_const(directory))->list(false).rows.empty());
+}
+
 }
 int main() {
   attached_and_retired();
@@ -273,4 +335,6 @@ int main() {
   refused_bind();
   stable_resident_directory();
   unresolved_delivery();
+  multiple_hubs();
+  partial_group_setup_unwinds();
 }

@@ -68,7 +68,7 @@ struct HumanHostReady {
   DialogueStarted restored;
   model::HostCatalogueSettingsReceipt selection;
   std::string root; // canonical directory bound by the retained runtime lease
-  std::optional<channel::LocalSocketDeclaration> configured_channel;
+  std::optional<channel::LocalSocketPlan> configured_channel;
 };
 using HumanHostStartup = std::variant<HumanHostReady, HumanStartupFailure>;
 // A unique native domain transfer for the common owner loop. The host

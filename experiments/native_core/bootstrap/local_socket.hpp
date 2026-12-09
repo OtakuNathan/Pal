@@ -61,6 +61,8 @@ public:
   ~LocalHumanSocket();
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured = {});
+  [[nodiscard]] std::optional<LocalHubFailure> start_group(std::string root, channel::LocalSocketPlan declarations);
+  [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;

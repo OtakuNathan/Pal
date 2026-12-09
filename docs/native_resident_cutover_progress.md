@@ -12080,3 +12080,56 @@ Logs: `build/native-resident-cutover-direct/plugin-batch-memcheck.log`,
 The general physical extension attach/retirement callbacks and the
 independent complete bootstrap composition are not yet retired from
 the transitional Host. No production activation, push or remote CI.
+
+### Configured native local channel group on one Resident loop
+
+The independent configured-channel startup now mounts every admitted
+local socket declaration in its read-only snapshot, rather than
+requiring one fixed pal.sock. Each exact binding is a unique leaf in
+the private canonical root, with an explicit bound of 64 listeners;
+unsupported active provider declarations and invalid/excess bindings
+refuse. No automatic configuration rewrite or fallback is introduced.
+
+The actual LocalHumanSocket adapter now owns one exclusive HubDirectory
+Lease and stable listener slots, each with its original exact HubPin and
+physical transport. Existing generated per-hub lifecycle and the
+outer Resident phase are retained. All hub mounts must succeed before
+the outer serving state. A failed partial startup joins every attempted
+physical listener; unresolved logical debt is not erased. One group
+normal admission and round-robin scan preserve the common owner loop.
+Each slot has a disjoint peer scope namespace with a non-wrapping
+counter, while the external request IDs and local request counters
+can coincide. Normal, immediate and side delivery select only the
+exact slot and its exact physical reply reservation. The human route
+file records the actual endpoint ID, not a default endpoint. The
+model receives no channel binding or routing metadata.
+
+The existing generated LocalResidentTextPhase and individual
+ChannelHub relations were checked. The new bounded two-slot group
+refinement passed two positive checks and seven expected mutants
+for partial mount, same-peer immediate admission, wrong route,
+premature group join, concealed debt, pending-route close and scope
+collision. The existing channel check also passed five positives and
+12 expected mutants. No new hand-written transition graph is used.
+Logs: `build/native-resident-cutover-direct/local-socket-group-tlc.log`,
+`multi-channel-existing-tlc.log`.
+
+The actual standalone binary and drivers rebuilt. 18 focused
+socket/dialogue regressions passed, now including two configured
+physical sockets with repeated external IDs, cross-hub normal/side
+turns, cancellation, status, model/think, checkpoint and restart.
+Both configured fixtures verify that partial second bind failure
+joins the first listener and preserves the existing non-socket
+file and every persisted endpoint row. The native Hub driver
+checks exact disjoint routes and group retirement independently.
+13 recovery/library regressions passed with pinned legacy 27874658,
+including repository comparisons; four CTests passed.
+
+Valgrind: independent hub driver and four actual configured Resident
+lifetimes (including restored successor and concurrent side work)
+reported zero definite/indirect/possible loss and zero access errors,
+no suppressions. The native hub driver retains 200 reachable bytes.
+Logs: `build/native-resident-cutover-direct/multi-channel-hubs-memcheck.log`,
+`multi-channel-memcheck.log`. The complete independent provider and
+extension graph remains open, including owner composition admission.
+No production activation, push or remote CI.

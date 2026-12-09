@@ -1,0 +1,76 @@
+"""Check generated local socket group admission and exact route/physical join guards."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SPEC = Path(__file__).resolve().parent
+ROOT = SPEC.parents[2]
+DSL = SPEC.parent / "bootstrap"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jacquard", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cxx", default="c++")
+    args = parser.parse_args()
+    jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
+    expected = json.loads((ROOT / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+        parser.error("TLC jar does not match project pin")
+    tool = jacquard / "tools/tla.py"
+    phase = SPEC / "LocalResidentTextPhase.tla"
+    safety = SPEC / "LocalSocketGroupSafety.tla"
+
+    def run(*values):
+        subprocess.run([str(value) for value in values], check=True)
+
+    def check(module, name, support=False, invariant=None):
+        command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
+                   "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
+        if support:
+            command += ["--support-module", phase]
+        if invariant:
+            command += ["--kind", "mutant", "--expect-invariant", invariant]
+        run(*command)
+
+    with tempfile.TemporaryDirectory(prefix="pal-local-socket-group-") as directory:
+        work = Path(directory)
+        emitter = work / "phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="local_resident_text_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check",
+            "--terminals", '{"Closed"}')
+        check(phase, "phase")
+        check(safety, "safety", True)
+        source = safety.read_text()
+        for name, before, after, invariant in (
+            ("partial_mount", 'mounted=Endpoints /\\ Next /\\ event\'="Start"', 'Next /\\ event\'="Start"', "AllMountsBeforeServing"),
+            ("same_peer", "Scope(immediate')#Scope(main)", "TRUE", "NoSamePeerImmediate"),
+            ("wrong_route", "delivered'=expected'", r"delivered' \in Routes", "ExactDelivery"),
+            ("premature_join", 'joined=attempted /\\ Next /\\ event\'="Joined"', 'Next /\\ event\'="Joined"', "JoinedAll"),
+            ("hidden_debt", "success'=(debt={})", "success'=TRUE", "SuccessWithoutDebt"),
+            ("admit_pending_close", 'main=NoRoute /\\ immediate=NoRoute /\\ Next /\\ event\'="Close"', 'Next /\\ event\'="Close"', "NoPendingAfterClose"),
+            ("namespace_collision", "r[1]*4+r[2]", "r[2]", "NamespaceDisjoint"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION GroupSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

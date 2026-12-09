@@ -56,13 +56,13 @@ def assert_native_control_panel(panel):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
-    configured_channel = mode == "cli-common-configured"
+    configured_channel = mode in ("cli-common-configured", "cli-common-configured-side")
     if configured_channel:
         # Exercise the same real turn/control/restart scenario through the
         # non-mutating configured startup path.
-        mode = "cli-common-resident"
+        mode = "cli-common-side" if mode == "cli-common-configured-side" else "cli-common-resident"
     side_interrupt = mode == "cli-socket-side-interrupt"
     if side_interrupt:
         mode = "cli-socket-interrupt"
@@ -546,14 +546,17 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                     "INSERT INTO channel_endpoints VALUES(?,?,?,?,NULL,NULL,0,1,0,0,0,?,?,?, ?,?)",
                                     (name, kind, binding, enabled, '{"extension":true}', '{}', "created", "untouched", detached))
 
+                    secondary_path = tmp_path / "second.sock"
                     exact = ("configured-fixture-endpoint", "socket", str(socket_path), 1, None)
+                    secondary = ("configured-secondary", "socket", str(secondary_path), 1, None)
                     dormant = ("unrelated-disabled", "fixture-provider", "opaque-private-binding", 0, None)
                     detached = ("unrelated-detached", "fixture-provider", "other-private-binding", 1, "detached")
                     refusals = [
                         ([dormant, detached], 1),
                         ([exact, ("other", "fixture-provider", "different", 1, None)], 2),
-                        ([exact, ("second", "socket", "unmounted-socket", 1, None)], 3),
-                        ([("wrong", "socket", str(tmp_path / "other.sock"), 1, None)], 4),
+                        ([exact, ("second", "socket", "unmounted-socket", 1, None)], 4),
+                        ([(f"many-{i:02}", "socket", str(tmp_path / f"socket-{i}"), 1, None) for i in range(65)], 3),
+                        ([("wrong", "socket", str(tmp_path.parent / "other.sock"), 1, None)], 4),
                         ([("invalid", "socket", str(socket_path), 2, None)], 0),
                     ]
                     # Exact cold refusal before any model owner opens, no
@@ -566,8 +569,17 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         failure = json.loads(denied.stdout.splitlines()[0])
                         assert failure["stage"] == "configured_channel" and failure["channel_code"] == code, failure
                         assert channel_rows() == before and not seen and not socket_path.exists()
-                    declare([exact, dormant, detached])
+                    declare([exact, secondary, dormant, detached])
                     configured_before = channel_rows()
+                    # The second physical bind refuses. The already mounted
+                    # first listener must be joined before reporting startup
+                    # failure, with no replacement or file deletion.
+                    secondary_path.write_text("existing private file")
+                    denied = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+                    assert denied.returncode == 1 and not socket_path.exists(), denied.stdout
+                    assert secondary_path.read_text() == "existing private file"
+                    assert channel_rows() == configured_before and not seen
+                    secondary_path.unlink()
                     with sqlite3.connect(db) as connection:
                         for operation in ("INSERT", "UPDATE", "DELETE"):
                             connection.execute(f"CREATE TRIGGER deny_configured_{operation.lower()} BEFORE {operation} ON channel_endpoints "
@@ -582,8 +594,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     # Drain stderr concurrently, including full Memcheck diagnostics.
                     stderr_task = asyncio.create_task(proc.stderr.read())
                     sessions = []
-                    async def connect():
-                        reader, writer = await asyncio.open_unix_connection(socket_path)
+                    async def connect(path=socket_path):
+                        reader, writer = await asyncio.open_unix_connection(path)
                         numbers = count()
                         session = SocketSession(reader, writer, read_socket_message, lambda: f"shared-{next(numbers)}")
                         sessions.append(session)
@@ -739,27 +751,28 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert ready["configured_channel"] == configured_channel
                             if configured_channel:
                                 assert ready["channel_endpoint"] == "configured-fixture-endpoint" and ready["unmounted_channels"] == 0
+                                assert ready["channel_endpoints"] == ["configured-fixture-endpoint", "configured-secondary"]
                                 assert channel_rows() == configured_before
-                            second = await connect()
+                            second = await connect(secondary_path) if configured_channel else await connect()
                             from pal.channel.user_route import load_user_route
                             route_path = tmp_path / "channel" / "last_user_route.json"
                             with sqlite3.connect(db) as connection:
                                 route_endpoint = connection.execute(
                                     "SELECT endpoint_id FROM channel_endpoints WHERE channel_kind='socket' AND binding_key=?",
                                     (str(socket_path),)).fetchone()[0]
-                            def observed_route(request_id):
+                            def observed_route(request_id, alternate=False):
                                 route = load_user_route(route_path)
-                                assert route.endpoint_id == route_endpoint and route.channel_kind == "socket"
+                                assert route.endpoint_id == ("configured-secondary" if configured_channel and alternate else route_endpoint) and route.channel_kind == "socket"
                                 assert route.correlation_id == request_id
                                 target = route.reply_target
                                 assert target["request_id"] == request_id
-                                assert route.control_scope_key == target["control_scope_key"] == f"socket:{route_endpoint}:{target['session_id']}"
+                                assert route.control_scope_key == target["control_scope_key"] == f"socket:{route.endpoint_id}:{target['session_id']}"
                                 assert set(target) == {"session_id", "request_id", "control_scope_key"}
                                 return target["session_id"]
                             panel = await send(second, "/CONTROL@Pal")
                             assert panel[-1]["type"] == "done"
                             assert_native_control_panel(json.loads(panel[0]["text"]))
-                            second_session = observed_route(panel[-1]["request_id"])
+                            second_session = observed_route(panel[-1]["request_id"], alternate=True)
                             bad = await send(first, "/control extra")
                             assert bad[-1]["type"] == "error"
                             first_session = observed_route(bad[-1]["request_id"])
@@ -790,7 +803,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert await asyncio.to_thread(mailbox_entered.wait, 10)
                             assert observed_route(cancelled) == first_session
                             status = await send(second, "/status")
-                            assert observed_route(status[-1]["request_id"]) == second_session
+                            assert observed_route(status[-1]["request_id"], alternate=True) == second_session
                             assert json.loads(status[0]["text"])["active_turns"] == 1
                             interrupt = await send(second, "/interrupt")
                             assert interrupt[-1]["type"] == "done" and "Interrupt requested" in interrupt[0]["text"]
@@ -887,6 +900,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert closed["outbox_accepted"] == closed["delivered"]
                             assert await asyncio.wait_for(proc.wait(), 30) == 0
                             assert not socket_path.exists()
+                            if configured_channel:
+                                assert not secondary_path.exists()
                             # A fresh actual native host restores the
                             # common Resident's durable points.
                             again = await asyncio.create_subprocess_exec(*invocation, stdout=asyncio.subprocess.PIPE,
@@ -897,7 +912,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                 assert recovered["event"] == "ready" and recovered["common_resident"] and recovered["restored"]
                                 assert recovered["checkpoint"] == 10 and recovered["effort"] == "low"
                                 assert recovered["endpoint"] == "mirror-offline"
-                                peer = await connect()
+                                peer = await connect(secondary_path) if configured_channel else await connect()
                                 reply = await send(peer, "question after restart")
                                 assert reply[0]["text"] == "private restarted answer" and reply[-1]["type"] == "llm_done"
                                 assert len(seen) == 5
@@ -957,7 +972,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             return
                         if mode == "cli-common-side":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
-                            side_peer, observer = await connect(), await connect()
+                            side_peer = await connect(secondary_path) if configured_channel else await connect()
+                            observer = await connect(secondary_path) if configured_channel else await connect()
                             assert_native_control_panel(json.loads((await send(observer, "/control"))[0]["text"]))
                             assert (await send(observer, "/btw  "))[-1]["type"] == "error"
                             assert (await send(observer, "/log start"))[-1]["type"] == "done"
@@ -1903,6 +1919,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 asyncio.run(exercise())
                 if configured_channel:
                     assert channel_rows() == configured_before
+                    assert not socket_path.exists() and not secondary_path.exists()
 
                 from pal.packages.process import runtime_lease
                 with runtime_lease(tmp_path):

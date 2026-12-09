@@ -144,7 +144,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<LocalHubCloseReceipt> human_close_;
   std::optional<bool> configuration_close_;
   std::optional<HumanLoopIngress> ingress_;
-  std::string session_, root_, endpoint_;
+  std::string session_, root_;
   struct InterruptClaim {
     HumanReplyRoute route;
     bool ordinary;
@@ -447,8 +447,10 @@ class LocalResidentTextChannel::Impl {
     if(text.empty() || text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) return dispatch_route(std::move(input));
     auto route = message.envelope.route;
     auto session = session_ + "-" + std::to_string(route.scope);
-    auto scope = "socket:" + endpoint_ + ":" + session;
-    channel::UserRoute value{endpoint_, "socket",
+    auto endpoint = socket_->endpoint(route);
+    if(!endpoint) return refuse_route(std::move(input), "Native human route identity refused.");
+    auto scope = "socket:" + *endpoint + ":" + session;
+    channel::UserRoute value{std::move(*endpoint), "socket",
                              Json{{"session_id", std::move(session)}, {"request_id", message.request_id}, {"control_scope_key", scope}}.dump(),
                              std::move(scope), message.request_id};
     route_write_.emplace(std::move(input));
@@ -561,7 +563,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, channel::LocalSocketDeclaration configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
+  bool start(uv_loop_t& loop, std::string root, channel::LocalSocketPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
              LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
@@ -577,7 +579,6 @@ public:
     session_ = std::move(*session);
     loop_ = &loop;
     root_ = root;
-    endpoint_ = configured.endpoint;
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
     classify_ = std::move(classify);
@@ -612,7 +613,7 @@ public:
     }
     socket_ = std::make_unique<LocalHumanSocket>(&loop, std::move(directory));
     if(!socket_->close_wakeup([this] { wake(); })) return false;
-    if(auto failure = socket_->start(root, std::move(configured))) {
+    if(auto failure = socket_->start_group(root, std::move(configured))) {
       report_.failure = failure;
       return false;
     }
@@ -718,7 +719,7 @@ public:
 };
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::LocalSocketDeclaration configured, channel::HubDirectoryAccess directory,
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::LocalSocketPlan configured, channel::HubDirectoryAccess directory,
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice,
                                      LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port,
                                      LocalTurnSettlementRender terminal_render) noexcept {
