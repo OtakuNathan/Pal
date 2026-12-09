@@ -6,7 +6,7 @@ namespace pal::native_v1::memory::l3_inventory {
 // Local status uses the same durable job decoder and one read transaction
 // for the row, head and provider. No migration owner is started.
 inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatusQuery query) {
-  if(!catalogue::detail::identifier(query.job_id)) return Fault{Stage::swap_job, SQLITE_MISUSE};
+  if(query.action == SwapControl::resume || !catalogue::detail::identifier(query.job_id)) return Fault{Stage::swap_job, SQLITE_MISUSE};
   p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -14,7 +14,10 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
   const bool pausing = query.action == SwapControl::pause;
   if(pausing && query.stamp.empty()) return Fault{Stage::swap_job, SQLITE_MISUSE};
   auto open = [&]() -> std::variant<sqlite::Database, Fault> {
-    if(!pausing) return detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue);
+    // This read runs on the storage lane, not the resident. A bounded
+    // SQLite read admission tolerates the background catalogue commit/WAL
+    // transition without turning an ordinary status poll into a failure.
+    if(!pausing) return detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue, 250);
     sqlite3* raw = nullptr;
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX;
 #ifdef SQLITE_OPEN_NOFOLLOW
@@ -104,6 +107,6 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
   } else if(auto fault = detail::close_read(std::move(db))) return *fault;
   for(auto* fd : {&catalog_file, &memory, &directory})
     if(auto error = fd->close()) return Fault{Stage::close, 0, error, 0, committed ? p::Extent::committed : p::Extent::not_applied};
-  return SwapStatusSnapshot{std::move(job->original), std::move(generation), "sqlite_vec_l3", activated, failed, committed};
+  return SwapStatusSnapshot{std::move(job->original), std::move(generation), "sqlite_vec_l3", activated, failed, committed, std::move(job->id)};
 }
 }

@@ -60,11 +60,13 @@ def main() -> int:
         run(sys.executable, tool, "check", "--module", SPEC / "MemorySwapPhase.tla", "--jar", jar,
             "--output", output / "phase", "--workers", "1", "--heap", "128m", "--timeout", "60")
         custody = SPEC / "MemorySwapLaunchCustody.tla"
-        def check(module, name, invariant=None):
+        def check(module, name, invariant=None, support=None):
             command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                        "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
             if invariant:
                 command += ["--kind", "mutant", "--expect-invariant", invariant]
+            if support:
+                command += ["--support-module", support]
             run(*command)
         check(custody, "launch_custody")
         source = custody.read_text()
@@ -119,6 +121,29 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION IndexSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        background = SPEC / "MemorySwapBackgroundPhase.tla"
+        background_dsl = SPEC.parent / "bootstrap"
+        emitter = Path(work) / "background"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{background_dsl}",
+            '-DSM_DEF="memory_swap_background_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check", "--terminals", "{}")
+        check(background, "background_phase")
+        custody = SPEC / "MemorySwapBackgroundCustody.tla"
+        check(custody, "background_custody", support=background)
+        source = custody.read_text()
+        for name, guard, replacement, invariant in (
+            ("background_pause_unjoined", r"/\ pauseJoined'=TRUE", r"/\ pauseJoined'=FALSE", "PauseAfterJoin"),
+            ("background_batch_after_stop", "work'=(IF state'=\"Running\" THEN \"batch\" ELSE \"interrupt\")", "work'=\"batch\"", "NoNewBatchAfterStop"),
+            ("background_retire_inflight", r'/\ state="Idle" /\ work="none"', "", "RetiredOnlyIdle"),
+        ):
+            if guard not in source:
+                raise RuntimeError(f"missing background mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / custody.name
+            module.write_text(source.replace(guard, replacement, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SlotSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant, support=background)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

@@ -852,7 +852,13 @@ interruption. The FF/libuv work adapter transfers the unique physical
 operation object with its exact batch value to the work lane and returns
 only after the receipt is joined. A slot owner can then dispatch the
 next batch or issue a joined pause; no Python MemorySwapManager is
-constructed in this worker path. The independent worker has been
-exercised with the actual physical Portal port, but the common Resident
-has not yet mounted its background slot, resume control or automatic
-recovery. Prepublication copy/fence/provider lifecycle remains separate.
+constructed in this worker path. The common Resident mounts this worker under its generated single-job
+background slot. Human `memory swap-resume` returns the exact running
+status after durable launch admission, then submits one bounded batch
+per joined receipt. An idempotent resume of the same active job reads
+status without relaunching. A competing resume or manual refresh is
+refused while the slot is owned; ordinary turns and inventory reads
+remain live. `swap-cancel` joins the active batch before persisting pause.
+Shutdown joins the in-flight batch and records interruption before
+retiring the physical provider image and root lease. Automatic cold
+recovery and prepublication copy/fence/provider lifecycle remain separate.

@@ -13,7 +13,7 @@ std::vector<c::Declaration> declarations() {
   return {{D::identity, {Q::identity_inspect, Q::identity_refresh}},
           {D::control, {Q::control_inspect}},
           {D::model, {Q::cache_inspect, Q::cache_configure}},
-          {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel}}};
+          {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume}}};
 }
 int main() {
   auto missing = declarations();

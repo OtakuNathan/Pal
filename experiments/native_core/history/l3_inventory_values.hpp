@@ -39,7 +39,7 @@ struct Snapshot {
 struct ProviderSnapshot {
   std::string generation;
 };
-using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt, SwapStatusSnapshot>;
+using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt, SwapStatusSnapshot, SwapWorkerFault>;
 
 struct InspectionFailure {
   p::Failure transport;

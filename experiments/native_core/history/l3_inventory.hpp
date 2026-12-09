@@ -32,12 +32,13 @@ inline std::optional<std::string> text_column(sqlite3_stmt* stmt, int index) {
   if(!column.valid || !column.value || !ir::valid_utf8(*column.value)) return {};
   return std::move(column.value);
 }
-inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage) {
+inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage, int busy_ms = 0) {
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return Fault{stage, code};
-  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK || (code = sqlite3_exec(raw, "PRAGMA query_only=ON; BEGIN;", nullptr, nullptr, nullptr)) != SQLITE_OK)
+  if((code = sqlite3_busy_timeout(raw, busy_ms)) != SQLITE_OK ||
+     (code = sqlite3_exec(raw, "PRAGMA query_only=ON; BEGIN;", nullptr, nullptr, nullptr)) != SQLITE_OK)
     return Fault{stage, code};
   return db;
 }

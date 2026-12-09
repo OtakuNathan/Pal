@@ -342,9 +342,10 @@ Parsed parse_configuration_frame(std::string bytes) {
                                 *query,
                                 {},
                                 {},
-                                memory::l3_inventory::SwapStatusQuery{id->get<std::string>(), *query == ConfigurationQuery::memory_swap_cancel
-                                                                                                  ? memory::l3_inventory::SwapControl::pause
-                                                                                                  : memory::l3_inventory::SwapControl::inspect}};
+                                memory::l3_inventory::SwapStatusQuery{
+                                    id->get<std::string>(), *query == ConfigurationQuery::memory_swap_cancel   ? memory::l3_inventory::SwapControl::pause
+                                                            : *query == ConfigurationQuery::memory_swap_resume ? memory::l3_inventory::SwapControl::resume
+                                                                                                               : memory::l3_inventory::SwapControl::inspect}};
   }
   if(*query == ConfigurationQuery::memory_refresh) {
     memory::index_refresh::Request refresh;

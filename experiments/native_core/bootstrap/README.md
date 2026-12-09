@@ -2555,6 +2555,12 @@ or joins a pause on a libuv work receipt. The durable runner owns exact
 row/head/profile, including published precommit recovery through the
 existing Jacquard phase relation; provider code owns only physical
 identity and indexing effects. The actual language worker driver proves
-this path without a Python Memory or turn owner. The common Resident's
-background slot/lifecycle and public resume route are still pending;
-this is not a mounted migration control or a complete release certificate.
+this path without a Python Memory or turn owner. The common Resident
+now mounts the actual `memory.swap-resume` human configuration route,
+including the public CLI argument handoff. The generated background slot
+retains one exact job and operation; successful launch returns running
+status before its next FF physical batch. A cancelled job joins that
+batch before pause, and shutdown joins before recording interruption and
+retiring the provider image and root. Status and ordinary dialogue remain
+live while the batch is held. Automatic cold recovery and general
+prepublication migration remain open; this is not a full release certificate.

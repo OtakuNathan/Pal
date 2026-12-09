@@ -13690,3 +13690,54 @@ Final worker crypto-cleanup regression passed all eight fixtures; rebuilt
 the full selected extension and 86 focused bridge/portable/store/binding
 tests passed (19 deselected). Source admission remains refused at 18
 old construction/effect sites.
+
+### Actual common Resident committed migration background owner
+
+Mounted the independent Native FF worker in the real common Resident
+with a generated Jacquard single-job slot (launch, active batch, joined
+pause, interruption and exact retirement). The human configuration
+registry and native/public CLI now admit `memory swap-resume <job-id>`;
+startup of a postpublication job returns running status after the
+durable launch receipt, then advances one physical batch at a time.
+Duplicate resume of the same active job observes status, competing
+resume/refresh and review admission remain exclusive, and status and
+ordinary dialogue continue while the physical embedding request is held.
+The exact cancellation joins the current batch before durable pause, and
+shutdown cannot unload the language provider or release the runtime
+root while a batch is in flight. A bounded 250ms SQLite read admission
+on the asynchronous storage lane fixes observed status-query SQLITE_BUSY
+contention with background catalogue commits; no resident thread wait.
+Physical/provider and durable launch/settlement errors remain separate
+typed evidence. No Python MemorySwapManager is constructed on this path.
+
+Eight real socket/CLI cases passed (multi-batch, cancel/resume, cancel
+of a terminal batch, pause racing shutdown, shutdown with root lease
+held, failure/resume, missing physical capability and prepublication
+refusal) and 18 related worker, actual common dialogue,
+manual refresh and installed public CLI regressions passed. The generated
+background phase and its payload custody model passed actual TLC with
+three expected mutants (pause before join, batch after stop, retirement
+while in flight). Full swap relation conformance matched 2816 observations;
+existing phase/launch/index custody and failure mutants and root
+publication/recovery models passed. Contract mypy (128 files), public
+CLI modules, formal inventory, native configuration directory CTest
+passed. Automatic cold recovery and the independent prepublication
+provider/migration lifecycle remain open. No production activation or
+remote CI.
+
+Repeated the three main lifecycle scenarios three times (9 passes).
+Actual pure-native common Memcheck with terminal resume/no-provider
+refusal, normal generation and shutdown: zero definite, indirect or
+possible loss and zero errors (`/tmp/pal-swap-background-native-memcheck.log`).
+Actual common with the physical language image, a blocked batch, normal
+turn and shutdown was also checked unsuppressed. It reached joined
+process exit, standard FDs only, and reported 240 definite bytes in
+3 blocks, 0 indirect and 1584 possible in 13 blocks, exclusively the
+previously isolated pydantic-core/rpds import loss sites (6 contexts).
+No invalid memory access was reported; the whole-process check still
+exits 99 on those third-party reports, not a clean claim. Log:
+`build/native-resident-cutover-direct/swap-background-shutdown-memcheck.log`.
+Source admission still refuses at 18 legacy construction/effect sites.
+Rebuilt the selected full extension; 86 focused selected bridge/legacy/
+native store and binding tests passed (19 deselected). Configuration
+directory payload TLC and its three expected mutants passed as well.

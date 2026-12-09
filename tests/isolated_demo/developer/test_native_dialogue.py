@@ -1522,6 +1522,12 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             before_terminal = await config.request("memory.swap-status", {"job_id": terminal_job.job_id})
                             assert before_terminal["status"] == "ok"
                             assert await config.request("memory.swap-cancel", {"job_id": terminal_job.job_id}) == before_terminal
+                            if mode == "cli-common-config":
+                                assert await config.request("memory.swap-resume", {"job_id": terminal_job.job_id}) == before_terminal
+                                with pytest.raises(SidecarRpcError, match="Native committed migration provider unavailable") as unavailable:
+                                    await config.request("memory.swap-resume", {"job_id": pending_job.job_id})
+                                assert unavailable.value.payload["details"]["extent"] == 0
+                                assert await config.request("memory.swap-status", {"job_id": pending_job.job_id}) == swap_oracle[0]
                             for job, diagnostic in ((dreaming_job, "not owned"), (wide_job, "Invalid or unrepresentable"),
                                                     (corrupt_job, "Invalid or unrepresentable")):
                                 with pytest.raises(SidecarRpcError, match=diagnostic) as refusal:

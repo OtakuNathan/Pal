@@ -305,6 +305,15 @@ Json configuration_response(ConfigurationReply reply) {
       }
       return refused("Native memory inventory refused", std::move(details));
     }
+    if(auto* worker = std::get_if<l3::SwapWorkerFault>(&outcome))
+      return refused(std::move(worker->diagnostic), {{"stage", worker->stage},
+                                                     {"system", worker->system},
+                                                     {"sqlite", worker->sqlite},
+                                                     {"cleanup", worker->cleanup},
+                                                     {"extent", worker->extent},
+                                                     {"physical", worker->physical},
+                                                     {"launch_extent", worker->launch_extent},
+                                                     {"work_error", worker->work_error}});
     if(memory_swap_query(inspection->query)) {
       auto* status = std::get_if<l3::SwapStatusSnapshot>(&outcome);
       if(!status) return refused("Native memory swap status receipt kind mismatch", Json::object());
@@ -313,7 +322,7 @@ Json configuration_response(ConfigurationReply reply) {
       if(!state || !state->is_object())
         return refused("Memory swap status exceeds local presentation range",
                        {{"extent", static_cast<int>(status->pause_committed ? persistence::Extent::committed : persistence::Extent::not_applied)}});
-      (*state)["running"] = false; // this composition has no migration runner
+      (*state)["running"] = status->running;
       (*state)["active_generation"] = std::move(status->generation);
       (*state)["active_provider_id"] = std::move(status->provider);
       return {{"type", "response"},

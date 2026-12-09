@@ -20,7 +20,8 @@ enum class ConfigurationQuery {
   memory_inspect,
   memory_refresh,
   memory_swap_status,
-  memory_swap_cancel
+  memory_swap_cancel,
+  memory_swap_resume
 };
 [[nodiscard]] constexpr std::string_view configuration_method(ConfigurationQuery value) noexcept {
   switch(value) {
@@ -44,18 +45,26 @@ enum class ConfigurationQuery {
     return "memory.swap-status";
   case ConfigurationQuery::memory_swap_cancel:
     return "memory.swap-cancel";
+  case ConfigurationQuery::memory_swap_resume:
+    return "memory.swap-resume";
   }
   return {};
 }
 inline constexpr std::array configuration_queries{
-    ConfigurationQuery::identity_inspect,   ConfigurationQuery::identity_refresh,  ConfigurationQuery::control_inspect, ConfigurationQuery::cache_inspect,
-    ConfigurationQuery::cache_configure,    ConfigurationQuery::memory_providers,  ConfigurationQuery::memory_inspect,  ConfigurationQuery::memory_refresh,
-    ConfigurationQuery::memory_swap_status, ConfigurationQuery::memory_swap_cancel};
+    ConfigurationQuery::identity_inspect,   ConfigurationQuery::identity_refresh,   ConfigurationQuery::control_inspect,   ConfigurationQuery::cache_inspect,
+    ConfigurationQuery::cache_configure,    ConfigurationQuery::memory_providers,   ConfigurationQuery::memory_inspect,    ConfigurationQuery::memory_refresh,
+    ConfigurationQuery::memory_swap_status, ConfigurationQuery::memory_swap_cancel, ConfigurationQuery::memory_swap_resume};
 [[nodiscard]] constexpr bool memory_swap_query(ConfigurationQuery query) noexcept {
-  return query == ConfigurationQuery::memory_swap_status || query == ConfigurationQuery::memory_swap_cancel;
+  return query == ConfigurationQuery::memory_swap_status || query == ConfigurationQuery::memory_swap_cancel || query == ConfigurationQuery::memory_swap_resume;
 }
 [[nodiscard]] constexpr bool memory_mutating_query(ConfigurationQuery query) noexcept {
-  return query == ConfigurationQuery::memory_refresh || query == ConfigurationQuery::memory_swap_cancel;
+  return query == ConfigurationQuery::memory_refresh || query == ConfigurationQuery::memory_swap_cancel || query == ConfigurationQuery::memory_swap_resume;
+}
+[[nodiscard]] constexpr ConfigurationQuery swap_method(memory::l3_inventory::SwapControl action) noexcept {
+  using C = memory::l3_inventory::SwapControl;
+  return action == C::pause    ? ConfigurationQuery::memory_swap_cancel
+         : action == C::resume ? ConfigurationQuery::memory_swap_resume
+                               : ConfigurationQuery::memory_swap_status;
 }
 [[nodiscard]] constexpr std::optional<ConfigurationQuery> configuration_query(std::string_view name) noexcept {
   for(auto value : configuration_queries)

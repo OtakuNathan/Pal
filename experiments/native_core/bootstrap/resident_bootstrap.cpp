@@ -1,6 +1,7 @@
 #include "resident_bootstrap.hpp"
 #include "local_resident_text.hpp"
 #include "memory_review_control.hpp"
+#include "memory_swap_background.hpp"
 #include "receipt_watch.hpp"
 #include <atomic>
 #include <csignal>
@@ -76,6 +77,7 @@ class CommonTextService final : public LoopService {
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
+  std::unique_ptr<swap_work::Background> swap_background_;
   std::optional<LocalResidentChannelReport> effect_close_deferred_;
 
   std::function<void()> stop_;
@@ -166,14 +168,21 @@ class CommonTextService final : public LoopService {
       done([events = std::move(events), shown](std::string prefix) mutable { return human_frames(std::move(events), shown, std::move(prefix)); });
     });
   }
-  void finish_configuration(ConfigurationReply reply) {
-    configuration_wait_.reset();
-    auto done = std::exchange(configuration_done_, {});
-    if(done) done(configuration_response(std::move(reply)));
+  void finish_deferred_close() noexcept {
     if(effect_close_deferred_) {
       auto receipt = std::exchange(effect_close_deferred_, {});
       join_host(std::move(*receipt));
     }
+  }
+  void finish_configuration(ConfigurationReply reply) {
+    configuration_wait_.reset();
+    if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
+      if(auto* outcome = std::get_if<memory::l3_inventory::Outcome>(&inspection->outcome))
+        if(auto* status = std::get_if<memory::l3_inventory::SwapStatusSnapshot>(outcome))
+          status->running = swap_background_ && swap_background_->running(status->identity);
+    auto done = std::exchange(configuration_done_, {});
+    if(done) done(configuration_response(std::move(reply)));
+    finish_deferred_close();
   }
   void configuration_wake(ConfigurationReadWake wake) {
     if(!configuration_wait_ || *configuration_wait_ != wake.wait || !host_ || !ticket_) return;
@@ -220,14 +229,43 @@ class CommonTextService final : public LoopService {
     if(admitted != Enqueue::queued)
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
+  bool swap_busy() const noexcept { return swap_background_ && swap_background_->busy(); }
+  void background_reply(ConfigurationQuery query, memory::l3_inventory::Outcome outcome) {
+    finish_configuration(host_->finish_text_background_swap(*ticket_, MemoryInspectionReceipt{query, std::move(outcome)}));
+  }
+  void background_control(ConfigurationQuery query, memory::l3_inventory::SwapStatusQuery swap, bool cache_idle) {
+    namespace l3 = memory::l3_inventory;
+    const bool resume = query == ConfigurationQuery::memory_swap_resume;
+    const bool same = swap_background_ && swap_background_->running(swap.job_id);
+    if(resume && same) {
+      // Idempotent resume of the exact active job is a read only. The
+      // existing configuration route still owns the single response.
+      swap.action = l3::SwapControl::inspect;
+      return advance_configuration(host_->begin_text_configuration(*ticket_, query, {}, cache_idle, {}, {}, std::move(swap)));
+    }
+    const bool idle = cache_idle && !review_active_ && swap_background_ && (!swap_busy() || (!resume && same));
+    if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
+    auto done = [this, query, resume](swap_work::Receipt receipt) {
+      background_reply(query, resume ? swap_work::launch_outcome(std::move(receipt)) : swap_work::pause_outcome(std::move(receipt)));
+    };
+    auto admitted = resume ? swap_background_->start(std::move(swap.job_id), review_provider_ ? review_provider_->make_swap_index() : nullptr, std::move(done))
+                           : swap_background_->pause(std::move(swap.job_id), std::move(done));
+    if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
+  }
   Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
                         std::optional<memory::l3_inventory::SwapStatusQuery> swap, bool cache_idle, LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_) return Enqueue::full;
     configuration_done_ = std::move(done);
-    auto operation = refresh && review_provider_ && cache_idle && !review_active_ ? review_provider_->make_refresh() : nullptr;
+    if(swap && (query == ConfigurationQuery::memory_swap_resume || (query == ConfigurationQuery::memory_swap_cancel && swap_busy()))) {
+      if(patch || refresh || swap_method(swap->action) != query) finish_configuration(ConfigurationUnavailable{});
+      else background_control(query, std::move(*swap), cache_idle);
+      return Enqueue::queued;
+    }
+    auto operation = refresh && review_provider_ && cache_idle && !review_active_ && !swap_busy() ? review_provider_->make_refresh() : nullptr;
+    auto owner_idle = cache_idle && (!refresh || !swap_busy());
     advance_configuration(
-        host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle, std::move(refresh), std::move(operation), std::move(swap)));
+        host_->begin_text_configuration(*ticket_, query, std::move(patch), owner_idle, std::move(refresh), std::move(operation), std::move(swap)));
     return Enqueue::queued;
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
@@ -382,6 +420,20 @@ public:
     attached_ = true;
     if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, std::move(input)); })) return false;
     configuration_loop_ = &loop;
+    swap_background_ = std::make_unique<swap_work::Background>(
+        loop, root_, [this] { finish_deferred_close(); },
+        [this](memory::l3_inventory::SwapWorkerFault fault) {
+          report({{"event", "memory_swap_worker_failed"},
+                  {"stage", fault.stage},
+                  {"system", fault.system},
+                  {"sqlite", fault.sqlite},
+                  {"cleanup", fault.cleanup},
+                  {"extent", fault.extent},
+                  {"physical", fault.physical},
+                  {"launch_extent", fault.launch_extent},
+                  {"work_error", fault.work_error},
+                  {"diagnostic", std::move(fault.diagnostic)}});
+        });
     stop_ = ingress.stop;
     for(std::size_t i = 0; i < signals_.size(); ++i) {
       auto status = uv_signal_init(&loop, &signals_[i]);
@@ -425,7 +477,7 @@ public:
                    {"unmounted_channels", unmounted}});
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
-    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || !done) return Enqueue::full;
+    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
     auto provider = !request.stage && review_provider_ ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     review_active_ = true;
@@ -445,8 +497,9 @@ public:
     // The scoped provider and configuration effects may still own the
     // root (and the physical language image) after a lost reply route.
     // Do not release either until the exact FF/owner receipt.
-    if(review_active_ || configuration_done_ || configuration_wait_) {
+    if(review_active_ || configuration_done_ || configuration_wait_ || swap_busy()) {
       effect_close_deferred_ = std::move(receipt);
+      if(swap_background_) swap_background_->stop();
       return;
     }
     channel_close = std::move(receipt);
@@ -486,6 +539,7 @@ public:
     joined = true;
   }
   void shutdown() noexcept override {
+    if(swap_background_) swap_background_->stop();
     for(std::size_t i = 0; i < signals_.size(); ++i)
       if(signal_initialized_[i]) {
         if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;
