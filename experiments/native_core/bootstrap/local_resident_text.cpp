@@ -1,5 +1,8 @@
 #include "local_resident_text.hpp"
 #include "../control/command_lexer.hpp"
+#include "../channel/user_route.hpp"
+#include "pal_native/static_flow.hpp"
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <array>
 #include <new>
@@ -8,7 +11,63 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::bootstrap {
+struct UserRouteWriteJob {
+  uv_loop_t* loop;
+  std::string root;
+  channel::UserRoute route;
+};
+struct UserRouteWriteError {
+  int system;
+};
+}
+namespace flux_foundry {
+template <> struct awaitable_creating_error<pal::native_v1::bootstrap::UserRouteWriteError> {
+  static auto make() noexcept { return pal::native_v1::bootstrap::UserRouteWriteError{UV_ENOMEM}; }
+};
+template <> struct async_submission_failed_error<pal::native_v1::bootstrap::UserRouteWriteError> {
+  static auto make(int status) noexcept { return pal::native_v1::bootstrap::UserRouteWriteError{status}; }
+};
+template <> struct cancel_error<pal::native_v1::bootstrap::UserRouteWriteError> {
+  static auto make(cancel_kind) noexcept { return pal::native_v1::bootstrap::UserRouteWriteError{UV_ECANCELED}; }
+};
+}
+namespace pal::native_v1::bootstrap {
 namespace {
+// The exclusive runtime-root loan and the single reserved route attempt
+// serialize this file Owner. Its worker sees values only, not the channel.
+class UserRouteWriteAwaitable final : public flux_foundry::fast_awaitable_base<UserRouteWriteAwaitable, channel::UserRouteReceipt, UserRouteWriteError> {
+  std::optional<UserRouteWriteJob> job_;
+  std::optional<channel::UserRouteReceipt> result_;
+  uv_work_t work_{};
+  static void work(uv_work_t* request) noexcept {
+    auto* self = static_cast<UserRouteWriteAwaitable*>(request->data);
+    channel::UserRouteOwner owner(std::move(self->job_->root));
+    self->result_.emplace(owner.save(std::move(self->job_->route)));
+    OPENSSL_thread_stop();
+  }
+  static void joined(uv_work_t* request, int status) noexcept {
+    auto* self = static_cast<UserRouteWriteAwaitable*>(request->data);
+    self->job_.reset();
+    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+    else self->resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{status ? status : UV_EIO}));
+  }
+
+public:
+  using async_result_type = flux_foundry::result_t<channel::UserRouteReceipt, UserRouteWriteError>;
+  explicit UserRouteWriteAwaitable(flux_foundry::result_t<UserRouteWriteJob, UserRouteWriteError>&& input) noexcept {
+    if(input.has_value()) job_.emplace(std::move(input.value()));
+  }
+  bool available() const noexcept { return bool(job_); }
+  int submit() noexcept {
+    work_.data = this;
+    auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
+    if(status) {
+      job_.reset();
+      resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{status}));
+    }
+    return 0;
+  }
+};
 using Json = ir::Json;
 std::optional<std::string> session_id() noexcept {
   std::array<unsigned char, 16> bytes{};
@@ -85,7 +144,18 @@ class LocalResidentTextChannel::Impl {
   std::optional<LocalHubCloseReceipt> human_close_;
   std::optional<bool> configuration_close_;
   std::optional<HumanLoopIngress> ingress_;
-  std::string session_;
+  std::string session_, root_, endpoint_;
+  struct InterruptClaim {
+    HumanReplyRoute route;
+    bool ordinary;
+  };
+  struct QueuedImmediate {
+    LocalImmediateRequest request;
+    std::optional<InterruptClaim> interrupt;
+  };
+  using RouteInput = std::variant<LocalSocketMessage, QueuedImmediate>;
+  std::optional<RouteInput> route_write_; // exact reserved ingress, no model or channel data in worker
+  uv_loop_t* loop_ = nullptr;
   std::optional<Pending> pending_;
   struct SideRoute {
     Pending presentation;
@@ -211,9 +281,13 @@ class LocalResidentTextChannel::Impl {
     return status_({std::holds_alternative<Running>(facts.phase), std::holds_alternative<Finalizing>(facts.phase), bool(control_route_),
                     socket_->buffered_messages() + facts.pending_users});
   }
-  std::vector<Json> interrupt() {
+  std::vector<Json> interrupt(std::optional<InterruptClaim> claim = {}) {
     auto current = ingress_->current();
-    if(!current || !pending_ || current->turn_id != pending_->message) {
+    bool ordinary = current && pending_ && current->turn_id == pending_->message;
+    if(claim && ((claim->ordinary && (!ordinary || pending_->route != claim->route)) ||
+                 (!claim->ordinary && (ordinary || !side_route_ || side_route_->presentation.route != claim->route))))
+      return control_reply("No active turn.");
+    if(!ordinary) {
       if(!side_route_) return control_reply("No active turn.");
       auto& side = side_route_->presentation;
       if(!side_port_.interrupt(side.binding, side.message)) return error_reply("Native side question interrupt refused.");
@@ -243,7 +317,7 @@ class LocalResidentTextChannel::Impl {
                                      [this, route](LocalSideRender render) { side_reply(route, std::move(render)); });
     if(admitted != Enqueue::queued) side_reply(route, [](std::string) { return error_reply("Native side question admission refused."); });
   }
-  void immediate(LocalImmediateRequest request) {
+  void immediate(LocalImmediateRequest request, std::optional<InterruptClaim> claim) {
     if(request.command == HumanImmediateControl::side_question) {
       auto text = human_side_question(std::move(request.message.envelope.text));
       if(text) return begin_side(std::move(request.message), std::move(*text), true);
@@ -251,7 +325,7 @@ class LocalResidentTextChannel::Impl {
           socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), error_reply("Invalid native side question.")));
       return;
     }
-    auto frames = request.command == HumanImmediateControl::interrupt ? interrupt() : status();
+    auto frames = request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(std::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
   }
   void catalogue_reply(HumanReplyRoute route, std::vector<Json> frames) {
@@ -322,6 +396,69 @@ class LocalResidentTextChannel::Impl {
       pending_.reset();
     }
   }
+  static LocalSocketMessage const& route_message(RouteInput const& input) noexcept {
+    if(auto* value = std::get_if<LocalSocketMessage>(&input)) return *value;
+    return std::get<QueuedImmediate>(input).request.message;
+  }
+  void dispatch_route(RouteInput input) {
+    if(auto* value = std::get_if<LocalSocketMessage>(&input)) ordinary(std::move(*value));
+    else {
+      auto exact = std::get<QueuedImmediate>(std::move(input));
+      immediate(std::move(exact.request), std::move(exact.interrupt));
+    }
+  }
+  void refuse_route(RouteInput input, std::string reason) {
+    bool immediate = std::holds_alternative<QueuedImmediate>(input);
+    auto value = immediate ? std::move(std::get<QueuedImmediate>(input).request.message) : std::move(std::get<LocalSocketMessage>(input));
+    auto route = value.envelope.route;
+    if(immediate) admission(socket_->deliver_immediate(route, std::move(value.request_id), error_reply(std::move(reason))));
+    else admission(socket_->deliver(route, std::move(value.request_id), error_reply(std::move(reason))));
+  }
+  void route_joined(HumanReplyRoute expected, channel::UserRouteReceipt receipt) {
+    if(!on_owner() || !route_write_ || route_message(*route_write_).envelope.route != expected) std::terminate(); // internal exact receipt invariant
+    auto input = std::exchange(route_write_, {});
+    auto failure = receipt.failure;
+    if(failure.extent == persistence::Extent::committed) ++report_.route_committed;
+    if(!failure.ok() || receipt.value || failure.extent != persistence::Extent::committed) {
+      ++report_.route_write_failed;
+      auto reason = "Native user route persistence refused (code=" + std::to_string(static_cast<int>(failure.code)) +
+                    ", extent=" + std::to_string(static_cast<int>(failure.extent)) + ", system=" + std::to_string(failure.system) +
+                    ", cleanup=" + std::to_string(failure.cleanup) + ").";
+      refuse_route(std::move(*input), std::move(reason));
+    } else if(phase_.state() != S::Serving) refuse_route(std::move(*input), "Native resident stopped before human admission.");
+    else dispatch_route(std::move(*input));
+    wake();
+  }
+  struct RouteReceiver {
+    using value_type = UserRouteWriteAwaitable::async_result_type;
+    Impl* owner;
+    HumanReplyRoute expected;
+    void emplace(value_type&& result) noexcept {
+      if(result.has_value()) owner->route_joined(expected, std::move(result.value()));
+      else owner->route_joined(expected, {{persistence::Code::unavailable, result.error().system}});
+    }
+  };
+  void remember_route(RouteInput input) {
+    if(route_write_) std::terminate();
+    auto const& message = route_message(input);
+    auto const& text = message.envelope.text;
+    // Empty/refused frames have no admitted human activity. The transport
+    // has already authenticated the peer and normalized the envelope.
+    if(text.empty() || text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) return dispatch_route(std::move(input));
+    auto route = message.envelope.route;
+    auto session = session_ + "-" + std::to_string(route.scope);
+    auto scope = "socket:" + endpoint_ + ":" + session;
+    channel::UserRoute value{endpoint_, "socket",
+                             Json{{"session_id", std::move(session)}, {"request_id", message.request_id}, {"control_scope_key", scope}}.dump(),
+                             std::move(scope), message.request_id};
+    route_write_.emplace(std::move(input));
+    ++report_.route_writes;
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
+    RouteReceiver receiver{this, route};
+    auto runner = flux_foundry::make_runner_view(blueprint, receiver);
+    if(!runner(UserRouteWriteJob{loop_, root_, std::move(value)})) receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
+  }
   void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
     if(receipt.ready) human_close_ = std::move(receipt);
     if(!human_close_ || (configuration_ && !configuration_close_)) return;
@@ -371,7 +508,8 @@ class LocalResidentTextChannel::Impl {
     collect_deliveries();
     collect_configuration();
     if(phase_.state() == S::Draining) {
-      if(pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
+      if(route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
+         (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
       if(configuration_) configuration_->begin_close();
@@ -380,7 +518,7 @@ class LocalResidentTextChannel::Impl {
       finish_shutdown(std::move(human));
       return;
     }
-    if(phase_.state() != S::Serving) return;
+    if(phase_.state() != S::Serving || route_write_) return;
     pump_configuration();
     if(phase_.state() != S::Serving) return;
     if(pending_ || control_route_ || side_route_) {
@@ -390,17 +528,23 @@ class LocalResidentTextChannel::Impl {
       // accepts interruption. Do not redirect its queued stop to a
       // side question until the ordinary settlement has retired.
       if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
-                                                [this](std::string text) { return immediate_control(classify_(std::move(text)).route); }))
-        immediate(std::move(*request));
+                                                [this](std::string text) { return immediate_control(classify_(std::move(text)).route); })) {
+        std::optional<InterruptClaim> claim;
+        if(request->command == HumanImmediateControl::interrupt) {
+          if(main) claim = InterruptClaim{pending_->route, true};
+          else if(!pending_ && side_route_) claim = InterruptClaim{side_route_->presentation.route, false};
+        }
+        remember_route(RouteInput(QueuedImmediate{std::move(*request), std::move(claim)}));
+      }
       return;
     }
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
     if(configuration_route_ || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
-    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
+    for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
-      if(auto* request = std::get_if<LocalSocketMessage>(&item)) ordinary(std::move(*request));
+      if(auto* request = std::get_if<LocalSocketMessage>(&item)) remember_route(RouteInput(std::move(*request)));
       else if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&item)) delivery(std::move(*receipt));
       else if(auto* observed = std::get_if<LocalDeliveryAdmission>(&item)) admission(std::move(*observed));
       else {
@@ -431,6 +575,9 @@ public:
       return false;
     }
     session_ = std::move(*session);
+    loop_ = &loop;
+    root_ = root;
+    endpoint_ = configured.endpoint;
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
     classify_ = std::move(classify);

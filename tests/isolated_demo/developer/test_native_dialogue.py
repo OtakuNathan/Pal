@@ -691,10 +691,30 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         if mode == "cli-common-resident":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             second = await connect()
+                            from pal.channel.user_route import load_user_route
+                            route_path = tmp_path / "channel" / "last_user_route.json"
+                            with sqlite3.connect(db) as connection:
+                                route_endpoint = connection.execute(
+                                    "SELECT endpoint_id FROM channel_endpoints WHERE channel_kind='socket' AND binding_key=?",
+                                    (str(socket_path),)).fetchone()[0]
+                            def observed_route(request_id):
+                                route = load_user_route(route_path)
+                                assert route.endpoint_id == route_endpoint and route.channel_kind == "socket"
+                                assert route.correlation_id == request_id
+                                target = route.reply_target
+                                assert target["request_id"] == request_id
+                                assert route.control_scope_key == target["control_scope_key"] == f"socket:{route_endpoint}:{target['session_id']}"
+                                assert set(target) == {"session_id", "request_id", "control_scope_key"}
+                                return target["session_id"]
                             panel = await send(second, "/CONTROL@Pal")
                             assert panel[-1]["type"] == "done"
                             assert_native_control_panel(json.loads(panel[0]["text"]))
-                            assert (await send(first, "/control extra"))[-1]["type"] == "error"
+                            second_session = observed_route(panel[-1]["request_id"])
+                            bad = await send(first, "/control extra")
+                            assert bad[-1]["type"] == "error"
+                            first_session = observed_route(bad[-1]["request_id"])
+                            assert first_session != second_session
+                            assert route_path.stat().st_mode & 0o777 == 0o600
                             assert not seen
                             log_path = tmp_path / "private-debug" / "pal.log"
                             async def log_state(command, enabled):
@@ -704,9 +724,23 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             await log_state("/log", False)
                             assert (await send(second, "/log invalid"))[-1]["type"] == "error"
                             assert not log_path.exists() and not seen
+                            # A real publication failure must return to exactly
+                            # its human route without starting generation.
+                            backup = route_path.with_suffix(".backup")
+                            route_path.rename(backup)
+                            route_path.mkdir()
+                            denied_route = await send(first, "unpublished route fixture")
+                            assert denied_route[-1]["type"] == "error"
+                            assert "Native user route persistence refused" in denied_route[-1]["error_text"]
+                            assert not seen and route_path.is_dir()
+                            assert not list(route_path.parent.glob(".last_user_route.*.tmp"))
+                            route_path.rmdir()
+                            backup.rename(route_path)
                             cancelled = await first.send("cancelled question")
                             assert await asyncio.to_thread(mailbox_entered.wait, 10)
+                            assert observed_route(cancelled) == first_session
                             status = await send(second, "/status")
+                            assert observed_route(status[-1]["request_id"]) == second_session
                             assert json.loads(status[0]["text"])["active_turns"] == 1
                             interrupt = await send(second, "/interrupt")
                             assert interrupt[-1]["type"] == "done" and "Interrupt requested" in interrupt[0]["text"]
@@ -790,10 +824,16 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert "/think" not in wire and "/model" not in wire
                             assert "private first answer" in wire and "discarded cancellation" not in wire
                             assert "failing question" in wire and "after failure" in wire
-                            assert (await send(first, "/quit"))[-1]["type"] == "done"
+                            assert "unpublished route fixture" not in wire
+                            assert first_session not in wire and second_session not in wire and "control_scope_key" not in wire
+                            quit_frames = await send(first, "/quit")
+                            assert quit_frames[-1]["type"] == "done"
+                            assert observed_route(quit_frames[-1]["request_id"]) == first_session
                             closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                             assert closed["event"] == "closed" and closed["common_resident"]
                             assert closed["offered"] == 4 and closed["delivery_failed"] == 0
+                            assert closed["route_write_failed"] == 1
+                            assert closed["route_committed"] == closed["route_writes"] - 1
                             assert closed["outbox_accepted"] == closed["delivered"]
                             assert await asyncio.wait_for(proc.wait(), 30) == 0
                             assert not socket_path.exists()

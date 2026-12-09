@@ -12,6 +12,7 @@ struct LocalResidentChannelReport {
   std::uint64_t preview_accepted = 0, preview_delivered = 0, preview_failed = 0, preview_refused = 0;
   bool configuration_closed = false, configuration_failure = false;
   std::uint64_t configuration_accepted = 0, configuration_delivered = 0, configuration_failed = 0;
+  std::uint64_t route_writes = 0, route_committed = 0, route_write_failed = 0;
 };
 // Actual private AF_UNIX human transport on the common Resident loop.
 // The socket owns exact reply routing; the model receives only text.

@@ -460,7 +460,10 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                          {"configuration_closed", service.channel_close.configuration_closed},
                          {"configuration_accepted", service.channel_close.configuration_accepted},
                          {"configuration_delivered", service.channel_close.configuration_delivered},
-                         {"configuration_failed", service.channel_close.configuration_failed}})
+                         {"configuration_failed", service.channel_close.configuration_failed},
+                         {"route_writes", service.channel_close.route_writes},
+                         {"route_committed", service.channel_close.route_committed},
+                         {"route_write_failed", service.channel_close.route_write_failed}})
              ? ResidentBootstrapCode::clean
              : ResidentBootstrapCode::output_failed;
 }

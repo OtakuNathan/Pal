@@ -11678,3 +11678,56 @@ paths are not claimed migrated. It preserves the existing generated
 turn topology and effect reservation, not a new formal lifecycle.
 Source gate still has the 18 transitional Owner sites; no production
 activation, push or remote CI.
+
+### Independent Channel owns the actual local human route publication
+
+The physical common Resident socket now publishes the accepted,
+nonempty normalized human envelope's return route through the existing
+exception-disabled `channel::UserRouteOwner`. The exact configured
+socket endpoint identity, process-unique peer session identity, external
+request correlation, and legacy scope spelling are detached values.
+They never enter the model request or semantic History. The existing
+`channel/last_user_route.json` schema and atomic private-file publication
+are reused, without a second persistence format or Python conversion.
+
+One reserved ingress owns a constexpr FF/libuv file-work flow. The
+worker owns only root and route values; the root loan and reserved
+ingress ensure publication order, without retaining a channel pointer
+in the worker or allowing another write to overtake it. The owner loop
+continues joining physical output and other admitted receipts meanwhile.
+Only the exact successful route receipt dispatches human work; a failure
+returns the typed code/system/extent/cleanup to that route without
+submitting generation. A post-rename durability failure retains its
+committed extent. Configuration admissions do not overtake a reserved
+route publication. Stop drains a reserved publication and refuses the
+associated human work rather than dispatching after stop. Immediate
+interruptions retain their exact original main/side route across the
+file await, so a completed main turn cannot redirect the stop to an
+unrelated side question.
+
+The generated existing LocalResidentTextPhase remains the phase
+authority. The new bounded guard refinement
+`LocalResidentUserRouteSafety.tla` models exact receipt, single
+reservation, publication-before-dispatch, no post-stop dispatch,
+no interrupt redirection and drain-before-close; the actual focused
+relation/TLC suite checked six positive models and 34 expected
+mutant counterexamples, including seven new negative cases.
+Log: `build/native-resident-cutover-direct/route-publication-final-tlc.log`.
+
+The independent executable rebuilt. Sixteen actual native dialogue/
+common Resident/socket focused tests, five native channel/dialogue CTests,
+and 65 existing rich route/persistence tests passed. The common
+Resident fixture reads the new file through the legacy reader,
+verifies two distinct stable peer scopes, exact correlation and
+configured endpoint, private permissions, immediate status and
+ordinary route ordering, real rename refusal with cleanup and
+no provider submission, recovery, and absence of route metadata
+in provider wire. Two actual socket cases under Valgrind passed
+across four host lifetimes with zero definite/indirect/possible loss
+and zero access errors without suppressions. Log:
+`build/native-resident-cutover-direct/route-publication-memcheck.log`.
+
+The independent publication does not mount a general plugin callback,
+read-side route service, other external provider, Memory Review
+card, or general channel delivery authority. Those remain composition
+work. No production activation, push or remote CI.

@@ -223,6 +223,28 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, local_text_phase, invariant)
 
+        user_route = SPEC / "LocalResidentUserRouteSafety.tla"
+        check(user_route, "local_user_route", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_user_route_wrong_receipt", r"candidate=route /\ observed'=candidate", r"observed'=candidate", "ExactReceipt"),
+            ("local_user_route_after_stop", r'/\ state="Serving" /\ route=0 /\ next<=Limit', r'/\ state \in {"Serving","Draining"} /\ route=0 /\ next<=Limit', "NoOfferAfterStop"),
+            ("local_user_route_overtake", r'/\ state="Serving" /\ route=0 /\ next<=Limit', r'/\ state="Serving" /\ next<=Limit', "NoOvertake"),
+            ("local_user_route_early_dispatch", r'/\ state="Serving" /\ route#0 /\ receipt="ok"', r'/\ state="Serving" /\ route#0', "NoDispatchBeforeSave"),
+            ("local_user_route_dispatch_after_stop", r'/\ state="Serving" /\ route#0 /\ receipt="ok"', r'/\ route#0 /\ receipt="ok"', "NoDispatchAfterStop"),
+            ("local_user_route_redirect", "acted'=IF target=live THEN target ELSE 0", "acted'=live", "NoRedirect"),
+            ("local_user_route_early_close", '/\\ route=0 /\\ Next /\\ event\'="Close"', '/\\ Next /\\ event\'="Close"', "DrainBeforeClose"),
+        ):
+            source = user_route.read_text()
+            assert source.count(before) == 1, name
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / user_route.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
+
+
     def check_resident_control(work):
         phase = SPEC / "HumanResidentControlPhase.tla"
         emitter = work / "resident-control-phase"
