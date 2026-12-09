@@ -15750,3 +15750,60 @@ Actual attachment acceptance and reference retirement for still-owned
 artifacts remain outstanding. The actual source audit still refuses 18
 construction/effect sites and the binary does not advertise production
 run. No production activation or external provider request.
+
+### Major-stage regression and independent ordinary-resident performance
+
+Evidence source cf1446dc450b5558eea00b87858daa987f210175;
+checked GCC Release (-O3 -DNDEBUG), actual no-exceptions resident, checked
+Lease, PAL_NATIVE_BUILD_RESIDENT_OWNER=ON, PAL_NATIVE_BUILD_LIVE=OFF.
+The full 73-task local rebuild succeeded. This is the independent
+common human resident, not the old mixed Python/native bootstrap.
+
+- CTest: 119/119. Four Shape SDK/independent recording and image corpus:
+  401/401. Dialogue: 67/67. Bundle deployment: 84/84. Actual installed
+  Telegram/provider and physical queue: 129/129.
+- Independent pinned legacy dialogue/wire and selected architecture oracle:
+  21 passed, 2 opt-in performance cases skipped in that invocation.
+  Both performance cases were subsequently explicitly run. An earlier
+  mixed-mode oracle invocation skipped six cases because its legacy-root
+  environment was absent; that invocation is not parity evidence.
+  Existing artifact/ingress/compact reference regression: 19 passed.
+- Domain mypy: 132 files clean after correcting the new physical queue
+  result variant name and using the actual typed delivery error property
+  (cf1446dc). Formal inventory passed; full Dialogue relation conformance
+  and TLC passed 46 positive models and 180 expected mutants.
+- The architecture suite initially had 22 successes and one dynamic-access
+  failure. After the typed delivery correction, the remaining inventory is
+  27 unexpected dynamic access sites in 10 unchanged files of the mixed
+  implementation. The gate remains open; no exceptions were added.
+
+Two sequential independent A/B runs used pinned Python 27874658 vs the
+actual standalone native common graph, private loopback provider fixtures,
+104 turns per process (4 warmup, 100 measured), alternating launch order.
+No real provider, tool call, or production runtime was used.
+
+| Order | Runtime | p50 ms | p95 ms | p99 ms | RSS MiB | PSS MiB | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy first | Legacy | 218.363 | 412.876 | 466.593 | 213.93 | 191.50 | 218.86 |
+| legacy first | Native | 2.233 | 4.264 | 5.173 | 34.12 | 22.86 | 37.22 |
+| native first | Native | 2.350 | 4.200 | 5.220 | 34.06 | 22.89 | 37.18 |
+| native first | Legacy | 222.810 | 412.849 | 471.310 | 214.17 | 191.65 | 218.91 |
+
+Both completed all commits and asserted correct checkpoint sequence 312.
+Native warm median RSS is about 84% lower in this fixture. Native ordinary
+local round latency is substantially lower; these are not matched full
+production workloads. The Native graph uses tool_choice=none and
+different prompt/extension surfaces: first/last wire request bodies
+4565/19603 bytes vs legacy 60622/75660. Do not extrapolate these numbers
+to complete agent or remote-provider latency.
+
+Local evidence is retained under build/native-resident-cutover-direct/:
+cf1446dc-phase-evidence/ contains logs, source-gate.json and hashes;
+cf1446dc-common-benchmark-{legacy-first,native-first}.json contain exact
+measurements. The benchmarked executable SHA256 is
+bd02c4f4f0946aec16a4b3fd842bcd7880e6a7265d44e9dca77f9c6e1c8c7c7b.
+The build's loose source audit still refuses the same 18 construction/
+effect sites (not 18 separate modules), and the executable does not
+advertise production run. Full extension/effect graph, active artifact
+ownership, Bunshin, legacy retirement, and end-to-end release acceptance
+remain open. No activation, push, or production traffic.
