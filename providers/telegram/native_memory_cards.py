@@ -12,7 +12,7 @@ import json
 import secrets
 from typing import Any, Literal, TYPE_CHECKING, cast
 
-from pal.channel.native_physical_queue import NativeInteraction
+from pal.channel.native_physical_queue import CacheNoticeShow, NativeInteraction, valid_cache_projection
 from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
 
 from .endpoint import _safe_int
@@ -26,7 +26,7 @@ _MAX_CARDS = 64
 _MAX_PROJECTION = 1024 * 1024
 _MAX_BUTTONS = 512
 Mode = Literal["open", "update", "resolve"]
-CardKind = Literal["memory_candidate_approval", "model_switch_confirmation"]
+CardKind = Literal["memory_candidate_approval", "model_switch_confirmation", "cache_warm_deadline"]
 
 
 def _bad() -> ChannelDeliveryError:
@@ -147,6 +147,7 @@ class Card:
     keyboards: dict[int, dict[str, str]] = field(default_factory=dict)
     prompts: dict[int, str] = field(default_factory=dict)
     selectable: bool = True
+    publication_unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,14 +171,16 @@ class MemoryCards:
         self._cards: dict[tuple[_SCOPE, str], Card] = {}
 
     def callback(self, scope: _SCOPE, message_id: int | None, data: Any) -> Selection | None:
-        if not isinstance(data, str) or not data.startswith(("mr1:", "mc1:")) or message_id is None:
+        if not isinstance(data, str) or not data.startswith(("mr1:", "mc1:", "cr1:")) or message_id is None:
             return None
         for card in self._cards.values():
             if card.scope == scope and card.selectable:
                 token = card.keyboards.get(message_id, {}).get(data)
                 if token is not None:
-                    return Selection(card, ("model_confirmation" if card.kind == "model_switch_confirmation" else "interaction",
-                                            card.identity, token, None))
+                    tag: Literal["interaction", "model_confirmation", "cache_notice"] = (
+                        "model_confirmation" if card.kind == "model_switch_confirmation"
+                        else "cache_notice" if card.kind == "cache_warm_deadline" else "interaction")
+                    return Selection(card, (tag, card.identity, token, None))
         return None
 
     def input(self, scope: _SCOPE, message: Any) -> tuple[bool, Selection | None]:
@@ -204,6 +207,62 @@ class MemoryCards:
 
     def clear(self) -> None:
         self._cards.clear()
+
+    async def cache_notice(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, projection: CacheNoticeShow) -> None:
+        if endpoint.application is None or not valid_cache_projection(projection):
+            raise _bad()
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        _, identity, compact, dismiss, disable, tokens, remaining, reason = projection
+        scope = scope_of(handle)
+        key = (scope, identity)
+        if key in self._cards or len(self._cards) >= _MAX_CARDS:
+            raise _bad()
+        minutes = max(1, (remaining + 59) // 60)
+        text = (f"The conversation of approximately {tokens:,} tokens is approaching its estimated cache deadline, "
+                f"with about {minutes} minutes remaining. Compact if needed. "
+                "This estimate is based on response completion time and the cache policy; cache reuse is not guaranteed.")
+        reasons = {
+            "reasoning_removed": "The provider removed replayed reasoning.",
+            "renewal_not_confirmed": "The heartbeat did not confirm a warm-cache renewal.",
+            "no_eligible_keepalive_anchor": "There is no eligible cache anchor to renew.",
+        }
+        if reason != "none":
+            text = f"Keep-alive stopped. {reasons[reason]} Falling back to manual Compact.\n\n{text}"
+        mapping = {"cr1:" + secrets.token_urlsafe(12): token for token in (compact, dismiss, disable)}
+        if len(mapping) != 3:
+            raise _bad()
+        labels = ("Compact now", "Dismiss this reminder", "Disable reminders")
+        buttons = [InlineKeyboardButton(label, callback_data=data) for label, data in zip(labels, mapping, strict=True)]
+        kwargs: dict[str, Any] = {"chat_id": scope[0]}
+        if scope[1] is not None:
+            kwargs["message_thread_id"] = scope[1]
+        # Retain the exact provisional physical obligation BEFORE SDK
+        # submission. A lost receipt cannot publish a usable keyboard or be
+        # silently reported as absent on withdrawal.
+        card = Card(scope, identity, identity, "cache_warm_deadline", selectable=False, publication_unknown=True)
+        self._cards[key] = card
+        sent = await endpoint.application.bot.send_message(**kwargs, text=text,
+            reply_markup=InlineKeyboardMarkup([[buttons[0]], buttons[1:]]))
+        message_id = _safe_int(getattr(sent, "message_id", None))
+        if message_id is None or message_id <= 0:
+            raise _bad()
+        card.keyboards[message_id] = mapping
+        card.publication_unknown = False
+        card.selectable = True
+
+    async def withdraw_cache_notice(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, identity: str) -> None:
+        scope = scope_of(handle)
+        key = (scope, identity)
+        card = self._cards.get(key)
+        if card is None or card.kind != "cache_warm_deadline" or endpoint.application is None:
+            raise _bad()
+        card.selectable = False
+        if card.publication_unknown:
+            raise _bad()
+        for message_id in card.keyboards:
+            await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
+        self._cards.pop(key)
 
     async def render(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, projection: Projection) -> None:
         if endpoint.application is None:

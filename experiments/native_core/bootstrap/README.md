@@ -2778,3 +2778,24 @@ FF timer fixture exercises a late synthetic physical receipt after
 cancellation. Verify the generated relation and the safety model via
 `spec/check_cache_notice.py` (pinned Jacquard and TLC jar).
 This owner is not yet mounted in the installed human composition.
+
+### Fixed physical cache notice contribution (physical image ABI 18)
+
+The detached cache notice port is distinct from ordinary delivery,
+Memory cards and model-switch confirmation. A Native show has only
+an identity, three opaque choice tokens, context/remaining counts
+and a closed fallback reason. The matching withdrawal has only the
+identity. The native queued transport and the language queue retain
+the exact previously observed physical route through a genuine
+withdrawal receipt, even after a later input changes the observed
+route. Physical absence before submission may be confirmed without
+a network effect; an unknown publication cannot fabricate absence.
+The optional cache capability has its own negotiation and ingress
+tag; older providers retain the prior open tuples. An unmounted
+domain selection refuses explicitly, not as a Memory or model
+control. Telegram 0.3.9 implements this fixed presentation.
+
+The ordinary `/control` catalogue now traverses exactly the same
+selected command declarations used to mount the native registry.
+The absence of an optional cache or Memory command does not change
+the identity/order checks for the remaining commands.

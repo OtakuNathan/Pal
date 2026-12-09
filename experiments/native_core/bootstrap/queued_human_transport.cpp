@@ -66,6 +66,11 @@ class QueuedTransport final : public HumanPhysicalTransport {
   std::map<std::uint64_t, Active> active_;
   std::deque<Credit> pending_;
   std::optional<channel::UserRoute> observed_;
+  struct CacheRoute {
+    channel::UserRoute route;
+    bool withdraw_pending = false;
+  };
+  std::map<std::string, CacheRoute, std::less<>> cache_routes_;
   std::deque<LocalDeliveryReceipt> receipts_;
   uv_poll_t poll_{};
   uv_timer_t deadline_{};
@@ -138,6 +143,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
       if(message.interaction &&
          (!port_->interaction_capable() ||
           (message.interaction->kind == HumanInteractionKind::model_confirmation && (!port_->model_confirmation_capable() || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::cache_notice && (!port_->cache_notice_capable() || message.interaction->input)) ||
           !std::holds_alternative<std::string>(message.body) || !std::get<std::string>(message.body).empty() || !field(message.interaction->id) ||
           !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
           (message.interaction->input &&
@@ -274,6 +280,7 @@ public:
   }
   bool interaction_capable() const noexcept override { return opened_ && !closing_ && port_->interaction_capable(); }
   bool model_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->model_confirmation_capable(); }
+  bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
@@ -325,10 +332,10 @@ public:
   std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string, bool remember) noexcept override {
     auto found = active_.find(route.request);
     if(found == active_.end() || found->second.route != route || found->second.request != request || found->second.terminal) return {};
-    auto snapshot = port_->route_snapshot({request, found->second.token, remember && port_->sleep_notice_capable()});
+    auto snapshot = port_->route_snapshot({request, found->second.token, remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())});
     if(!snapshot.reply_target || !field(*snapshot.reply_target)) return {};
     auto scope = endpoint + ":" + found->second.actor;
-    if(remember && port_->sleep_notice_capable())
+    if(remember && (port_->sleep_notice_capable() || port_->cache_notice_capable()))
       observed_ = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target, scope, std::move(request)};
     return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
   }
@@ -346,14 +353,57 @@ public:
     notify();
     return code;
   }
+  LocalDeliveryCode cache_notice(channel::UserRoute route, CacheNoticeProjection value, CacheNoticeDone done) noexcept override {
+    if(!opened_ || closing_ || failure_ || !done || !port_->cache_notice_capable() || !route.correlation) return LocalDeliveryCode::wrong_route;
+    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    const bool showing = std::holds_alternative<CacheNoticeCard>(value);
+    auto identity = std::visit([](auto const& item) { return item.identity; }, value);
+    if(!identity.starts_with("cache_warm_") || identity.size() > 256 || !field(identity)) return LocalDeliveryCode::invalid_frame;
+    auto found = cache_routes_.find(identity);
+    if(showing) {
+      if(!observed_ || *observed_ != route || found != cache_routes_.end()) return LocalDeliveryCode::wrong_route;
+      if(cache_routes_.size() >= limit) return LocalDeliveryCode::busy;
+      auto const& card = std::get<CacheNoticeCard>(value);
+      if(!field(card.compact) || !field(card.dismiss) || !field(card.disable) || card.compact.size() > 256 || card.dismiss.size() > 256 ||
+         card.disable.size() > 256 || card.compact == card.dismiss || card.compact == card.disable || card.dismiss == card.disable || !card.context_tokens ||
+         !card.remaining_seconds || cache_notice_reason(card.fallback).empty())
+        return LocalDeliveryCode::invalid_frame;
+    } else if(found == cache_routes_.end() || found->second.route != route || found->second.withdraw_pending) return LocalDeliveryCode::wrong_route;
+    auto ticket = next_ticket_;
+    auto code = port_->submit_cache_notice({ticket, *route.correlation, route.reply_target, std::move(value)});
+    if(code != LocalDeliveryCode::ok) return code;
+    if(showing) cache_routes_.emplace(identity, CacheRoute{std::move(route)});
+    else found->second.withdraw_pending = true;
+    ++next_ticket_;
+    uv_update_time(loop_);
+    pending_.push_back({ticket,
+                        {},
+                        1,
+                        LocalDeliveryKind::terminal,
+                        uv_now(loop_) + receipt_timeout_ms,
+                        [this, showing, identity = std::move(identity), done = std::move(done)](LocalDeliveryCode result) mutable {
+                          if(!showing) {
+                            auto found = cache_routes_.find(identity);
+                            if(found != cache_routes_.end()) {
+                              if(result == LocalDeliveryCode::ok) cache_routes_.erase(found);
+                              else found->second.withdraw_pending = false;
+                            }
+                          }
+                          done(result);
+                        }});
+    arm_deadline();
+    notify();
+    return code;
+  }
   void close_wakeup(std::function<void()> wake) noexcept override { wake_ = std::move(wake); }
   bool close_started() const noexcept override { return closing_; }
   void begin_close() noexcept override {
     if(closing_) return;
     closing_ = true;
-    clean_ = clean_ && pending_.empty() && receipts_.empty();
+    clean_ = clean_ && pending_.empty() && receipts_.empty() && cache_routes_.empty();
     fail_notices(LocalDeliveryCode::cleanup);
     observed_.reset();
+    cache_routes_.clear();
     input_.clear();
     active_.clear();
     handles_to_join_ = unsigned(poll_initialized_) + unsigned(deadline_initialized_);

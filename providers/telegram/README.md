@@ -137,3 +137,20 @@ selections. A new model card in the same actor scope retires the older
 keyboard. Telegram never supplies model settings or calls any legacy
 control handler. The user can still use `/confirm`; a button is only
 another presentation of the same native pending permit.
+
+### Native fixed cache reminder presentation (0.3.9)
+
+The physical-only provider opts in to a separate `cache_notice`
+presentation capability. Cache reminders are now projected as one
+estimated-deadline message with three opaque buttons; they do not
+enter the Memory or model-confirmation callback namespace. The
+Telegram lane retains the exact chat/thread/actor and returned SDK
+message ID for withdrawal. It never interprets a cache epoch, decides
+whether to Compact, or performs any model-side action.
+
+A withdrawal can still join after the selected route moved to a new
+human message. If a show had an unknown SDK receipt, no selection is
+published and withdrawal reports the unresolved physical effect
+instead of claiming success. In the independent resident, the actual
+cache timer and human action domain are separate obligations; this
+provider capability alone does not enable them.

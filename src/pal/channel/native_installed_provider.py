@@ -18,7 +18,7 @@ import tomllib
 from types import ModuleType
 
 from pal.channel.native_physical_provider import PhysicalProviderRegistry, PhysicalRegistration
-from pal.channel.native_physical_queue import NativeInput, NativePresentation, NativeReceipt
+from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt
 
 _MODULE = "pal.channel.native_installed_provider"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -112,7 +112,7 @@ def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str
         raise
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool]:
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool]:
     global _last_ticket
     digits = ticket.removeprefix("physical-")
     if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
@@ -160,6 +160,11 @@ def submit(ticket: str, presentation: NativePresentation) -> int:
 def submit_sleep_notice(ticket: str, notice: tuple[int, str, str]) -> int:
     package = _attempts.get(ticket)
     return -1 if package is None else package.registry.submit_sleep_notice(ticket, notice)
+
+
+def submit_cache_notice(ticket: str, notice: NativeCacheNotice) -> int:
+    package = _attempts.get(ticket)
+    return -1 if package is None else package.registry.submit_cache_notice(ticket, notice)
 
 
 def take_receipt(ticket: str) -> NativeReceipt | None:

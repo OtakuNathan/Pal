@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 
 
 def _endpoint_row(db):
@@ -376,3 +376,79 @@ def test_native_memory_card_projection_failure_never_publishes_selection(tmp_pat
         assert card_owner.input((100, 7, 200), old) == (True, None)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_native_telegram_fixed_cache_notice_and_withdrawal(tmp_path, lost):
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1")
+    _endpoint_row(db)
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, interactive=True, cache_notice=True)
+    physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
+    endpoint = physical.endpoint
+
+    async def scenario():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=50)),
+            edit_message_reply_markup=AsyncMock(), set_message_reaction=AsyncMock()))
+        await physical.start()
+
+        async def ordinary(identity):
+            msg = SimpleNamespace(text="ordinary", message_id=identity, message_thread_id=7,
+                                  chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200))
+            await endpoint._on_update(SimpleNamespace(callback_query=None, effective_message=msg), None)
+            value = queue.take_input()
+            assert value is not None
+            _, request, token, _ = value
+            target = queue.route_snapshot(request, token, True)
+            assert queue.submit((identity, request, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (identity, 0, 0)
+            return request, target
+
+        request, target = await ordinary(1)
+        bot = endpoint.application.bot
+        if lost:
+            bot.send_message.side_effect = OSError("SDK receipt unknown")
+        show = ("show", "cache_warm_fixture", "compact-token", "dismiss-token", "disable-token", 50000, 60, "none")
+        assert queue.submit_cache_notice(10, request, target, show) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((10, 1, 0) if lost else (10, 0, 1))
+        kwargs = bot.send_message.await_args.kwargs
+        assert "cache reuse is not guaranteed" in kwargs["text"] and "50,000" in kwargs["text"]
+        button = kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        query = SimpleNamespace(message=SimpleNamespace(message_id=50, message_thread_id=7, chat=SimpleNamespace(id=100)),
+                                from_user=SimpleNamespace(id=200), data=button, id="cache-callback", answer=AsyncMock())
+        assert endpoint.memory_cards.callback((100, 8, 200), 50, button) is None
+        assert endpoint.memory_cards.callback((100, 7, 200), 51, button) is None
+        if lost:
+            assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+        else:
+            await endpoint._on_update(SimpleNamespace(callback_query=query), None)
+            value = queue.take_input()
+            assert value is not None
+            _, choice_request, choice_token, body = value
+            assert body == ("cache_notice", "cache_warm_fixture", "compact-token", None)
+            assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+            assert queue.submit((11, choice_request, choice_token, (("complete", "control", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (11, 0, 0)
+        await ordinary(2)
+        assert queue.submit_cache_notice(12, request, target, ("withdraw", "cache_warm_fixture")) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((12, 1, 0) if lost else (12, 0, 1))
+        if lost:
+            bot.edit_message_reply_markup.assert_not_awaited()
+        else:
+            bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=100, message_id=50, reply_markup=None)
+        assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+        await physical.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        assert queue.close() is not lost

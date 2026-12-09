@@ -366,3 +366,14 @@ Memory facades. The explicit language image interpreter/import roots
 are supplied separately, and the actual configured endpoint selection
 still checks the matching provider identity. The public full-resident
 activation gate is not implied by this composition.
+
+The optional `cache_notice` physical capability uses a fifth
+open-receipt field and a separate fixed `submit_cache_notice` Portal
+operation. The only accepted payload is a typed estimated reminder
+(identity, three opaque tokens, counts and a closed fallback reason)
+or withdrawal of that exact identity. The queue retains the
+previously observed provider-owned handle until its withdrawal joins;
+new ingress cannot redirect it. A queued show replaced before
+physical execution is known absent; its withdrawal needs no provider
+effect. A failed/unknown show does not lose its cleanup obligation.
+Other physical providers retain their existing receipt shapes.

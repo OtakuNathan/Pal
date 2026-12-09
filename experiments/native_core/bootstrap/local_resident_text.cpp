@@ -459,6 +459,11 @@ class LocalResidentTextChannel::Impl {
       }
       return begin_catalogue(std::move(value), HumanLine{"", route.scope, HumanModelChoice{std::move(selection.id), std::move(selection.token)}, true});
     }
+    if(value.interaction->kind == HumanInteractionKind::cache_notice) {
+      // Physical contribution does not admit a business callback by itself.
+      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native cache reminder selection is unavailable.")));
+      return;
+    }
     return select_review(std::move(value));
   }
   void select_review(LocalSocketMessage value) {
@@ -916,6 +921,11 @@ public:
     return socket_->maintenance_notice(std::move(route), [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); }) ==
            LocalDeliveryCode::ok;
   }
+  bool cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !socket_ || !done) return false;
+    return socket_->cache_notice(std::move(route), std::move(value),
+                                 [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); }) == LocalDeliveryCode::ok;
+  }
   void quiesce() noexcept {
     if(on_owner()) stop_admission();
   }
@@ -977,6 +987,9 @@ Enqueue LocalResidentTextChannel::retry_compact_proposals(std::string binding, s
 }
 bool LocalResidentTextChannel::maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
   return impl_->maintenance_notice(std::move(route), std::move(done));
+}
+bool LocalResidentTextChannel::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+  return impl_->cache_notice(std::move(route), std::move(value), std::move(done));
 }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }
 void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(std::move(done)); }

@@ -153,19 +153,24 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
-    bool interactive = false, sleep_notice = false, model_confirmation = false;
+    bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false;
     if(PyTuple_CheckExact(row)) {
       auto n = PyTuple_GET_SIZE(row);
-      if((n != 2 && n != 3 && n != 4) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if((n != 2 && n != 3 && n != 4 && n != 5) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
       if(n >= 3) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
         sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
       }
       interactive = PyTuple_GET_ITEM(row, 1) == Py_True;
-      if(n == 4) {
+      if(n >= 4) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 3))) return {};
         model_confirmation = PyTuple_GET_ITEM(row, 3) == Py_True;
         if(model_confirmation && !interactive) return {};
+      }
+      if(n == 5) {
+        if(!PyBool_Check(PyTuple_GET_ITEM(row, 4))) return {};
+        cache_notice = PyTuple_GET_ITEM(row, 4) == Py_True;
+        if(cache_notice && !interactive) return {};
       }
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -175,8 +180,8 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
       PyErr_Clear();
       return {};
     }
-    if(fd < 0 && (interactive || sleep_notice)) return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice, model_confirmation};
+    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice)) return {};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice, model_confirmation, cache_notice};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -191,14 +196,16 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
     if(PyTuple_CheckExact(body) && PyTuple_GET_SIZE(body) == 4 && PyUnicode_CheckExact(PyTuple_GET_ITEM(body, 0))) {
       auto tag = string_value(ctx, PyTuple_GET_ITEM(body, 0));
       auto id = string_value(ctx, PyTuple_GET_ITEM(body, 1)), token = string_value(ctx, PyTuple_GET_ITEM(body, 2));
-      if(!tag || (*tag != "interaction" && *tag != "model_confirmation") || !id || !token) return {};
-      auto kind = *tag == "model_confirmation" ? b::HumanInteractionKind::model_confirmation : b::HumanInteractionKind::memory_review;
+      if(!tag || (*tag != "interaction" && *tag != "model_confirmation" && *tag != "cache_notice") || !id || !token) return {};
+      auto kind = *tag == "model_confirmation" ? b::HumanInteractionKind::model_confirmation
+                  : *tag == "cache_notice"     ? b::HumanInteractionKind::cache_notice
+                                               : b::HumanInteractionKind::memory_review;
       std::optional<std::string> value;
       if(auto* field = PyTuple_GET_ITEM(body, 3); field != Py_None) {
         value = string_value(ctx, field);
         if(!value) return {};
       }
-      if(kind == b::HumanInteractionKind::model_confirmation && value) return {};
+      if(kind != b::HumanInteractionKind::memory_review && value) return {};
       return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), *route_token, std::string{},
                                                        b::HumanInteractionSelection{std::move(*id), std::move(*token), std::move(value), kind}}};
     }
@@ -247,6 +254,25 @@ template <> struct py_backend::converter<b::QueuedSleepNotice> {
   static PyObject* to(context_t& ctx, b::QueuedSleepNotice value) {
     return Py_BuildValue("(KNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
                          Backend::converter<std::string>::to(ctx, std::move(value.reply_target)));
+  }
+};
+template <> struct py_backend::converter<b::QueuedCacheNotice> {
+  static PyObject* to(context_t& ctx, b::QueuedCacheNotice value) {
+    auto projection = std::visit(
+        [&ctx](auto item) -> PyObject* {
+          using T = decltype(item);
+          if constexpr(std::is_same_v<T, b::CacheNoticeCard>) {
+            return Py_BuildValue("(sNNNNKKs)", "show", Backend::converter<std::string>::to(ctx, std::move(item.identity)),
+                                 Backend::converter<std::string>::to(ctx, std::move(item.compact)),
+                                 Backend::converter<std::string>::to(ctx, std::move(item.dismiss)),
+                                 Backend::converter<std::string>::to(ctx, std::move(item.disable)), static_cast<unsigned long long>(item.context_tokens),
+                                 static_cast<unsigned long long>(item.remaining_seconds), b::cache_notice_reason(item.fallback).data());
+          } else return Py_BuildValue("(sN)", "withdraw", Backend::converter<std::string>::to(ctx, std::move(item.identity)));
+        },
+        std::move(value.projection));
+    if(!projection) return nullptr;
+    return Py_BuildValue("(KNNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.reply_target)), projection);
   }
 };
 template <> struct py_backend::converter<b::QueueRouteKey> {
@@ -304,15 +330,16 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
 }
 class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
-  Backend::context_t open_, input_, snapshot_, submit_, notice_, receipt_, close_;
+  Backend::context_t open_, input_, snapshot_, submit_, notice_, cache_, receipt_, close_;
   int fd_ = -1;
-  bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false;
+  bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
     snapshot_ = {};
     submit_ = {};
     notice_ = {};
+    cache_ = {};
     receipt_ = {};
     close_ = {};
     contexts_live_ = false;
@@ -340,6 +367,8 @@ public:
       interactive_ = receipt.interactive;
       sleep_notice_ = receipt.sleep_notice;
       model_confirmation_ = receipt.model_confirmation;
+      cache_notice_ = receipt.cache_notice;
+      if(cache_notice_) cache_ = portal::import_from<portal::import_symbols::submit_cache_notice, Backend::context_t>(module);
       if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
     });
@@ -347,6 +376,12 @@ public:
   bool interaction_capable() const noexcept override { return interactive_; }
   bool model_confirmation_capable() const noexcept override { return model_confirmation_; }
   bool sleep_notice_capable() const noexcept override { return sleep_notice_; }
+  bool cache_notice_capable() const noexcept override { return cache_notice_; }
+  LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
+    if(!cache_notice_) return LocalDeliveryCode::wrong_route;
+    auto result = checked(-1, [&] { return portal::call_submit_cache_notice(cache_, ticket_, std::move(value)); });
+    return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
+  }
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
     if(!sleep_notice_) return LocalDeliveryCode::wrong_route;
     auto result = checked(-1, [&] { return portal::call_submit_sleep_notice(notice_, ticket_, std::move(value)); });
@@ -370,6 +405,7 @@ public:
     interactive_ = false;
     sleep_notice_ = false;
     model_confirmation_ = false;
+    cache_notice_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

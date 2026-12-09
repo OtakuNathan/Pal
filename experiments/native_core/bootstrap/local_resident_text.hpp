@@ -88,6 +88,7 @@ public:
   Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept override;
   Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept override;
   bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept override;
+  bool cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept override;
   void quiesce() noexcept override;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.

@@ -1412,6 +1412,14 @@ LocalDeliveryCode LocalHumanSocket::maintenance_notice(channel::UserRoute route,
   }
   return LocalDeliveryCode::wrong_route;
 }
+LocalDeliveryCode LocalHumanSocket::cache_notice(channel::UserRoute route, CacheNoticeProjection value, CacheNoticeDone done) noexcept {
+  if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_ || !done) return LocalDeliveryCode::wrong_route;
+  for(auto const& slot : impl_->slots_) {
+    if(slot->kind == route.channel && slot->admitted(impl_->directory_) && slot->hub.endpoint() == std::optional<std::string>{route.endpoint})
+      return slot->transport->cache_notice(std::move(route), std::move(value), std::move(done));
+  }
+  return LocalDeliveryCode::wrong_route;
+}
 bool LocalHumanSocket::output_pending() const noexcept {
   return impl_->on_owner() && !impl_->factory_retired_ &&
          std::ranges::any_of(impl_->slots_, [](auto const& slot) { return slot->transport->output_pending(); });

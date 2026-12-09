@@ -295,6 +295,10 @@ constexpr std::array human_commands{
                        {},
                        HumanControlRoute::review_open}};
 
+bool selected_command(Command command, HumanSessionOptions options) noexcept {
+  return (command != Command::memory_review || options.review) && (command != Command::cache_policy || options.cache_control == CacheControlMount::configured);
+}
+
 std::optional<HumanLogRequest> log_request(std::vector<std::string> args) {
   if(args.empty()) return HumanLogRequest{};
   if(args.size() != 1) return {};
@@ -775,8 +779,7 @@ public:
     control::Contribution contribution{"native.human.dialogue", {}};
     contribution.routes.reserve(human_commands.size());
     for(auto declaration : human_commands) {
-      if(declaration.command == Command::memory_review && !options_.review) continue;
-      if(declaration.command == Command::cache_policy && options_.cache_control == CacheControlMount::absent) continue;
+      if(!selected_command(declaration.command, options_)) continue;
       auto slot = static_cast<std::uint64_t>(declaration.command);
       contribution.routes.push_back({K::command, std::string(declaration.name), slot});
       for(auto alias : declaration.aliases)
@@ -927,13 +930,14 @@ public:
   }
   HumanReply command_catalogue() {
     auto snapshot = routes_.command_catalogue();
-    if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size() - (options_.review ? 0 : 1))
-      return HumanFailed{HumanError::not_ready};
+    if(snapshot.code != execution::GateCode::ok) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
     catalog.commands.reserve(snapshot.rows.size());
-    for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {
-      auto& route = snapshot.rows[i];
-      auto declaration = human_commands[i];
+    std::size_t i = 0;
+    for(auto declaration : human_commands) {
+      if(!selected_command(declaration.command, options_)) continue;
+      if(i == snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
+      auto& route = snapshot.rows[i++];
       std::vector<std::string> aliases;
       for(auto alias : declaration.aliases)
         if(!alias.empty()) aliases.emplace_back(alias);
@@ -941,6 +945,7 @@ public:
         return HumanFailed{HumanError::not_ready};
       catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
     }
+    if(i != snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
     return catalog;
   }
   HumanControlPlan classify_control(std::string text) const {

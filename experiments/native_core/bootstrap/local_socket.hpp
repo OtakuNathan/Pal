@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_host.hpp"
+#include "cache_notice_projection.hpp"
 #include "../channel/recovery_endpoint.hpp"
 #include "../channel/hub_mount.hpp"
 #include "../channel/human_presentation.hpp"
@@ -14,7 +15,7 @@ struct HubReceipt;
 namespace pal::native_v1::bootstrap {
 // Human channel presentation only. No network discovery, tool callbacks,
 // arbitrary active sends or model-controlled routing enter this adapter.
-enum class HumanInteractionKind { memory_review, model_confirmation };
+enum class HumanInteractionKind { memory_review, model_confirmation, cache_notice };
 struct HumanInteractionSelection {
   std::string id, token;
   std::optional<std::string> input;
@@ -33,6 +34,7 @@ enum class LocalSocketError { pending, again, stopped, listener_failed };
 enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
 enum class LocalDeliveryKind { terminal, preview };
 using MaintenanceNoticeDone = std::function<void(LocalDeliveryCode)>;
+using CacheNoticeDone = std::function<void(LocalDeliveryCode)>;
 struct LocalDeliveryAdmission {
   LocalDeliveryCode code;
   HumanReplyRoute route;
@@ -66,6 +68,7 @@ public:
   virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }
+  virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
@@ -76,6 +79,7 @@ public:
   virtual LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text) noexcept = 0;
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
   virtual LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept { return LocalDeliveryCode::wrong_route; }
+  virtual LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection, CacheNoticeDone) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual bool output_pending() const noexcept = 0;
   virtual std::optional<HumanRouteFacts> route_facts(HumanReplyRoute, std::string endpoint, std::string request, std::string session,
                                                      bool remember) noexcept = 0;
@@ -133,6 +137,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept;
+  [[nodiscard]] LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection, CacheNoticeDone) noexcept;
   [[nodiscard]] bool output_pending() const noexcept;
   // The same owner loop receives wake notifications when physical
   // retirement is ready to join; callbacks only schedule observation.

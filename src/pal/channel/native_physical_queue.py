@@ -19,7 +19,7 @@ from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
 
-NativeInteraction = tuple[Literal["interaction", "model_confirmation"], str, str, str | None]
+NativeInteraction = tuple[Literal["interaction", "model_confirmation", "cache_notice"], str, str, str | None]
 NativeTextPart = tuple[Literal["text"], str]
 NativeInlineImagePart = tuple[Literal["image"], str, str]  # data URI, media type
 NativeHumanPart = NativeTextPart | NativeInlineImagePart
@@ -29,8 +29,12 @@ NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
 
-# The only detached presentation supported by this queue is the existing
-# Memory maintenance announcement. It contains no caller-provided content.
+CacheNoticeShow = tuple[Literal["show"], str, str, str, str, int, int, str]
+CacheNoticeWithdraw = tuple[Literal["withdraw"], str]
+CacheNoticeProjection = CacheNoticeShow | CacheNoticeWithdraw
+NativeCacheNotice = tuple[int, str, str, CacheNoticeProjection]
+
+# Fixed detached Memory maintenance presentation; no caller-provided text.
 SLEEP_NOTICE_TEXT = "切换记忆后端将触发 Pal 睡眠。睡眠期间暂不接收新对话，完成切换后会恢复。"
 SLEEP_NOTICE_EXTENT = len(SLEEP_NOTICE_TEXT.encode("utf-8"))
 
@@ -50,6 +54,38 @@ class _ObservedRoute:
     target: str
     handle: ResponseHandle
 
+@dataclass(slots=True)
+class _CacheRoute:
+    route: _ObservedRoute
+    started: bool = False
+    withdraw_pending: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _CacheNotice:
+    ticket: int
+    route: _ObservedRoute
+    projection: CacheNoticeProjection
+
+
+def _opaque(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and len(value) <= 256 and value.isascii() and "\0" not in value
+
+
+def valid_cache_projection(value: CacheNoticeProjection) -> bool:
+    if not isinstance(value, tuple) or len(value) < 2 or not _opaque(value[1]) or not value[1].startswith("cache_warm_"):
+        return False
+    if value[0] == "withdraw":
+        return len(value) == 2
+    if value[0] != "show" or len(value) != 8:
+        return False
+    _, _, compact, dismiss, disable, tokens, seconds, reason = value
+    return (all(_opaque(token) for token in (compact, dismiss, disable))
+            and len({compact, dismiss, disable}) == 3
+            and type(tokens) is int and 0 < tokens < (1 << 64)
+            and type(seconds) is int and 0 < seconds < (1 << 64)
+            and reason in ("none", "no_eligible_keepalive_anchor", "renewal_not_confirmed", "reasoning_removed"))
+
 
 class NativePhysicalQueue:
     """One physical endpoint's queues; the provider lane owns render effects.
@@ -62,15 +98,17 @@ class NativePhysicalQueue:
     CAPACITY = 64
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
         self._sleep_notice = sleep_notice
+        self._cache_notice = cache_notice
+        self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
-        self._output: deque[NativePresentation | _SleepNotice] = deque()
+        self._output: deque[NativePresentation | _SleepNotice | _CacheNotice] = deque()
         self._receipts: deque[NativeReceipt] = deque()
         # Provider-private reply authority and its existing durable snapshot
         # stay with the physical owner. The queue carries only an exact token.
@@ -116,10 +154,11 @@ class NativePhysicalQueue:
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
         event = envelope.event
-        selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation")
+        selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation", "cache_notice")
         if selection:
             if (not self.interactive or event.event_kind != EventKind.INTERACTION_RESULT
                     or (body[0] == "model_confirmation" and (not self._model_confirmation or body[3] is not None))
+                    or (body[0] == "cache_notice" and (not self._cache_notice or body[3] is not None))
                     or not isinstance(body[1], str) or not isinstance(body[2], str)
                     or not 0 < len(body[1]) <= 256 or not 0 < len(body[2]) <= 256
                     or "\0" in body[1] or "\0" in body[2]
@@ -172,7 +211,7 @@ class NativePhysicalQueue:
         # Remember only an exact provider-owned snapshot selected by Native,
         # not the latest merely buffered ingress. Keep one bounded handle
         # after terminal delivery, and never reconstruct it from JSON.
-        if self._sleep_notice and remember is True:
+        if (self._sleep_notice or self._cache_notice) and remember is True:
             self._observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
         return route[2]
 
@@ -184,6 +223,32 @@ class NativePhysicalQueue:
             return -1
         return self._admit(_SleepNotice(ticket, request, observed.token, target))
 
+    def submit_cache_notice(self, ticket: int, request: str, target: str, projection: CacheNoticeProjection) -> int:
+        if (not self._cache_notice or self._closed or self._failed
+                or type(ticket) is not int or not 0 < ticket < (1 << 64) or not valid_cache_projection(projection)):
+            return -1
+        identity = projection[1]
+        if projection[0] == "show":
+            route = self._observed
+            if (route is None or route.request != request or route.target != target
+                    or identity in self._cache_routes or len(self._cache_routes) >= self.CAPACITY):
+                return -1
+            retained = _CacheRoute(route)
+            self._cache_routes[identity] = retained
+            code = self._admit(_CacheNotice(ticket, route, projection))
+            if code:
+                self._cache_routes.pop(identity, None)
+            return code
+        existing = self._cache_routes.get(identity)
+        if (existing is None or existing.withdraw_pending
+                or existing.route.request != request or existing.route.target != target):
+            return -1
+        existing.withdraw_pending = True
+        code = self._admit(_CacheNotice(ticket, existing.route, projection))
+        if code:
+            existing.withdraw_pending = False
+        return code
+
     def submit(self, presentation: NativePresentation) -> int:
         _, request, token, _, _, kind = presentation
         route = self._routes.get(request)
@@ -192,7 +257,7 @@ class NativePhysicalQueue:
             return -1
         return self._admit(presentation)
 
-    def _admit(self, presentation: NativePresentation | _SleepNotice) -> int:
+    def _admit(self, presentation: NativePresentation | _SleepNotice | _CacheNotice) -> int:
         if self._outstanding >= self.CAPACITY:
             return 1
         self._output.append(presentation)
@@ -235,7 +300,35 @@ class NativePhysicalQueue:
         presentation = self._output.popleft()
         request: str | None
         frames: tuple[NativeFrame, ...]
-        if isinstance(presentation, _SleepNotice):
+        if isinstance(presentation, _CacheNotice):
+            projection = presentation.projection
+            identity = projection[1]
+            retained = self._cache_routes.get(identity)
+            if retained is None or retained.route != presentation.route or self._failed:
+                self._receipts.append((presentation.ticket, 1, 0))
+                self._wake()
+                return True
+            withdrawing = projection[0] == "withdraw"
+            if not withdrawing and self._observed != retained.route:
+                # No physical show started. The matching withdrawal can
+                # prove absence without issuing any provider message.
+                self._receipts.append((presentation.ticket, 1, 0))
+                self._wake()
+                return True
+            if withdrawing and not retained.started:
+                self._cache_routes.pop(identity)
+                self._receipts.append((presentation.ticket, 0, 1))
+                self._wake()
+                return True
+            if not withdrawing:
+                retained.started = True
+            handle = deepcopy(retained.route.handle)
+            frames = (("cache_notice", *map(str, projection[1:])),) if not withdrawing else (("cache_notice_withdraw", identity),)
+            ticket = presentation.ticket
+            extent = 1  # one exact detached physical operation, not bytes
+            kind = "cache_notice_withdraw" if withdrawing else "cache_notice"
+            request = None
+        elif isinstance(presentation, _SleepNotice):
             observed = self._observed
             ticket = presentation.ticket
             if (observed is None or observed.request != presentation.request
@@ -280,6 +373,13 @@ class NativePhysicalQueue:
             raise
         else:
             receipt = (ticket, 0, extent)
+            if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "withdraw":
+                self._cache_routes.pop(presentation.projection[1], None)
+        if isinstance(presentation, _CacheNotice) and receipt[1] and presentation.projection[0] == "withdraw":
+            # Retain the unresolved physical obligation for close.
+            unresolved = self._cache_routes.get(presentation.projection[1])
+            if unresolved is not None:
+                unresolved.withdraw_pending = False
         if kind == "terminal" and request is not None:
             self._routes.pop(request, None)
         self._receipts.append(receipt)
@@ -295,12 +395,13 @@ class NativePhysicalQueue:
         if self._closed or self._inflight:
             return False
         self._closed = True
-        clean = not self._failed and not self._outstanding and not self._output and not self._receipts and not self._inflight
+        clean = not self._failed and not self._outstanding and not self._output and not self._receipts and not self._inflight and not self._cache_routes
         self._input.clear()
         self._output.clear()
         self._receipts.clear()
         self._routes.clear()
         self._observed = None
+        self._cache_routes.clear()
         descriptors = (self._read, self._write)
         self._read = self._write = -1
         for fd in descriptors:

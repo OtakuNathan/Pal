@@ -58,6 +58,8 @@ class Provider(NativeEndpointAdapter):
         bodies = (first,) if self.mode.startswith("memory-notice") else (first, "/status", "/quit")
         if self.mode == "model-choice-native":
             bodies = ("/model mirror-offline low",)
+        if self.mode == "cache-notice-native":
+            bodies = ("first cache question", "second cache question")
         for i, body in enumerate(bodies):
             self.endpoint.accept_raw(
                 {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
@@ -70,6 +72,10 @@ class Provider(NativeEndpointAdapter):
     async def _present(self, handle: ResponseHandle, frames: tuple[tuple[str, ...], ...], kind: str) -> None:
         _trace(self.binding, "render")
         request = handle.reply_target["request"]
+        if self.mode == "cache-notice-native" and kind in ("cache_notice", "cache_notice_withdraw"):
+            assert request == "python-private-0"
+            print(json.dumps({"event": kind, "request": request, "frames": frames}), flush=True)
+            return
         if kind == "maintenance":
             from pal.channel.native_physical_queue import SLEEP_NOTICE_TEXT
             assert frames == (("text", SLEEP_NOTICE_TEXT),) and request == "python-private-0"
@@ -136,8 +142,9 @@ class Provider(NativeEndpointAdapter):
 
 
 _model_choice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "model-choice-native"
+_cache_notice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "cache-notice-native"
 _registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider,
-    interactive=_model_choice_fixture, model_confirmation=_model_choice_fixture,
+    interactive=_model_choice_fixture or _cache_notice_fixture, model_confirmation=_model_choice_fixture, cache_notice=_cache_notice_fixture,
     sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 
@@ -169,6 +176,10 @@ def submit(ticket: str, presentation):
 
 def submit_sleep_notice(ticket: str, notice):
     return _registry.submit_sleep_notice(ticket, notice)
+
+
+def submit_cache_notice(ticket: str, notice):
+    return _registry.submit_cache_notice(ticket, notice)
 
 
 def take_receipt(ticket: str):

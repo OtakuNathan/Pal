@@ -14961,3 +14961,59 @@ remaining concrete step is to connect this owner to the actual
 installed Reminder's turn/activity observations and fixed physical
 notice/withdrawal port; keep-alive still requires its separate model
 economic owner. No production activation or real external delivery.
+
+### Actual physical cache notice port and installed Telegram 0.3.9
+
+The native physical image ABI is 18. Cache notice show/withdraw is a
+separate fixed typed Portal operation, with its own negotiated
+capability and human selection tag. The native transport and language
+queue retain the exact selected provider route/handle after terminal
+reply; a newer human input cannot redirect either the old withdrawal
+or a stale queued show. The accepted physical receipt is one logical
+operation, not a fabricated byte count or model/turn receipt.
+Confirmed absence before render requires no provider effect; uncertain
+publication retains the physical withdrawal obligation. The
+DialogueTextEffects sink admits fixed shows only idle, and physical
+withdrawal remains possible during another turn. No arbitrary send
+or business dispatch surface was added.
+
+Telegram 0.3.9 presents one estimated reminder with three opaque
+buttons, no cache epoch or action arguments. It retains the exact
+SDK message identity, scope and publication proof. Unknown SDK
+submission publishes no usable button, and withdrawal of an unknown
+effect remains a failure rather than claiming absence. The actual
+physical provider can revoke the exact old keyboard after newer
+route observation. No real messages were sent. The selected native
+business reminder is not yet mounted: cache-specific ingress refuses
+explicitly rather than becoming a Memory or model control.
+
+Actual C++/CPython Portal queue driver and SDK test fixtures verify
+the exact selected/retained route, old show/foreign withdrawal refusal,
+duplicate identity refusal, joined show and withdrawal, and stale or
+uncertain effects. Final physical/Telegram/installed cache subset
+43/43 passed; wider Python channel and installed graph 87/87 passed
+before the final command catalogue correction. The wider Telegram
+dogfood caught an earlier optional-command bug: /control still
+compared to the unconditional table after cache_policy was removed.
+The catalogue now consumes the same filtered declarations as the
+actual native registration and checks every row. Both actual model
+controls and model-card confirmation pass again; the installed cache
+selection test also checks /control with and without the declaration.
+
+Focused Native CTest (lifetime, deadline, resident) 3/3, generated
+CacheNotice relation and TLC 6/6 (2 positive, 4 expected mutants),
+formal inventory and strict 132-file contract mypy passed; strict
+three-file Python physical facade mypy passed. Full provider strict
+mypy is not clean in existing Telegram SDK typing/legacy endpoint
+code. The private Telegram wheel 0.3.9 passed the real provider
+artifact validator. Actual physical C++/Python fixture Memcheck
+reports 240 definite bytes, 1696 possible bytes and eight contexts;
+an import-only same-interpreter baseline reports exactly those
+same eight third-party pydantic_core/rpds loss records and sizes.
+No additional native or physical-queue loss or access-error context
+was observed; both retain only three standard descriptors. The
+unsuppressed logs are retained under
+build/native-resident-cutover-direct/cache-notice-physical-{memcheck,import-baseline}.log.
+This is not a clean whole-process Valgrind gate. Actual installed
+timer scheduling, human domain claims and economic keep-alive
+remain open. No deployment or production activation.

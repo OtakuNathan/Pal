@@ -15,7 +15,7 @@ from typing import Any, cast
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import IngressOffer, PhysicalBinding, PhysicalRegistration
-from pal.channel.native_physical_queue import NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT
+from pal.channel.native_physical_queue import CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, valid_cache_projection
 from pal.foundation import EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
@@ -24,7 +24,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.8"
+_VERSION = "0.3.9"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -147,6 +147,8 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
             if selection.card.kind == "model_switch_confirmation":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+            elif selection.card.kind == "cache_warm_deadline":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Use /compact if needed.")
             else:
                 await query.answer("Selection received for review." if accepted else "Selection unconfirmed. Reopen the Memory review.")
             return
@@ -242,6 +244,22 @@ class TelegramPhysical(NativeEndpointAdapter):
                 raise _rejected("native_notice_invalid")
             await self._telegram._send_reply_async(handle, SLEEP_NOTICE_TEXT)
             return
+        if kind == "cache_notice":
+            if (len(frames) != 1 or len(frames[0]) != 8 or frames[0][0] != "cache_notice"
+                    or any(not field.isascii() or not field.isdecimal() or len(field) > 20 for field in frames[0][5:7])):
+                raise _rejected("native_cache_notice_invalid")
+            _, identity, compact, dismiss, disable, tokens, seconds, reason = frames[0]
+            projection: CacheNoticeShow = ("show", identity, compact, dismiss, disable, int(tokens), int(seconds), reason)
+            if not valid_cache_projection(projection):
+                raise _rejected("native_cache_notice_invalid")
+            await self._telegram.memory_cards.cache_notice(self._telegram, handle, projection)
+            return
+        if kind == "cache_notice_withdraw":
+            if (len(frames) != 1 or len(frames[0]) != 2 or frames[0][0] != "cache_notice_withdraw"
+                    or not valid_cache_projection(("withdraw", frames[0][1]))):
+                raise _rejected("native_cache_notice_invalid")
+            await self._telegram.memory_cards.withdraw_cache_notice(self._telegram, handle, frames[0][1])
+            return
         if kind not in ("terminal", "preview"):
             raise _rejected("native_presentation_kind")
         key = self._telegram._turn_stream_key(handle)
@@ -295,4 +313,4 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True)

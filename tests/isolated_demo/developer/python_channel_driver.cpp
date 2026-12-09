@@ -5,6 +5,9 @@
 #include <uv.h>
 #include <Python.h>
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
@@ -144,10 +147,73 @@ int swap_worker(std::string root, std::string id, std::string mode) {
   return ok && retired && closed.ok() && !loop_code ? 0 : 1;
 }
 
+void require(bool condition) {
+  if(!condition) std::abort();
+}
+int cache_notice_port(std::string root, std::string module) {
+  auto ports = b::make_python_language_ports({});
+  require(bool(ports));
+  uv_loop_t loop{};
+  require(uv_loop_init(&loop) == 0);
+  auto transport = b::make_queued_human_transport(loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
+                                                  std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1"));
+  require(bool(transport));
+  auto* thread = PyEval_SaveThread();
+  require(transport->start(root, {}) && transport->cache_notice_capable());
+  auto wait = [&](auto condition) {
+    const auto expiry = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while(!condition() && std::chrono::steady_clock::now() < expiry) {
+      (void)uv_run(&loop, UV_RUN_NOWAIT);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(condition());
+  };
+  auto acquire = [&]() {
+    wait([&] { return transport->ready(); });
+    auto input = std::get<b::LocalSocketMessage>(transport->take());
+    auto route = input.envelope.route;
+    auto snapshot = transport->route_facts(route, "fixture-external", input.request_id, "fixture-session", true);
+    require(bool(snapshot));
+    auto authority = c::UserRoute{"fixture-external", "fixture_provider", std::move(snapshot->reply_target), std::move(snapshot->scope), input.request_id};
+    require(transport->deliver(route, std::move(input.request_id), {c::TextDelta{"answer"}, c::Completed{c::CompletionKind::generation, c::FinishReason::stop}})
+                .accepted());
+    std::optional<b::LocalDeliveryReceipt> received;
+    wait([&] {
+      if(!received) received = transport->take_delivery();
+      return received.has_value();
+    });
+    require(received->code == b::LocalDeliveryCode::ok);
+    return authority;
+  };
+  auto first = acquire();
+  const b::CacheNoticeCard card{"cache_warm_fixture", "compact-token", "dismiss-token", "disable-token", 50000, 60};
+  std::optional<b::LocalDeliveryCode> done;
+  require(transport->cache_notice(first, card, [&](b::LocalDeliveryCode code) { done = code; }) == b::LocalDeliveryCode::ok);
+  require(transport->cache_notice(first, card, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
+  wait([&] { return done.has_value(); });
+  require(done == b::LocalDeliveryCode::ok);
+  auto second = acquire();
+  auto stale = card;
+  stale.identity = "cache_warm_stale";
+  require(transport->cache_notice(first, stale, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
+  require(transport->cache_notice(second, b::CacheNoticeWithdraw{card.identity}, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
+  done.reset();
+  require(transport->cache_notice(first, b::CacheNoticeWithdraw{card.identity}, [&](b::LocalDeliveryCode code) { done = code; }) == b::LocalDeliveryCode::ok);
+  wait([&] { return done.has_value(); });
+  require(done == b::LocalDeliveryCode::ok);
+  require(transport->cache_notice(first, b::CacheNoticeWithdraw{card.identity}, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
+  require(transport->close());
+  transport.reset();
+  require(uv_loop_close(&loop) == 0 && ports->retire(true));
+  ports.reset();
+  PyEval_RestoreThread(thread);
+  return 0;
+}
 }
 int main(int argc, char** argv) {
   const bool swap = argc == 5 && std::string_view(argv[1]) == "--swap-worker";
-  if(argc != 3 && !swap) return 2;
+  const bool cache = argc == 4 && std::string_view(argv[1]) == "--cache-notice";
+  if(argc != 3 && !swap && !cache) return 2;
   PyConfig config;
   PyConfig_InitPythonConfig(&config);
   config.install_signal_handlers = 0;
@@ -156,6 +222,11 @@ int main(int argc, char** argv) {
   if(!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
   PyConfig_Clear(&config);
   if(PyStatus_Exception(status)) return 2;
+  if(cache) {
+    auto code = cache_notice_port(argv[2], argv[3]);
+    auto final = Py_FinalizeEx();
+    return code || final ? 1 : 0;
+  }
   if(swap) {
     auto code = swap_worker(argv[2], argv[3], argv[4]);
     auto final = Py_FinalizeEx();

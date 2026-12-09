@@ -420,6 +420,10 @@ def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, 
                             replies.append(frame)
                             if frame["type"] in ("llm_done", "done", "error"):
                                 return replies
+                    panel = send("help", "/control")
+                    assert panel[-1]["type"] == "done", panel
+                    text = "".join(frame.get("text", "") for frame in panel)
+                    assert ("/cache_policy" in text) == selected, panel
                     control = send("policy", "/cache_policy keep-alive")
                     assert control[-1]["type"] == ("done" if selected else "error"), control
                     result = configure("show")

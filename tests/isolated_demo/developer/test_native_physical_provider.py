@@ -471,3 +471,58 @@ def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
 def test_physical_registration_rejects_invalid_lifecycle_interval(timeout):
     with pytest.raises(ValueError, match="conflicting physical provider registration"):
         PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), lambda *_: None, lifecycle_seconds=timeout),))
+
+
+def test_fixed_cache_notice_retains_original_route_and_exact_withdrawal():
+    from pal.channel.native_physical_queue import NativePhysicalQueue
+
+    show = ("show", "cache_warm_first", "compact-token", "dismiss-token", "disable-token", 50000, 60, "none")
+    stale = ("show", "cache_warm_stale", "compact-token", "dismiss-token", "disable-token", 50000, 60, "none")
+
+    async def scenario():
+        calls = []
+
+        async def render(handle, frames, kind):
+            calls.append((handle.reply_target, frames, kind))
+
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=True, cache_notice=True)
+        try:
+            assert queue.offer(_envelope("endpoint", "first"), "actor", "first")
+            _, request, token, _ = queue.take_input()
+            first = queue.route_snapshot(request, token, True)
+            assert first is not None
+            assert queue.submit((1, request, token, (("text", "first"),), 5, "terminal")) == 0
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (1, 0, 5)
+            assert queue.submit_cache_notice(2, request, first, show) == 0
+            assert queue.submit_cache_notice(3, request, first, show) == -1
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (2, 0, 1)
+            assert calls[-1] == ({"request": "first"},
+                                 (("cache_notice", "cache_warm_first", "compact-token", "dismiss-token", "disable-token",
+                                   "50000", "60", "none"),), "cache_notice")
+            assert queue.submit_cache_notice(3, request, first, stale) == 0
+            assert queue.offer(_envelope("endpoint", "second"), "actor", "second")
+            _, next_request, next_token, _ = queue.take_input()
+            second = queue.route_snapshot(next_request, next_token, True)
+            assert second and second != first
+            assert await queue.render_one(render)  # stale before physical show
+            assert queue.take_receipt() == (3, 1, 0)
+            assert queue.submit_cache_notice(4, next_request, second, ("withdraw", "cache_warm_first")) == -1
+            assert queue.submit_cache_notice(4, request, first, ("withdraw", "cache_warm_first")) == 0
+            assert queue.submit_cache_notice(5, request, first, ("withdraw", "cache_warm_first")) == -1
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (4, 0, 1)
+            assert calls[-1] == ({"request": "first"}, (("cache_notice_withdraw", "cache_warm_first"),), "cache_notice_withdraw")
+            assert queue.submit_cache_notice(5, request, first, ("withdraw", "cache_warm_stale")) == 0
+            count = len(calls)
+            assert await queue.render_one(render) and queue.take_receipt() == (5, 0, 1)
+            assert len(calls) == count  # exact proof that the stale show never started
+            assert queue.submit((6, next_request, next_token, (("text", "second"),), 6, "terminal")) == 0
+            assert await queue.render_one(render) and queue.take_receipt() == (6, 0, 6)
+            assert queue.close()
+        finally:
+            if not queue.closed:
+                queue.close()
+
+    asyncio.run(scenario())

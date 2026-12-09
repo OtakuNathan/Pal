@@ -732,3 +732,18 @@ def test_actual_installed_physical_package_contribution(tmp_path, provider, mode
             assert not trace.exists()
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
+
+
+def test_native_physical_cache_notice_port_exact_detached_route(tmp_path):
+    driver = _build() / "native_python_channel_driver"
+    assert driver.is_file()
+    result = subprocess.run([str(driver), "--cache-notice", str(tmp_path), "tests.isolated_demo.developer.python_channel_fixture"],
+                            capture_output=True, text=True, env=_edge_environment("cache-notice-native"), timeout=20)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    values = [json.loads(line) for line in result.stdout.splitlines()]
+    notices = [value for value in values if value["event"] in ("cache_notice", "cache_notice_withdraw")]
+    assert notices == [
+        {"event": "cache_notice", "request": "python-private-0",
+         "frames": [["cache_notice", "cache_warm_fixture", "compact-token", "dismiss-token", "disable-token", "50000", "60", "none"]]},
+        {"event": "cache_notice_withdraw", "request": "python-private-0", "frames": [["cache_notice_withdraw", "cache_warm_fixture"]]},
+    ]

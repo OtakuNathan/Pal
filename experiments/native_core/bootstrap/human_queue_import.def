@@ -14,6 +14,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(submit_sleep_notice)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedSleepNotice)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(submit_cache_notice)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedCacheNotice)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(take_receipt)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueuedHumanDelivery, std::string)
 END_CALLABLE_GROUP

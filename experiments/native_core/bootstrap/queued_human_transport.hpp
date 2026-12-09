@@ -23,6 +23,7 @@ struct QueueOpenReceipt {
   bool interactive = false;
   bool sleep_notice = false;
   bool model_confirmation = false;
+  bool cache_notice = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -41,6 +42,11 @@ struct QueuedSleepNotice {
   std::uint64_t ticket;
   std::string request, reply_target;
 };
+struct QueuedCacheNotice {
+  std::uint64_t ticket;
+  std::string request, reply_target;
+  CacheNoticeProjection projection;
+};
 struct QueuedHumanReceipt {
   std::uint64_t ticket;
   LocalDeliveryCode code;
@@ -53,6 +59,8 @@ public:
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }
   virtual bool sleep_notice_capable() const noexcept { return false; }
+  virtual bool cache_notice_capable() const noexcept { return false; }
+  virtual LocalDeliveryCode submit_cache_notice(QueuedCacheNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;
