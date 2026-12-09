@@ -27,14 +27,8 @@ inline constexpr Decision compile(Input value) noexcept {
 }
 inline bool committed_tools(lease::access::shared_access<ir::Message const> access) noexcept {
   return access.read([](ir::Message const& message) {
-    auto items = message.metadata.find("committed_items");
-    return items != message.metadata.end() && items->is_array() &&
-           std::any_of(items->begin(), items->end(),
-                       [](auto const& item) {
-                         if(!item.is_object()) return false;
-                         auto kind = item.find("item_kind");
-                         return kind != item.end() && kind->is_string() && *kind == "tool_call";
-                       }) &&
+    auto* items = std::get_if<ir::ProviderItemReceipts>(&message.owner.committed_items);
+    return items && std::any_of(items->begin(), items->end(), [](auto const& item) { return item.kind == ir::AssistantItemKind::tool_call; }) &&
            std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); });
   });
 }

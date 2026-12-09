@@ -50,6 +50,16 @@ monotonic snapshot revision (Host ABI 147); overlapping receipt consumers
 retain the newest observed accounting rather than replacing it with an
 older snapshot.
 
+Provider item commitment receipts now live in the typed Message owner
+record (IR SONAME 33, Model Host SONAME 150, image ABI 96).
+The cold converter and response export preserve the existing
+`committed_items` envelope, including absent versus explicit empty
+inventory. Old noncanonical values are preserved without granting
+typed settlement authority. Shape request projection and token counting
+do not admit, serialize, or validate this local receipt as a wire field.
+The actual response recovery policy and legacy unsigned-draft repair
+consume typed local evidence. Rebuild all matching dynamic images.
+
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding
 policy, not a second model-name/URL preset table in Python. The facade

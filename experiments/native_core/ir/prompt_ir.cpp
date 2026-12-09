@@ -415,6 +415,7 @@ Status validate_message(MessageView m) {
 std::optional<EffortUpdate> parse_effort_record(Json const& raw);
 std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
 Status validate_message_record(MessageView m) {
+  IR_REQUIRE(m.valid_owner_commitments(), "invalid owner commitment record");
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
   IR_REQUIRE(m.valid_owner_summary(), "invalid owner text summary record");
   IR_REQUIRE(m.valid_owner_prompt_provenance(), "invalid owner prompt provenance record");
@@ -638,6 +639,37 @@ std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw) {
   }
   return EffortBindingIdentity{*endpoint, *model, *shape, std::move(route_origin)};
 }
+Status import_provider_commitments(Message& message) {
+  if(message.role != Role::assistant || authored_tool_context(message)) return {};
+  auto item = message.metadata.find("committed_items");
+  if(item == message.metadata.end()) return {};
+  IR_REQUIRE(std::holds_alternative<std::monostate>(message.owner.committed_items), "duplicate commitment record");
+  Json raw = std::move(*item);
+  message.metadata.erase(item);
+  auto parse = [&]() -> std::optional<ProviderItemReceipts> {
+    if(!raw.is_array()) return {};
+    ProviderItemReceipts out;
+    std::set<std::string_view> ids;
+    out.reserve(raw.size());
+    for(auto const& row : raw) {
+      if(!row.is_object() || row.size() != 2 || !row.contains("item_id") || !row.contains("item_kind") || !row["item_id"].is_string() ||
+         !row["item_kind"].is_string())
+        return {};
+      auto const& id = row["item_id"].get_ref<std::string const&>();
+      if(id.empty() || !ids.insert(id).second) return {};
+      auto kind = row["item_kind"].get<std::string>();
+      std::optional<AssistantItemKind> typed;
+      for(auto choice : {AssistantItemKind::message, AssistantItemKind::reasoning, AssistantItemKind::tool_call, AssistantItemKind::unknown})
+        if(kind == receipt_kind(choice)) typed = choice;
+      if(!typed) return {};
+      out.push_back({id, *typed});
+    }
+    return out;
+  };
+  if(auto typed = parse()) message.owner.committed_items = std::move(*typed);
+  else message.owner.committed_items = std::move(raw);
+  return {};
+}
 Status import_legacy_model_controls(Message& message) {
   if(authored_tool_context(message)) return {};
   if(auto boundary = message.metadata.find("continuity_part_index"); boundary != message.metadata.end()) {
@@ -705,6 +737,7 @@ Result<Message> decode_message(Json v) {
   if(auto it = v.find("instruction_scope"); it != v.end()) IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
   IR_STATUS(import_conversation_record(m));
   IR_STATUS(import_legacy_model_controls(m));
+  IR_STATUS(import_provider_commitments(m));
   IR_STATUS(validate_message_record(m));
   return m;
 }
@@ -900,6 +933,7 @@ Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto& m : values) {
     IR_STATUS(import_conversation_record(m));
     IR_STATUS(import_legacy_model_controls(m));
+    IR_STATUS(import_provider_commitments(m));
     IR_STATUS(validate_message_record(m));
   }
   return MessageBatch(std::move(values));
@@ -1378,6 +1412,7 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
 }
 Result<ResponseRef> NativeValues::seal_response(Response response) {
   IR_STATUS(import_conversation_record(response.message));
+  IR_STATUS(import_provider_commitments(response.message));
   IR_STATUS(validate_response(response));
   return ResponseRef(std::make_shared<const Response>(std::move(response)));
 }

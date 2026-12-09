@@ -27,7 +27,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
         // Retain the provider-private marker for the bound model review.
         // This structural projection is not replay or submission authority.
         continue;
-      } else if(it.key() != "committed_items") return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
+      } else return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
     }
   }
   if(!layout.preamble.empty()) {

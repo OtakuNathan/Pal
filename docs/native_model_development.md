@@ -107,6 +107,8 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 
 旁路 satellite metadata 保留在历史/IR，对模型投影使用定义好的可见性规则；用户 message 正文为不透明语义输入，不因为看起来像 JSON 而递归解释其中的字段。
 
+流式 item commitment 属于 Model/History 的提交回执，不是 Shape 请求字段。IR ABI 33 / Model Host SONAME 150 / image ABI 96 将它收进 `MessageOwnerRecord::committed_items`，已知 item kind 用 enum，保留 absent 与明确空列表的区别。Legacy converter 读写原 `committed_items` 键，不规范旧记录只保留原有数据，不据此授权恢复。Shape 和语义计数视图不再按这个键准入或物化它。修改 IR layout 必须一起重新构建 Host、Shape、策略及 assembly images；不可混装旧 image。
+
 ## 6. JSON parse/DFA 到底怎样构建
 
 这里有 **三类不同的自动机或检查机制**。不要把它们合并成一个号称能证明整个 provider API 正确的 DFA。

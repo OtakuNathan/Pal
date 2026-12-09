@@ -1495,8 +1495,7 @@ class TurnTable final {
             message.parts.emplace_back(value);
             message.semantic_kind = "assistant_tool_call";
           } else {
-            constexpr std::array<std::string_view, 4> kinds{"message", "reasoning", "tool_call", "unknown"};
-            message.metadata.at("committed_items").push_back({{"item_id", value.item_id}, {"item_kind", kinds[static_cast<unsigned>(value.kind)]}});
+            std::get<ir::ProviderItemReceipts>(message.owner.committed_items).push_back({value.item_id, value.kind});
           }
         },
         delta);
@@ -3407,7 +3406,7 @@ public:
       message.message_id = std::move(message_id);
       message.semantic_kind = "assistant_reply";
       message.state = ir::State::in_progress;
-      message.metadata["committed_items"] = ir::Json::array();
+      message.owner.committed_items = ir::ProviderItemReceipts{};
       message.owner.conversation.timestamp = selected;
       // An item commitment for a tool cannot be the first fragment.
       if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta); item && item->tool_call_id)

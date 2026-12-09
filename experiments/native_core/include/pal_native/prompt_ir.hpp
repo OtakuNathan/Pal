@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <span>
+#include <set>
 #include <ranges>
 #include <variant>
 #include <vector>
@@ -279,12 +280,44 @@ inline void export_conversation_record(Json& fields, ConversationRecord const& r
     for(auto it = record.text_summary->document.begin(); it != record.text_summary->document.end(); ++it) fields[it.key()] = *it;
   }
 }
+// Provider commitment is local settlement evidence, not provider input.
+enum class AssistantItemKind { message, reasoning, tool_call, unknown };
+struct ProviderItemReceipt {
+  std::string item_id;
+  AssistantItemKind kind;
+};
+using ProviderItemReceipts = std::vector<ProviderItemReceipt>;
+// Empty is distinct from absent (legacy interrupted-response repair uses
+// that distinction). Noncanonical old values retain their exact spelling
+// without acquiring typed settlement authority.
+using ProviderCommitRecord = std::variant<std::monostate, ProviderItemReceipts, Json>;
+inline std::string_view receipt_kind(AssistantItemKind kind) noexcept {
+  switch(kind) {
+  case AssistantItemKind::message:
+    return "message";
+  case AssistantItemKind::reasoning:
+    return "reasoning";
+  case AssistantItemKind::tool_call:
+    return "tool_call";
+  case AssistantItemKind::unknown:
+    return "unknown";
+  }
+  return {};
+}
+inline Json export_provider_commitments(ProviderCommitRecord const& record) {
+  if(auto* raw = std::get_if<Json>(&record)) return *raw;
+  auto rows = Json::array();
+  if(auto* items = std::get_if<ProviderItemReceipts>(&record))
+    for(auto const& item : *items) rows.push_back({{"item_id", item.item_id}, {"item_kind", receipt_kind(item.kind)}});
+  return rows;
+}
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
   std::optional<Json> legacy_effort_record;
   std::optional<Json> legacy_continuity_record;
   ConversationRecord conversation;
+  ProviderCommitRecord committed_items;
 };
 struct Message {
   Role role = Role::user;
@@ -436,7 +469,7 @@ inline bool authored_tool_context(Message const& message) noexcept {
 // Generic owner annotations are never protocol authority. Only the
 // legacy aliases with actual wire meaning survive the trusted model view.
 // Effort and continuity have dedicated typed fields on Message.
-inline bool model_wire_field(std::string_view key) noexcept { return key == "committed_items" || key == "preserve_replay_for_output_recovery"; }
+inline bool model_wire_field(std::string_view key) noexcept { return key == "preserve_replay_for_output_recovery"; }
 inline bool invalid_model_context(Message const& message) noexcept {
   if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
      (message.metadata.contains("source_tool_call_id") || message.metadata.contains("source_tool_name")))
@@ -670,12 +703,25 @@ struct MessageView {
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         export_conversation_record(fields, message.owner.conversation);
+        if(!std::holds_alternative<std::monostate>(message.owner.committed_items))
+          fields["committed_items"] = export_provider_commitments(message.owner.committed_items);
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
         if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
         if(message.owner.legacy_continuity_record) fields["continuity_part_index"] = *message.owner.legacy_continuity_record;
         return std::move(fields);
       });
     return fields;
+  }
+  [[nodiscard]] bool valid_owner_commitments() const {
+    return metadata.read_message([](Message const& message) {
+      if(auto* items = std::get_if<ProviderItemReceipts>(&message.owner.committed_items)) {
+        if(message.role != Role::assistant || message.metadata.contains("committed_items")) return false;
+        std::set<std::string_view> ids;
+        for(auto const& item : *items)
+          if(item.item_id.empty() || receipt_kind(item.kind).empty() || !ids.insert(item.item_id).second) return false;
+      }
+      return !message.owner.committed_items.valueless_by_exception();
+    });
   }
   template <class Check> [[nodiscard]] bool valid_legacy_effort_spelling(Check check) const {
     return metadata.read_message([check = std::move(check)](Message const& message) mutable {
@@ -904,7 +950,6 @@ public:
 
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
-enum class AssistantItemKind { message, reasoning, tool_call, unknown };
 struct AssistantItemCommit {
   std::string item_id;
   AssistantItemKind kind;

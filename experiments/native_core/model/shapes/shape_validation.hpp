@@ -85,7 +85,8 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
         m.instruction_scope == ir::Scope::next_user_message && features.scoped_instructions && (m.role == ir::Role::system || m.role == ir::Role::developer);
     if((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete || (m.instruction_scope != ir::Scope::persistent && !scoped))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
-    // Committed item evidence is local metadata, not wire authority.
+    // Local settlement evidence lives on the Message owner record and
+    // is never a converter admission criterion.
     auto fields = m.metadata.size();
     if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
     if(m.metadata.contains("preserve_replay_for_output_recovery")) {
@@ -99,11 +100,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     }
     if(m.has_effort_update() && (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter effort update not supported");
-    if(fields) {
-      auto committed = m.metadata.read_field("committed_items", false, [](ir::Json const& v) { return v.is_array(); });
-      if(fields != 1 || m.role != ir::Role::assistant || !committed)
-        return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
-    }
+    if(fields) return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) { return replay_identity(replay, config); })))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter replay lineage not supported");
     std::set<std::string_view> calls;

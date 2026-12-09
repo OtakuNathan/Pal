@@ -73,9 +73,9 @@ inline bool legacy_message_defaults(ir::Json& row) {
 // Only the explicit empty commit ledger plus the narrowly identified legacy
 // payload can qualify. Preserve all other malformed accepted evidence.
 inline bool legacy_unsigned_draft(ir::Message const& msg) {
-  auto ledger = msg.metadata.find("committed_items");
-  if(!msg.replay || msg.replay->shape.value != "anthropic_messages" || ledger == msg.metadata.end() || !ledger->is_array() || !ledger->empty() ||
-     msg.parts.empty() || !std::all_of(msg.parts.begin(), msg.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Reasoning>(part); }))
+  auto* ledger = std::get_if<ir::ProviderItemReceipts>(&msg.owner.committed_items);
+  if(!msg.replay || msg.replay->shape.value != "anthropic_messages" || !ledger || !ledger->empty() || msg.parts.empty() ||
+     !std::all_of(msg.parts.begin(), msg.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Reasoning>(part); }))
     return false;
   auto content = msg.replay->payload.find("content");
   if(content == msg.replay->payload.end() || !content->is_array()) return false;

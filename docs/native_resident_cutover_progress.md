@@ -10124,3 +10124,42 @@ two actual socket runs under Memcheck reported zero definite, indirect
 or possible losses and zero memory access errors. Existing generated
 logical restore/lifetime phases were reused without topology changes.
 No production activation or push.
+
+### Provider commitment receipts leave the Shape request metadata contract
+
+Streaming Shape drafts and History's assistant-delta writer now append
+typed provider item receipts to the Message owner record, rather than
+building a generic JSON metadata array. This preserves the distinct
+absent/empty/canonical/noncanonical historical states. The legacy
+message converter imports canonical receipt rows and retains opaque
+old values without granting typed settlement authority; durable
+checkpoint and response export retain the established metadata key.
+The actual Model recovery policy and historical unsigned-draft repair
+read the typed evidence. Shape validation, count projection and model
+views no longer enumerate or require that local commitment key.
+The remaining private recovery replay marker and generic admission
+boundary have not yet been fully retired.
+
+New tests change the receipt independently of semantic parts in
+an actual authenticated native checkpoint, restart the installed
+native dialogue and complete a second provider request. Canonical
+and noncanonical receipts remain in the durable old record but
+never appear in the provider request. The frozen History driver
+compares unchanged semantic JSON and exact cold owner export.
+The native stream item tests also verify generation and settlement
+receipts. No state topology changed; existing generated draft and
+History relations were reused.
+
+The owning Message layout changes IR SONAME to 33, Model Host
+SONAME to 150 and image ABI to 96. The actual direct exception-disabled
+Lease-checked build and all four Shape images were rebuilt; readelf
+confirmed the executable and each Shape image link the new IR SONAME.
+Eight History/Checkpoint/Host CTests and five Shape CTests passed.
+Four targeted bundle cases, 58 stream/cold History cases, five
+independent pinned Python/common native dialogue comparisons, 74 Model
+Service/item cases and four direct/relocated bundle cases passed
+(158 distinct targeted checks). Four actual common native stream
+processes under Valgrind had zero definite, indirect or possible
+loss and zero memory errors; the two-process old opaque receipt
+fixture also passed with unsuppressed Memcheck error-exit gating.
+No production activation or push.

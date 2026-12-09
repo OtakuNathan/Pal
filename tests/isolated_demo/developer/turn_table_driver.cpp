@@ -490,17 +490,29 @@ void frozen_span_contract() {
   auto selected = model_range.messages(), logical = raw_range.messages();
   check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 1);
   for(std::size_t i = 0; i < selected.size(); ++i) check(selected[i].parts.data() == logical[i].parts.data() && selected[i].same_replay_storage(logical[i]));
-  check(selected[1].metadata.same_visible_field(logical[1].metadata, "committed_items"));
+  check(!selected[1].metadata.contains("committed_items") && !logical[1].metadata.contains("committed_items"));
+  check(logical[1].legacy_owner_fields().at("committed_items") == ir::Json::array());
   check(!selected[1].legacy_owner_fields().contains("conversation_origin") && logical[1].legacy_owner_fields().contains("conversation_origin"));
   auto wire_json = ir::encode_message(selected[1]);
-  check(std::get<ir::Json>(wire_json).at("metadata") == ir::Json{{"committed_items", ir::Json::array()}});
+  check(std::get<ir::Json>(wire_json).at("metadata").empty());
   auto rebuilt = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(rebuilt.outcome) && model_range.identity().matches(rebuilt.wire->slices().front()));
   auto unknown = ir::Json{{"future_policy", true}, {"conversation_timestamp", 1}, {"committed_items", ir::Json::array()}};
   // The record retains arbitrary owner data, but a model view cannot grant
   // wire authority to an untyped future annotation (eb3418be).
   check(ir::MetadataView(unknown, ir::MetadataSelection::all).materialize() == unknown);
-  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize() == ir::Json{{"committed_items", ir::Json::array()}});
+  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize().empty());
+  // A noncanonical old commitment record is still exactly exportable,
+  // but cannot authorize settlement or change the model-semantic bytes.
+  auto old_message = std::get<ir::Json>(ir::encode_message(logical[1]));
+  auto old_semantic = std::get<ir::Json>(ir::encode_semantic_message(selected[1]));
+  for(auto legacy : {ir::Json::array({"satellite"}), ir::Json{{"not", "a commitment"}}, ir::Json::array({{{"item_id", "old"}, {"item_kind", "message"}}})}) {
+    old_message["metadata"]["committed_items"] = legacy;
+    auto restored = std::get<ir::Message>(ir::decode_message(old_message));
+    check(!restored.metadata.contains("committed_items"));
+    check(std::get<ir::Json>(ir::encode_message(restored)) == old_message);
+    check(std::get<ir::Json>(ir::encode_semantic_message(ir::MessageView(restored, ir::MetadataSelection::model))) == old_semantic);
+  }
   check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 

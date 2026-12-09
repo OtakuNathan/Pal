@@ -1461,3 +1461,40 @@ print(json.dumps(owner.snapshot_state()))
     assert payload["result_snapshots"] == {"refs": []}
     assert len(seen) == 2
     assert all("fixture-digest" not in json.dumps(body) and "fixture-result" not in json.dumps(body) for body in seen)
+
+
+@pytest.mark.parametrize("record", [
+    {"old-format": "private-owner-evidence"},
+    ["private-owner-evidence"],
+    [{"item_id": "private-owner-evidence", "item_kind": "message"}],
+])
+def test_bundle_legacy_provider_commit_record_is_not_model_input(tmp_path, provider, record):
+    from pal.memory.persistence.journal import open_resident_journal
+    executable = _build() / "pal-native"
+    root = tmp_path / "r"
+    url, seen = provider
+    _seed(root, url)
+    assert _run(executable, root, "first private question\n/quit\n")[1]["text"] == "answer 1"
+    journal = open_resident_journal(root)
+    previous = journal.read()
+    assert previous["sequence"] == 1
+    messages = previous["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]
+    assistant = next(message for message in messages if message["role"] == "assistant")
+    message_id = assistant["message_id"]
+    assistant["metadata"]["committed_items"] = record
+    assert journal.save(previous)
+    assert journal.sequence == 2
+    journal.close()
+
+    resumed = _run(executable, root, "second private question\n/quit\n")
+    assert resumed[0]["restored"] and resumed[0]["checkpoint"] == 2
+    assert resumed[1]["event"] == "reply" and resumed[1]["text"] == "answer 2"
+    assert len(seen) == 2
+    wire = json.dumps(seen[-1], ensure_ascii=False)
+    assert "first private question" in wire and "answer 1" in wire
+    assert "private-owner-evidence" not in wire and "committed_items" not in wire
+    final = open_resident_journal(root, read_only=True).read()
+    assert final["sequence"] == 3
+    restored = next(message for turn in final["modules"]["memory"]["payload"]["l1_turns"]
+                    for message in turn["messages"] if message["message_id"] == message_id)
+    assert restored["metadata"]["committed_items"] == record
