@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_MANAGEMENT_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="management contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_MANAGEMENT_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_BATCH_ENABLED", 0)
     with pytest.raises(RuntimeError, match="batch contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -250,6 +254,7 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert host._attachment is not None and host._attachment._owner.active() == 0
         assert host._attaching == set()
         assert host._batch is not None and host._batch._owner.active() == 0
+        assert host._management is not None and host._management.active() == 0
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -785,6 +790,125 @@ def test_native_batch_matches_actual_portable_cleanup_hold_and_retry(factory, tm
             outcomes.append([entry[:2] for entry in ledger])
         finally:
             refuse = False
+            host.shutdown()
+            sys.path.remove(str(root))
+            if data is not None:
+                data.close()
+            db.close()
+    assert outcomes[0] == outcomes[1]
+
+
+def test_native_management_exact_receipts_and_unknown_preference(native_module, caplog):
+    from pal.plugins.native_management import ManagementMode as M, ManagementAction as A, ManagementResult as R, NativeManagementCoordinator
+    from pal.plugins.native_batch import callback_receipt
+    from pal.shared import RuntimeStatus as S
+    owner = native_module.PluginManagement(1)
+
+    class LostStage:
+        def __init__(self):
+            self.lost = True
+
+        def active(self):
+            return owner.active()
+
+        def begin(self, value):
+            return owner.begin(value)
+
+        def lookup(self, value):
+            return owner.lookup(value)
+
+        def observe(self, value):
+            return owner.observe(value)
+
+        def close(self, value):
+            return owner.close(value)
+
+        def settle(self, value):
+            receipt = owner.settle(value)
+            if self.lost:
+                self.lost = False
+                raise RuntimeError("fixture lost preference receipt")
+            return receipt
+
+    coordinator = NativeManagementCoordinator(LostStage())
+    facts = (1, False, False, False, False, False, True)
+    with coordinator.attempt(M.ENABLE, "local", facts) as step:
+        assert step.action is A.STAGE_ENABLE
+        stale = step
+        step = coordinator.settle(step, True)
+        assert step.action is A.ATTACH
+        assert owner.settle((stale.ticket, stale.sequence, int(stale.action), stale.target, True))[0] == 2
+        step = coordinator.settle(step, callback_receipt(S.ERROR))
+        assert step.action is A.RESTORE_ENABLE and not step.previous_enabled and step.previously_disabled
+        step = coordinator.settle(step, True)
+        assert step.action is A.DONE and step.result is R.OPERATION and step.status is S.ERROR
+    assert owner.active() == 0 and "native plugin management continuation receipt" in caplog.text
+    with pytest.raises(ValueError, match="write extent unknown") as raised:
+        with coordinator.attempt(M.ENABLE, "local", facts) as step:
+            ticket = step.ticket
+            raise ValueError("write extent unknown")
+    assert owner.active() == 1 and "close refused" in str(raised.value.__notes__)
+    with pytest.raises(RuntimeError, match="admission remains unconfirmed"):
+        with coordinator.attempt(M.ATTACH, "other", facts):
+            pytest.fail("unconfirmed preference owner admitted another operation")
+    # Reconcile the exact fixture mutation without replaying a real write.
+    raw = owner.observe(ticket)
+    assert raw[3] == int(A.STAGE_ENABLE)
+    result = owner.settle((ticket, raw[2], raw[3], raw[4], False))
+    assert result[3] == int(A.DONE) and owner.close(ticket) == 0
+    assert native_module.PluginManagement(0).begin((1, int(M.ENABLE), "local", facts))[0] == 4
+
+
+def test_native_management_matches_actual_portable_preferences(factory, tmp_path, monkeypatch):
+    import sys
+    from pal.plugins.host import PluginHost
+    from pal.shared import RuntimeStatus
+    from tests.core_factory import build_core
+    from tests.test_plugin_raii import _write_plugin
+
+    outcomes = []
+    for native in (False, True):
+        runtime = tmp_path / str(native)
+        root = runtime / "builtin"
+        _write_plugin(root, "manage_fixture_base", enabled=False)
+        _write_plugin(root, "manage_fixture_child", requires=("manage_fixture_base",), enabled=False)
+        db = setup_db(runtime)
+        data = factory(db.db_path) if native else None
+        ledger = []
+        host = PluginHost(context=build_core().context, runtime_root=runtime, builtin_root=root,
+                          services={"ledger": ledger}, native_data=data)
+        sys.path.insert(0, str(root))
+        base, child = "manage_fixture_base", "manage_fixture_child"
+        try:
+            host.bootstrap()
+            assert not host.generations
+            denied = host.attach(child)
+            assert denied["status"] == RuntimeStatus.FORBIDDEN
+            assert host.disable(child)["status"] == RuntimeStatus.OK
+            failed = host.enable(child)
+            assert failed["status"] == RuntimeStatus.ERROR and not host._record(child).enabled
+            assert child in host.first_party_disabled and host.settings.get("plugin.enabled:" + child) is False
+            original = host._attach_with_dependencies
+            def refused(_plugin):
+                raise ValueError("private fixture failed attachment")
+            with monkeypatch.context() as patch:
+                patch.setattr(host, "_attach_with_dependencies", refused)
+                with pytest.raises(ValueError, match="private fixture failed attachment"):
+                    host.enable(child)
+            assert host._attach_with_dependencies == original
+            assert not host._record(child).enabled and child in host.first_party_disabled
+            assert host.enable(base)["status"] == RuntimeStatus.OK
+            assert host.enable(child)["status"] == RuntimeStatus.OK
+            previous = host.generations[child]
+            assert host.attach(child)["status"] == RuntimeStatus.OK and host.generations[child] is previous
+            assert host.reattach(child)["status"] == RuntimeStatus.OK and host.generations[child] is not previous
+            assert host.disable(base)["status"] == RuntimeStatus.OK and not host.generations
+            assert host._record(child).enabled and not host._record(base).enabled
+            assert host.enable(base)["status"] == RuntimeStatus.OK and set(host.generations) == {base, child}
+            if native:
+                assert host._management is not None and host._management.active() == 0
+            outcomes.append((denied, failed, [entry[:2] for entry in ledger]))
+        finally:
             host.shutdown()
             sys.path.remove(str(root))
             if data is not None:

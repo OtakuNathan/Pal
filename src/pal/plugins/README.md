@@ -102,6 +102,20 @@ refused cleanup without releasing its dependencies. The shared
 both attach and batch owners. The generated phase plus bounded ordering,
 receipt, abort and failure guards are checked by `check_plugin_batch.py`.
 
+The selected Host also binds management ABI 1 for the actual attach,
+reload, enable and disable operations. The native owner decides
+admission from detached record/generation/removal facts and retains
+the exact enable preference snapshot, detach/attach continuation,
+rollback and commit outcome. The adapter executes only the specified
+existing effects and formats the terminal data. A refused detach
+preserves its exact returned callback result, while failed or thrown
+attachment restores the prior enable preference and retains the
+original failure. An unconfirmed preference-write continuation cannot
+be abandoned as though it had settled; new management admission and
+clean Host shutdown refuse with that transaction retained.
+`check_plugin_management.py` verifies the generated phase and bounded
+cleanup/preference/receipt guards.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

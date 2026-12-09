@@ -12133,3 +12133,52 @@ Logs: `build/native-resident-cutover-direct/multi-channel-hubs-memcheck.log`,
 `multi-channel-memcheck.log`. The complete independent provider and
 extension graph remains open, including owner composition admission.
 No production activation, push or remote CI.
+
+### Actual Native plugin attach/reload/enable/disable management transactions
+
+The selected live Host binds required management ABI 1, alongside the
+Native attach and lifecycle batch owners. The C++ authority now
+decides removal and missing/disabled admission, generation-preserving
+attach, cleanup-before-reload, enable projection/rollback/commit and
+disable-after-cleanup. It retains the exact operation ticket, original
+enable facts and continuation. The Python adapter supplies only the
+observed facts and existing extension/storage effects. It preserves
+the exact refused detach result and declared presentation shape.
+Failed or exceptional attachment restores the explicit old
+preference through the Native continuation, preserving the primary
+error. A missing unresolved preference-write receipt cannot be closed
+as a successful abort; the exact attempt is retained and subsequent
+management admission/clean Host shutdown refuse. No new capability,
+execution surface or permission is introduced.
+
+Jacquard generates PluginManagementPhase. The generated relation
+and actual TLC passed two positives and seven expected mutants
+covering stale receipt, cleanup order, missing staging/restoration,
+commit before attach success and unconfirmed abort. The bounded
+management refinement is for one operation/record, not a verification
+of arbitrary extension callbacks; the native driver additionally
+exercises the explicit post-rollback generation probe, disabled and
+removal outcomes, third-party restoration refusal and exact closure.
+Log: `build/native-resident-cutover-direct/plugin-management-tlc.log`.
+
+184 focused checks passed initially; 314 final plugin, publication,
+withdrawal, persistence and selected Bootstrap regressions passed
+against the actual rebuilt rich Portal extension. Native/portable
+actual local Host comparison includes initially disabled dependency,
+ordinary attachment failure, thrown attachment and preference
+restoration, successful enable, preserved attach, reload, cascaded
+disable and subsequent restoration. Exact lost write receipt recovery
+and unknown admission/closure are covered. The exception-disabled
+GCC CTest and Clang C++20 driver passed; 15 boundary tests and contract
+mypy (128 files plus three direct adapters) passed.
+
+Valgrind: independent native driver freed every allocation. The
+actual Portal adapter exercised 32 owners and 2048 enable rollback /
+reload lifetimes, zero definite/indirect/possible loss and zero access
+errors (566561 reachable, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-management-memcheck.log`,
+`build/native-resident-cutover-full/plugin-management-portal-memcheck.log`.
+
+The physical extension publication/retirement callbacks and full
+independent graph composition are still open. No production
+activation, push or remote CI.

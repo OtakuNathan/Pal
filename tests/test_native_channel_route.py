@@ -224,6 +224,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.plugin_host._attaching == set()
             assert handle.plugin_host._batch is not None
             assert handle.plugin_host._batch._owner.active() == 0
+            assert handle.plugin_host._management is not None and handle.plugin_host._management.active() == 0
             code, members = membership._owner.read()
             assert code == 0
             assert {name: number for name, kind, _, number, _ in members if kind == 1} == {

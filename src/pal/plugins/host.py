@@ -37,6 +37,8 @@ from pal.plugins.native_data import NativePluginData, NativePluginBundleReposito
 from pal.plugins.native_membership import NativePluginMembership, Rollback
 from pal.plugins.native_attach import NativeAttachCoordinator, AttachAction, AttachUpdate, Payload, callback_receipt
 from pal.plugins.native_batch import NativeBatchCoordinator, BatchMode, BatchAction, BatchStep, Payload as BatchPayload, callback_receipt as batch_receipt
+from pal.plugins.native_management import (NativeManagementCoordinator, ManagementMode, ManagementAction, ManagementResult,
+                                           Source as ManagementSource, Payload as ManagementPayload)
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -129,6 +131,7 @@ class PluginHost:
     _membership: NativePluginMembership | None = field(default=None, init=False, repr=False)
     _attachment: NativeAttachCoordinator | None = field(default=None, init=False, repr=False)
     _batch: NativeBatchCoordinator | None = field(default=None, init=False, repr=False)
+    _management: NativeManagementCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -143,6 +146,7 @@ class PluginHost:
             self._membership = self.native_data.membership()
             self._attachment = self.native_data.attach_coordinator()
             self._batch = self.native_data.batch_coordinator()
+            self._management = self.native_data.management_coordinator()
             self.generations = self._membership.generations
             self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
@@ -205,6 +209,8 @@ class PluginHost:
             self.shutdown_errors.append(exception_report(exc))
 
     def _shutdown_owned(self) -> None:
+        if self._management is not None and self._management.active():
+            raise RuntimeError("plugin management retains an unconfirmed transaction")
         if self.native_data is not None and self.native_data.closed:
             if (self.generations or self._pending_rollbacks or self._management_handle is not None
                     or self.context.port_registry.get("core:plugins") is self):
@@ -440,6 +446,8 @@ class PluginHost:
         return self._activate(plugin_id, reload=True)
 
     def _activate(self, plugin_id: str, *, reload: bool) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.RELOAD if reload else ManagementMode.ATTACH, plugin_id)
         from pal.packages.uninstall import removal_record
         if removal_record(self.runtime_root, plugin_id):
             return {"status": RuntimeStatus.ERROR, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
@@ -541,6 +549,8 @@ class PluginHost:
         return self._owner_result(module_id, plugin_id, result, fresh_instance=True)
 
     def enable(self, plugin_id: str) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.ENABLE, plugin_id)
         from pal.packages.uninstall import removal_record
         if removal_record(self.runtime_root, plugin_id):
             return {"status": RuntimeStatus.ERROR, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
@@ -580,6 +590,8 @@ class PluginHost:
         return self._operation_result(plugin_id, status)
 
     def disable(self, plugin_id: str) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.DISABLE, plugin_id)
         if plugin_id in self.first_party_records:
             record = self.first_party_records[plugin_id]
             if plugin_id in self.generations or plugin_id in self._pending_rollbacks:
@@ -603,6 +615,110 @@ class PluginHost:
             return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
         self.third_party_repository.set_attached(plugin_id, False)
         return {"status": RuntimeStatus.OK, "plugin_id": plugin_id, "enabled": False}
+
+    def _run_management(self, mode: ManagementMode, plugin_id: str) -> dict[str, Any]:
+        coordinator = self._management
+        assert coordinator is not None
+        from pal.packages.uninstall import removal_record
+        removal = mode is not ManagementMode.DISABLE and bool(removal_record(self.runtime_root, plugin_id))
+        record = None if removal else self._record(plugin_id)
+        source = (ManagementSource.MISSING if record is None else
+                  ManagementSource.FIRST_PARTY if record.source == PLUGIN_SOURCE_FIRST_PARTY else ManagementSource.THIRD_PARTY)
+        facts = (int(source), removal, bool(record and record.enabled), bool(record and record.attached),
+                 plugin_id in self.generations, plugin_id in self._pending_rollbacks, plugin_id in self.first_party_disabled)
+        detached: dict[str, Any] | None = None
+        primary: BaseException | None = None
+        with coordinator.attempt(mode, plugin_id, facts) as step:
+            while step.action is not ManagementAction.DONE:
+                try:
+                    action, target = step.action, step.target
+                    if target != plugin_id or step.source != source:
+                        raise RuntimeError("native plugin management identity mismatch")
+                    payload: ManagementPayload
+                    if action is ManagementAction.DETACH:
+                        detached = self.detach(target)
+                        payload = batch_receipt(detached["status"])
+                    elif action is ManagementAction.PROBE_GENERATION:
+                        payload = target in self.generations
+                    elif action is ManagementAction.STAGE_ENABLE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            self.first_party_disabled.discard(target)
+                            record.enabled = True
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, True) is not None
+                    elif action is ManagementAction.ATTACH:
+                        try:
+                            status = self._attach_with_dependencies(target)
+                        except BaseException as failure:
+                            if mode is not ManagementMode.ENABLE:
+                                raise
+                            # Native decides whether/how to restore the
+                            # staged preference. Preserve the original failure.
+                            primary = failure
+                            status = RuntimeStatus.ERROR
+                        payload = batch_receipt(status)
+                    elif action is ManagementAction.RESTORE_ENABLE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            record.enabled = step.previous_enabled
+                            if step.previously_disabled:
+                                self.first_party_disabled.add(target)
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, step.previous_enabled) is not None
+                    elif action is ManagementAction.COMMIT_ENABLE:
+                        self.settings.set("plugin.enabled:" + target, True)
+                        payload = True
+                    elif action is ManagementAction.DISABLE_WRITE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            self.settings.set("plugin.enabled:" + target, False)
+                            self.first_party_disabled.add(target)
+                            record.enabled = False
+                            record.last_load_status = PLUGIN_STATUS_DISABLED
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, False) is not None
+                            if payload:
+                                self.third_party_repository.set_attached(target, False)
+                    else:
+                        raise RuntimeError("unknown native plugin management effect")
+                    step = coordinator.settle(step, payload)
+                except BaseException as failure:
+                    if primary is not None:
+                        primary.add_note(f"native plugin enable settlement failed: {failure}")
+                        raise primary
+                    raise
+            if primary is not None:
+                if step.result is ManagementResult.RESTORE_FAILED:
+                    primary.add_note(step.diagnostic)
+                raise primary
+            result = step.result
+            if result is ManagementResult.REMOVAL_PENDING:
+                return {"status": step.status, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
+            if result is ManagementResult.MISSING:
+                return {"status": step.status, "plugin_id": plugin_id}
+            if result is ManagementResult.DISABLED:
+                return _plugin_disabled_result(plugin_id)
+            if result is ManagementResult.CLEANUP_PENDING:
+                return self._operation_result(plugin_id, step.status, reason="plugin_cleanup_pending")
+            if result is ManagementResult.PRESERVED:
+                assert record is not None
+                return {"status": step.status, "plugin_id": plugin_id,
+                        "enabled": record.enabled, "attached": record.attached,
+                        **({"reason": "plugin_cleanup_pending", "error": record.last_error} if step.status != RuntimeStatus.OK else {})}
+            if result is ManagementResult.DETACH_REFUSED:
+                assert detached is not None
+                return detached
+            if result is ManagementResult.ENABLED or result is ManagementResult.DISABLED_WRITTEN:
+                return {"status": step.status, "plugin_id": plugin_id, "enabled": result is ManagementResult.ENABLED}
+            if result is ManagementResult.OPERATION:
+                return self._operation_result(plugin_id, step.status)
+            if result is ManagementResult.RESTORE_FAILED:
+                raise RuntimeError(step.diagnostic)
+            raise RuntimeError("unknown native plugin management terminal receipt")
 
     # --- scanning ---
 

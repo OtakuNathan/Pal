@@ -229,6 +229,58 @@ template <> struct py_backend::converter<plugin_batch::Step> {
   }
 };
 
+namespace plugin_management = ::pal::native_v1::config::plugin_management;
+template <> struct py_backend::converter<plugin_management::Begin> {
+  static optional<plugin_management::Begin> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto correlation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), mode = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto* facts = PyTuple_GET_ITEM(raw, 3);
+    if(!correlation || !mode || *mode > 3 || !id || !catalog_py_detail::tuple(facts, 7)) return {};
+    auto source = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+    if(!source || *source > 2) return {};
+    for(int i = 1; i < 7; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(facts, i))) return {};
+    auto flag = [facts](int i) { return PyTuple_GET_ITEM(facts, i) == Py_True; };
+    return plugin_management::Begin{*correlation,
+                                    static_cast<plugin_management::Mode>(*mode),
+                                    std::move(*id),
+                                    {static_cast<plugin_management::Source>(*source), flag(1), flag(2), flag(3), flag(4), flag(5), flag(6)}};
+  }
+};
+template <> struct py_backend::converter<plugin_management::Settle> {
+  static optional<plugin_management::Settle> from(context_t& ctx, PyObject* raw) {
+    using namespace plugin_management;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!ticket || !seq || !action || *action == 0 || *action > 7 || !name) return {};
+    auto kind = static_cast<Action>(*action);
+    auto* facts = PyTuple_GET_ITEM(raw, 4);
+    Payload payload;
+    if(kind == Action::detach || kind == Action::attach) {
+      if(!catalog_py_detail::tuple(facts, 2)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!status || *status > 8 || !detail) return {};
+      payload = plugin_attach::CallbackReceipt{static_cast<Status>(*status), std::move(*detail)};
+    } else {
+      if(!PyBool_Check(facts)) return {};
+      payload = Fact{facts == Py_True};
+    }
+    return Settle{*ticket, *seq, kind, std::move(*name), std::move(payload)};
+  }
+};
+template <> struct py_backend::converter<plugin_management::Step> {
+  static PyObject* to(context_t& ctx, plugin_management::Step value) {
+    return history_py_detail::checked(Py_BuildValue(
+        "(iKKiNi(iNNi)N)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket), static_cast<unsigned long long>(value.sequence),
+        static_cast<int>(value.action), converter<std::string>::to(ctx, std::move(value.target)), static_cast<int>(value.status),
+        static_cast<int>(value.detail.source), PyBool_FromLong(value.detail.previous_enabled), PyBool_FromLong(value.detail.previously_disabled),
+        static_cast<int>(value.detail.result), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
     if(!catalog_py_detail::tuple(raw, 6)) return {};

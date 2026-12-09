@@ -13,7 +13,7 @@ import logging
 
 B = TypeVar("B", contravariant=True)
 P = TypeVar("P", contravariant=True)
-Wire = tuple[int, int, int, int, str, int, int | str, str]
+Wire = tuple[int, int, int, int, str, int, int | str | tuple[int, bool, bool, int], str]
 W = TypeVar("W", bound=Wire, covariant=True)
 
 
