@@ -35,6 +35,7 @@
 #include "model_selection_commit_binding.hpp"
 #include "../identity/projection.hpp"
 #include "identity_repository_binding.hpp"
+#include "plugin_data_binding.hpp"
 #include "checklist_binding.hpp"
 #include "pal_native/runtime_config.hpp"
 #include "../security/archive_redaction.hpp"
@@ -997,6 +998,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "module_lifecycle_converters.hpp"
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
+#include "plugin_data_converters.hpp"
 #include "checklist_converters.hpp"
 #include "runtime_config_converters.hpp"
 #include "service_log_converters.hpp"
@@ -1601,6 +1603,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::IdentityProjection::register_all(*state->context, module);
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
+    portal::exports::PluginData::register_all(*state->context, module);
     portal::exports::ResidentIdentity::register_all(*state->context, module);
     portal::exports::ResidentChecklist::register_all(*state->context, module);
     portal::export_redact_service_log(*state->context, module, portal::pal_live::redact_service_log);
@@ -1711,9 +1714,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CHECKLIST_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PLUGIN_DATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_CHECKLIST_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||

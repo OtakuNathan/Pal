@@ -162,6 +162,17 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     monkeypatch.setattr(NativeModelDataContract, "bind", staticmethod(capture_model))
     monkeypatch.setattr(NativeModelHost, "__init__", capture_host)
 
+    def forbidden_plugin_storage(*args, **kwargs):
+        pytest.fail("Native bootstrap entered the portable plugin data owner")
+
+    from pal.plugins.repository import PluginBundleRepository
+    from pal.plugins.settings import PluginSettings
+    for method in ("__init__", "get", "list_all", "upsert_discovered", "set_config", "set_load_status"):
+        monkeypatch.setattr(PluginBundleRepository, method, forbidden_plugin_storage)
+    monkeypatch.setattr(PluginSettings, "__init__", forbidden_plugin_storage)
+    monkeypatch.setattr(PluginSettings, "get", forbidden_plugin_storage)
+    monkeypatch.setattr(PluginSettings, "set", forbidden_plugin_storage)
+
     async def run():
         wizard = WizardService()
         provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
@@ -179,6 +190,13 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.memory_service.providers is bundle.memory_providers
             assert handle.memory_service.review_store_factory is bundle.memory_review_store_factory
             assert handle.memory_service.review_state_policy is bundle.memory_review_policy
+            from pal.plugins.native_data import NativePluginBundleRepository, NativePluginSettings
+            plugin_data = handle.plugin_host.native_data
+            assert plugin_data is not None and not plugin_data.closed
+            assert isinstance(handle.plugin_host.third_party_repository, NativePluginBundleRepository)
+            assert isinstance(handle.plugin_host.settings, NativePluginSettings)
+            assert handle.plugin_host.third_party_repository._data is plugin_data
+            assert handle.plugin_host.settings._data is plugin_data
             assert len(histories) == 1
             history = histories[0]
             assert handle.memory_service.l1_store.turns is history.turns
@@ -219,5 +237,6 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert user_route.load_user_route(tmp_path / "runtime" / "channel" / "last_user_route.json") == route
         finally:
             await handle.stop_async()
+        assert plugin_data.closed
 
     asyncio.run(run())

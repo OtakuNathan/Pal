@@ -604,6 +604,17 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_review_store_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_review_store_test COMMAND native_review_store_driver)
+        if(TARGET pal_native_legacy_display AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_plugin_data_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/plugin_data_driver.cpp)
+            target_include_directories(native_plugin_data_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/config ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_plugin_data_driver PRIVATE pal_native_legacy_display SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_compile_options(native_plugin_data_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_plugin_data_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            add_test(NAME native_plugin_data_test COMMAND native_plugin_data_driver)
+        endif()
     endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_executable(native_identity_repository_driver

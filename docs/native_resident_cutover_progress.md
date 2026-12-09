@@ -11216,3 +11216,56 @@ independent Resident still lacks the authenticated Memory Review
 channel ingress and selected live provider composition. The production
 source gate still identifies 18 old Owner sites, and the full run
 admission remains open. No push, remote CI, or live activation.
+
+### Actual native plugin bundle and preference persistence
+
+The selected Native bootstrap now binds PluginData ABI 1 at the cold
+passive-capability boundary and opens one data owner only after the
+configured database exists. The actual PluginHost consumes the same
+FF lane through two small Portal facades: detached bundle records and
+the existing enabled/retained preference namespaces. Its portable
+Peewee repository and SQLite preference adapters are neither created
+nor called in the selected Native path. The owner persists declaration
+refresh, configuration and observed load/attachment records using fixed
+typed operations and bound SQL values. It returns detached values with
+explicit committed/rolled-back/unknown storage extent. Existing opaque
+configuration and arbitrary-width integers survive a durable handoff.
+Missing database/schema and malformed post-write records refuse without
+creating replacements; a failed post-write projection rolls back.
+No generic SQL, arbitrary route, plugin invocation or authorization
+operation is exposed.
+
+The storage owner is intentionally distinct from the extension code
+and lifecycle decision owner. No plugin activation logic, authority,
+tool surface or Sidecar boundary changed. The native data lifetime
+extends through the actual resident's plugin/channel/module shutdown,
+and only then releases the FF lane. The explicit portable runtime and
+offline package-uninstall data path remain separate.
+
+The actual rich Release Portal edge and independent exception-disabled
+Lease-checked driver built. 258 focused actual Native bootstrap, plugin
+data, package/portable repository, lifecycle and architecture tests
+passed, with a subsequent actual bootstrap test also forbidding
+construction of the portable storage adapters. The data-only
+standalone CTest passed. The same mutation sequence and detached
+records match the original Python repository; an actual SQLite
+trigger introduces a malformed post-write row to demonstrate rollback,
+and portable/native durable handoff preserves configuration. The
+plugin data owner and its two facades have one identity at actual
+bootstrap and release at runtime shutdown. Mypy covers 126 files,
+including the new typed facade. No new state topology; the existing
+generated module lifecycle/publication relation and actual TLC checks
+passed six positive models and nine expected mutant counterexamples.
+Formal inventory also passed.
+
+The standalone plugin data driver passed unsuppressed Valgrind with
+zero definite/indirect/possible loss and zero access errors (200 bytes
+of the existing Lease registry still reachable). One and 32 complete
+actual CPython/Portal data-owner lifetimes also reported zero loss in
+those categories and zero errors, without suppressions. These are
+data-owner checks, not whole-extension-runtime leak certification.
+
+The independent complete production graph, plugin lifecycle business
+owner and extension composition are still open; the production source
+gate still detects 18 old construction/effect sites. No activation,
+push or remote CI.

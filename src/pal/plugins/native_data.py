@@ -1,0 +1,165 @@
+"""Fixed plugin persistence facade; never imports or invokes plugin code."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from pal.foundation import utc_now
+from pal.foundation.native_contracts import bind_native_factory
+
+Status = tuple[int, int, int, int]
+Row = tuple[str, str, str, str, bool, bool, str, str, str | None, str, str]
+Receipt = tuple[Status, tuple[Row, ...], str | None]
+Command = (tuple[int, str] | tuple[int, bool] | tuple[int, str, str, str, str, str, bool]
+           | tuple[int, str, str, bool] | tuple[int, str, str, str, str | None]
+           | tuple[int, str, str, str])
+
+
+class _Owner(Protocol):
+    def status(self) -> Status: ...
+    def apply(self, command: Command) -> Receipt: ...
+
+
+class _Module(Protocol):
+    PLUGIN_DATA_ENABLED: int
+    def PluginData(self, path: str) -> _Owner: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BundleRecord:
+    plugin_id: str
+    entrypoint: str
+    version: str
+    filesystem_path: str
+    enabled: bool
+    attached: bool
+    config_blob: dict[str, Any]
+    last_load_status: str
+    last_error: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def decode(cls, row: Row) -> BundleRecord:
+        plugin_id, entrypoint, version, path, enabled, attached, config, status, error, created, updated = row
+        value = json.loads(config)
+        if not isinstance(value, dict):
+            raise RuntimeError("native plugin configuration receipt mismatch")
+        return cls(plugin_id, entrypoint, version, path, enabled, attached, value, status, error, created, updated)
+
+
+def _check(status: Status, *, write: bool = False) -> None:
+    code, system, cleanup, extent = status
+    if code or extent != int(write):
+        raise RuntimeError(f"native plugin data refused (code={code}, sqlite={system}, cleanup={cleanup}, extent={extent})")
+
+
+class NativePluginData:
+    def __init__(self, owner: _Owner) -> None:
+        _check(owner.status())
+        self._owner: _Owner | None = owner
+
+    @property
+    def repository(self) -> NativePluginBundleRepository:
+        return NativePluginBundleRepository(self)
+
+    @property
+    def preferences(self) -> NativePluginSettings:
+        return NativePluginSettings(self)
+
+    def call(self, command: Command, *, write: bool = False) -> tuple[tuple[Row, ...], str | None]:
+        owner = self._owner
+        if owner is None:
+            raise RuntimeError("native plugin data owner closed")
+        status, rows, preference = owner.apply(command)
+        _check(status, write=write)
+        return rows, preference
+
+    @property
+    def closed(self) -> bool:
+        return self._owner is None
+
+    def close(self) -> None:
+        self._owner = None
+
+
+class NativePluginBundleRepository:
+    def __init__(self, data: NativePluginData) -> None:
+        self._data = data
+
+    def _rows(self, command: Command, *, write: bool = False) -> list[BundleRecord]:
+        rows, preference = self._data.call(command, write=write)
+        if preference is not None:
+            raise RuntimeError("native plugin row receipt mismatch")
+        return [BundleRecord.decode(row) for row in rows]
+
+    def _one(self, command: Command, *, write: bool = False) -> BundleRecord | None:
+        rows = self._rows(command, write=write)
+        if len(rows) > 1:
+            raise RuntimeError("native plugin identity receipt mismatch")
+        return rows[0] if rows else None
+
+    def upsert_discovered(self, *, plugin_id: str, entrypoint: str, version: str,
+                          filesystem_path: str, enabled_by_default: bool) -> BundleRecord:
+        record = self._one((2, plugin_id, utc_now(), entrypoint, version, filesystem_path, enabled_by_default), write=True)
+        if record is None or record.plugin_id != plugin_id:
+            raise RuntimeError("native plugin discovery receipt mismatch")
+        return record
+
+    def get(self, plugin_id: str) -> BundleRecord | None:
+        return self._one((0, plugin_id))
+
+    def list_all(self) -> list[BundleRecord]:
+        return self._rows((1, False))
+
+    def list_enabled(self) -> list[BundleRecord]:
+        return self._rows((1, True))
+
+    def delete(self, plugin_id: str) -> None:
+        if self._rows((3, plugin_id), write=True):
+            raise RuntimeError("native plugin deletion receipt mismatch")
+
+    def set_enabled(self, plugin_id: str, enabled: bool) -> BundleRecord | None:
+        return self._one((4, plugin_id, utc_now(), enabled), write=True)
+
+    def set_attached(self, plugin_id: str, attached: bool) -> BundleRecord | None:
+        return self._one((5, plugin_id, utc_now(), attached), write=True)
+
+    def set_load_status(self, plugin_id: str, *, status: str, error_text: str | None = None) -> BundleRecord | None:
+        return self._one((6, plugin_id, utc_now(), status, error_text), write=True)
+
+    def set_config(self, plugin_id: str, config: dict[str, Any]) -> BundleRecord | None:
+        return self._one((7, plugin_id, utc_now(), json.dumps(config)), write=True)
+
+
+class NativePluginSettings:
+    def __init__(self, data: NativePluginData) -> None:
+        self._data = data
+
+    def get(self, key: str) -> Any:
+        rows, raw = self._data.call((8, key))
+        if rows:
+            raise RuntimeError("native plugin preference receipt mismatch")
+        return None if raw is None else json.loads(raw)
+
+    def set(self, key: str, value: Any) -> None:
+        rows, raw = self._data.call((9, key, utc_now(), json.dumps(value)), write=True)
+        if rows or raw is not None:
+            raise RuntimeError("native plugin preference write receipt mismatch")
+
+    def delete(self, key: str) -> None:
+        rows, raw = self._data.call((10, key), write=True)
+        if rows or raw is not None:
+            raise RuntimeError("native plugin preference deletion receipt mismatch")
+
+
+class NativePluginDataFactory:
+    def __init__(self, module: object) -> None:
+        native = cast(_Module, module)
+        self._factory = bind_native_factory(lambda: ((native.PLUGIN_DATA_ENABLED,), native.PluginData),
+                                            (1,), "native plugin data contract unavailable")
+
+    def __call__(self, database: Path) -> NativePluginData:
+        return NativePluginData(self._factory(str(database.resolve())))

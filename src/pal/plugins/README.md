@@ -18,6 +18,19 @@ Exposes:
 - `L3PluginRegistry`
 - built-in L3 plugin bundles
 
+Native bootstrap binds the fixed plugin data contract (ABI 1) before
+provisioning and creates one FF storage owner after the database is
+available. The actual PluginHost consumes detached plugin bundle records
+and the two plugin preference namespaces through that owner, without
+Peewee or a second preference connection. Discovery refresh and each
+metadata mutation have one SQLite transaction and an explicit outcome;
+opaque configuration stays local. The storage port does not load code,
+authorize a plugin, or decide lifecycle transitions. The existing plugin
+lifecycle and extension callbacks remain separate. The owner stays alive
+through resident shutdown and is released after the other consumers
+have joined. Explicit portable composition and offline package operations
+retain the old storage adapters.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

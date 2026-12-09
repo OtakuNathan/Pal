@@ -33,6 +33,7 @@ from pal.plugins.contracts import (
 )
 from pal.plugins.lifecycle import PluginGeneration, PluginScope, _run_awaitable
 from pal.plugins.repository import PluginBundleRepository
+from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -103,7 +104,7 @@ class PluginHost:
     context: "MainContext"
     runtime_root: Path
     services: dict[str, object] = field(default_factory=dict)
-    third_party_repository: PluginBundleRepository = field(default_factory=PluginBundleRepository)
+    third_party_repository: PluginBundleRepository | NativePluginBundleRepository = field(default_factory=PluginBundleRepository)
     builtin_root: Path | None = None
     first_party_records: dict[str, PluginRecord] = field(default_factory=dict)
     first_party_handles: dict[str, ModuleHandle] = field(default_factory=dict)
@@ -121,10 +122,16 @@ class PluginHost:
     _generation_counter: int = 0
     _management_handle: ModuleHandle | None = None
     _attaching: set[str] = field(default_factory=set)
+    native_data: NativePluginData | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
-        self.settings = PluginSettings(self.runtime_root)
+        self.settings: PluginSettings | NativePluginSettings
+        if self.native_data is None:
+            self.settings = PluginSettings(self.runtime_root)
+        else:
+            self.third_party_repository = self.native_data.repository
+            self.settings = self.native_data.preferences
         if self.builtin_root is None:
             self.builtin_root = self.runtime_root / "plugins" / "_builtin"
         self.context.lifecycle_owner_registry.register_owner(self)
@@ -182,6 +189,11 @@ class PluginHost:
             self.shutdown_errors.append(exception_report(exc))
 
     def _shutdown_owned(self) -> None:
+        if self.native_data is not None and self.native_data.closed:
+            if (self.generations or self._pending_rollbacks or self._management_handle is not None
+                    or self.context.port_registry.get("core:plugins") is self):
+                raise RuntimeError("plugin data closed with retained lifecycle owners")
+            return
         if self._management_handle is not None:
             self.context.withdraw_module_capabilities(self._management_handle)
             if self._management_handle.shutdown_sync:

@@ -1130,6 +1130,17 @@ BEGIN_CLASS(pal_live, RuntimeConfiguration)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Fixed plugin data persistence; not module invocation.
+BEGIN_CLASS(pal_live, PluginData)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_data::Status)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_data::Reply, ::pal::native_v1::config::plugin_data::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Existing durable identity tables, owned by a cold FF storage lane.
 BEGIN_CLASS(pal_live, IdentityRepository)
     DECL_CONSTRUCTOR(std::string)

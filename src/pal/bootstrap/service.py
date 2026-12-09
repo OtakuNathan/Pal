@@ -41,6 +41,7 @@ from pal.llm import (
 from pal.llm.secret_store import EncryptedFileSecretStore
 from pal.memory import L3ProviderSelector, MemoryService, register_with_core as register_memory_with_core
 from pal.plugins.host import PluginHost
+from pal.plugins.repository import PluginBundleRepository
 from pal.shared.text_search import warmup_jieba
 from pal.wizard import PalRegistration, WizardService
 
@@ -123,6 +124,8 @@ class StubRuntimeHandle:
                 shutdown_sync()
                 handle.shutdown_sync = None
         self.core.context.execution_runtime.lifecycle_gate.close()
+        if self.plugin_host.native_data is not None:
+            self.plugin_host.native_data.close()
         self.database.close()
         if drain_error is not None:
             raise drain_error
@@ -345,10 +348,13 @@ def compose_runtime(
         plugin_services["memory_fence_recovery"] = passive.memory_fence
         plugin_services["memory_catalogue_initializer"] = passive.memory_catalogue
         plugin_services["memory_generation_owner"] = passive.memory_generation
+    plugin_data = passive.plugin_data_factory(registration.runtime.db_path) if passive is not None else None
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,
         services=plugin_services,
+        third_party_repository=plugin_data.repository if plugin_data is not None else PluginBundleRepository(),
+        native_data=plugin_data,
     )
     if passive is not None:
         from pal.control.native_routes import NativeCommandRegistry
