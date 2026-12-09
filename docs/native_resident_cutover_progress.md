@@ -14818,3 +14818,40 @@ mutants) passed with the pinned jar. Final private Telegram wheel
 0.3.8 passed the existing provider artifact validator. No real channel
 messages, deployment or production activation. Full native composition
 and 18 old source sites remain unadmitted.
+
+### Actual installed passive Checklist selection and exact cold reconciliation
+
+Actual installed startup now selects the owning passive module roster
+from the same guarded plugin declaration snapshot as the physical
+Language plan. The native Checklist owner is present only for the
+exact enabled built-in manifest and supported version/dependencies;
+an explicitly enabled but missing or incompatible declaration refuses
+before domain startup. The core Memory/passive execution clock remain
+selected. The actual native host receives this owning roster under the
+same root/package lease. Explicit diagnostic graph selection is not
+silently substituted, and the fixed legacy comparison graph retains
+its established roster contract.
+
+Cold reconciliation computes only the four known passive predecessor
+module sets at readable Memory schema fingerprints, then authenticates
+the exact source envelope through the existing manifest owner. It
+adds only empty passive records, or removes only the exact schema-1
+`plan: null` Checklist record. A nonempty or malformed Checklist
+being retired refuses and leaves the authenticated checkpoint unchanged;
+reenabling the exact installed declaration restores its actual content
+and prompt facts. History and existing execution clock data are not
+recreated, and cold startup alone does not publish a checkpoint.
+
+The final installed-plan suite passed 19/19, including missing
+explicitly enabled declaration, enable/retire across actual Native
+restarts, both old empty predecessor rosters, refusal of a saved
+nonempty checklist and subsequent exact restore without Python image.
+Related actual installed composition, Memory and Telegram suite
+42/42 passed before the final missing-declaration guard; independent
+legacy-readable schemas and predecessor/checklist regression 30/30
+passed. Four unsuppressed Valgrind native lifetimes across actual
+selection/retirement passed with zero definite/indirect/possible loss
+and zero access errors. Strict contract mypy (132), formal inventory
+and diff checks passed. No new state-machine topology. Production
+run and generic module/tool publication remain unadmitted (18 old
+source construction/effect sites). No deployment or remote CI.

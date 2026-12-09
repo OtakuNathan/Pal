@@ -2728,3 +2728,28 @@ Memory selection tuples remain accepted. Telegram 0.3.8 opts in,
 retiring a previous model card in the same physical actor scope before
 publishing the replacement. It never reconstructs a permit or reads the
 legacy interaction store.
+
+### Installed passive module selection
+
+Actual installed declaration composition selects the passive Checklist
+owner only from the enabled, non-removal-pending exact built-in
+`checklist` manifest (module identity, supported version and dependency
+contract). The core Memory and passive turn accounting owners remain
+present. This owning module roster is transferred with the exact cold
+root admission before any checkpoint owner is created; it is not
+reconstructed from checkpoint data. Unsupported enabled Checklist
+lineage refuses rather than creating a default phantom module. Explicit
+diagnostic deployment rosters retain their own contract; when combined
+with actual installed mode they must match the selected passive roster.
+
+The existing cold manifest owner authenticates one of the known exact
+predecessor descriptor sets and readable Memory schemas. A detached
+conversion can add an empty Checklist or passive execution clock, or
+remove only the exact schema-1 empty Checklist record. A nonempty or
+malformed saved Checklist when the plugin is unselected is an explicit
+restore refusal, preserving the original checkpoint. No history,
+execution context or live state is inferred or discarded; the first
+normal checkpoint commit publishes the new roster. Standalone legacy
+comparison paths retain their established fixed passive roster. This
+is the passive owner selection, not general plugin tool publication
+or online plugin generation replacement.

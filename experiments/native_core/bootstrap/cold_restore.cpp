@@ -13,11 +13,10 @@ namespace pal::native_v1::bootstrap {
 namespace {
 using namespace history;
 using namespace persistence;
-// The old built-in native graph had no Execution owner or authority.
-// Admit only the two known predecessor module rosters at readable
-// Memory schema versions, using their exact authenticated fingerprints. This
-// is an explicit cold module introduction, not a selection of a live
-// graph from stored data. All other manifests use exact admission.
+// Only known passive predecessor module sets and readable Memory
+// schemas may undergo cold reconciliation, after exact authentication.
+// The desired live roster was already selected by the bootstrap, never
+// inferred from stored data. Other manifests use exact admission.
 struct RosterAdmission {
   manifest::Query query;
   std::optional<manifest::Receipt> introduced;
@@ -25,45 +24,65 @@ struct RosterAdmission {
 using RosterChoice = std::variant<RosterAdmission, manifest::Receipt>;
 RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, std::string stored_digest) {
   if(upgrade == ColdRosterUpgrade::none) return RosterAdmission{std::move(query)};
-  const auto expected = installed_passive_roster();
-  if(upgrade != ColdRosterUpgrade::passive_execution_v2 || query.host != "pal:resident" || query.mode != manifest::Mode::compile || query.current != expected ||
-     !query.stored.empty() || !query.stored_digest.empty())
+  const auto full = installed_passive_roster();
+  const auto core = declared_passive_roster(false);
+  const bool supported = (upgrade == ColdRosterUpgrade::passive_execution_v2 && query.current == full) ||
+                         (upgrade == ColdRosterUpgrade::declared_passive_v2 && (query.current == full || query.current == core));
+  if(!supported || query.host != "pal:resident" || query.mode != manifest::Mode::compile || !query.stored.empty() || !query.stored_digest.empty())
     return manifest::Receipt{manifest::Code::invalid_descriptor};
   auto desired = manifest::plan(query);
   if(desired.code != manifest::Code::ok) return desired;
-  auto prior = query;
-  prior.current.pop_back();
-  // Compute known fingerprints from declared historical schema values,
-  // never from an attacker-supplied roster. The actual subsequent
-  // restore still authenticates the recorded descriptor and payload.
-  for(auto const& schema : prior.current.front().readable) {
-    auto predecessor = prior;
-    predecessor.current.front().schema = schema;
-    auto prior_manifest = manifest::plan(predecessor);
-    if(prior_manifest.code != manifest::Code::ok) return prior_manifest;
-    predecessor.current.pop_back();
-    auto memory_manifest = manifest::plan(std::move(predecessor));
-    if(memory_manifest.code != manifest::Code::ok) return memory_manifest;
-    if(stored_digest == prior_manifest.digest || stored_digest == memory_manifest.digest) return RosterAdmission{std::move(prior), std::move(desired)};
+  // All predecessor fingerprints are built from known native schemas,
+  // never selected from an arbitrary on-disk module list. The exact
+  // source descriptor/payload is authenticated by the existing owner.
+  for(bool checklist : {false, true}) {
+    for(bool execution : {false, true}) {
+      auto source = query;
+      source.current = declared_passive_roster(checklist);
+      if(!execution) source.current.pop_back();
+      for(auto const& schema : source.current.front().readable) {
+        auto predecessor = source;
+        predecessor.current.front().schema = schema;
+        auto previous = manifest::plan(std::move(predecessor));
+        if(previous.code != manifest::Code::ok) return previous;
+        if(stored_digest != previous.digest) continue;
+        if(source.current == query.current) return RosterAdmission{std::move(query)};
+        return RosterAdmission{std::move(source), std::move(desired)};
+      }
+    }
   }
+  // Unknown fingerprints still meet the normal exact recovery gate.
   return RosterAdmission{std::move(query)};
 }
-// The already admitted predecessor shell has detached History. Add
-// only the empty passive v2 clock; never infer old file/result grants
-// or fabricate past semantic input identities.
-manifest::RecoveryCode introduce_execution(manifest::RecoveryReceipt& receipt, manifest::Receipt target) {
+// The authenticated predecessor has already detached History. Known
+// passive additions create only empty state. Retirement may remove
+// only an exactly empty Checklist record, never a real saved plan.
+manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt& receipt, manifest::Receipt target) {
   auto decoded = decode_value(std::move(receipt.snapshot));
   if(!decoded.failure.ok() || !decoded.value.is_object()) return manifest::RecoveryCode::invalid_header;
   auto& shell = decoded.value;
   auto modules = shell.find("modules");
-  if(modules == shell.end() || !modules->is_object() || modules->size() != 2 || !modules->contains("memory") || !modules->contains("checklist") ||
-     modules->contains("execution"))
+  if(modules == shell.end() || !modules->is_object() || !modules->contains("memory") || modules->size() > 3) return manifest::RecoveryCode::invalid_manifest;
+  const bool checklist = std::ranges::find(target.order, "checklist") != target.order.end();
+  if(checklist && !modules->contains("checklist")) modules->emplace("checklist", Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
+  else if(!checklist && modules->contains("checklist")) {
+    auto const& prior = (*modules)["checklist"];
+    if(prior != Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}}) {
+      receipt.manifest.code = manifest::Code::module_set;
+      receipt.manifest.module = "checklist";
+      receipt.manifest.extra = {"checklist"};
+      return manifest::RecoveryCode::invalid_manifest;
+    }
+    modules->erase("checklist");
+  }
+  if(!modules->contains("execution"))
+    modules->emplace(
+        "execution",
+        Json{{"schema_version", "2"},
+             {"payload",
+              {{"logical_execution", {{"sessions", Json::object()}}}, {"turn_contexts", Json::object()}, {"result_snapshots", {{"refs", Json::array()}}}}}});
+  if(modules->size() != target.order.size() || std::ranges::any_of(target.order, [&](auto const& id) { return !modules->contains(id); }))
     return manifest::RecoveryCode::invalid_manifest;
-  modules->emplace(
-      "execution",
-      Json{{"schema_version", "2"},
-           {"payload",
-            {{"logical_execution", {{"sessions", Json::object()}}}, {"turn_contexts", Json::object()}, {"result_snapshots", {{"refs", Json::array()}}}}}});
   shell["runtime_spec_hash"] = target.digest;
   auto packed = encode_value(shell);
   if(!packed.failure.ok()) return manifest::RecoveryCode::encode_failure;
@@ -141,7 +160,7 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
   auto selected = std::get<RosterAdmission>(std::move(choice));
   auto admitted =
       manifest_owner.admit_recovery({std::move(selected.query), journal.sequence, std::move(journal.runtime_spec_hash), std::move(journal.snapshot), true});
-  if(admitted.code == manifest::RecoveryCode::ok && selected.introduced) admitted.code = introduce_execution(admitted, std::move(*selected.introduced));
+  if(admitted.code == manifest::RecoveryCode::ok && selected.introduced) admitted.code = reconcile_passive_roster(admitted, std::move(*selected.introduced));
   result.manifest_failure = admitted.code;
   result.manifest = std::move(admitted.manifest);
   if(admitted.code != manifest::RecoveryCode::ok) return result;

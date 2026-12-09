@@ -2,11 +2,16 @@
 #include "physical_language_image.hpp"
 #include "runtime_root_lease.hpp"
 #include "installed_review_registry.hpp"
+#include "cold_restore.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include "../history/l3_inventory.hpp"
 
 namespace pal::native_v1::bootstrap {
-using InstalledLanguagePlan = std::variant<std::monostate, LanguageComposition, InstalledLanguageFailure>;
+struct InstalledLanguageReady {
+  std::optional<LanguageComposition> language;
+  InstalledPassiveRoster passive;
+};
+using InstalledLanguagePlan = std::variant<InstalledLanguageReady, InstalledLanguageFailure>;
 
 // Called once under the actual resident root/package admission. Reads
 // declarations only; no module import or provider effect is allowed here.
@@ -20,7 +25,12 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
   if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   auto preferences = p::read_snapshot(raw, true);
   if(auto* fault = std::get_if<p::Fault>(&preferences)) return InstalledLanguageFailure{InstalledLanguageStage::preferences, fault->sqlite_code};
-  auto plugins = p::observe_roster(root, std::get<p::Snapshot>(std::move(preferences)));
+  auto desired = std::get<p::Snapshot>(std::move(preferences));
+  // The actual first-party owner uses its first-party preference;
+  // a retained third-party bundle cannot override that desired state.
+  const bool explicitly_enabled_checklist =
+      std::ranges::any_of(desired.preferences, [](auto const& entry) { return entry.id == "checklist" && entry.enabled == true; });
+  auto plugins = p::observe_roster(root, std::move(desired));
   if(auto* fault = std::get_if<p::RosterFault>(&plugins))
     return InstalledLanguageFailure{InstalledLanguageStage::plugin_roster, static_cast<int>(fault->stage), fault->system};
   auto channels = p::observe_channel_provider_roster(root);
@@ -31,7 +41,19 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     if(declaration.enabled && !declaration.channel_types.empty())
       channel_ports.push_back(
           {std::move(declaration.id), std::move(declaration.version), std::move(declaration.native_module), std::move(declaration.channel_types)});
-  auto memory_declarations = review_declarations(std::get<p::Roster>(std::move(plugins)));
+  auto roster = std::get<p::Roster>(std::move(plugins));
+  bool checklist = false;
+  for(auto const& row : roster.rows) {
+    auto const& declaration = row.manifest;
+    if(!row.enabled || row.removal_pending || (declaration.id != "checklist" && declaration.module != "checklist")) continue;
+    if(declaration.source != p::Source::first_party || declaration.id != "checklist" || declaration.module != "checklist" || declaration.version != "1.0.0" ||
+       !declaration.requires_plugins.empty() || !declaration.requires_ports.empty() || !declaration.channel_types.empty() || declaration.native_memory ||
+       checklist)
+      return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
+    checklist = true;
+  }
+  if(explicitly_enabled_checklist && !checklist) return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
+  auto memory_declarations = review_declarations(std::move(roster));
   if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
   auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(std::move(memory_declarations));
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
@@ -56,7 +78,6 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     auto* fault = std::get_if<memory::l3_inventory::Fault>(&committed);
     return InstalledLanguageFailure{InstalledLanguageStage::memory_binding, fault ? static_cast<int>(fault->stage) : -1, fault ? fault->system : 0};
   }
-  if(!result) return std::monostate{};
-  return std::move(*result);
+  return InstalledLanguageReady{std::move(result), {declared_passive_roster(checklist)}};
 }
 }

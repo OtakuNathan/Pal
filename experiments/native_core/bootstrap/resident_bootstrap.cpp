@@ -910,6 +910,7 @@ public:
     ColdDialogueJoiner cold;
     const bool installed = installed_.has_value();
     std::optional<RuntimeRootLease> admitted;
+    std::optional<InstalledPassiveRoster> passive;
     if(installed) {
       std::error_code ec;
       auto canonical = std::filesystem::canonical(root_, ec);
@@ -940,6 +941,7 @@ public:
         report({{"event", "error"},
                 {"stage", fault->stage == InstalledLanguageStage::memory_binding         ? "review_provider_binding"
                           : fault->stage == InstalledLanguageStage::language_unavailable ? "installed_language_unavailable"
+                          : fault->stage == InstalledLanguageStage::passive_declaration  ? "installed_passive_declaration"
                                                                                          : "installed_language_registry"},
                 {"code", static_cast<int>(fault->stage)},
                 {"detail", fault->detail},
@@ -948,14 +950,16 @@ public:
                 {"package_cleanup", cleanup.package}});
         return false;
       }
-      if(auto* ready = std::get_if<LanguageComposition>(&plan)) {
-        language_.emplace(std::move(*ready));
+      auto ready = std::get<InstalledLanguageReady>(std::move(plan));
+      passive.emplace(std::move(ready.passive));
+      if(ready.language) {
+        language_.emplace(std::move(*ready.language));
         external_factory_.kinds = std::move(language_->kinds);
         review_lineages_ = language_->reviews;
       }
     }
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
-                                           std::move(admitted));
+                                           std::move(admitted), std::move(passive));
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;

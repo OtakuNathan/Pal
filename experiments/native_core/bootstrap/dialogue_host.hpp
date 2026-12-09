@@ -95,7 +95,7 @@ public:
                                              channel::LocalMountMode mode = channel::LocalMountMode::recovery,
                                              std::vector<channel::ExternalChannelKind> external = {},
                                              channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest, bool review = false,
-                                             std::optional<RuntimeRootLease> admitted = {});
+                                             std::optional<RuntimeRootLease> admitted = {}, std::optional<InstalledPassiveRoster> passive = {});
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.

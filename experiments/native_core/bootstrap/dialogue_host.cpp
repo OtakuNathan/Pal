@@ -560,7 +560,8 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
                                          channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
-                                         channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted) {
+                                         channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted,
+                                         std::optional<InstalledPassiveRoster> passive) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -594,13 +595,13 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
     *manifest = std::filesystem::absolute(*manifest, ec).lexically_normal().string();
     if(ec) return fail(Stage::deployment);
     spec = deployment(*manifest);
-    if(!spec) return fail(Stage::deployment);
+    if(!spec || (passive && spec->modules != passive->modules)) return fail(Stage::deployment);
   } else {
     auto loaded = read_native_bundle();
     if(auto* failure = std::get_if<BundleFailure>(&loaded)) return fail(Stage::deployment, std::move(*failure));
     // The built-in bundle declares its actual supported passive owners.
     // Never infer a module graph from durable checkpoint data.
-    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, installed_passive_roster()});
+    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, passive ? std::move(passive->modules) : installed_passive_roster()});
   }
   config::Owner config_owner(root + "/config.toml");
   auto configuration = config_owner.dialogue();
@@ -624,7 +625,9 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                ColdRestoreInput{{"pal:resident", std::move(spec->modules), p::manifest::Mode::compile, {}, {}},
                                                                 std::move(shapes),
                                                                 "",
-                                                                manifest ? ColdRosterUpgrade::none : ColdRosterUpgrade::passive_execution_v2},
+                                                                passive    ? ColdRosterUpgrade::declared_passive_v2
+                                                                : manifest ? ColdRosterUpgrade::none
+                                                                           : ColdRosterUpgrade::passive_execution_v2},
                                                4);
   auto& owner = *impl.owner;
   auto started = joiner.finish(owner, owner.start());

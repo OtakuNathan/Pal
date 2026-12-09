@@ -88,6 +88,7 @@ print(json.dumps({"created":True}))
     ("enabled-memory", "installed_language_unavailable"),
     ("enabled-channel", "installed_language_unavailable"),
     ("missing-committed-memory", "review_provider_binding"),
+    ("missing-enabled-checklist", "installed_passive_declaration"),
     ("malformed", "installed_language_registry"),
 ])
 def test_native_installed_composition_without_language_image(tmp_path, provider, mode, stage):
@@ -123,6 +124,10 @@ def test_native_installed_composition_without_language_image(tmp_path, provider,
         if mode == "disabled-channel":
             source = source.replace("enabled = true", "enabled = false")
         manifest.write_text(source)
+    if mode == "missing-enabled-checklist":
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:checklist", "true", "fixture"))
     if mode == "missing-committed-memory":
         _legacy(root, """
 from pathlib import Path
@@ -185,3 +190,169 @@ print('{}')
                 process.wait(timeout=10)
     with (root / "packages/.runtime.lock").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _installed_checklist_cycle(root, question, expected_checkpoint):
+    import select
+    import socket
+
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+
+    executable = _build() / "native_resident_bootstrap_driver"
+    command = [str(executable), "dialogue-installed-native", "--runtime-root", str(root)]
+    env = _edge_environment()
+    env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+    if env.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+        log = root.parent / f"passive-memcheck-{expected_checkpoint}-{question is not None}.log"
+        command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                   "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", f"--log-file={log}", *command]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        assert select.select([process.stdout], [], [], 30)[0]
+        ready = json.loads(process.stdout.readline())
+        assert ready["event"] == "ready" and ready["checkpoint"] == expected_checkpoint, ready
+        maps = Path(f"/proc/{process.pid}/maps")
+        if maps.exists():
+            assert "libpython" not in maps.read_text()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(15)
+            peer.connect(str(root / "pal.sock"))
+            with peer.makefile("rb") as stream:
+                def send(request, text):
+                    peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": request,
+                                                       "text": text, "attachments": []}))
+                    replies = []
+                    while True:
+                        frame = read_sidecar_message_sync(stream)
+                        assert frame["request_id"] == request
+                        replies.append(frame)
+                        if frame["type"] in ("llm_done", "done", "error"):
+                            return replies
+
+                if question:
+                    assert send("question", question)[-1]["type"] == "llm_done"
+                assert send("quit", "/quit")[-1]["type"] == "done"
+        assert process.wait(timeout=30) == 0, process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def _checklist_install_fixture(root, url):
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                            "{}", "{}", "created", "original", None))
+    checkout = Path(__file__).resolve().parents[3]
+    source = (checkout / "src/pal/plugins_builtin/checklist/plugin.toml").read_text()
+    manifest = root / "plugins/_builtin/checklist/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    return db, manifest, source
+
+
+def test_installed_checklist_owner_tracks_exact_declared_state(tmp_path, provider):
+    from pal.memory.persistence.journal import open_resident_journal
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db, manifest, source = _checklist_install_fixture(root, url)
+    _installed_checklist_cycle(root, "first declared graph question", 0)
+    first = open_resident_journal(root, read_only=True).read()
+    assert set(first["modules"]) == {"memory", "execution"}
+
+    manifest.write_text(source)
+    # A cold restore alone must not rewrite the authenticated checkpoint.
+    _installed_checklist_cycle(root, None, first["sequence"])
+    assert open_resident_journal(root, read_only=True).read() == first
+    _installed_checklist_cycle(root, "second declared graph question", first["sequence"])
+    second = open_resident_journal(root, read_only=True).read()
+    assert set(second["modules"]) == {"memory", "execution", "checklist"}
+    assert second["modules"]["checklist"] == {"schema_version": "1", "payload": {"plan": None}}
+    assert first["modules"]["execution"]["payload"]["turn_contexts"].items() <= second["modules"]["execution"]["payload"]["turn_contexts"].items()
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("plugin.enabled:checklist", "false", "fixture"))
+    _installed_checklist_cycle(root, "third declared graph question", second["sequence"])
+    third = open_resident_journal(root, read_only=True).read()
+    assert set(third["modules"]) == {"memory", "execution"}
+    assert second["modules"]["execution"]["payload"]["turn_contexts"].items() <= third["modules"]["execution"]["payload"]["turn_contexts"].items()
+    assert len(seen) == 3
+    assert all(question in json.dumps(seen[-1]) for question in (
+        "first declared graph question", "second declared graph question", "third declared graph question",
+    ))
+
+    # An incompatible enabled installed declaration is a cold rejection,
+    # never replaced by a default phantom module.
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE pal_runtime_settings SET setting_value='true' WHERE setting_key='plugin.enabled:checklist'")
+    manifest.write_text(source.replace('version = "1.0.0"', 'version = "9.9.9"'))
+    result = subprocess.run([str(_build() / "native_resident_bootstrap_driver"), "dialogue-installed-native",
+                             "--runtime-root", str(root)], env=_edge_environment(), text=True, capture_output=True, timeout=30)
+    assert result.returncode == 1 and json.loads(result.stdout.splitlines()[0])["stage"] == "installed_passive_declaration"
+    assert open_resident_journal(root, read_only=True).read() == third and len(seen) == 3
+
+
+def test_installed_checklist_retirement_preserves_nonempty_checkpoint(tmp_path, provider):
+    from pal.memory.persistence.journal import open_resident_journal
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db, manifest, source = _checklist_install_fixture(root, url)
+    driver = _build() / "native_dialogue_driver"
+    subprocess.run([str(driver), "--seed-passive", str(root)], check=True, timeout=10)
+    original = open_resident_journal(root, read_only=True).read()
+    assert set(original["modules"]) == {"memory", "checklist"}
+    assert original["modules"]["checklist"]["payload"]["plan"]
+    manifest.write_text(source)
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("plugin.enabled:checklist", "false", "fixture"))
+    command = [str(_build() / "native_resident_bootstrap_driver"), "dialogue-installed-native", "--runtime-root", str(root)]
+    result = subprocess.run(command, env=_edge_environment(), text=True, capture_output=True, timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 1 and not seen, records
+    assert records[0]["stage"] == "restore" and records[0]["fault"]["recovery_stage"] == "manifest"
+    assert records[0]["fault"]["module"] == "checklist"
+    assert "checklist" in records[0]["fault"]["extra_modules"]
+    assert open_resident_journal(root, read_only=True).read() == original
+
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE pal_runtime_settings SET setting_value='true' WHERE setting_key='plugin.enabled:checklist'")
+    _installed_checklist_cycle(root, "question after exact checklist restore", original["sequence"])
+    recovered = open_resident_journal(root, read_only=True).read()
+    assert set(recovered["modules"]) == {"memory", "checklist", "execution"}
+    assert recovered["modules"]["checklist"] == original["modules"]["checklist"]
+    assert len(seen) == 1 and "private checklist note" in json.dumps(seen[0])
+
+
+@pytest.mark.parametrize("previous_modules", [("memory",), ("memory", "checklist")])
+def test_installed_core_only_reconciles_known_empty_predecessor(tmp_path, provider, previous_modules):
+    from pal.memory.persistence.journal import open_resident_journal
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _run
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    _checklist_install_fixture(root, url)
+    build = _build()
+    def artifact(identity):
+        return {"identity": identity, "path": str(next(build.glob(f"pal_model_{identity}.*"))),
+                "revision": "explicit-test"}
+    manifest = root / "explicit.json"
+    manifest.write_text(json.dumps({
+        "schema": "pal.native.dialogue.v4", "modules": list(previous_modules),
+        "shapes": [artifact("openai_completion")], "assemblies": [artifact("default_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True},
+    }))
+    _run(build / "pal-native", root, "old declared history\n/quit\n", extra=("--deployment", str(manifest)))
+    previous = open_resident_journal(root, read_only=True).read()
+    assert set(previous["modules"]) == set(previous_modules)
+    if "checklist" in previous_modules:
+        assert previous["modules"]["checklist"]["payload"] == {"plan": None}
+    manifest.unlink()
+    _installed_checklist_cycle(root, "new core-only history", previous["sequence"])
+    current = open_resident_journal(root, read_only=True).read()
+    assert set(current["modules"]) == {"memory", "execution"}
+    assert len(seen) == 2 and "old declared history" in json.dumps(seen[-1])
+    assert "old declared history" not in json.dumps(current["modules"]["execution"])

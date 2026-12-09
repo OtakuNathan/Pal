@@ -18,18 +18,28 @@ struct ColdMemory {
   std::vector<std::string> conversation_turns;
 };
 
-// The actual built-in passive module declaration. This is also the
-// target of the one explicit predecessor introduction below.
+// The supported built-in passive module schemas. Actual installed
+// composition selects the desired roster separately from these facts.
 inline persistence::manifest::Module memory_declaration() { return {"memory", "6", {"1", "2", "3", "4", "5", "6"}, 100}; }
 inline persistence::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
 inline persistence::manifest::Module execution_declaration() { return {"execution", "2", {"2"}, 200}; }
 inline std::vector<persistence::manifest::Module> installed_passive_roster() {
   return {memory_declaration(), checklist_declaration(), execution_declaration()};
 }
-// Only the installed native bootstrap declares this one-time cold
-// module introduction. Explicit deployment and detached diagnostics
-// retain their exact requested roster.
-enum class ColdRosterUpgrade { none, passive_execution_v2 };
+inline std::vector<persistence::manifest::Module> declared_passive_roster(bool checklist) {
+  if(checklist) return installed_passive_roster();
+  return {memory_declaration(), execution_declaration()};
+}
+// An owning selection made from the admitted installation, never from
+// the stored checkpoint. The scope of this contract is passive owners.
+struct InstalledPassiveRoster {
+  std::vector<persistence::manifest::Module> modules;
+};
+// Explicit cold roster policies. The fixed comparison bundle keeps
+// its original introduction policy; installed composition can also
+// select or retire an exactly empty Checklist. Explicit diagnostics
+// retain their exact roster unless that installed policy is selected.
+enum class ColdRosterUpgrade { none, passive_execution_v2, declared_passive_v2 };
 struct ColdRestoreInput {
   persistence::manifest::Query descriptors;
   std::vector<std::string> replay_shapes; // registered replay identities of the composition
