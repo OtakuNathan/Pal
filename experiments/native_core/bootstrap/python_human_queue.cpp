@@ -153,10 +153,10 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
-    bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false;
+    bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false;
     if(PyTuple_CheckExact(row)) {
       auto n = PyTuple_GET_SIZE(row);
-      if((n != 2 && n != 3 && n != 4 && n != 5) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if((n != 2 && n != 3 && n != 4 && n != 5 && n != 6) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
       if(n >= 3) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
         sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
@@ -167,10 +167,15 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
         model_confirmation = PyTuple_GET_ITEM(row, 3) == Py_True;
         if(model_confirmation && !interactive) return {};
       }
-      if(n == 5) {
+      if(n >= 5) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 4))) return {};
         cache_notice = PyTuple_GET_ITEM(row, 4) == Py_True;
         if(cache_notice && !interactive) return {};
+      }
+      if(n == 6) {
+        if(!PyBool_Check(PyTuple_GET_ITEM(row, 5))) return {};
+        cache_hot_result = PyTuple_GET_ITEM(row, 5) == Py_True;
+        if(cache_hot_result && !cache_notice) return {};
       }
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -181,7 +186,7 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
       return {};
     }
     if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice)) return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice, model_confirmation, cache_notice};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice, model_confirmation, cache_notice, cache_hot_result};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -267,6 +272,11 @@ template <> struct py_backend::converter<b::QueuedCacheNotice> {
                                  Backend::converter<std::string>::to(ctx, std::move(item.dismiss)),
                                  Backend::converter<std::string>::to(ctx, std::move(item.disable)), static_cast<unsigned long long>(item.context_tokens),
                                  static_cast<unsigned long long>(item.remaining_seconds), b::cache_notice_reason(item.fallback).data());
+          } else if constexpr(std::is_same_v<T, b::CacheHotResult>) {
+            auto* proposal = item.proposal ? Backend::converter<std::string>::to(ctx, std::move(*item.proposal)) : Py_NewRef(Py_None);
+            if(!proposal) return nullptr;
+            return Py_BuildValue("(sNsNO)", "result", Backend::converter<std::string>::to(ctx, std::move(item.identity)),
+                                 b::cache_hot_outcome(item.outcome).data(), proposal, item.proposal_unconfirmed ? Py_True : Py_False);
           } else return Py_BuildValue("(sN)", "withdraw", Backend::converter<std::string>::to(ctx, std::move(item.identity)));
         },
         std::move(value.projection));
@@ -332,7 +342,8 @@ class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
   Backend::context_t open_, input_, snapshot_, submit_, notice_, cache_, receipt_, close_;
   int fd_ = -1;
-  bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false;
+  bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false,
+       cache_hot_result_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
@@ -368,6 +379,7 @@ public:
       sleep_notice_ = receipt.sleep_notice;
       model_confirmation_ = receipt.model_confirmation;
       cache_notice_ = receipt.cache_notice;
+      cache_hot_result_ = receipt.cache_hot_result;
       if(cache_notice_) cache_ = portal::import_from<portal::import_symbols::submit_cache_notice, Backend::context_t>(module);
       if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
@@ -377,6 +389,7 @@ public:
   bool model_confirmation_capable() const noexcept override { return model_confirmation_; }
   bool sleep_notice_capable() const noexcept override { return sleep_notice_; }
   bool cache_notice_capable() const noexcept override { return cache_notice_; }
+  bool cache_hot_result_capable() const noexcept override { return cache_hot_result_; }
   LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
     if(!cache_notice_) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [&] { return portal::call_submit_cache_notice(cache_, ticket_, std::move(value)); });
@@ -406,6 +419,7 @@ public:
     sleep_notice_ = false;
     model_confirmation_ = false;
     cache_notice_ = false;
+    cache_hot_result_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

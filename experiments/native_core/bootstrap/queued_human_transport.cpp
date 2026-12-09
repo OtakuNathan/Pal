@@ -66,6 +66,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   std::map<std::uint64_t, Active> active_;
   std::deque<Credit> pending_;
   std::optional<channel::UserRoute> observed_;
+  bool hot_result_admitted_ = false;
   struct CacheRoute {
     channel::UserRoute route;
     bool withdraw_pending = false;
@@ -281,6 +282,7 @@ public:
   bool interaction_capable() const noexcept override { return opened_ && !closing_ && port_->interaction_capable(); }
   bool model_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->model_confirmation_capable(); }
   bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
+  bool cache_hot_result_capable() const noexcept override { return opened_ && !closing_ && port_->cache_hot_result_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
@@ -335,8 +337,11 @@ public:
     auto snapshot = port_->route_snapshot({request, found->second.token, remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())});
     if(!snapshot.reply_target || !field(*snapshot.reply_target)) return {};
     auto scope = endpoint + ":" + found->second.actor;
-    if(remember && (port_->sleep_notice_capable() || port_->cache_notice_capable()))
-      observed_ = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target, scope, std::move(request)};
+    if(remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())) {
+      auto next = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target, scope, std::move(request)};
+      if(!observed_ || *observed_ != next) hot_result_admitted_ = false;
+      observed_ = std::move(next);
+    }
     return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
   }
   LocalDeliveryCode maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept override {
@@ -356,6 +361,27 @@ public:
   LocalDeliveryCode cache_notice(channel::UserRoute route, CacheNoticeProjection value, CacheNoticeDone done) noexcept override {
     if(!opened_ || closing_ || failure_ || !done || !port_->cache_notice_capable() || !route.correlation) return LocalDeliveryCode::wrong_route;
     if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    if(auto* result = std::get_if<CacheHotResult>(&value)) {
+      if(!cache_hot_result_capable() || !observed_ || *observed_ != route || hot_result_admitted_) return LocalDeliveryCode::wrong_route;
+      if(!result->identity.starts_with("cache_warm_") || result->identity.size() > 256 || !field(result->identity) ||
+         cache_hot_outcome(result->outcome).empty() || ((result->proposal || result->proposal_unconfirmed) && result->outcome != CacheHotOutcome::compacted) ||
+         (result->proposal && (result->proposal_unconfirmed || result->proposal->empty() || result->proposal->size() > 1024 * 1024 ||
+                               result->proposal->find('\0') != std::string::npos)))
+        return LocalDeliveryCode::invalid_frame;
+      const auto ticket = next_ticket_;
+      auto code = port_->submit_cache_notice({ticket, *route.correlation, route.reply_target, std::move(value)});
+      if(code != LocalDeliveryCode::ok) {
+        if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) fault();
+        return code;
+      }
+      hot_result_admitted_ = true;
+      ++next_ticket_;
+      uv_update_time(loop_);
+      pending_.push_back({ticket, {}, 1, LocalDeliveryKind::terminal, uv_now(loop_) + receipt_timeout_ms, std::move(done)});
+      arm_deadline();
+      notify();
+      return code;
+    }
     const bool showing = std::holds_alternative<CacheNoticeCard>(value);
     auto identity = std::visit([](auto const& item) { return item.identity; }, value);
     if(!identity.starts_with("cache_warm_") || identity.size() > 256 || !field(identity)) return LocalDeliveryCode::invalid_frame;

@@ -741,9 +741,11 @@ def test_native_physical_cache_notice_port_exact_detached_route(tmp_path):
                             capture_output=True, text=True, env=_edge_environment("cache-notice-native"), timeout=20)
     assert result.returncode == 0, (result.stdout, result.stderr)
     values = [json.loads(line) for line in result.stdout.splitlines()]
-    notices = [value for value in values if value["event"] in ("cache_notice", "cache_notice_withdraw")]
+    notices = [value for value in values if value["event"] in ("cache_notice", "cache_notice_withdraw", "cache_hot_result")]
     assert notices == [
         {"event": "cache_notice", "request": "python-private-0",
          "frames": [["cache_notice", "cache_warm_fixture", "compact-token", "dismiss-token", "disable-token", "50000", "60", "none"]]},
+        {"event": "cache_hot_result", "request": "python-private-0",
+         "frames": [["cache_hot_result", "cache_warm_result", "compacted", "", "0"]]},
         {"event": "cache_notice_withdraw", "request": "python-private-0", "frames": [["cache_notice_withdraw", "cache_warm_fixture"]]},
     ]

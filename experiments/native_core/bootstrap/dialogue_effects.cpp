@@ -885,6 +885,11 @@ public:
     // Withdrawal is a physical retirement obligation, even during a new turn.
     return sink_->cache_notice(std::move(route), std::move(value), std::move(done));
   }
+  CacheNoticeSubmission cache_hot_result(channel::UserRoute route, CacheHotResult value, std::optional<CompactProposalDraft> proposal,
+                                         std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !sink_ || !done || active_ || pending_ || side_ || catalogue_done_) return CacheNoticeSubmission::absent;
+    return sink_->cache_hot_result(std::move(route), std::move(value), std::move(proposal), std::move(done));
+  }
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
     sink_->quiesce();
@@ -1042,6 +1047,10 @@ bool DialogueTextEffects::maintenance_notice(channel::UserRoute route, std::func
 }
 CacheNoticeSubmission DialogueTextEffects::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
   return impl_->cache_notice(std::move(route), std::move(value), std::move(done));
+}
+CacheNoticeSubmission DialogueTextEffects::cache_hot_result(channel::UserRoute route, CacheHotResult value, std::optional<CompactProposalDraft> proposal,
+                                                            std::function<void(bool)> done) noexcept {
+  return impl_->cache_hot_result(std::move(route), std::move(value), std::move(proposal), std::move(done));
 }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }

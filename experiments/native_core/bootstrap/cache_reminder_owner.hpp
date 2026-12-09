@@ -22,6 +22,7 @@ public:
   using Observe = std::function<Enqueue(std::function<void(std::optional<Observation>)>)>;
   using Present = std::function<CacheNoticeSubmission(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>)>;
   using Report = std::function<void(std::string)>;
+  using HotPresent = std::function<CacheNoticeSubmission(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>)>;
 
 private:
   using S = Machine::State;
@@ -45,10 +46,15 @@ private:
   Observe observe_;
   Present present_;
   Report report_;
+  HotPresent hot_present_;
   const std::thread::id owner_ = std::this_thread::get_id();
   std::optional<channel::UserRoute> latest_;
   std::string latest_turn_;
+  bool latest_hot_capable_ = false;
   std::optional<cache_paid::Owner> paid_;
+  std::optional<channel::UserRoute> paid_route_;
+  std::optional<std::string> hot_publication_;
+  std::optional<bool> hot_receipt_;
   struct FailedRenewal {
     model::reminder::DeadlineKey key;
     double expires_at;
@@ -111,6 +117,7 @@ private:
     if(forget) {
       latest_.reset();
       latest_turn_.clear();
+      latest_hot_capable_ = false;
     }
     if(paid_) paid_->retire();
     failed_renewal_.reset();
@@ -281,11 +288,12 @@ private:
           warn("Paid cache deadline identity mismatch.");
           return;
         }
-        if(paid->action != model::keepalive::Decision::heartbeat) {
-          warn("Paid cache hot compact is not mounted.");
-          return;
-        }
-        if(!paid_ || !paid_->open(std::move(*paid))) warn("Paid cache deadline admission refused.");
+        if(paid->action == model::keepalive::Decision::compact && !latest_hot_capable_)
+          return warn("Paid hot Compact requires an explicitly admitted physical result capability.");
+        if(!paid_ || (paid->action == model::keepalive::Decision::compact && !hot_present_)) return warn("Paid cache deadline admission refused.");
+        auto opened = paid_->open(std::move(*paid));
+        if(paid_->busy()) paid_route_ = std::move(request.route);
+        if(!opened) warn("Paid cache deadline admission refused.");
         return;
       }
     }
@@ -333,29 +341,56 @@ private:
     }
   }
 
+  void publish_hot(channel::UserRoute route, cache_paid::Owner::Joined joined) {
+    auto receipt = std::move(joined.hot);
+    auto current = latest_ && *latest_ == route && latest_turn_ == joined.plan.key.turn;
+    // A cancelled action never manufactures a successful Compact. A
+    // late demand cannot hide an already durable commit.
+    if(receipt && receipt->cancelled) return;
+    auto outcome = receipt ? receipt->outcome : joined.action_admitted ? CacheHotOutcome::failed : CacheHotOutcome::unavailable;
+    if(outcome != CacheHotOutcome::compacted && (!current || stopping_)) return;
+    if(current) invalidate(true);
+    auto id = token();
+    if(!id || !hot_present_ || hot_publication_) return warn("Paid hot Compact result admission unavailable.", true);
+    hot_publication_ = "cache_warm_" + *id;
+    auto admitted = hot_present_(std::move(route), CacheHotResult{*hot_publication_, outcome, {}}, receipt ? std::move(receipt->proposal) : std::nullopt,
+                                 [this, id = *hot_publication_](bool confirmed) {
+                                   if(!on_owner()) return;
+                                   if(hot_publication_ != id || hot_receipt_) return warn("Paid hot Compact result receipt mismatch.", true);
+                                   hot_receipt_ = confirmed;
+                                 });
+    if(admitted != CacheNoticeSubmission::accepted) {
+      hot_publication_.reset();
+      warn("Paid hot Compact result not confirmed.", true);
+    }
+  }
+
 public:
   Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report, cache_paid::Owner::Run run = {},
-        cache_paid::Owner::Cancel cancel_paid = {})
-      : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)), present_(std::move(present)), report_(std::move(report)) {
-    if(run && cancel_paid) paid_.emplace(schedule_, cancel_, std::move(run), std::move(cancel_paid), report_);
+        cache_paid::Owner::Cancel cancel_paid = {}, cache_paid::Owner::HotRun hot_run = {}, cache_paid::Owner::HotCancel hot_cancel = {},
+        HotPresent hot_present = {})
+      : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)), present_(std::move(present)), report_(std::move(report)),
+        hot_present_(std::move(hot_present)) {
+    if(run && cancel_paid) paid_.emplace(schedule_, cancel_, std::move(run), std::move(cancel_paid), report_, std::move(hot_run), std::move(hot_cancel));
   }
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
-  bool observing() const noexcept { return query_.has_value() || (paid_ && paid_->observing()); }
+  bool observing() const noexcept { return query_.has_value() || hot_publication_.has_value() || (paid_ && paid_->observing()); }
   bool stopping() const noexcept { return stopping_; }
   bool drained() const noexcept {
-    return stopping_ && (!paid_ || !paid_->busy()) && !entry_ && !query_ && !query_receipt_ && orphan_.empty() && cancelling_.empty() && timers_.empty() &&
-           physical_.empty();
+    return stopping_ && (!paid_ || !paid_->busy()) && !paid_route_ && !hot_publication_ && !hot_receipt_ && !entry_ && !query_ && !query_receipt_ &&
+           orphan_.empty() && cancelling_.empty() && timers_.empty() && physical_.empty();
   }
   bool clean() const noexcept { return clean_ && (!paid_ || paid_->clean()); }
   void activity() {
     if(on_owner() && !stopping_) invalidate(true);
   }
-  void settled(channel::UserRoute route, std::string turn = {}) {
+  void settled(channel::UserRoute route, std::string turn = {}, bool hot_capable = false) {
     if(!on_owner() || stopping_) return;
     invalidate(true);
     latest_ = std::move(route);
     latest_turn_ = std::move(turn);
+    latest_hot_capable_ = hot_capable;
     requested_ = true;
   }
   void changed(model::cache_configuration::View previous, model::cache_configuration::View current) {
@@ -370,11 +405,20 @@ public:
   }
   void pump(bool idle, bool demand = false) {
     if(!on_owner()) return;
+    if(hot_receipt_) {
+      if(!*hot_receipt_) warn("Paid hot Compact result physical publication unconfirmed.", true);
+      hot_receipt_.reset();
+      hot_publication_.reset();
+    }
     if(paid_ && paid_->busy()) {
       if(demand && latest_) invalidate(true);
       paid_->pump(idle && !stopping_, demand || stopping_);
-      if(auto joined = paid_->take_joined(); joined && !joined->retired && latest_ && latest_turn_ == joined->plan.key.turn && !stopping_) {
-        if(joined->outcome) {
+      if(auto joined = paid_->take_joined()) {
+        auto route = std::exchange(paid_route_, {});
+        if(joined->plan.action == model::keepalive::Decision::compact) {
+          if(route) publish_hot(std::move(*route), std::move(*joined));
+          else warn("Paid hot Compact saved route unavailable.", true);
+        } else if(!joined->retired && latest_ && latest_turn_ == joined->plan.key.turn && !stopping_ && joined->outcome) {
           auto& receipt = *joined->outcome;
           if(receipt.code == model::PaidHeartbeatCode::renewed && receipt.account.id == joined->plan.key.account && receipt.account.accepted &&
              receipt.accounted && receipt.accounting == model::usage::Code::ok && !receipt.physical_cleanup && !receipt.carrier_cleanup &&
@@ -408,7 +452,7 @@ public:
     }
     joined_query(idle);
     cleanup();
-    if(stopping_ || query_ || (paid_ && paid_->busy())) return;
+    if(stopping_ || query_ || hot_publication_ || (paid_ && paid_->busy())) return;
     if(entry_ && entry_->life->state() == S::Due) {
       if(idle) request({revision_, false, entry_->route});
       else retry();

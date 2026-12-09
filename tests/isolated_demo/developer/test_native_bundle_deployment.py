@@ -75,7 +75,7 @@ def provider(request, compact_gate, tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
-            if mode == "cache_hot_compact":
+            if mode in {"cache_hot_compact", "cache_hot_compact_failed", "cache_hot_compact_cancel", "cache_hot_compact_proposal"}:
                 assert self.path.endswith("/responses") and not body.get("tools")
                 heartbeat = body["max_output_tokens"] == 16
                 compact = "Produce a bounded continuity checkpoint" in json.dumps(body)
@@ -84,6 +84,17 @@ def provider(request, compact_gate, tmp_path):
                                        "summary": {"summary": "Private hot checkpoint."},
                                        "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
                                        "retained_result_refs": []})
+                    if mode == "cache_hot_compact_proposal":
+                        document = json.loads(text)
+                        document["memory_candidates"] = [{"kind": "fact", "title": "Private hot candidate",
+                            "summary": "Private hot body", "source_excerpt": "Private hot source", "topics": ["fixture"]}]
+                        text = json.dumps(document)
+                    if mode == "cache_hot_compact_failed":
+                        text = "invalid compact candidate"
+                    if mode == "cache_hot_compact_cancel":
+                        import time
+                        (tmp_path / "paid-start").touch()
+                        time.sleep(.6)
                 else:
                     text = "PING" if heartbeat else "answer 1" if len(seen) == 1 else "answer 2"
                 answer = {"id": f"resp_{len(seen)}", "object": "response", "model": body["model"], "status": "completed",

@@ -1,15 +1,12 @@
 #pragma once
 #include "../history/compact_checkpoint.hpp"
+#include "compact_proposal_draft.hpp"
 
 namespace pal::native_v1::bootstrap {
 // The portable semantic checkpoint schema remains the validation authority.
 // This is an ordinary-text candidate only, with neither references nor
 // provider/tool authority. The digest binds the validated document to
 // the READY run and the subsequent durable archive receipt.
-// Detached owner-side proposal, never part of the L/R semantic summary.
-struct CompactProposalDraft {
-  std::string batch, candidates, diagnostics;
-};
 struct CompactTextCandidate {
   std::string identity, rendered;
   ir::TextSummaryRecord summary;

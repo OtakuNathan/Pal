@@ -63,6 +63,9 @@ public:
   virtual CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept {
     return CacheNoticeSubmission::absent;
   }
+  virtual CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>) noexcept {
+    return CacheNoticeSubmission::absent;
+  }
   virtual void quiesce() noexcept {}
   virtual ~DialogueTextSink() = default;
 };
@@ -161,6 +164,7 @@ public:
   // catalogue receipt has been joined, even during Resident shutdown.
   bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept;
   CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept;
+  CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>) noexcept;
   void quiesce(std::function<void()> joined) noexcept;
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;

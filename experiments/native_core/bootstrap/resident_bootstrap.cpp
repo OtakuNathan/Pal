@@ -94,6 +94,7 @@ class CommonTextService final : public LoopService {
   std::optional<channel::HubDirectory> channel_directory_;
   std::optional<std::uint64_t> ticket_;
   std::optional<HumanResidentContinuation> continuation_;
+  std::optional<m::budget::PaidHotCompact> active_hot_;
   struct ConfigurationWatch {
     uv_poll_t handle{};
     CommonTextService* owner;
@@ -150,8 +151,8 @@ class CommonTextService final : public LoopService {
       value["activation"] = "live";
       value["timer_owner"] = "estimated_reminder";
     } else if(mode == "keep-alive") {
-      value["activation"] = "partial";
-      value["timer_owner"] = "paid_heartbeat";
+      value["activation"] = "live";
+      value["timer_owner"] = "paid_heartbeat_and_compact";
     }
   }
   static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool cache_mounted = false) {
@@ -850,6 +851,82 @@ class CommonTextService final : public LoopService {
                                     }};
                               });
   }
+  cache_paid::Owner::HotReceipt hot_result(HumanResidentReply value) {
+    cache_paid::Owner::HotReceipt result{CacheHotOutcome::unavailable, false, !value.transport && !value.followup, {}};
+    if(auto* compact = std::get_if<DialogueCompactReport>(&value.reply)) {
+      bool complete = compact_complete(*compact);
+      result.outcome = complete                                      ? CacheHotOutcome::compacted
+                       : compact->extent == m::Extent::not_submitted ? CacheHotOutcome::unavailable
+                                                                     : CacheHotOutcome::failed;
+      result.cancelled = compact->cancelled && !compact->installed && !compact->failure && !compact->cleanup;
+      result.clean &= compact->ready && !compact->cleanup && !compact->outstanding_stream && !compact->outstanding_attempt && !compact->accounting_failure;
+      if(compact->accounting_failure)
+        report({{"event", "native_paid_hot_compact_accounting_failed"}, {"code", static_cast<int>(*compact->accounting_failure)}});
+      if(complete) result.proposal = std::move(compact->proposal);
+    } else if(value.transport) {
+      result.outcome = CacheHotOutcome::failed;
+    }
+    // Keep the real typed domain diagnostic, not a fabricated successful
+    // user-control reply. Presentation never contains the proposal body.
+    auto diagnostic = [this](DisplayKind, Json event) {
+      report({{"event", "native_paid_hot_compact"}, {"receipt", std::move(event)}});
+      return true;
+    };
+    (void)present(diagnostic, std::move(value.reply));
+    if(value.followup) (void)present(diagnostic, std::move(*value.followup));
+    return result;
+  }
+  Enqueue cache_hot_compact(m::budget::PaidHotCompact input, cache_paid::Owner::HotDone done) {
+    if(!cache_ready() || !done || !host_ || !ticket_ || active_hot_) return Enqueue::full;
+    auto step = host_->begin_text_hot_compact(*ticket_, input);
+    if(auto* refused = std::get_if<HumanResidentReply>(&step)) {
+      done(hot_result(std::move(*refused)));
+      return Enqueue::queued;
+    }
+    auto query = std::get<HumanResidentQuery>(std::move(step));
+    active_hot_ = std::move(input);
+    continuation_.emplace(std::move(query.next));
+    auto admitted = effects_.catalogue(
+        std::move(query.input),
+        [this, done = std::move(done)](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
+          auto next = std::exchange(continuation_, {});
+          if(!next)
+            return DialogueControlPublication{DropDialogueRecipe{}, {}, [this, done = std::move(done)](std::optional<DialogueCode>) {
+                                                active_hot_.reset();
+                                                done({});
+                                              }};
+          auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
+          if(auto* work = std::get_if<HumanResidentQuery>(&advanced)) {
+            continuation_.emplace(std::move(work->next));
+            return std::move(work->input);
+          }
+          auto final = std::get<HumanResidentReply>(std::move(advanced));
+          auto recipe = std::move(final.recipe);
+          auto generation = final.catalogue_generation;
+          auto receipt = hot_result(std::move(final));
+          return DialogueControlPublication{std::move(recipe), generation,
+                                            [this, done = std::move(done), receipt = std::move(receipt)](std::optional<DialogueCode> failed) mutable {
+                                              active_hot_.reset();
+                                              if(failed) receipt.clean = false;
+                                              done(std::move(receipt));
+                                            }};
+        });
+    if(admitted != Enqueue::queued) {
+      active_hot_.reset();
+      continuation_.reset();
+      if(!host_->abandon_text_control(*ticket_)) return Enqueue::closed;
+    }
+    return admitted;
+  }
+  DialogueHotCancel cache_hot_cancel(m::budget::PaidHotCompact permit) {
+    if(active_hot_ != permit) return DialogueHotCancel::stale;
+    if(continuation_) {
+      if(auto* profile = std::get_if<HumanProfileRead>(&*continuation_))
+        return profile->cancel_hot(std::move(permit)) ? DialogueHotCancel::accepted : DialogueHotCancel::stale;
+      if(std::holds_alternative<HumanRecipeRebind>(*continuation_)) return DialogueHotCancel::too_late;
+    }
+    return effects_.cancel_hot_compact(std::move(permit));
+  }
   void cache_tick(bool idle, bool demand = false) {
     if(!cache_owner_) return;
     cache_owner_->pump(idle && cache_ready(), demand);
@@ -1234,15 +1311,20 @@ public:
           },
           [this](std::string diagnostic) { report({{"event", "cache_reminder_diagnostic"}, {"diagnostic", std::move(diagnostic)}}); },
           [this](m::PaidHeartbeat input, cache_paid::Owner::Done done) { return cache_heartbeat(std::move(input), std::move(done)); },
-          [this](m::PaidHeartbeatCancel input, cache_paid::Owner::CancelDone done) { return effects_.cancel_paid(std::move(input), std::move(done)); });
+          [this](m::PaidHeartbeatCancel input, cache_paid::Owner::CancelDone done) { return effects_.cancel_paid(std::move(input), std::move(done)); },
+          [this](m::budget::PaidHotCompact input, cache_paid::Owner::HotDone done) { return cache_hot_compact(std::move(input), std::move(done)); },
+          [this](m::budget::PaidHotCompact input) { return cache_hot_cancel(std::move(input)); },
+          [this](channel::UserRoute route, CacheHotResult result, std::optional<CompactProposalDraft> proposal, std::function<void(bool)> done) {
+            return effects_.cache_hot_result(std::move(route), std::move(result), std::move(proposal), std::move(done));
+          });
       cache_port = LocalCacheReminderPort{[this](bool idle, bool demand) { cache_tick(idle, demand); },
                                           [this] { return cache_owner_ && cache_owner_->observing(); },
                                           [this] { return cache_owner_ && cache_owner_->stopping(); },
                                           [this] {
                                             if(cache_owner_) cache_owner_->activity();
                                           },
-                                          [this](channel::UserRoute route, std::string turn) {
-                                            if(cache_owner_) cache_owner_->settled(std::move(route), std::move(turn));
+                                          [this](channel::UserRoute route, std::string turn, bool hot_capable) {
+                                            if(cache_owner_) cache_owner_->settled(std::move(route), std::move(turn), hot_capable);
                                           },
                                           [this](HumanInteractionSelection selection, channel::UserRoute route, std::uint64_t scope, LocalCatalogueDone done) {
                                             return cache_selection(std::move(selection), std::move(route), scope, std::move(done));

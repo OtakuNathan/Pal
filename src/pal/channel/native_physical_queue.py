@@ -31,7 +31,8 @@ NativeReceipt = tuple[int, int, int]
 
 CacheNoticeShow = tuple[Literal["show"], str, str, str, str, int, int, str]
 CacheNoticeWithdraw = tuple[Literal["withdraw"], str]
-CacheNoticeProjection = CacheNoticeShow | CacheNoticeWithdraw
+CacheHotResult = tuple[Literal["result"], str, Literal["compacted", "unavailable", "failed"], str | None, bool]
+CacheNoticeProjection = CacheNoticeShow | CacheNoticeWithdraw | CacheHotResult
 NativeCacheNotice = tuple[int, str, str, CacheNoticeProjection]
 
 # Fixed detached Memory maintenance presentation; no caller-provided text.
@@ -75,6 +76,22 @@ def _opaque(value: object) -> bool:
 def valid_cache_projection(value: CacheNoticeProjection) -> bool:
     if not isinstance(value, tuple) or len(value) < 2 or not _opaque(value[1]) or not value[1].startswith("cache_warm_"):
         return False
+    if value[0] == "result":
+        if len(value) != 5:
+            return False
+        _, _, outcome, proposal, unconfirmed = value
+        if proposal is not None:
+            if not isinstance(proposal, str) or not proposal or "\0" in proposal:
+                return False
+            try:
+                if len(proposal.encode("utf-8")) > 1024 * 1024:
+                    return False
+            except UnicodeError:
+                return False
+        return (outcome in ("compacted", "unavailable", "failed")
+                and type(unconfirmed) is bool
+                and (not unconfirmed and proposal is None or outcome == "compacted")
+                and (proposal is None or not unconfirmed))
     if value[0] == "withdraw":
         return len(value) == 2
     if value[0] != "show" or len(value) != 8:
@@ -98,14 +115,16 @@ class NativePhysicalQueue:
     CAPACITY = 64
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False, cache_notice: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
         self._sleep_notice = sleep_notice
         self._cache_notice = cache_notice
+        self._cache_hot_result = cache_hot_result
         self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
+        self._hot_result_admitted = False
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
         self._output: deque[NativePresentation | _SleepNotice | _CacheNotice] = deque()
@@ -212,7 +231,10 @@ class NativePhysicalQueue:
         # not the latest merely buffered ingress. Keep one bounded handle
         # after terminal delivery, and never reconstruct it from JSON.
         if (self._sleep_notice or self._cache_notice) and remember is True:
-            self._observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
+            observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
+            if self._observed != observed:
+                self._hot_result_admitted = False
+            self._observed = observed
         return route[2]
 
     def submit_sleep_notice(self, ticket: int, request: str, target: str) -> int:
@@ -228,6 +250,14 @@ class NativePhysicalQueue:
                 or type(ticket) is not int or not 0 < ticket < (1 << 64) or not valid_cache_projection(projection)):
             return -1
         identity = projection[1]
+        if projection[0] == "result":
+            route = self._observed
+            if (not self._cache_hot_result or route is None or route.request != request or route.target != target or self._hot_result_admitted):
+                return -1
+            code = self._admit(_CacheNotice(ticket, route, projection))
+            if code == 0:
+                self._hot_result_admitted = True
+            return code
         if projection[0] == "show":
             route = self._observed
             if (route is None or route.request != request or route.target != target
@@ -300,7 +330,20 @@ class NativePhysicalQueue:
         presentation = self._output.popleft()
         request: str | None
         frames: tuple[NativeFrame, ...]
-        if isinstance(presentation, _CacheNotice):
+        if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "result":
+            projection = presentation.projection
+            if self._observed != presentation.route or self._failed:
+                self._receipts.append((presentation.ticket, 1, 0))
+                self._wake()
+                return True
+            _, identity, outcome, proposal, unconfirmed = projection
+            handle = deepcopy(presentation.route.handle)
+            frames = (("cache_hot_result", identity, outcome, proposal or "", "1" if unconfirmed else "0"),)
+            ticket = presentation.ticket
+            extent = 1
+            kind = "cache_hot_result"
+            request = None
+        elif isinstance(presentation, _CacheNotice):
             projection = presentation.projection
             identity = projection[1]
             retained = self._cache_routes.get(identity)

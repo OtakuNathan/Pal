@@ -15626,3 +15626,72 @@ The exact timer -> fixed resident operation -> physical result/Memory
 proposal delivery connection remains unmounted; this change only
 establishes and tests the resident control continuation and cancellation
 boundary. No production activation; the 18-site source gate remains.
+
+### Actual Resident paid hot Compact and exact physical result publication
+
+The paid timer owner now launches the existing fixed typed hot Compact
+transaction (no synthetic slash or tool call), preserving the established
+generated deadline phase and FF timer ownership. The Common Resident
+retains the exact permit across Profile, Compact, and recipe publication;
+its cancellation matches that permit, and a late cancellation never
+removes a pending physical result or a durable commit. Usage-accounting
+and recipe-publication failures are separate from the actual installed
+checkpoint. No provider retry or cold semantic fallback is admitted.
+
+The Cache Reminder owner retains the original settled human route
+independently of subsequent human demand. A joined Compact can publish
+one fixed detached result, and the owner remains observing/draining
+until its actual physical receipt. The result path has no new reply
+handle, generic send or model/tool surface. Only a successfully
+installed proposal is passed to the existing Memory Review owner. The
+returned batch identity (not the input Compact source reference) is
+authoritative; after staging and actual physical card publication, the
+local adapter publishes that exact review binding for human decisions.
+Stage or physical failures are unconfirmed, not silently retried.
+A stale or duplicate physical result is refused at both the Native and
+Python queue boundaries. Physical language ABI 19; Telegram 0.3.10
+explicitly opts in to the new fixed result capability. A provider
+advertising only the old reminder capability cannot launch hot Compact
+on its route. Keep-alive mode presentation now identifies the mounted
+paid heartbeat and Compact timer owner.
+
+Checked Release/no-exceptions actual resident, configured native
+bootstrap driver, Dialogue/physical driver, and both deadline-owner
+drivers rebuilt. Four actual installed Telegram private-loopback cases
+passed on the final native guard build: automatic success and next
+generation with the summary, invalid candidate and old-history
+preservation, user demand cancellation during submission and next normal
+generation, and committed Memory candidate with actual native card
+selection updating the durable review decision. The last fixture proved
+the actual selected Memory provider and original Telegram route. Old
+paid heartbeat and unconfirmed-renewal reminder, manual reminder
+Compact, installed cache settings, and Portal detached-route fixture
+passed 5/5 after rebuilding the configured native bootstrap driver.
+Existing Python physical provider plus fixed Telegram result/reminder
+projection regressions 32/32. Both C++ notice/deadline owner drivers
+passed including late commit/demand, old capability refusal, cancelled
+action suppression and shutdown waiting for the exact result receipt.
+
+Generated CachePaidDeadlinePhase conformance and TLC three positive
+models plus eight expected mutants passed; the five new mutant
+obligations are wrong result route, publication before action join,
+commit after cancelled action, lost commit and release before result
+join. No handwritten lifecycle topology added.
+
+An unsuppressed installed hot Compact Memcheck success passed on the
+capability build before the final diagnostic/route guard tightening.
+The actual process had 240 definite and 1,504 possible bytes in the
+previously independently reproduced pydantic_core/rpds import
+allocations, zero indirect bytes, six loss contexts, no invalid memory
+access, and only the three standard descriptors remaining. This is not
+a whole-process zero-leak claim. Log:
+build/native-resident-cutover-direct/paid-installed-memcheck-hot-compact.log.
+The earlier direct native Dialogue-only hot success showed zero
+definite/indirect/possible loss and zero access errors.
+
+The paid heartbeat and automatic semantic Compact module is now mounted
+on the actual configured native human graph. The larger production
+source gate (18 old construction/effect sites), remaining agent/tool
+execution, extension publication/retirement, non-image artifact,
+Bunshin and full release verification remain outstanding. No production
+activation or external provider request.

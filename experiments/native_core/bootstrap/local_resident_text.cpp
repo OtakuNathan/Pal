@@ -145,6 +145,7 @@ class LocalResidentTextChannel::Impl {
     };
     std::vector<FailedProposal> failed_proposals;
     std::optional<channel::UserRoute> cache_route{};
+    bool cache_hot_capable = false;
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -190,6 +191,14 @@ class LocalResidentTextChannel::Impl {
     ReviewBinding binding;
   };
   std::vector<BoundReview> review_bindings_;
+  std::optional<std::pair<channel::UserRoute, HumanReplyRoute>> cache_authority_;
+  struct HotPublication {
+    channel::UserRoute route;
+    HumanReplyRoute scope;
+    CacheHotResult result;
+    std::function<void(bool)> done;
+  };
+  std::optional<HotPublication> hot_publication_;
   static constexpr std::size_t review_binding_limit = 64;
   LocalControlResolver classify_;
   LocalHumanBoundary retire_advice_;
@@ -500,6 +509,7 @@ class LocalResidentTextChannel::Impl {
     auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
     pending_->cache_route = std::move(cache_route);
+    pending_->cache_hot_capable = socket_->cache_hot_result_capable(route);
     auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
     else {
@@ -638,6 +648,7 @@ class LocalResidentTextChannel::Impl {
     if(phase_.state() == S::Closing) advance<E::Joined>();
     if(human_close_->failure && !report_.failure) report_.failure = std::move(human_close_->failure);
     report_.configuration_closed = !configuration_ || *configuration_close_;
+    if(hot_publication_) report_.system = UV_EBUSY;
     report_.closed = !report_.failure && !report_.system && report_.configuration_closed && !report_.configuration_failure;
     socket_.reset();
     configuration_.reset();
@@ -646,6 +657,7 @@ class LocalResidentTextChannel::Impl {
     review_ = {};
     catalogue_stage_.reset();
     review_bindings_.clear();
+    cache_authority_.reset();
     classify_ = {};
     retire_advice_ = {};
     status_ = {};
@@ -932,9 +944,13 @@ public:
       admission(std::move(admitted));
     }
     auto cache_route = std::move(pending_->cache_route);
+    auto scope = pending_->route;
+    auto hot_capable = pending_->cache_hot_capable;
     pending_.reset();
-    if(cache_route && cache_.settled && value.kind == ExitKind::completed && value.memory == MemoryStatus::closed && value.checkpoint == ClosePoint::saved)
-      cache_.settled(std::move(*cache_route), std::move(value.message));
+    if(cache_route && cache_.settled && value.kind == ExitKind::completed && value.memory == MemoryStatus::closed && value.checkpoint == ClosePoint::saved) {
+      cache_authority_.emplace(*cache_route, scope);
+      cache_.settled(std::move(*cache_route), std::move(value.message), hot_capable);
+    }
     wake();
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
@@ -949,6 +965,58 @@ public:
     if(code == LocalDeliveryCode::ok) return CacheNoticeSubmission::accepted;
     if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) return CacheNoticeSubmission::unconfirmed;
     return CacheNoticeSubmission::absent;
+  }
+  CacheNoticeSubmission publish_hot_result(HotPublication publication, std::optional<ReviewResponse> staged = {}) {
+    std::optional<ReviewBinding> binding;
+    if(staged) {
+      bool valid = staged->ok && staged->binding && !staged->binding->batch.empty() && staged->frames.size() == 2 &&
+                   std::holds_alternative<channel::Completed>(staged->frames.back());
+      auto* card = valid ? std::get_if<channel::InteractiveCard>(&staged->frames.front()) : nullptr;
+      if(card && card->mode == channel::InteractionMode::open) {
+        publication.result.proposal = std::move(card->projection);
+        binding = std::move(staged->binding);
+      } else {
+        ++report_.proposal_stage_failed;
+        publication.result.proposal_unconfirmed = true;
+      }
+    }
+    const bool stage_failed = publication.result.proposal_unconfirmed;
+    auto code = socket_->cache_notice(
+        std::move(publication.route), std::move(publication.result),
+        [this, scope = publication.scope, binding = std::move(binding), stage_failed, done = std::move(publication.done)](LocalDeliveryCode result) mutable {
+          if(binding) publish_binding(scope, std::move(*binding), result == LocalDeliveryCode::ok);
+          done(result == LocalDeliveryCode::ok && !stage_failed);
+          wake();
+        });
+    if(code == LocalDeliveryCode::ok) return CacheNoticeSubmission::accepted;
+    if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) return CacheNoticeSubmission::unconfirmed;
+    return CacheNoticeSubmission::absent;
+  }
+  CacheNoticeSubmission cache_hot_result(channel::UserRoute route, CacheHotResult value, std::optional<CompactProposalDraft> proposal,
+                                         std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !socket_ || !done || hot_publication_ || !cache_authority_ || cache_authority_->first != route) return CacheNoticeSubmission::absent;
+    HotPublication publication{route, cache_authority_->second, std::move(value), std::move(done)};
+    if(!proposal) return publish_hot_result(std::move(publication));
+    if(publication.result.outcome != CacheHotOutcome::compacted) return CacheNoticeSubmission::absent;
+    hot_publication_.emplace(std::move(publication));
+    ReviewRequest request{proposal->batch, {}, true, std::move(proposal)};
+    auto admitted = review_(std::move(request), std::move(route), [this](ReviewResponse staged) {
+      auto pending = std::exchange(hot_publication_, {});
+      if(!pending) return;
+      // The caller already owns an admitted publication. A local refusal
+      // after stage join must complete the same physical receipt.
+      auto done = pending->done;
+      if(publish_hot_result(std::move(*pending), std::move(staged)) != CacheNoticeSubmission::accepted) {
+        done(false);
+        wake();
+      }
+    });
+    if(admitted == Enqueue::queued) return CacheNoticeSubmission::accepted;
+    auto pending = std::exchange(hot_publication_, {});
+    if(!pending) return CacheNoticeSubmission::unconfirmed;
+    pending->result.proposal_unconfirmed = true;
+    ++report_.proposal_stage_failed;
+    return publish_hot_result(std::move(*pending));
   }
   void quiesce() noexcept {
     if(on_owner()) stop_admission();
@@ -1014,6 +1082,10 @@ bool LocalResidentTextChannel::maintenance_notice(channel::UserRoute route, std:
 }
 CacheNoticeSubmission LocalResidentTextChannel::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
   return impl_->cache_notice(std::move(route), std::move(value), std::move(done));
+}
+CacheNoticeSubmission LocalResidentTextChannel::cache_hot_result(channel::UserRoute route, CacheHotResult value, std::optional<CompactProposalDraft> proposal,
+                                                                 std::function<void(bool)> done) noexcept {
+  return impl_->cache_hot_result(std::move(route), std::move(value), std::move(proposal), std::move(done));
 }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }
 void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(std::move(done)); }

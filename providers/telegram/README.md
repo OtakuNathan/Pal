@@ -155,3 +155,15 @@ instead of claiming success. The independent resident mounts the actual estimate
 timer and exact human actions only when the Cache Reminder declaration
 is enabled. The physical capability alone cannot mount the business
 owner. Automatic paid keep-alive is a separate Model-owned obligation.
+
+### Native hot Compact result (0.3.10)
+
+The provider explicitly opts in to `cache_hot_result` in addition to the
+cache reminder card capability. The Resident may publish one detached
+fixed outcome on the exact previously selected ordinary reply route after
+the hot Compact transaction joins. No caller-supplied result text, new
+reply handle, or automatic retry is accepted. A committed Memory review
+projection may accompany a successful result; its native approval binding
+is published only after the complete physical receipt. An older provider
+which only advertises the reminder card capability does not authorize
+automatic hot Compact.

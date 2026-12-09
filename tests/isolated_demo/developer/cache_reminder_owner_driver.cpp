@@ -35,6 +35,11 @@ struct Harness {
   std::uint64_t next = 1, refuse_at = 0;
   unsigned busy = 0, shows = 0, paid_runs = 0;
   b::cache_paid::Owner::Done paid_done;
+  b::cache_paid::Owner::HotDone hot_done;
+  std::function<void(bool)> hot_published;
+  unsigned hot_cancels = 0;
+  b::DialogueHotCancel hot_cancel_result = b::DialogueHotCancel::too_late;
+  std::optional<b::CacheHotResult> hot_result;
   std::optional<std::uint64_t> shown_remaining;
   std::optional<b::CacheNoticeFallback> shown_reason;
   std::optional<b::CacheNoticeSubmission> show_result, withdrawal_result;
@@ -82,6 +87,22 @@ struct Harness {
             [](m::PaidHeartbeatCancel, b::cache_paid::Owner::CancelDone done) {
               done(m::PaidHeartbeatCancelReceipt{true});
               return p::Enqueue::queued;
+            },
+            [this](m::budget::PaidHotCompact input, b::cache_paid::Owner::HotDone done) {
+              REQUIRE(input.key.turn == "turn" && input.key.account == 2 && !hot_done);
+              hot_done = std::move(done);
+              return p::Enqueue::queued;
+            },
+            [this](m::budget::PaidHotCompact input) {
+              REQUIRE(input.key.turn == "turn" && input.key.account == 2);
+              ++hot_cancels;
+              return hot_cancel_result;
+            },
+            [this](p::channel::UserRoute saved, b::CacheHotResult result, std::optional<b::CompactProposalDraft> proposal, std::function<void(bool)> done) {
+              REQUIRE(saved == route() && !hot_published && !hot_result && !proposal);
+              hot_result = std::move(result);
+              hot_published = std::move(done);
+              return b::CacheNoticeSubmission::accepted;
             }) {}
   void complete(std::uint64_t id, p::TimerDisposition disposition) {
     auto found = timers.find(id);
@@ -96,7 +117,7 @@ struct Harness {
     done(std::move(value));
   }
   void start() {
-    owner.settled(route(), "turn");
+    owner.settled(route(), "turn", true);
     owner.pump(true);
     REQUIRE(owner.observing());
   }
@@ -321,6 +342,58 @@ int main() {
     h.observed(observation());
     h.owner.pump(true);
     REQUIRE(h.timers.size() == 2);
+    h.stop();
+  }
+  {
+    Harness h;
+    h.start();
+    auto value = paid_observation();
+    std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
+    h.observed(std::move(value));
+    h.owner.pump(true);
+    h.complete(1, p::TimerDisposition::due);
+    h.owner.pump(true);
+    REQUIRE(h.hot_done && h.owner.observing() && !h.paid_runs);
+    h.owner.activity();
+    h.owner.pump(false, true);
+    REQUIRE(h.hot_cancels == 1 && !h.hot_result);
+    std::exchange(h.hot_done, {})(b::cache_paid::Owner::HotReceipt{b::CacheHotOutcome::compacted, false, true, {}});
+    h.owner.pump(false);
+    REQUIRE(h.hot_result && h.hot_result->outcome == b::CacheHotOutcome::compacted && h.owner.observing() && h.hot_published);
+    h.owner.stop();
+    h.owner.pump(false);
+    REQUIRE(!h.owner.drained());
+    std::exchange(h.hot_published, {})(true);
+    h.owner.pump(false);
+    REQUIRE(h.owner.drained() && h.owner.clean());
+  }
+  {
+    Harness h;
+    h.hot_cancel_result = b::DialogueHotCancel::accepted;
+    h.start();
+    auto value = paid_observation();
+    std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
+    h.observed(std::move(value));
+    h.owner.pump(true);
+    h.complete(1, p::TimerDisposition::due);
+    h.owner.pump(true);
+    REQUIRE(h.hot_done);
+    h.owner.pump(false, true);
+    REQUIRE(h.hot_cancels == 1 && h.owner.observing());
+    std::exchange(h.hot_done, {})(b::cache_paid::Owner::HotReceipt{b::CacheHotOutcome::unavailable, true, true, {}});
+    h.owner.pump(false);
+    REQUIRE(!h.hot_result && !h.owner.observing());
+    h.stop();
+  }
+  {
+    Harness h;
+    h.owner.settled(route(), "turn", false);
+    h.owner.pump(true);
+    auto value = paid_observation();
+    std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
+    h.observed(std::move(value));
+    h.owner.pump(true);
+    REQUIRE(h.timers.empty() && !h.hot_done && !h.hot_result && h.diagnostics.size() == 1);
     h.stop();
   }
 }

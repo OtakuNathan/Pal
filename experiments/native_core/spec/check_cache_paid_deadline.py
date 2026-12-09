@@ -27,6 +27,7 @@ def main() -> int:
     tool = jacquard / "tools/tla.py"
     phase = SPEC / "CachePaidDeadlinePhase.tla"
     safety = SPEC / "CachePaidDeadlineSafety.tla"
+    hot = SPEC / "PaidHotResidentPublicationSafety.tla"
 
     def run(*command):
         subprocess.run([str(item) for item in command], check=True)
@@ -80,6 +81,25 @@ def main() -> int:
             module = mutant / safety.name
             module.write_text(replace_one(safety.read_text(), old, new))
             module.with_suffix(".cfg").write_text(safety.with_suffix(".cfg").read_text())
+            verify(module, name, phase, invariant)
+
+        verify(hot, "hot-publication", phase)
+        for name, old, new, invariant in (
+            ("hot_result_wrong_route", r"publication'=savedRoute", r"publication'=route", "ExactPublicationRoute"),
+            ("hot_result_before_join", r"/\ joined /\ ~released /\ ~attempted /\ NeedsPublication",
+             r"/\ ~released /\ ~attempted /\ NeedsPublication", "NoPublicationBeforeJoin"),
+            ("hot_commit_cancelled", r"/\ action /\ ~cancelled /\ ~committed",
+             r"/\ action /\ ~committed", "NoCancelledCommit"),
+            ("hot_commit_lost", r"/\ joined /\ publication=0 /\ (~NeedsPublication \/ attempted)",
+             r"/\ joined /\ publication=0", "NoLostCommit"),
+            ("hot_release_unjoined", r"/\ joined /\ publication=0 /\ (~NeedsPublication \/ attempted)",
+             r"/\ joined /\ (~NeedsPublication \/ attempted)", "JoinPublicationBeforeRelease"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / hot.name
+            module.write_text(replace_one(hot.read_text(), old, new))
+            module.with_suffix(".cfg").write_text(hot.with_suffix(".cfg").read_text())
             verify(module, name, phase, invariant)
 
     return 0

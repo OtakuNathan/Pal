@@ -206,6 +206,42 @@ class App:
                 closing = await next_event()
                 assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
                 return
+            if mode in {"cache-owner-hot", "cache-owner-hot-failed", "cache-owner-hot-cancel", "cache-owner-hot-proposal"}:
+                answer = await next_event()
+                assert answer[0] == "text" and "answer 1" in answer[2], answer
+                if mode == "cache-owner-hot-cancel":
+                    from pathlib import Path
+                    marker = Path(os.environ["PAL_NATIVE_PAID_FIXTURE_MARKER"])
+                    async def wait_started():
+                        while not marker.exists():
+                            await asyncio.sleep(.02)
+                    await asyncio.wait_for(wait_started(), 25)
+                    await emit("second cache-owner ordinary question", 21)
+                else:
+                    result = await asyncio.wait_for(self.cards.get(), 25)
+                    expected = "Context compacted after cache keep-alive" if mode in {"cache-owner-hot", "cache-owner-hot-proposal"} else "automatic warm compact did not complete"
+                    assert result[0] == "text" and expected in result[2].replace("\\", ""), result
+                    if mode == "cache-owner-hot-proposal":
+                        details = await next_event()
+                        assert details[0] == "text" and "Private hot candidate" in details[2], details
+                        kind, identity, buttons = await next_event()
+                        assert kind == "keyboard" and "Reject" in buttons, (kind, buttons)
+                        await asyncio.sleep(.1)
+                        await click(identity, buttons["Reject"])
+                        while True:
+                            kind, identity, buttons = await next_event()
+                            if kind == "keyboard":
+                                assert "Finish without saving" in buttons, buttons
+                                break
+                            assert kind in ("withdraw", "text"), kind
+                        await asyncio.sleep(.1)
+                    await emit("second cache-owner ordinary question", 21)
+                second = await next_event()
+                assert second[0] == "text" and "answer 2" in second[2], second
+                await emit("/quit", 22)
+                closing = await next_event()
+                assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
+                return
             if mode in {"cache-owner-paid", "cache-owner-paid-cancel"}:
                 answer = await next_event()
                 assert answer[0] == "text" and "answer 1" in answer[2], answer

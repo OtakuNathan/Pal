@@ -192,7 +192,16 @@ int cache_notice_port(std::string root, std::string module) {
   require(transport->cache_notice(first, card, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
   wait([&] { return done.has_value(); });
   require(done == b::LocalDeliveryCode::ok);
+  b::CacheHotResult result{"cache_warm_result", b::CacheHotOutcome::compacted, {}};
+  done.reset();
+  require(transport->cache_notice(first, b::CacheHotResult{"cache_warm_invalid", b::CacheHotOutcome::failed, std::string("{}")}, [](b::LocalDeliveryCode) {}) ==
+          b::LocalDeliveryCode::invalid_frame);
+  require(transport->cache_notice(first, result, [&](b::LocalDeliveryCode code) { done = code; }) == b::LocalDeliveryCode::ok);
+  require(transport->cache_notice(first, result, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
+  wait([&] { return done.has_value(); });
+  require(done == b::LocalDeliveryCode::ok);
   auto second = acquire();
+  require(transport->cache_notice(first, result, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);
   auto stale = card;
   stale.identity = "cache_warm_stale";
   require(transport->cache_notice(first, stale, [](b::LocalDeliveryCode) {}) == b::LocalDeliveryCode::wrong_route);

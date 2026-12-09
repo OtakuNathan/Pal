@@ -2890,3 +2890,21 @@ response. Its composed Book/HostStream safety contract is checked
 using `spec/check_paid_hot_compact_claim.py`. The actual Resident
 scheduler and memory publication are still separate unmounted
 obligations.
+
+The fixed hot Compact Resident action and result receipt are now mounted.
+The timer owner admits either an exact paid heartbeat or an exact paid
+semantic Compact permit. A Compact owns its Identity read, model claim,
+physical join, durable History installation and recipe publication before
+an outcome is released. Buffered demand cancels the exact intent only at
+admissible boundaries; a late cancellation does not erase a committed
+checkpoint. An admitted detached result (and, when applicable, the actual
+Memory review proposal) retains the original human route until its
+physical receipt joins. The review binding is the Memory owner's issued
+batch identity, not the Compact source identity. No model call is retried.
+
+Keep-alive configuration on the selected Native graph now reports
+`activation: live`, `timer_owner: paid_heartbeat_and_compact`. The
+physical-language image ABI is 19 and providers explicitly declare
+`cache_hot_result` in addition to the older reminder capability. An older
+provider cannot admit paid hot Compact on its route. The ordinary
+estimated-reminder and paid-heartbeat contracts are unchanged.

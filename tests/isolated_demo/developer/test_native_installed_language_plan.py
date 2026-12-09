@@ -436,7 +436,7 @@ def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, 
                     if selected:
                         assert result.returncode == 0, (result.stdout, result.stderr)
                         value = json.loads(result.stdout)
-                        assert value["state"]["mode"] == "keep-alive" and value["timer_owner"] == "paid_heartbeat" and value["activation"] == "partial"
+                        assert value["state"]["mode"] == "keep-alive" and value["timer_owner"] == "paid_heartbeat_and_compact" and value["activation"] == "live"
                     else:
                         assert result.returncode != 0, (result.stdout, result.stderr)
                         assert configure("configure", "--mode", "reminder").returncode != 0

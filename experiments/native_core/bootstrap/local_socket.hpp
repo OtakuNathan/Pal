@@ -69,6 +69,7 @@ public:
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }
   virtual bool cache_notice_capable() const noexcept { return false; }
+  virtual bool cache_hot_result_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
@@ -120,6 +121,7 @@ public:
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
+  [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;

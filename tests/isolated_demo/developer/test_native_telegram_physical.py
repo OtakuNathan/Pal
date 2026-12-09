@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.9"
+VERSION = "0.3.10"
 
 
 def _endpoint_row(db):
@@ -53,7 +53,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     }))
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
-    if mode == "cache-owner-paid-cancel":
+    if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
     if deployment is not None:
@@ -65,7 +65,8 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
         args = ["valgrind", "--leak-check=full", "--show-leak-kinds=all", "--track-fds=yes",
                 f"--log-file={tmp_path / 'memcheck.log'}", *args]
     try:
-        return subprocess.run(args, capture_output=True, text=True, env=env, timeout=35)
+        return subprocess.run(args, capture_output=True, text=True, env=env,
+                              timeout=90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35)
     except subprocess.TimeoutExpired as error:
         raise AssertionError((error.stdout, error.stderr)) from error
 
@@ -555,3 +556,124 @@ def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
         assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
         assert not any(e["event"] == "telegram_keyboard" for e in events)
     assert not any(e["event"] == "telegram_send" and "PING" in e["text"] for e in events)
+
+
+@pytest.mark.parametrize("outcome,card_mode", [
+    ("compacted", "none"), ("unavailable", "none"), ("failed", "none"),
+    ("compacted", "review"), ("compacted", "invalid"), ("compacted", "lost"),
+])
+def test_native_telegram_fixed_hot_compact_result(tmp_path, outcome, card_mode):
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1")
+    _endpoint_row(db)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, interactive=True, cache_notice=True, cache_hot_result=True)
+    physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
+    endpoint = physical.endpoint
+
+    async def scenario():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=50)), set_message_reaction=AsyncMock()))
+        await physical.start()
+        msg = SimpleNamespace(text="ordinary", message_id=1, message_thread_id=7,
+                              chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200))
+        await endpoint._on_update(SimpleNamespace(callback_query=None, effective_message=msg), None)
+        _, request, token, _ = queue.take_input()
+        target = queue.route_snapshot(request, token, True)
+        assert queue.submit((1, request, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+        assert await queue.render_one(physical.render) and queue.take_receipt() == (1, 0, 0)
+        bot = endpoint.application.bot
+        bot.send_message.reset_mock()
+        value = {"interaction_id": "review-id", "interaction_kind": "memory_candidate_approval",
+                 "text": "Private review", "revision": "1", "expires_at": None,
+                 "buttons": [[{"label": "Reject", "token": "native-reject"}]], "items": [], "inputs": []}
+        card = json.dumps(value) if card_mode in ("review", "lost") else "{}" if card_mode == "invalid" else None
+        if card_mode == "lost":
+            bot.send_message.side_effect = [SimpleNamespace(message_id=48), SimpleNamespace(message_id=49), OSError("unconfirmed card")]
+        result = ("result", "cache_warm_hot", outcome, card, False)
+        assert queue.submit_cache_notice(2, request, target, result) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((2, 1, 0) if card_mode in ("invalid", "lost") else (2, 0, 1))
+        assert queue.submit_cache_notice(3, request, target, result) == -1
+        if card_mode == "invalid":
+            bot.send_message.assert_not_awaited()
+        else:
+            expected = "Context compacted" if outcome == "compacted" else "Cache keep-alive ended"
+            assert expected in bot.send_message.await_args_list[0].kwargs["text"].replace("\\", "")
+            if card_mode in ("review", "lost"):
+                assert bot.send_message.await_count == 3
+                callback = bot.send_message.await_args_list[2].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                selected = endpoint.memory_cards.callback((100, 7, 200), 50, callback)
+                assert (selected is not None) is (card_mode == "review")
+        await physical.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        assert queue.close()
+
+
+
+@pytest.mark.parametrize("provider", ["cache_hot_compact", "cache_hot_compact_failed", "cache_hot_compact_cancel", "cache_hot_compact_proposal"], indirect=True)
+def test_actual_installed_paid_hot_compact(tmp_path, provider, request):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_paid_assembly"},
+                   "prompt_cache": {"protocol": "openai_responses_explicit", "mode": "explicit", "reminder_ttl_seconds": 11}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    proposal = request.node.callspec.params["provider"] == "cache_hot_compact_proposal"
+    if proposal:
+        from tests.isolated_demo.developer.test_native_compact_proposals import INITIALIZE
+        from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+        assert _legacy(root, INITIALIZE, None) == "initial"
+        manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest.parent.mkdir(parents=True)
+        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture"),
+             ("cache_policy_mode", "keep-alive", "fixture")])
+    build = _build()
+    def artifact(identity):
+        image = next(build.glob(f"pal_model_{identity}.*"))
+        return {"identity": identity, "path": str(image), "revision": "paid-hot-private-fixture"}
+    deployment = root / "explicit.json"
+    deployment.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "execution"],
+        "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_paid_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+    mode = request.node.callspec.params["provider"].replace("cache_hot_compact", "cache-owner-hot").replace("_", "-")
+    result = _installed_run(tmp_path, root, mode, derived=True, deployment=deployment)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (events, result.stderr)
+    assert len(seen) == 4 and seen[1]["max_output_tokens"] == 16, (seen, events)
+    assert "Produce a bounded continuity checkpoint" in json.dumps(seen[2])
+    assert all(not body.get("tools") for body in seen)
+    rendered = [e["text"].replace("\\", "") for e in events if e["event"] == "telegram_send"]
+    assert not any("PING" in text for text in rendered)
+    installed = mode in {"cache-owner-hot", "cache-owner-hot-proposal"}
+    assert any("Context compacted after cache keep-alive" in text for text in rendered) is installed
+    assert ("Private hot checkpoint" in json.dumps(seen[3])) is installed
+    assert ("first cache-owner ordinary question" in json.dumps(seen[3])) is not installed
+    if mode == "cache-owner-hot-failed":
+        assert any("automatic warm compact did not complete" in text for text in rendered)
+    receipts = [e["receipt"] for e in events if e["event"] == "native_paid_hot_compact"]
+    assert any(e.get("installed") is installed for e in receipts), (receipts, events)
+    if proposal:
+        from tests.isolated_demo.developer.test_native_compact_proposals import _states
+        states = _states(root)
+        assert len(states) == 1, states
+        state = next(iter(states.values()))
+        assert state["drafts"][0]["decision"] == "skipped", state
+        assert state["route"]["endpoint_id"] == "telegram-fixture"
+        assert next(e for e in events if e["event"] == "ready")["review_provider_bound"]

@@ -1,5 +1,6 @@
 #pragma once
 #include "memory_checkpoint.hpp"
+#include "cache_hot_cancel.hpp"
 #include "passive_checkpoint_modules.hpp"
 #include "../prompt/epoch.hpp"
 #include "../prompt/compact_projection.hpp"
@@ -224,7 +225,6 @@ struct DialogueCompactInput {
   bool memory_proposals = false;
   std::optional<model::budget::PaidHotCompact> hot_compact{};
 };
-enum class DialogueHotCancel { accepted, stale, too_late, wrong_owner };
 struct DialogueCompactReport {
   std::string run;
   model::Extent extent = model::Extent::not_submitted;

@@ -72,7 +72,7 @@ class Provider(NativeEndpointAdapter):
     async def _present(self, handle: ResponseHandle, frames: tuple[tuple[str, ...], ...], kind: str) -> None:
         _trace(self.binding, "render")
         request = handle.reply_target["request"]
-        if self.mode == "cache-notice-native" and kind in ("cache_notice", "cache_notice_withdraw"):
+        if self.mode == "cache-notice-native" and kind in ("cache_notice", "cache_notice_withdraw", "cache_hot_result"):
             assert request == "python-private-0"
             print(json.dumps({"event": kind, "request": request, "frames": frames}), flush=True)
             return
@@ -144,7 +144,7 @@ class Provider(NativeEndpointAdapter):
 _model_choice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "model-choice-native"
 _cache_notice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "cache-notice-native"
 _registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider,
-    interactive=_model_choice_fixture or _cache_notice_fixture, model_confirmation=_model_choice_fixture, cache_notice=_cache_notice_fixture,
+    interactive=_model_choice_fixture or _cache_notice_fixture, model_confirmation=_model_choice_fixture, cache_notice=_cache_notice_fixture, cache_hot_result=_cache_notice_fixture,
     sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 

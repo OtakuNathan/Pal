@@ -15,7 +15,7 @@ from typing import Any, cast
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import IngressOffer, PhysicalBinding, PhysicalRegistration
-from pal.channel.native_physical_queue import CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, valid_cache_projection
+from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, valid_cache_projection
 from pal.foundation import EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
@@ -24,7 +24,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.9"
+_VERSION = "0.3.10"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -244,6 +244,31 @@ class TelegramPhysical(NativeEndpointAdapter):
                 raise _rejected("native_notice_invalid")
             await self._telegram._send_reply_async(handle, SLEEP_NOTICE_TEXT)
             return
+        if kind == "cache_hot_result":
+            if (len(frames) != 1 or len(frames[0]) != 5 or frames[0][0] != "cache_hot_result" or frames[0][4] not in ("0", "1")):
+                raise _rejected("native_cache_result_invalid")
+            _, identity, outcome, proposal, warning = frames[0]
+            if outcome not in ("compacted", "unavailable", "failed"):
+                raise _rejected("native_cache_result_invalid")
+            projection: CacheHotResult = ("result", identity, outcome, proposal or None, warning == "1")
+            if not valid_cache_projection(projection):
+                raise _rejected("native_cache_result_invalid")
+            # Validate the entire optional review projection before sending
+            # the fixed result. No arbitrary detached text is accepted.
+            card = parse_projection("open", proposal) if proposal else None
+            if card is not None and card.kind != "memory_candidate_approval":
+                raise _rejected("native_cache_result_invalid")
+            text = {
+                "compacted": "Context compacted after cache keep-alive.",
+                "unavailable": "Cache keep-alive ended; warm compact is no longer available. Use /compact if needed.",
+                "failed": "Cache keep-alive ended; automatic warm compact did not complete. Use /compact if needed.",
+            }[outcome]
+            if warning == "1":
+                text += "\n\nMemory proposal publication unconfirmed. Inspect /memory_review if needed."
+            await self._telegram._send_reply_async(handle, text)
+            if card is not None:
+                await self._telegram.memory_cards.render(self._telegram, handle, card)
+            return
         if kind == "cache_notice":
             if (len(frames) != 1 or len(frames[0]) != 8 or frames[0][0] != "cache_notice"
                     or any(not field.isascii() or not field.isdecimal() or len(field) > 20 for field in frames[0][5:7])):
@@ -313,4 +338,4 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True)

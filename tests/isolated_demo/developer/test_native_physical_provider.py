@@ -494,6 +494,7 @@ def test_fixed_cache_notice_retains_original_route_and_exact_withdrawal():
             assert queue.submit((1, request, token, (("text", "first"),), 5, "terminal")) == 0
             assert await queue.render_one(render)
             assert queue.take_receipt() == (1, 0, 5)
+            assert queue.submit_cache_notice(2, request, first, ("result", "cache_warm_hot", "compacted", None, False)) == -1
             assert queue.submit_cache_notice(2, request, first, show) == 0
             assert queue.submit_cache_notice(3, request, first, show) == -1
             assert await queue.render_one(render)
@@ -520,6 +521,52 @@ def test_fixed_cache_notice_retains_original_route_and_exact_withdrawal():
             assert len(calls) == count  # exact proof that the stale show never started
             assert queue.submit((6, next_request, next_token, (("text", "second"),), 6, "terminal")) == 0
             assert await queue.render_one(render) and queue.take_receipt() == (6, 0, 6)
+            assert queue.close()
+        finally:
+            if not queue.closed:
+                queue.close()
+
+    asyncio.run(scenario())
+
+
+def test_fixed_hot_compact_result_never_replays_to_replacement_route():
+    result = ("result", "cache_warm_hot", "compacted", None, False)
+
+    async def scenario():
+        calls = []
+        async def render(handle, frames, kind):
+            calls.append((handle.reply_target, frames, kind))
+
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=True, cache_notice=True, cache_hot_result=True)
+        async def ordinary(request_id, ticket):
+            assert queue.offer(_envelope("endpoint", request_id), "actor", "question")
+            _, request, token, _ = queue.take_input()
+            target = queue.route_snapshot(request, token, True)
+            assert queue.submit((ticket, request, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(render) and queue.take_receipt() == (ticket, 0, 0)
+            return request, target
+
+        try:
+            first, target = await ordinary("first", 1)
+            assert queue.submit_cache_notice(2, first, target, ("result", "cache_warm_hot", "failed", "{}", False)) == -1
+            assert queue.submit_cache_notice(2, first, target, result) == 0
+            assert queue.submit_cache_notice(3, first, target, result) == -1
+            assert await queue.render_one(render) and queue.take_receipt() == (2, 0, 1)
+            assert calls[-1] == ({"request": "first"}, (("cache_hot_result", "cache_warm_hot", "compacted", "", "0"),),
+                                 "cache_hot_result")
+            assert queue.submit_cache_notice(3, first, target, result) == -1
+            second, target2 = await ordinary("second", 3)
+            assert queue.submit_cache_notice(4, first, target, result) == -1
+            assert queue.submit_cache_notice(4, second, target2, result) == 0
+            # Replace the remembered route before the physical send.
+            assert queue.offer(_envelope("endpoint", "third"), "actor", "question")
+            _, third, token, _ = queue.take_input()
+            assert queue.route_snapshot(third, token, True)
+            count = len(calls)
+            assert await queue.render_one(render) and queue.take_receipt() == (4, 1, 0)
+            assert len(calls) == count
+            assert queue.submit((5, third, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(render) and queue.take_receipt() == (5, 0, 0)
             assert queue.close()
         finally:
             if not queue.closed:

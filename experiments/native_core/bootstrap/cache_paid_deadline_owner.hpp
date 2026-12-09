@@ -1,5 +1,8 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "cache_notice_projection.hpp"
+#include "cache_hot_cancel.hpp"
+#include "compact_proposal_draft.hpp"
 #include "pal_native/resident.hpp"
 #include <algorithm>
 #include <chrono>
@@ -35,11 +38,20 @@ public:
   using Run = std::function<Enqueue(model::PaidHeartbeat, Done)>;
   using Cancel = std::function<Enqueue(model::PaidHeartbeatCancel, CancelDone)>;
   using Report = std::function<void(std::string)>;
+  struct HotReceipt {
+    CacheHotOutcome outcome;
+    bool cancelled, clean;
+    std::optional<CompactProposalDraft> proposal;
+  };
+  using HotDone = std::function<void(std::optional<HotReceipt>)>;
+  using HotRun = std::function<Enqueue(model::budget::PaidHotCompact, HotDone)>;
+  using HotCancel = std::function<DialogueHotCancel(model::budget::PaidHotCompact)>;
   struct Joined {
     Plan plan;
     bool retired;
     std::optional<Receipt> outcome; // absent means no confirmed outcome
     bool action_admitted;
+    std::optional<HotReceipt> hot;
   };
 
 private:
@@ -54,17 +66,21 @@ private:
     bool retired = false, action_admitted = false, timer_cancelled = false;
     bool cancel_admitted = false, cancel_decided = false;
     std::optional<Receipt> outcome;
+    std::optional<HotReceipt> hot;
     explicit Entry(Plan value) : plan(std::move(value)) {}
   };
   TimerPort schedule_;
   CancelTimer cancel_timer_;
   Run run_;
   Cancel cancel_;
+  HotRun hot_run_;
+  HotCancel hot_cancel_;
   Report report_;
   const std::thread::id owner_ = std::this_thread::get_id();
   std::optional<Entry> entry_;
   std::optional<TimerReceipt> timer_receipt_;
   std::optional<std::optional<Receipt>> action_receipt_;
+  std::optional<std::optional<HotReceipt>> hot_receipt_;
   std::optional<std::optional<model::PaidHeartbeatCancelReceipt>> cancel_receipt_;
   std::uint64_t generation_ = 0;
   bool clean_ = true;
@@ -127,6 +143,19 @@ private:
     advance<E::Retry>();
   }
   void action_join() {
+    if(hot_receipt_) {
+      auto receipt = std::move(*hot_receipt_);
+      hot_receipt_.reset();
+      if(!entry_ || entry_->plan.action != model::keepalive::Decision::compact ||
+         (entry_->phase.state() != S::Running && entry_->phase.state() != S::Retiring)) {
+        warn("Paid hot Compact receipt out of phase.", true);
+        return;
+      }
+      if(!receipt || !receipt->clean) warn("Paid hot Compact cleanup or publication unconfirmed.", true);
+      entry_->hot = std::move(receipt);
+      advance<E::Finish>();
+      return;
+    }
     if(!action_receipt_) return;
     auto result = std::move(*action_receipt_);
     action_receipt_.reset();
@@ -154,11 +183,19 @@ private:
     // The physical action receipt, not the intent, is authoritative.
   }
   void launch() {
-    auto result = run_({entry_->plan.key, entry_->plan.expires_at}, [this, generation = generation_](std::optional<Receipt> receipt) {
-      if(!on_owner()) return;
-      if(generation != generation_ || !entry_ || action_receipt_) return warn("Paid cache action receipt mismatch.", true);
-      action_receipt_.emplace(std::move(receipt));
-    });
+    Enqueue result;
+    if(entry_->plan.action == model::keepalive::Decision::compact) {
+      result = hot_run_({entry_->plan.key, entry_->plan.expires_at}, [this, generation = generation_](std::optional<HotReceipt> receipt) {
+        if(!on_owner()) return;
+        if(generation != generation_ || !entry_ || hot_receipt_) return warn("Paid hot Compact receipt mismatch.", true);
+        hot_receipt_.emplace(std::move(receipt));
+      });
+    } else
+      result = run_({entry_->plan.key, entry_->plan.expires_at}, [this, generation = generation_](std::optional<Receipt> receipt) {
+        if(!on_owner()) return;
+        if(generation != generation_ || !entry_ || action_receipt_) return warn("Paid cache action receipt mismatch.", true);
+        action_receipt_.emplace(std::move(receipt));
+      });
     if(result == Enqueue::full) return retry();
     if(result != Enqueue::queued) {
       warn("Paid cache action admission refused.");
@@ -169,6 +206,13 @@ private:
   }
   void cancel_action() {
     if(entry_->cancel_admitted || entry_->cancel_decided) return;
+    if(entry_->plan.action == model::keepalive::Decision::compact) {
+      auto receipt = hot_cancel_({entry_->plan.key, entry_->plan.expires_at});
+      entry_->cancel_decided = true;
+      if(receipt == DialogueHotCancel::wrong_owner) warn("Paid hot Compact cancellation refused by owner.", true);
+      // A late or stale intent never discards the actual durable result.
+      return;
+    }
     auto result = cancel_({entry_->plan.key}, [this, generation = generation_](std::optional<model::PaidHeartbeatCancelReceipt> receipt) {
       if(!on_owner()) return;
       if(generation != generation_ || !entry_ || cancel_receipt_) return warn("Paid cache cancellation receipt mismatch.", true);
@@ -183,13 +227,17 @@ private:
   }
 
 public:
-  Owner(TimerPort schedule, CancelTimer cancel_timer, Run run, Cancel cancel, Report report)
-      : schedule_(std::move(schedule)), cancel_timer_(std::move(cancel_timer)), run_(std::move(run)), cancel_(std::move(cancel)), report_(std::move(report)) {}
+  Owner(TimerPort schedule, CancelTimer cancel_timer, Run run, Cancel cancel, Report report, HotRun hot_run = {}, HotCancel hot_cancel = {})
+      : schedule_(std::move(schedule)), cancel_timer_(std::move(cancel_timer)), run_(std::move(run)), cancel_(std::move(cancel)), hot_run_(std::move(hot_run)),
+        hot_cancel_(std::move(hot_cancel)), report_(std::move(report)) {}
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
   bool open(Plan plan) {
     const auto current = now();
-    if(!on_owner() || entry_ || !schedule_ || !cancel_timer_ || !run_ || !cancel_ || plan.action != model::keepalive::Decision::heartbeat ||
+    if(!on_owner() || entry_ || !schedule_ || !cancel_timer_ ||
+       (plan.action == model::keepalive::Decision::heartbeat ? (!run_ || !cancel_)
+        : plan.action == model::keepalive::Decision::compact ? (!hot_run_ || !hot_cancel_)
+                                                             : true) ||
        !plan.key.account || !plan.key.carrier || plan.key.turn.empty() || !plan.key.anchor.catalogue || plan.key.anchor.scope.empty() ||
        plan.key.anchor.epoch.empty() || plan.key.anchor.binding.empty() || plan.key.anchor.endpoint.empty() || !plan.target || !std::isfinite(plan.notice_at) ||
        plan.notice_at < 0. || !std::isfinite(plan.expires_at) || plan.expires_at <= current || plan.notice_at >= plan.expires_at)
@@ -235,9 +283,9 @@ public:
   }
   std::optional<Joined> take_joined() {
     if(!on_owner() || !entry_ || entry_->phase.state() != S::Closed || entry_->timer || entry_->cancel_admitted || timer_receipt_ || action_receipt_ ||
-       cancel_receipt_)
+       hot_receipt_ || cancel_receipt_)
       return {};
-    Joined result{std::move(entry_->plan), entry_->retired, std::move(entry_->outcome), entry_->action_admitted};
+    Joined result{std::move(entry_->plan), entry_->retired, std::move(entry_->outcome), entry_->action_admitted, std::move(entry_->hot)};
     entry_.reset();
     return result;
   }

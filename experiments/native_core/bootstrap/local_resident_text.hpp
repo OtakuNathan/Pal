@@ -74,7 +74,7 @@ struct LocalCacheReminderPort {
   std::function<void(bool, bool)> pump;
   std::function<bool()> observing, stopping;
   std::function<void()> activity;
-  std::function<void(channel::UserRoute, std::string)> settled;
+  std::function<void(channel::UserRoute, std::string, bool)> settled;
   std::function<Enqueue(HumanInteractionSelection, channel::UserRoute, std::uint64_t, LocalCatalogueDone)> select;
 };
 class LocalResidentTextChannel final : public DialogueTextSink {
@@ -96,6 +96,7 @@ public:
   Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept override;
   bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept override;
   CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept override;
+  CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>) noexcept override;
   void quiesce() noexcept override;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.

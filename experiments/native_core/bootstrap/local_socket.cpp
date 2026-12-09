@@ -1351,6 +1351,10 @@ bool LocalHumanSocket::cache_notice_capable(HumanReplyRoute route) const noexcep
   auto* slot = impl_->select(route);
   return slot && slot->transport->cache_notice_capable();
 }
+bool LocalHumanSocket::cache_hot_result_capable(HumanReplyRoute route) const noexcept {
+  auto* slot = impl_->select(route);
+  return slot && slot->transport->cache_hot_result_capable();
+}
 std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route, std::string request, std::string session, bool remember) {
   auto* slot = impl_->select(route);
   if(!slot) return {};
