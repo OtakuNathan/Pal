@@ -1,5 +1,6 @@
 #include "runtime_root_lease.hpp"
 #include "../identity/service.hpp"
+#include "../config/plugin_preferences.hpp"
 #include "../model/endpoint_inventory.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cstdio>
@@ -86,7 +87,8 @@ std::string schema() {
       vibe TEXT,tone TEXT,core_policy JSON NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
     CREATE TABLE user_preferences(preference_id TEXT PRIMARY KEY NOT NULL,style_preference TEXT,timezone TEXT,preferences_blob JSON NOT NULL,
       created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
-    )sql";
+    )sql" +
+         config::plugins::bundle_schema;
 }
 Result prepare(std::string path, std::string stamp) {
   {
@@ -120,6 +122,10 @@ Result prepare(std::string path, std::string stamp) {
   auto inventory = e::inspect_persisted(path, true);
   auto* checked = std::get_if<e::PersistedInventory>(&inventory);
   if(!checked || checked->active || !checked->rows.empty()) return {"verify"};
+  auto plugins = config::plugins::read(path);
+  if(auto* fault = std::get_if<config::plugins::Fault>(&plugins)) return {"plugin_configuration", 0, fault->sqlite_code};
+  auto roster = std::get<config::plugins::Snapshot>(std::move(plugins));
+  if(!roster.bundle_table_present || !roster.preferences.empty() || !roster.bundles.empty()) return {"plugin_configuration"};
   return {};
 }
 
@@ -219,4 +225,24 @@ int initialize_storage(std::string root) {
   }
   return 0;
 }
+int inspect_plugin_configuration(std::string root) {
+  auto outcome = config::plugins::read((std::filesystem::path(std::move(root)) / database_name).string());
+  if(auto* fault = std::get_if<config::plugins::Fault>(&outcome)) {
+    auto encoded = Json{{"status", "error"}, {"stage", static_cast<int>(fault->stage)}, {"sqlite", fault->sqlite_code}}.dump();
+    std::fprintf(stderr, "pal-native plugin configuration: %s\n", encoded.c_str());
+    return 2;
+  }
+  auto snapshot = std::get<config::plugins::Snapshot>(std::move(outcome));
+  Json preferences = Json::array(), bundles = Json::array();
+  for(auto& row : snapshot.preferences) preferences.push_back({{"id", std::move(row.id)}, {"enabled", row.enabled ? Json(*row.enabled) : Json(nullptr)}});
+  for(auto& row : snapshot.bundles) bundles.push_back({{"id", std::move(row.id)}, {"version", std::move(row.version)}, {"enabled", row.enabled}});
+  auto encoded = Json{{"status", "observed"},
+                      {"bundle_table_present", snapshot.bundle_table_present},
+                      {"preferences", std::move(preferences)},
+                      {"bundles", std::move(bundles)}}
+                     .dump();
+  encoded += '\n';
+  return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 2;
+}
+
 }

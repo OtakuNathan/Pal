@@ -161,3 +161,11 @@ names belong to `l3.<provider_id>`; Execution references belong to their declare
 the exact previous instance for release. L3 publication and data selection belong
 to Memory; plugins do not restore global selection from cleanup callbacks. See
 [managed Memory swap](../../../docs/pal_memory_swap.md).
+
+
+Native cold storage preparation also creates the existing durable
+`plugin_bundles` layout and verifies the empty configuration with the
+native read-only plugin preference reader. Its persisted declaration
+receipt is distinct from live PluginHost generations: previous
+`attached` or load status is not proof of a current publication.
+See the [Native Bootstrap](../../../experiments/native_core/bootstrap/README.md).

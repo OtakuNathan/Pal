@@ -10620,3 +10620,31 @@ not all remaining flag-based configuration operations.
 39 focused launch, actual installed Native public handoff, and LLM CLI
 checks passed without skips. The production graph remains unadmitted;
 no deployment, topology change or push.
+
+### Actual cold Native plugin configuration storage
+
+The independent fresh storage initializer now owns the existing
+plugin-bundle schema alongside endpoint, settings and identity tables.
+It verifies the empty plugin configuration through the same native
+read-only owner used by the new private check-plugin-configuration
+diagnostic, before publishing the staged SQLite file. The typed
+snapshot observes the explicit first-party enabled preferences and
+persisted third-party identity/version/enabled facts in one SQLite
+transaction. JSON null means manifest default; absent bundle table is
+distinguished from a present empty inventory. No previous attachment
+flag, executable entrypoint/path, opaque configuration or secret is
+consumed. Malformed/duplicate rows and query errors are refusals;
+no implementation loading, activation, new execution authority or
+plugin lifecycle changes are included.
+
+The actual exception-disabled Lease-checked Native executable rebuilt.
+51 focused configuration, public launch and fresh storage checks
+passed without skips (including real local dialogue/restart). Fixed
+the previously missing compact_gate fixture import in the storage
+roundtrip test. The 11 dedicated new plugin configuration cases also
+passed Valgrind error/loss gating, including the storage initializer.
+The independently pinned legacy PluginSettings and
+PluginBundleRepository populate and read the Native-created database
+and compare the same passive roster with the actual native command.
+No new transition topology, production activation or push. The full
+plugin publication and runtime composition remain open.

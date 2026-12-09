@@ -11,7 +11,7 @@ import pytest
 
 from tests.isolated_demo.developer.test_native_endpoint_inspect import app, invoke as list_endpoints
 from tests.isolated_demo.developer.test_native_endpoint_insert import declaration, invoke as add_endpoint
-from tests.isolated_demo.developer.test_native_bundle_deployment import provider, _run
+from tests.isolated_demo.developer.test_native_bundle_deployment import compact_gate, provider, _run
 
 
 def command(root):

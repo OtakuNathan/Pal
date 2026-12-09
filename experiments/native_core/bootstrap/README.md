@@ -1315,11 +1315,11 @@ pal-native init-storage --runtime-root <new-private-directory>
 ```
 
 This is a cold schema/defaults preparation step, not the full legacy
-setup wizard. It creates the shared endpoint, runtime-setting, persona
-and preference tables using their existing durable columns and identity
-constraint, then delegates identity defaults to the existing native
-identity owner. It validates the optional existing TOML configuration
-and the completed empty catalogue. No endpoint, credential, model,
+setup wizard. It creates the shared endpoint, runtime-setting, persona,
+preference and plugin-bundle tables using their existing durable columns
+and identity constraints, then delegates identity defaults to the existing
+native identity owner. It validates the optional existing TOML configuration,
+the completed empty endpoint catalogue and the empty plugin configuration. No endpoint, credential, model,
 checkpoint, plugin or OS service is provisioned or activated.
 
 The root must be owned by the caller and inaccessible to group/other
@@ -1345,6 +1345,25 @@ After initialization, the independent bundle supports an unselected
 model state and can use the explicit endpoint-declaration insertion
 operation and manual model selection. Legacy storage migration and
 the rest of the production setup lifecycle remain distinct gates.
+
+### Cold plugin configuration observation
+
+```sh
+pal-native check-plugin-configuration --runtime-root <directory>
+```
+
+The cold configuration reader observes first-party explicit enabled
+preferences and third-party persisted bundle declarations in one
+read-only SQLite snapshot. An explicit null preference means use the
+manifest default, not disabled. An old database without the bundle table
+is distinguished from a present empty table. The fresh Native storage
+initializer uses this same reader before publication. Invalid types,
+duplicate identities, missing required columns and read errors refuse.
+The receipt contains only identities, versions and enabled preferences;
+no entrypoints, filesystem paths, opaque configuration, or prior
+attachment flags are read. It does not discover, import, attach or
+activate any plugin, imply a live registry, or certify the full
+production owner graph.
 
 ### Explicit offline endpoint declaration insertion
 

@@ -52,6 +52,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
 #ifdef PAL_NATIVE_STORAGE_INIT
 namespace pal::native_v1::bootstrap {
 int initialize_storage(std::string root);
+int inspect_plugin_configuration(std::string root);
 }
 #endif
 
@@ -87,6 +88,7 @@ constexpr char usage[] =
 #endif
 #ifdef PAL_NATIVE_STORAGE_INIT
     "       pal-native init-storage --runtime-root <new-private-directory>\n"
+    "       pal-native check-plugin-configuration --runtime-root <directory>\n"
 #endif
 #ifdef PAL_NATIVE_COLD_RESTORE
     "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
@@ -170,6 +172,7 @@ int main(int argc, char** argv) {
     auto command = std::string_view(argv[1]);
 #ifdef PAL_NATIVE_STORAGE_INIT
     if(command == "init-storage") return pal::native_v1::bootstrap::initialize_storage(argv[3]);
+    if(command == "check-plugin-configuration") return pal::native_v1::bootstrap::inspect_plugin_configuration(argv[3]);
 #endif
     if(command == "check-config") return check_config(argv[3]);
     if(command == "check-checkpoint") return pal::native_v1::bootstrap::check_checkpoint(argv[3]);
