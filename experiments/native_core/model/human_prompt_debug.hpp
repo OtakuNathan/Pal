@@ -36,12 +36,13 @@ inline PromptDebugCode append(std::string text) {
   int parent_close = ::close(parent);
   if(fd < 0) return refused();
   bool ok = !parent_close && !::fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_uid == ::geteuid() && info.st_nlink == 1 && !(info.st_mode & 0077);
-  std::size_t offset = 0;
-  while(ok && offset < text.size()) {
-    auto count = ::write(fd, text.data() + offset, text.size() - offset);
-    if(count < 0 && errno == EINTR) continue;
-    if(count <= 0) ok = false;
-    else offset += static_cast<std::size_t>(count);
+  // Each record is one append operation. Independent FF file work and
+  // Model diagnostics may append concurrently; never interleave a
+  // retried partial record with another successful record.
+  if(ok && !text.empty()) {
+    ssize_t count;
+    do { count = ::write(fd, text.data(), text.size()); } while(count < 0 && errno == EINTR);
+    ok = count >= 0 && static_cast<std::size_t>(count) == text.size();
   }
   if(::close(fd)) ok = false;
   if(!ok) return refused();
@@ -64,6 +65,14 @@ inline PromptDebugCode request(ir::RequestRef value, std::string id) {
   body.erase("metadata");
   body["response_id"] = std::move(id);
   return append("=== PAL PROMPT DEBUG ===\n" + body.dump() + "\n=== END PAL PROMPT DEBUG ===\n");
+}
+// Local egress acceptance is not a physical transport or human-read receipt.
+enum class ReplyAcceptance { outbox, stream };
+inline PromptDebugCode reply(std::string turn, std::string text, ReplyAcceptance acceptance) {
+  ir::Json body{{"turn_id", std::move(turn)},
+                {"text", std::move(text)},
+                {"delivery", acceptance == ReplyAcceptance::outbox ? "local_outbox_accepted" : "local_stream_accepted"}};
+  return append("=== PAL REPLY ===\n" + body.dump() + "\n=== END PAL REPLY ===\n");
 }
 inline PromptDebugCode opaque_outcome(OpaqueDebugOutcome value, Extent extent, std::string id) {
   // Opaque output, marker, diagnostics and replay data never enter this record.

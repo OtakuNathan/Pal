@@ -467,7 +467,8 @@ class DialogueOwner::Impl {
     }
     DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
     turn.completion = ticket;
-    return DialogueCloseReady{ticket, turn.accepted, {}, turn.report.failure, turn.report.cleanup, turn.report.extent, turn.report.cancelled};
+    return DialogueCloseReady{ticket,           turn.accepted, {}, turn.report.failure, turn.report.cleanup, turn.report.extent, turn.report.cancelled,
+                              turn.prompt_debug};
   }
   DialogueStep accept_ready(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -1389,8 +1390,14 @@ class DialogueOwner::Impl {
     if(pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
     DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
     turn_->completion = ticket;
-    return DialogueCloseReady{
-        ticket, turn_->accepted, std::move(point), turn_->report.failure, turn_->report.cleanup, turn_->report.extent, turn_->report.cancelled};
+    return DialogueCloseReady{ticket,
+                              turn_->accepted,
+                              std::move(point),
+                              turn_->report.failure,
+                              turn_->report.cleanup,
+                              turn_->report.extent,
+                              turn_->report.cancelled,
+                              turn_->prompt_debug};
   }
   DialogueStep round_saved(MemorySaveJoin value) { return round_point<E::RoundSaveJoined>(persistence_point(std::move(value))); }
   DialogueStep saved(MemorySaveJoin value) {
@@ -1820,6 +1827,11 @@ public:
       return round_point<E::RoundSaveRefused>(std::move(*error));
     }
     return std::get<DialogueWait>(std::move(operation));
+  }
+  bool observe_reply_debug(DialogueTicket ticket, m::PromptDebugCode code) noexcept {
+    if(!on_owner() || !exact_completion(ticket, S::RoundSettled) || !turn_->prompt_debug || code == m::PromptDebugCode::not_requested) return false;
+    if(m::prompt_debug_failed(code) && !m::prompt_debug_failed(turn_->report.debug_failure)) turn_->report.debug_failure = code;
+    return true;
   }
   DialogueStep close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return settle_ready(ticket, intent); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
@@ -2358,6 +2370,7 @@ DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->pre
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
 DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
 DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }
+bool DialogueOwner::observe_reply_debug(DialogueTicket ticket, m::PromptDebugCode code) noexcept { return impl_->observe_reply_debug(ticket, code); }
 DialogueStep DialogueOwner::close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return impl_->close_turn(ticket, intent); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

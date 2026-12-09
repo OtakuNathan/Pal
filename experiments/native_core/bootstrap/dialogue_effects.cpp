@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "../model/human_prompt_debug.hpp"
 #include "pal_native/static_flow.hpp"
 #include <openssl/crypto.h>
 #include <algorithm>
@@ -15,6 +16,11 @@ struct RefreshReadJob {
 };
 struct RefreshFlowError {
   int system;
+};
+struct ReplyDebugJob {
+  uv_loop_t* loop;
+  std::string turn, text;
+  model::human_debug::ReplyAcceptance acceptance;
 };
 }
 namespace flux_foundry {
@@ -51,6 +57,39 @@ class RefreshSourceAwaitable final : public flux_foundry::fast_awaitable_base<Re
 public:
   using async_result_type = flux_foundry::result_t<HumanRefreshSourceRead, RefreshFlowError>;
   explicit RefreshSourceAwaitable(flux_foundry::result_t<RefreshReadJob, RefreshFlowError>&& input) noexcept {
+    if(input.has_value()) job_.emplace(std::move(input.value()));
+  }
+  bool available() const noexcept { return bool(job_); }
+  int submit() noexcept {
+    work_.data = this;
+    auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
+    if(status) {
+      job_.reset();
+      resume(async_result_type(flux_foundry::error_tag, RefreshFlowError{status}));
+    }
+    return 0;
+  }
+};
+// This opt-in job owns only detached diagnostic values. It holds no
+// history pin, channel endpoint, delivery authority, or model image.
+class ReplyDebugAwaitable final : public flux_foundry::fast_awaitable_base<ReplyDebugAwaitable, model::PromptDebugCode, RefreshFlowError> {
+  std::optional<ReplyDebugJob> job_;
+  std::optional<model::PromptDebugCode> result_;
+  uv_work_t work_{};
+  static void work(uv_work_t* request) noexcept {
+    auto* self = static_cast<ReplyDebugAwaitable*>(request->data);
+    self->result_ = model::human_debug::reply(std::move(self->job_->turn), std::move(self->job_->text), self->job_->acceptance);
+  }
+  static void joined(uv_work_t* request, int status) noexcept {
+    auto* self = static_cast<ReplyDebugAwaitable*>(request->data);
+    self->job_.reset();
+    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, *self->result_));
+    else self->resume(async_result_type(flux_foundry::error_tag, RefreshFlowError{status ? status : UV_EIO}));
+  }
+
+public:
+  using async_result_type = flux_foundry::result_t<model::PromptDebugCode, RefreshFlowError>;
+  explicit ReplyDebugAwaitable(flux_foundry::result_t<ReplyDebugJob, RefreshFlowError>&& input) noexcept {
     if(input.has_value()) job_.emplace(std::move(input.value()));
   }
   bool available() const noexcept { return bool(job_); }
@@ -159,6 +198,7 @@ class DialogueTextEffects::Impl {
   std::optional<DialogueTextRecipe> recipe_;
   std::optional<Active> active_;
   std::optional<Effect> pending_;
+  std::optional<Reply::Result> debug_reply_; // owned result of the reserved Reply effect
   std::optional<DialogueWait> waiting_;
   std::optional<IdentityPromptWait> identity_wait_;
   AutoProfilePort auto_profile_;
@@ -550,9 +590,9 @@ class DialogueTextEffects::Impl {
     persistence::Hash random{};
     if(!now || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
       return consume(owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
-    consume(
-        owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), recipe_->archive_timezone, recipe_->policy.generation, recipe_->policy.request,
-                                        recipe_->limits, recipe_->compact_timeout_ms, std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
+    consume(owner_->compact_active(ticket, {"auto-compact:" + persistence::hex(random), std::move(*now), recipe_->archive_timezone, recipe_->policy.generation,
+                                            recipe_->policy.request, recipe_->limits, recipe_->compact_timeout_ms,
+                                            std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
   }
   void begin(Request<Open> const& request) {
     auto user = request.input.opening;
@@ -620,6 +660,31 @@ public:
     RefreshReceiver receiver{this};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
     if(!runner(RefreshReadJob{loop_, std::move(value.source)})) receiver.emplace(flux_foundry::error_t<RefreshFlowError>{RefreshFlowError{UV_ENOMEM}});
+  }
+  struct ReplyDebugReceiver {
+    using value_type = ReplyDebugAwaitable::async_result_type;
+    Impl* owner;
+    DialogueTicket ticket;
+    void emplace(value_type&& result) noexcept {
+      if(!result.has_value()) std::fputs("native private reply diagnostic worker refused\n", stderr);
+      auto code = result.has_value() ? result.value() : model::PromptDebugCode::write_failed;
+      if(!owner->owner_->observe_reply_debug(ticket, code)) std::fputs("native reply diagnostic receipt is stale\n", stderr);
+      // Preserve the original acceptance, even if the optional log failed.
+      auto accepted = std::exchange(owner->debug_reply_, {});
+      if(!accepted) std::terminate(); // exactly one physical completion
+      owner->complete<Reply>(std::move(*accepted));
+    }
+  };
+  void start_reply_debug(DialogueTicket ticket, std::string turn, std::string body, Reply::Result accepted) {
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<ReplyDebugJob, RefreshFlowError>() | ff_static::await_inline<ReplyDebugAwaitable>() | flux_foundry::end();
+    auto acceptance =
+        std::holds_alternative<OutboxAccepted>(accepted) ? model::human_debug::ReplyAcceptance::outbox : model::human_debug::ReplyAcceptance::stream;
+    debug_reply_.emplace(std::move(accepted));
+    ReplyDebugReceiver receiver{this, ticket};
+    auto runner = flux_foundry::make_runner_view(blueprint, receiver);
+    if(!runner(ReplyDebugJob{loop_, std::move(turn), std::move(body), acceptance}))
+      receiver.emplace(flux_foundry::error_t<RefreshFlowError>{RefreshFlowError{UV_ENOMEM}});
   }
   void run_control(ResidentControlWork input) {
     std::visit(
@@ -790,7 +855,12 @@ public:
         for(auto const& part : accepted.source.response->message.parts)
           if(auto* text = std::get_if<ir::Text>(&part)) body += text->text;
         if(body.size() != accepted.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native accepted text extent changed"});
-        else complete<Reply>(sink_->enqueue({active_->binding, active_->message, std::move(body)}));
+        else if(!closing->prompt_debug) complete<Reply>(sink_->enqueue({active_->binding, active_->message, std::move(body)}));
+        else {
+          auto delivered = sink_->enqueue({active_->binding, active_->message, body});
+          if(std::holds_alternative<DeliveryRejected>(delivered)) complete<Reply>(std::move(delivered));
+          else start_reply_debug(closing->ticket, active_->lease.turn_id, std::move(body), std::move(delivered));
+        }
       }
     } else fault_pending({FaultKind::unsupported, Extent::not_applied, "human text owner does not accept this effect"});
     return Enqueue::queued;
@@ -808,7 +878,8 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_ || side_ || side_wait_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
+    if(catalogue_done_ || identity_wait_ || side_ || side_wait_ || (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
+      return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
     for(auto& watch : watches_) {

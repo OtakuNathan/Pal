@@ -11633,3 +11633,48 @@ This closes opaque Compact's diagnostic branch; the distinct final
 delivered-reply diagnostic and complete production owner composition
 remain open. No provider-network calls, production activation,
 push or remote CI.
+
+### Ordinary Resident final reply diagnostic at the actual outbox boundary
+
+The common Native Resident now logs the final ordinary reply only
+after its existing exact terminal Reply effect obtains a local outbox
+or stream acceptance. This matches the legacy queued-reply boundary;
+the record explicitly identifies the local acceptance, not guaranteed
+physical transmission or human reading. The setting travels in the
+already-admitted sealed round receipt and is not re-read at delivery.
+The canonical final body is logged once, including previously
+presented preview text; failed or interrupted previews are not final
+replies. An outbox refusal skips the record.
+
+The opt-in diagnostic runs through a constexpr FF blueprint with a
+libuv file-work awaitable. Its input is owning text and identity
+values, not a history/model pin or channel authority. The existing
+reserved Reply effect retains the exact acceptance until the
+diagnostic joins; a diagnostic failure cannot replace it with a failed
+generation or an outbox refusal. The receiver is a copyable FF handle
+to the stable owner, which owns the single reserved result; no shared
+ownership, mutex, or new state machine is introduced. A detach
+attempt while Reply is outstanding refuses. The private sink appends
+each record in a single write, refusing partial writes instead of
+interleaving a retried fragment with another writer's successful
+record. No new Model ABI layout or request occurs.
+
+The actual standalone binary and dialogue driver rebuilt with the
+exception-disabled configuration. Fifteen focused common Resident,
+streaming, Compact and dialogue regressions passed; three dialogue
+CTests passed. The socket fixtures verify exact ordinary reply text,
+one record when preview is declined but final accepted, absence of
+a final record for failed/interrupted previews, correct normal/side
+isolation, continued successful replies with an unsafe diagnostic
+destination, and no diagnostic changes when disabled or after restart.
+Three actual socket cases under Valgrind passed across five host
+lifetimes with zero definite/indirect/possible loss and access errors
+without suppressions. Log:
+`build/native-resident-cutover-direct/reply-debug-memcheck.log`.
+
+This is the actual common Resident ordinary Reply effect; the separate
+direct dialogue harness, extension callback and Bunshin presentation
+paths are not claimed migrated. It preserves the existing generated
+turn topology and effect reservation, not a new formal lifecycle.
+Source gate still has the 18 transitional Owner sites; no production
+activation, push or remote CI.

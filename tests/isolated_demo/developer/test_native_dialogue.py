@@ -733,13 +733,20 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             success = await send(first, "first question")
                             assert success[0]["text"] == "private first answer" and success[-1]["type"] == "llm_done"
                             assert seen[1][1]["reasoning_effort"] == "high"
+                            # The socket can receive its accepted terminal before
+                            # the optional diagnostic worker joins the Reply effect.
+                            await log_state("/log end", False)
                             assert log_path.stat().st_mode & 0o777 == 0o600
                             logged = log_path.read_text()
                             assert logged.count("=== PAL PROMPT DEBUG ===") == 1
                             assert logged.count("=== PAL LLM OUTCOME ===") == 1
+                            lines = logged.splitlines()
+                            replies = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL REPLY ==="]
+                            assert len(replies) == 1
+                            assert replies[0]["turn_id"] and replies[0]["text"] == "private first answer"
+                            assert replies[0]["delivery"] == "local_outbox_accepted"
                             assert "first question" in logged and "private first answer" in logged
                             assert "/LOG@" not in logged and '"metadata"' not in logged and '"replay"' not in logged
-                            await log_state("/log end", False)
                             await log_state("/log", False)
                             failure = await send(second, "failing question")
                             assert failure[-1]["type"] == "error"
@@ -887,9 +894,14 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert json.loads((await send(observer, "/status"))[0]["text"])["active_turns"] == 1
                             side_release[1].set()
                             await asyncio.wait_for(finish_preview(main, main_preview, "main first answer"), 30)
+                            assert json.loads((await send(observer, "/log"))[0]["text"])["enabled"]
                             text = (tmp_path / "private-debug" / "pal.log").read_text()
                             assert text.count("=== PAL PROMPT DEBUG ===") == 2
                             assert text.count("=== PAL LLM OUTCOME ===") == 2
+                            lines = text.splitlines()
+                            replies = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL REPLY ==="]
+                            assert len(replies) == 1 and replies[0]["text"] == "main first answer"
+                            assert replies[0]["delivery"] == "local_outbox_accepted"
                             assert "first transient question" in text and "parallel side answer" in text
                             assert "first ordinary question" in text and "main first answer" in text
 
@@ -959,6 +971,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         if mode == "cli-common-preview":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             observer = await connect()
+                            assert json.loads((await send(observer, "/log start"))[0]["text"])["enabled"]
                             async def start_preview(text, expected):
                                 socket_preview_sent.clear()
                                 socket_preview_release.clear()
@@ -1004,6 +1017,15 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert len(seen) == 4
                             wire = json.dumps(seen[-1][1])
                             assert "first canonical answer" in wire and "failed preview only" not in wire and "interrupted preview only" not in wire
+                            assert not json.loads((await send(observer, "/log end"))[0]["text"])["enabled"]
+                            lines = (tmp_path / "private-debug" / "pal.log").read_text().splitlines()
+                            replies = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL REPLY ==="]
+                            # Failed/interrupted previews must not be reported as
+                            # accepted final replies; oversized preview refusal
+                            # still produces exactly one complete final record.
+                            assert [r["text"] for r in replies] == ["first canonical answer", "recovered answer " + "x" * 70000]
+                            assert len({r["turn_id"] for r in replies}) == 2
+                            assert all(r["delivery"] == "local_outbox_accepted" for r in replies)
                             assert (await send(first, "/quit"))[-1]["type"] == "done"
                             closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                             assert closed["event"] == "closed" and closed["delivery_failed"] == 0

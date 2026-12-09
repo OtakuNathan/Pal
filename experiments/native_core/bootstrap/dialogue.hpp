@@ -134,6 +134,7 @@ struct DialogueCloseReady {
   std::optional<DialogueFault> failure{}, cleanup{};
   model::Extent extent = model::Extent::not_submitted;
   bool cancelled = false;
+  bool prompt_debug = false; // snapshot of this admitted turn, not the live setting
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -316,6 +317,7 @@ public:
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
+  [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;
   [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
