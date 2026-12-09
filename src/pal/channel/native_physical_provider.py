@@ -59,12 +59,14 @@ class PhysicalRegistration:
     interactive: bool = False
     sleep_notice: bool = False
     lifecycle_seconds: float | None = None
+    model_confirmation: bool = False
 
 
 class PhysicalProviderRuntime:
     """One language-owned transport instance, retained until its exact join."""
 
-    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False) -> None:
+    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
+                 model_confirmation: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -77,7 +79,8 @@ class PhysicalProviderRuntime:
         self._provider: PhysicalProvider | None = None
         self._queue_closed = False
         self._queue_clean = False
-        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice)
+        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
+                                         model_confirmation=model_confirmation)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -193,6 +196,8 @@ class PhysicalProviderRegistry:
             if (
                 not registration.provider or not registration.version or not registration.kinds
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
+                or type(registration.model_confirmation) is not bool
+                or (registration.model_confirmation and not registration.interactive)
                 or (registration.lifecycle_seconds is not None and
                     (type(registration.lifecycle_seconds) not in (float, int)
                      or not 0 < registration.lifecycle_seconds <= 120))
@@ -207,7 +212,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool]:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool]:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -226,9 +231,12 @@ class PhysicalProviderRegistry:
         ):
             return -1
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
-        owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice)
+        owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
+                                        model_confirmation=registration.model_confirmation)
         self._instances[ticket] = owner
         fd = owner.open()
+        if fd >= 0 and registration.model_confirmation:
+            return (fd, registration.interactive, registration.sleep_notice, True)
         if fd >= 0 and registration.sleep_notice:
             return (fd, registration.interactive, True)
         return (fd, True) if fd >= 0 and registration.interactive else fd

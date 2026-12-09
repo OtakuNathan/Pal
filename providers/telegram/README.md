@@ -124,3 +124,16 @@ after restart use `/memory_review` to reopen the durable review.
 The legacy interaction/approval store remains untouched. Other
 interaction types, non-image artifact exposure, and remaining general
 status/UI parity are still separate cutover gates.
+
+### Native model-switch confirmation (0.3.8)
+
+The physical Native contribution additionally advertises the explicit
+model-confirmation capability. The native resident owns the pending
+switch, compact/direct policy and exact actor-scoped confirmation.
+Telegram renders the detached target details and one confirmation
+button, binds a random physical callback to the opaque native card/token,
+and rejects stale, wrong-message/thread/actor and repeated physical
+selections. A new model card in the same actor scope retires the older
+keyboard. Telegram never supplies model settings or calls any legacy
+control handler. The user can still use `/confirm`; a button is only
+another presentation of the same native pending permit.

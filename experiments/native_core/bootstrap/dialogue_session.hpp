@@ -13,10 +13,15 @@ enum class PendingCode : unsigned;
 namespace pal::native_v1::bootstrap {
 // The trusted human ingress adapter supplies this value. No model output,
 // tool result or general event can enter this command namespace.
+struct HumanModelChoice {
+  std::string identity, token;
+};
 struct HumanLine {
   std::string text;
   // Opaque adapter-assigned authority scope, not model metadata.
   std::uint64_t scope = 0;
+  std::optional<HumanModelChoice> choice{};
+  bool interactive = false;
 };
 struct HumanEmpty {};
 struct HumanQuit {};
@@ -115,6 +120,7 @@ struct HumanResetRefused {
 struct HumanAdvice {
   DialogueControlReceipt receipt;
   bool direct, compact;
+  std::optional<HumanModelChoice> card{};
 };
 struct HumanRefreshSourceRefused {
   HumanRefreshSourceError reason;

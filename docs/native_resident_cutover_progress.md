@@ -14778,3 +14778,43 @@ base commit 9b6e09e0, dirty tree explicitly reported. This verifies the
 formal inventory, not the remaining actual C++/Python composition
 and payload invariants. Source gate remained refused at 18 known sites.
 No production activation or remote CI.
+
+### Actual native model confirmation on the installed human channel
+
+The human session issues an owning random card and choice token tied
+to its exact existing PendingControls/Dialogue assessment permit.
+(Only the physical projection receives the opaque token.) A detached
+`model_confirmation` interaction has a distinct typed ingress tag and
+presentation capability; it is not an ordinary user message, arbitrary
+control/action dispatch, or a Memory token. Both the physical queue and
+Native adapter require the capability. On the owner lane a selection
+must match the exact existing card/token and human scope before it
+can enter the existing direct or compact `/confirm` transaction.
+Foreign-scope and wrong-token selections are refused without retiring
+a different pending permit; stale and repeated choices cannot submit
+or change model settings. No new state-machine topology.
+
+Telegram 0.3.8 uses the existing ephemeral physical card owner for
+the new explicit projection kind. The actual selected provider renders
+target details and one button, retires older same-scope model keyboards
+and only publishes mappings after genuine SDK receipts. Text `/confirm`
+continues to work; providers without the specific capability and the
+local socket keep their existing text/diagnostic behavior. The native
+physical image ABI is 17; the legacy Memory queue tuple is unchanged.
+
+Actual installed Telegram private SDK tests cover stale domain draft,
+old button, wrong message/thread/actor, exact physical callback and
+replay. An independent synthetic physical provider submits the real
+opaque card with a wrong Native scope, wrong token, correct selection
+and replay, proving the exact native payload guard while preserving the
+valid pending selection. Subsequent ordinary generation contains none
+of the model confirmation metadata. Physical/provider/Telegram suite
+102/102 passed, actual socket/control/compact regression 4/4, legacy
+provider/package/architecture regression 50/50; the final Telegram
+subset rechecked 16/16. Contract mypy (132), strict physical facade
+mypy (5), inventory and diff checks passed. Relevant generated registry,
+pending and selection TLC checks (17 reports, including nine expected
+mutants) passed with the pinned jar. Final private Telegram wheel
+0.3.8 passed the existing provider artifact validator. No real channel
+messages, deployment or production activation. Full native composition
+and 18 old source sites remain unadmitted.

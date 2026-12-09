@@ -2701,3 +2701,30 @@ failure; it cannot publish a pending confirmation. The native socket
 advice and human physical presentation both identify the target, and
 only an actual admitted permit offers `/confirm`. The display facts
 are not a new setting, permit or provider-specific descriptor.
+
+### Native human model-confirmation cards
+
+A physical provider explicitly declaring `model_confirmation` may now
+receive the native `model_switch_confirmation` card. This is distinct
+from generic interactive / Memory-review capability. The native human
+session allocates a random opaque card identity and choice token when
+it publishes the existing pending selection. A typed `model_confirmation`
+ingress carries no text, action arguments, model settings or model
+messages. The same owning session checks both opaque values and the
+original physical human scope before entering its existing `/confirm`
+route and consuming the exact pending registry/domain permit. Stale,
+foreign-scope, malformed and repeated selections cannot change the
+scope, create a new permit or invalidate a different current draft.
+Only the existing direct or compact confirmation transaction can run.
+
+The detached projection has one button and the assessed target's
+human-readable details. The provider maps its physical callback to that
+opaque selection only after the actual UI publication receipt. Providers
+that do not advertise the new capability continue to receive textual
+advice and use `/confirm`. Local socket diagnostics remain unchanged.
+The native language image ABI advances to 17 for the separate capability
+and typed interaction value; existing Python queue open receipts and
+Memory selection tuples remain accepted. Telegram 0.3.8 opts in,
+retiring a previous model card in the same physical actor scope before
+publishing the replacement. It never reconstructs a permit or reads the
+legacy interaction store.

@@ -22,6 +22,7 @@ struct QueueOpenReceipt {
   int fd = -1;
   bool interactive = false;
   bool sleep_notice = false;
+  bool model_confirmation = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -50,6 +51,7 @@ class HumanQueuePort {
 public:
   virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
+  virtual bool model_confirmation_capable() const noexcept { return false; }
   virtual bool sleep_notice_capable() const noexcept { return false; }
   virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close

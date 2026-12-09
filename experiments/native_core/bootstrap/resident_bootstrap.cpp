@@ -140,7 +140,14 @@ class CommonTextService final : public LoopService {
     if(auto* handoff = std::get_if<DialogueHandoffReport>(&reply); handoff && handoff->compact) return std::move(handoff->compact->proposal);
     return {};
   }
-  static channel::HumanFrames control_frames(HumanResidentReply value) {
+  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive) {
+    std::optional<HumanModelChoice> card;
+    bool compact = false;
+    if(interactive)
+      if(auto* advice = std::get_if<HumanAdvice>(&value.reply); advice && advice->card) {
+        card = std::move(advice->card);
+        compact = advice->compact;
+      }
     std::vector<DisplayEvent> events;
     auto output = [&events](DisplayKind kind, Json body) {
       events.push_back({kind, std::move(body)});
@@ -156,7 +163,22 @@ class CommonTextService final : public LoopService {
                                     {"diagnostic", std::move(fault.diagnostic)}});
       shown = DisplayResult::failed;
     }
-    return human_frames(std::move(events), shown, {});
+    auto frames = human_frames(std::move(events), shown, {});
+    if(card && frames.size() == 2 && std::holds_alternative<channel::Completed>(frames.back())) {
+      if(auto* text = std::get_if<channel::ControlText>(&frames.front())) {
+        auto label = compact ? "Compact and switch" : "Confirm switch";
+        Json projection{{"interaction_id", card->identity},
+                        {"interaction_kind", "model_switch_confirmation"},
+                        {"text", std::move(text->human)},
+                        {"revision", card->identity},
+                        {"expires_at", nullptr},
+                        {"buttons", Json::array({Json::array({Json{{"label", label}, {"token", std::move(card->token)}}})})},
+                        {"items", Json::array()},
+                        {"inputs", Json::array()}};
+        frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
+      }
+    }
+    return frames;
   }
   channel::HumanFrames status(LocalStatusFacts facts) {
     auto observed = effects_.status();
@@ -713,6 +735,7 @@ class CommonTextService final : public LoopService {
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
     if(continuation_ || configuration_done_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::full;
+    auto interactive = line.interactive;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
       // A command panel consumes any pending human draft just as the
@@ -726,14 +749,14 @@ class CommonTextService final : public LoopService {
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }
       auto proposal = take_proposal(reply->reply);
-      done({control_frames(std::move(*reply)), std::move(proposal)});
+      done({control_frames(std::move(*reply), interactive), std::move(proposal)});
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(std::move(step));
     continuation_.emplace(std::move(query.next));
     auto admitted = effects_.catalogue(
         std::move(query.input),
-        [this, done = std::move(done)](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
+        [this, done = std::move(done), interactive](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
           auto next = std::exchange(continuation_, {});
           if(!next) return DialogueControlPublication{DropDialogueRecipe{}, {}};
           auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
@@ -745,7 +768,7 @@ class CommonTextService final : public LoopService {
           auto recipe = std::move(final.recipe);
           auto generation = final.catalogue_generation;
           auto proposal = take_proposal(final.reply);
-          auto frames = control_frames(std::move(final));
+          auto frames = control_frames(std::move(final), interactive);
           return DialogueControlPublication{
               std::move(recipe), generation,
               [done = std::move(done), frames = std::move(frames), proposal = std::move(proposal)](std::optional<DialogueCode> failed) mutable {

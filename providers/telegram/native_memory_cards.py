@@ -1,8 +1,8 @@
-"""Physical projections of Native Memory review cards only.
+"""Physical projections of Native Memory and model-confirmation cards.
 
-The C++ owner resolves tokens and decisions. Telegram retains ephemeral UI
-message identities and opaque tokens, never action arguments or approvals
-for other domains.
+The C++ owners resolve the exact Memory review or model-confirmation
+permit. Telegram retains ephemeral UI message identities and opaque tokens,
+never model settings, decision arguments or authority for other domains.
 """
 from __future__ import annotations
 
@@ -26,10 +26,11 @@ _MAX_CARDS = 64
 _MAX_PROJECTION = 1024 * 1024
 _MAX_BUTTONS = 512
 Mode = Literal["open", "update", "resolve"]
+CardKind = Literal["memory_candidate_approval", "model_switch_confirmation"]
 
 
 def _bad() -> ChannelDeliveryError:
-    return ChannelDeliveryError("Native Memory card presentation refused.", permanent=True, reason="native_memory_card")
+    return ChannelDeliveryError("Native interaction card presentation refused.", permanent=True, reason="native_memory_card")
 
 
 def _text(value: Any, limit: int = _MAX_PROJECTION) -> str:
@@ -61,6 +62,7 @@ class Input:
 @dataclass(frozen=True, slots=True)
 class Projection:
     mode: Mode
+    kind: CardKind
     identity: str
     revision: str
     details: str
@@ -76,11 +78,16 @@ def parse_projection(mode: str, raw: str) -> Projection:
     except ValueError:
         raise _bad() from None
     if (not isinstance(value, dict)
-            or value.get("interaction_kind") != "memory_candidate_approval"
+            or value.get("interaction_kind") not in ("memory_candidate_approval", "model_switch_confirmation")
             or set(value) != {"interaction_id", "interaction_kind", "text", "revision", "expires_at", "buttons", "items", "inputs"}
             or value["expires_at"] is not None):
         raise _bad()
     identity, revision = _identity(value["interaction_id"]), _identity(value["revision"])
+    kind = cast(CardKind, value["interaction_kind"])
+    if kind == "model_switch_confirmation":
+        if (mode != "open" or not identity.startswith("model_switch_") or revision != identity
+                or value["items"] != [] or value["inputs"] != []):
+            raise _bad()
     details = [_text(value["text"])]
     rows: list[tuple[Button, ...]] = []
     tokens: set[str] = set()
@@ -120,13 +127,15 @@ def parse_projection(mode: str, raw: str) -> Projection:
                 or item["input_id"] != "value" or item["multiline"] is not True):
             raise _bad()
         inputs.append(Input(_text(item["label"], 256), _text(item["value"]), button(item["submit"]).token))
+    if kind == "model_switch_confirmation" and (len(rows) != 1 or len(rows[0]) != 1 or inputs):
+        raise _bad()
     if mode == "resolve" and tokens:
         raise _bad()
     if mode != "resolve" and not tokens:
         raise _bad()
     body = "\n\n".join(details)
     _text(body)
-    return Projection(cast(Mode, mode), identity, revision, body, tuple(rows), tuple(inputs))
+    return Projection(cast(Mode, mode), kind, identity, revision, body, tuple(rows), tuple(inputs))
 
 
 @dataclass(slots=True)
@@ -134,6 +143,7 @@ class Card:
     scope: _SCOPE
     identity: str
     revision: str
+    kind: CardKind
     keyboards: dict[int, dict[str, str]] = field(default_factory=dict)
     prompts: dict[int, str] = field(default_factory=dict)
     selectable: bool = True
@@ -160,13 +170,14 @@ class MemoryCards:
         self._cards: dict[tuple[_SCOPE, str], Card] = {}
 
     def callback(self, scope: _SCOPE, message_id: int | None, data: Any) -> Selection | None:
-        if not isinstance(data, str) or not data.startswith("mr1:") or message_id is None:
+        if not isinstance(data, str) or not data.startswith(("mr1:", "mc1:")) or message_id is None:
             return None
         for card in self._cards.values():
             if card.scope == scope and card.selectable:
                 token = card.keyboards.get(message_id, {}).get(data)
                 if token is not None:
-                    return Selection(card, ("interaction", card.identity, token, None))
+                    return Selection(card, ("model_confirmation" if card.kind == "model_switch_confirmation" else "interaction",
+                                            card.identity, token, None))
         return None
 
     def input(self, scope: _SCOPE, message: Any) -> tuple[bool, Selection | None]:
@@ -201,11 +212,16 @@ class MemoryCards:
 
         scope = scope_of(handle)
         key = (scope, projection.identity)
-        previous = self._cards.pop(key, None)
-        if previous is not None:
-            previous.selectable = False
-            for message_id in previous.keyboards:
-                await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
+        retired = [key]
+        if projection.kind == "model_switch_confirmation":
+            retired.extend(old_key for old_key, old in self._cards.items()
+                           if old_key != key and old.scope == scope and old.kind == projection.kind)
+        for old_key in retired:
+            previous = self._cards.pop(old_key, None)
+            if previous is not None:
+                previous.selectable = False
+                for message_id in previous.keyboards:
+                    await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
         if projection.mode != "resolve" and len(self._cards) >= _MAX_CARDS:
             raise _bad()
         kwargs: dict[str, Any] = {"chat_id": scope[0]}
@@ -218,19 +234,20 @@ class MemoryCards:
                 # Like the legacy provider, send one intact UTF-8 document
                 # rather than splitting a long review into many messages.
                 with io.BytesIO(text.encode("utf-8")) as data:
-                    await endpoint.application.bot.send_document(**kwargs, document=data, filename="memory-review.md")
+                    await endpoint.application.bot.send_document(**kwargs, document=data, filename=("memory-review.md" if projection.kind == "memory_candidate_approval" else "model-switch.md"))
             else:
                 await endpoint._send_reply_async(handle, text)
 
         await send_details(projection.details)
         if projection.mode == "resolve":
             return
-        card = Card(scope, projection.identity, projection.revision)
+        card = Card(scope, projection.identity, projection.revision, projection.kind)
         rows: list[list[Any]] = []
         mapping: dict[str, str] = {}
 
         async def send_keyboard() -> None:
-            sent = await endpoint.application.bot.send_message(**kwargs, text="Memory review actions", reply_markup=InlineKeyboardMarkup(rows))
+            sent = await endpoint.application.bot.send_message(**kwargs, text="Memory review actions" if projection.kind == "memory_candidate_approval" else "Model switch confirmation",
+                                                                       reply_markup=InlineKeyboardMarkup(rows))
             message_id = _safe_int(getattr(sent, "message_id", None))
             if message_id is None or message_id <= 0 or message_id in card.keyboards:
                 raise _bad()
@@ -243,7 +260,7 @@ class MemoryCards:
                 await send_keyboard()
             rendered = []
             for item in row:
-                opaque = "mr1:" + secrets.token_urlsafe(12)
+                opaque = ("mr1:" if projection.kind == "memory_candidate_approval" else "mc1:") + secrets.token_urlsafe(12)
                 if opaque in mapping:
                     raise _bad()
                 mapping[opaque] = item.token

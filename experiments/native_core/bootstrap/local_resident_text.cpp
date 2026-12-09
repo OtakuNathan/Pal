@@ -440,6 +440,27 @@ class LocalResidentTextChannel::Impl {
     auto admitted = review_(std::move(request), std::move(*authority), [this, route](ReviewResponse result) { review_reply(route, std::move(result)); });
     if(admitted != Enqueue::queued) catalogue_reply(route, error_reply("Native memory review admission refused."));
   }
+  void begin_catalogue(LocalSocketMessage value, HumanLine line) {
+    auto route = value.envelope.route;
+    // One exact local route owns the control until terminal settlement.
+    control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+    auto admitted = catalogue_(std::move(line), [this, route](CatalogueResponse result) { catalogue_result(route, std::move(result)); });
+    if(admitted != Enqueue::queued)
+      catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
+                                                                      : "Native catalogue control admission refused."));
+  }
+  void select_interaction(LocalSocketMessage value) {
+    auto route = value.envelope.route;
+    if(value.interaction->kind == HumanInteractionKind::model_confirmation) {
+      auto selection = std::move(*value.interaction);
+      if(!socket_->model_confirmation_capable(route) || selection.input) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native model confirmation selection is invalid.")));
+        return;
+      }
+      return begin_catalogue(std::move(value), HumanLine{"", route.scope, HumanModelChoice{std::move(selection.id), std::move(selection.token)}, true});
+    }
+    return select_review(std::move(value));
+  }
   void select_review(LocalSocketMessage value) {
     auto selection = std::move(*value.interaction);
     auto route = value.envelope.route;
@@ -471,7 +492,7 @@ class LocalResidentTextChannel::Impl {
     }
   }
   void ordinary(LocalSocketMessage value) {
-    if(value.interaction) return select_review(std::move(value));
+    if(value.interaction) return select_interaction(std::move(value));
     auto route = value.envelope.route;
     if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
       if(history::human_body_code(*body) == history::HumanBodyCode::invalid) {
@@ -516,15 +537,7 @@ class LocalResidentTextChannel::Impl {
       } else if(command.route == HumanControlRoute::review_open) {
         return begin_review(std::move(value), {std::move(command.text), {}});
       } else if(command.route == HumanControlRoute::catalogue) {
-        // One exact local route owns the control until its terminal
-        // receipt. Ordinary generation cannot overtake it.
-        control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
-        auto admitted = catalogue_(HumanLine{std::move(command.text), route.scope},
-                                   [this, route](CatalogueResponse result) { catalogue_result(route, std::move(result)); });
-        if(admitted != Enqueue::queued)
-          catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
-                                                                          : "Native catalogue control admission refused."));
-        return;
+        return begin_catalogue(std::move(value), HumanLine{std::move(command.text), route.scope, {}, socket_->model_confirmation_capable(route)});
       } else frames = error_reply("Native human control boundary refused.");
       admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
       if(quit) {

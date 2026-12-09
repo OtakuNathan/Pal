@@ -473,6 +473,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     std::string request;
     DialogueTicket ticket;
     std::uint64_t token;
+    std::string choice_token{};
   };
   control::PendingControls pending_;
   std::optional<Draft> draft_;
@@ -489,14 +490,15 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     return control::PendingCode::ok;
   }
   [[nodiscard]] control::PendingCode discard_all() { return draft_ ? discard(draft_->kind) : control::PendingCode::ok; }
-  [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage) {
+  [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage,
+                                             std::string choice_token = {}) {
     if(draft_) return control::PendingCode::busy;
     // Domain tickets own real deadlines (notably the reset offer's 60 s).
     // Here admission is scoped to a human exchange, not a second clock.
     auto receipt = pending_.publish({key(scope_, kind), request, std::numeric_limits<std::uint64_t>::max(), true, stage});
     if(receipt.code != control::PendingCode::ok) return receipt.code;
     if(!receipt.token || receipt.retired || receipt.stage != stage) return control::PendingCode::invalid;
-    draft_ = Draft{kind, std::move(request), ticket, receipt.token};
+    draft_ = Draft{kind, std::move(request), ticket, receipt.token, std::move(choice_token)};
     return control::PendingCode::ok;
   }
   [[nodiscard]] control::PendingReceipt observe(DraftKind kind) const {
@@ -734,14 +736,18 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     }
     if(!result.target) return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
     const bool available = result.confirmable || result.compact_confirmable;
+    std::optional<HumanModelChoice> card;
     if(available) {
-      auto code = publish(DraftKind::selection, std::to_string(result.ticket.sequence), result.ticket,
-                          result.compact_confirmable ? control::PendingStage::confirm : control::PendingStage::think);
+      auto id = identifier(), token = identifier();
+      if(!id || !token) return HumanFailed{HumanError::pending_control};
+      card = HumanModelChoice{"model_switch_" + *id, std::move(*token)};
+      auto code = publish(DraftKind::selection, card->identity, result.ticket,
+                          result.compact_confirmable ? control::PendingStage::confirm : control::PendingStage::think, card->token);
       if(code != control::PendingCode::ok) return pending_failure(code);
     }
     auto direct = result.confirmable && available;
     auto compact = result.compact_confirmable && available;
-    return HumanAdvice{std::move(result), direct, compact};
+    return HumanAdvice{std::move(result), direct, compact, std::move(card)};
   }
 
 public:
@@ -950,6 +956,15 @@ public:
       return HumanResidentReply{HumanFailed{HumanError::not_ready}};
     if(!line.scope || line.text.size() > 1024 * 1024 || !ir::valid_utf8(line.text) || line.text.find('\0') != line.text.npos)
       return resident_finish(HumanFailed{HumanError::invalid_input});
+    // A card selection has no authority to change the current human
+    // scope or replace an existing draft. Match the issued card and its
+    // one pending permit before entering the ordinary confirm route.
+    if(line.choice) {
+      if(!line.text.empty() || !line.interactive || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
+         draft_->request != line.choice->identity || draft_->choice_token.empty() || draft_->choice_token != line.choice->token)
+        return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      line.text = "/confirm";
+    }
     if(line.scope != scope_) {
       if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
       scope_ = line.scope;
@@ -1274,7 +1289,7 @@ public:
 
 private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
-    if(!input.scope) return HumanFailed{HumanError::invalid_input};
+    if(!input.scope || input.choice) return HumanFailed{HumanError::invalid_input};
     // A pending confirmation belongs to one admitted human scope.
     // Changing scope retires it before any command is classified.
     // Do not forward scope to the History or Model owner.

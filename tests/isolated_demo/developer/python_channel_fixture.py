@@ -40,7 +40,9 @@ class Provider(NativeEndpointAdapter):
         self.mode = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "normal")
         self.partial: dict[str, str] = {}
         endpoint = Endpoint(EndpointConfig(binding.endpoint, binding.kind, "private-provider-binding"))
-        super().__init__(binding, endpoint, offer, lambda envelope: ("fixture-actor", envelope.event.payload["body"]), self._present)
+        super().__init__(binding, endpoint, offer,
+                         lambda envelope: (envelope.event.payload.get("actor", "fixture-actor"), envelope.event.payload["body"]),
+                         self._present)
 
     async def start(self) -> None:
         _trace(self.binding, "start")
@@ -54,6 +56,8 @@ class Provider(NativeEndpointAdapter):
         if self.mode == "after-image":
             first = (("text", "Follow up after image."),)
         bodies = (first,) if self.mode.startswith("memory-notice") else (first, "/status", "/quit")
+        if self.mode == "model-choice-native":
+            bodies = ("/model mirror-offline low",)
         for i, body in enumerate(bodies):
             self.endpoint.accept_raw(
                 {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
@@ -78,11 +82,16 @@ class Provider(NativeEndpointAdapter):
             self.endpoint.send_reply(handle, SLEEP_NOTICE_TEXT)
             return
         text = self.partial.get(request, "")
+        model_card = None
         for frame in frames:
             if frame[0] == "text":
                 text += frame[1]
             elif frame[0] == "failure":
                 text += frame[2]
+            elif self.mode == "model-choice-native" and frame[0] == "interaction":
+                model_card = json.loads(frame[2])
+                assert model_card["interaction_kind"] == "model_switch_confirmation"
+                text += model_card["text"]
         # Physical receipt intentionally arrives after business settlement.
         await asyncio.sleep(0.03)
         if kind == "preview":
@@ -92,6 +101,24 @@ class Provider(NativeEndpointAdapter):
             if self.mode == "render-failure" and request == "python-private-0":
                 raise OSError("fixture presentation refused")
             self.endpoint.send_reply(handle, text)
+            if self.mode == "model-choice-native" and model_card:
+                card_id = model_card["interaction_id"]
+                token = model_card["buttons"][0][0]["token"]
+                # These are exact synthetic physical ingress facts, never
+                # model output or actions derived from a provider response.
+                attempts = (
+                    ("foreign-actor", ("model_confirmation", card_id, token, None), EventKind.INTERACTION_RESULT),
+                    ("fixture-actor", ("model_confirmation", card_id, token + "x", None), EventKind.INTERACTION_RESULT),
+                    ("fixture-actor", ("model_confirmation", card_id, token, None), EventKind.INTERACTION_RESULT),
+                    ("fixture-actor", ("model_confirmation", card_id, token, None), EventKind.INTERACTION_RESULT),
+                    ("fixture-actor", "ordinary after native choice", EventKind.USER_MESSAGE),
+                    ("fixture-actor", "/quit", EventKind.USER_MESSAGE),
+                )
+                for index, (actor, body, event_kind) in enumerate(attempts, 1):
+                    correlation = f"python-private-{index}"
+                    self.endpoint.accept_raw({"body": body, "actor": actor}, event_kind=event_kind,
+                                             correlation_id=correlation,
+                                             reply_target={"opaque_peer": actor, "request": correlation})
             if self.mode.startswith("memory-notice"):
                 (self.binding.runtime_root / "fixture-ordinary-replied").touch()
 
@@ -108,7 +135,10 @@ class Provider(NativeEndpointAdapter):
             raise OSError("fixture stop failed")
 
 
-_registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider, sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
+_model_choice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "model-choice-native"
+_registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider,
+    interactive=_model_choice_fixture, model_confirmation=_model_choice_fixture,
+    sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 
 def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:

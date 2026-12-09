@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 
 
 def _endpoint_row(db):
@@ -145,6 +145,39 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     wire = json.dumps(seen[0])
     assert "ordinary after changing settings" in wire
     assert "Model switch is ready" not in wire and "Pal controls:" not in wire
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-confirmation-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_model_callback"]
+    assert len(callbacks) == 7, callbacks
+    assert callbacks[0] == "Selection received."  # physical admission, domain stale
+    assert all("unavailable" in callbacks[index] for index in (1, 2, 3, 4, 6)), callbacks
+    assert callbacks[5] == "Selection received."
+    sends = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert any("no_confirmation" in item for item in sends), sends
+    assert sum("Active model: mirror-offline" in item for item in sends) == 1
+    assert any("Target thinking level: high" in item for item in sends)
+    keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
+    assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch"] for item in keyboards)
+    assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
+    assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
+    assert "ordinary after exact card confirmation" in json.dumps(seen[0])
+    assert "model_switch_" not in json.dumps(seen[0])
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original

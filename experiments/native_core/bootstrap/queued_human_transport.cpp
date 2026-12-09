@@ -135,11 +135,13 @@ class QueuedTransport final : public HumanPhysicalTransport {
         break;
       }
       last_route_token_ = message.route_token;
-      if(message.interaction && (!port_->interaction_capable() || !std::holds_alternative<std::string>(message.body) ||
-                                 !std::get<std::string>(message.body).empty() || !field(message.interaction->id) || !field(message.interaction->token) ||
-                                 message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
-                                 (message.interaction->input && (message.interaction->input->size() > history::human_text_limit ||
-                                                                 message.interaction->input->find('\0') != std::string::npos)))) {
+      if(message.interaction &&
+         (!port_->interaction_capable() ||
+          (message.interaction->kind == HumanInteractionKind::model_confirmation && (!port_->model_confirmation_capable() || message.interaction->input)) ||
+          !std::holds_alternative<std::string>(message.body) || !std::get<std::string>(message.body).empty() || !field(message.interaction->id) ||
+          !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
+          (message.interaction->input &&
+           (message.interaction->input->size() > history::human_text_limit || message.interaction->input->find('\0') != std::string::npos)))) {
         fault();
         break;
       }
@@ -271,6 +273,7 @@ public:
     return true;
   }
   bool interaction_capable() const noexcept override { return opened_ && !closing_ && port_->interaction_capable(); }
+  bool model_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->model_confirmation_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }

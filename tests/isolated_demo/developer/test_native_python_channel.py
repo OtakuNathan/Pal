@@ -79,6 +79,33 @@ def _installed_language_args(build, root, extra_paths=()):
     return command
 
 
+def test_native_model_choice_requires_exact_scope_and_token(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        _insert_endpoint(connection, url, "mirror")
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment("model-choice-native"), timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    replies = [item["text"] for item in records if item["event"] == "python_reply"]
+    assert len(replies) == 7, replies
+    assert "Target model: mirror-offline" in replies[0]
+    assert all("no_confirmation" in replies[index] for index in (1, 2, 4)), replies
+    assert "Active model: mirror-offline" in replies[3]
+    assert "answer 1" in replies[5] and len(seen) == 1
+    assert "ordinary after native choice" in json.dumps(seen[0])
+    assert "model_switch_" not in json.dumps(seen[0])
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+
+
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])

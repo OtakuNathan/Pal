@@ -75,7 +75,7 @@ class Bot:
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "send-failure" and "answer 1" in kwargs["text"]:
             raise OSError("offline delivery unknown")
         await asyncio.sleep(.02)
-        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "model-controls":
+        if markup is None and os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") in ("model-controls", "model-confirmation-card"):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -130,7 +130,7 @@ class App:
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         unpaired = message("unpaired", 9, 999)
-        if mode in ("review-reject", "review-edit"):
+        if mode in ("review-reject", "review-edit", "model-confirmation-card"):
             unpaired.chat.id = 999
         await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
@@ -139,6 +139,56 @@ class App:
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         if mode in ("review-reject", "review-edit"):
             await self._review(mode, message)
+            return
+        if mode == "model-confirmation-card":
+            async def emit(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            async def receive(expected):
+                kind, identity, text = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "text" and expected in text.replace("\\", ""), (kind, text)
+                await asyncio.sleep(.05)
+                return identity
+
+            async def confirmation(command, identity):
+                await emit(command, identity)
+                await receive("Model switch is ready for confirmation.")
+                kind, card_id, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and set(buttons) == {"Confirm switch"}, (kind, buttons)
+                await asyncio.sleep(.05)
+                return card_id, buttons["Confirm switch"]
+
+            serial = 0
+            async def click(identity, token, *, thread=7, user=200):
+                nonlocal serial
+                serial += 1
+                async def answer(text):
+                    _event("telegram_model_callback", serial=serial, text=text)
+                msg = message("", identity, user)
+                msg.message_thread_id = thread
+                query = SimpleNamespace(id=f"model-fixture-{serial}", from_user=SimpleNamespace(id=user),
+                                        message=msg, answer=answer, data=token)
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+
+            old_id, old_token = await confirmation("/model mirror-offline low", 20)
+            # The physical card still exists, but the domain draft was
+            # retired by a different actual human control.
+            await emit("/control", 21)
+            await receive("Pal controls:")
+            await click(old_id, old_token)
+            await receive("no_confirmation")
+            card_id, token = await confirmation("/model mirror-offline high", 22)
+            await click(old_id, old_token)
+            await click(card_id + 99, token)
+            await click(card_id, token, thread=99)
+            await click(card_id, token, user=201)
+            await click(card_id, token)
+            await receive("Active model: mirror-offline")
+            await click(card_id, token)
+            await emit("ordinary after exact card confirmation", 23)
+            await receive("answer 1")
+            await emit("/quit", 24)
+            await receive("Closing native dialogue.")
             return
         if mode == "model-controls":
             sequence = (
@@ -162,6 +212,9 @@ class App:
                     _event("telegram_fixture_mismatch", command=command, text=text)
                     await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 99)), None)
                     return
+                if command == "/model mirror-offline low":
+                    kind, _, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                    assert kind == "keyboard" and "Confirm switch" in buttons
                 await asyncio.sleep(.05)
             return
         first = message("Native Telegram ordinary fixture", 11)

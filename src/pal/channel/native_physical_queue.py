@@ -19,7 +19,7 @@ from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
 
-NativeInteraction = tuple[Literal["interaction"], str, str, str | None]
+NativeInteraction = tuple[Literal["interaction", "model_confirmation"], str, str, str | None]
 NativeTextPart = tuple[Literal["text"], str]
 NativeInlineImagePart = tuple[Literal["image"], str, str]  # data URI, media type
 NativeHumanPart = NativeTextPart | NativeInlineImagePart
@@ -61,9 +61,11 @@ class NativePhysicalQueue:
 
     CAPACITY = 64
 
-    def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False) -> None:
+    def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
+                 model_confirmation: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
+        self._model_confirmation = model_confirmation
         self._sleep_notice = sleep_notice
         self._observed: _ObservedRoute | None = None
         self._notify_output = notify_output
@@ -114,9 +116,10 @@ class NativePhysicalQueue:
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
         event = envelope.event
-        selection = isinstance(body, tuple) and len(body) == 4 and body[0] == "interaction"
+        selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation")
         if selection:
             if (not self.interactive or event.event_kind != EventKind.INTERACTION_RESULT
+                    or (body[0] == "model_confirmation" and (not self._model_confirmation or body[3] is not None))
                     or not isinstance(body[1], str) or not isinstance(body[2], str)
                     or not 0 < len(body[1]) <= 256 or not 0 < len(body[2]) <= 256
                     or "\0" in body[1] or "\0" in body[2]

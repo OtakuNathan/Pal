@@ -2,7 +2,7 @@
 
 The provider owns pairing, SDK polling and actual presentation. The
 Resident owns slash routing and turn execution. No legacy control or
-approval handler is invoked by this contribution; Memory cards are only physical projections.
+approval handler is invoked by this contribution; Native cards are only physical projections.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.7"
+_VERSION = "0.3.8"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -126,7 +126,7 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         _ = context
         self._last_poll_error = ""
         self._last_poll_error_at = 0.0
-        # Only the newly projected Native Memory cards can produce
+        # Only the newly projected Native cards can produce
         # selections. Never consult the legacy persisted interaction store.
         query = getattr(update, "callback_query", None)
         if query is not None:
@@ -145,7 +145,10 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             handle = self.build_response_handle(reply_target=self._build_reply_target(
                 chat_id=chat_id, user_id=user_id, message_id=message_id, thread_id=thread))
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
-            await query.answer("Selection received for review." if accepted else "Selection unconfirmed. Reopen the Memory review.")
+            if selection.card.kind == "model_switch_confirmation":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+            else:
+                await query.answer("Selection received for review." if accepted else "Selection unconfirmed. Reopen the Memory review.")
             return
         message = getattr(update, "effective_message", None)
         if message is None:
@@ -197,7 +200,7 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
                 response_handle=handle,
             ) is not None
         except Exception as error:
-            _LOG.warning("Native Memory card admission refused: %s", type(error).__name__)
+            _LOG.warning("Native human card admission refused: %s", type(error).__name__)
             return False
 
 
@@ -291,4 +294,5 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 
 def native_registration() -> PhysicalRegistration:
-    return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True, lifecycle_seconds=30.0)
+    return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
+                                lifecycle_seconds=30.0, model_confirmation=True)

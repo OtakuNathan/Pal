@@ -14,9 +14,11 @@ struct HubReceipt;
 namespace pal::native_v1::bootstrap {
 // Human channel presentation only. No network discovery, tool callbacks,
 // arbitrary active sends or model-controlled routing enter this adapter.
+enum class HumanInteractionKind { memory_review, model_confirmation };
 struct HumanInteractionSelection {
   std::string id, token;
   std::optional<std::string> input;
+  HumanInteractionKind kind = HumanInteractionKind::memory_review;
 };
 struct LocalSocketMessage {
   HumanEnvelope envelope;
@@ -63,6 +65,7 @@ class HumanPhysicalTransport {
 public:
   virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
+  virtual bool model_confirmation_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
@@ -111,6 +114,7 @@ public:
   [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations, ExternalChannelFactory = {});
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
+  [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;
