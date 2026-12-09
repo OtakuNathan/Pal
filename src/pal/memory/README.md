@@ -802,3 +802,14 @@ fallback. The provider receives the resolved nine embedding
 configuration values, not a second read of runtime config. The
 `pal memory` maintenance CLI and the Memory portion of `pal setup
 --upgrade` select the same offline storage owner before mutation.
+
+The native swap-store ABI 2 owns the durable pause transaction. The
+selected manager joins the exact worker and retains its pause-launch
+guard until the native receipt arrives; the portable implementation
+remains separate. Pause re-reads the exact row in a writer transaction,
+leaves terminal phases unchanged, refuses foreign Dreaming ownership,
+and modifies only paused/error and the row timestamp while retaining
+opaque job JSON number lexemes. It does not change the generation head,
+provider binding or job phase. The independent resident's human
+swap-cancel path uses the same operation under its scoped catalogue
+lease; it admits only the inactive local job while idle.

@@ -22,6 +22,7 @@ class SwapOperation(IntEnum):
     RESERVE = 5
     ADVANCE = 6
     PUBLISH = 7
+    PAUSE = 8
 
 
 class SwapStage(IntEnum):
@@ -81,9 +82,9 @@ class NativeMemorySwapStore:
         declared = cast(_Module, module)
         diagnostic = "native memory swap store contract unavailable"
         self._call = bind_native_factory(
-            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_store), (1,), diagnostic)
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_store), (2,), diagnostic)
         self._policy = bind_native_factory(
-            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_policy), (1,), diagnostic)
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_policy), (2,), diagnostic)
 
     def perform(self, root: Path, operation: SwapOperation, payload: str = "", *,
                 event: SwapEvent = SwapEvent.SNAPSHOT, facts: SwapFacts = SwapFacts()) -> tuple[dict[str, Any], ...]:
@@ -94,9 +95,9 @@ class NativeMemorySwapStore:
             str(root.resolve()), int(operation), payload, utc_now(), tuple(SwapEvent).index(event), provider_facts)
         receipt = SwapReceipt(SwapStage(stage), system, sqlite, cleanup, SwapExtent(extent), jobs)
         read = operation in (SwapOperation.LOAD, SwapOperation.PENDING)
-        if operation is SwapOperation.LOAD and receipt.stage is SwapStage.READ and sqlite == sqlite3.SQLITE_NOTFOUND and not system and not cleanup:
+        if operation in (SwapOperation.LOAD, SwapOperation.PAUSE) and receipt.stage is SwapStage.READ and sqlite == sqlite3.SQLITE_NOTFOUND and not system and not cleanup:
             raise ValueError(f"Unknown memory swap job: {payload}")
-        accepted_extent = (SwapExtent.NOT_APPLIED, SwapExtent.COMMITTED) if operation is SwapOperation.INITIALIZE else (
+        accepted_extent = (SwapExtent.NOT_APPLIED, SwapExtent.COMMITTED) if operation in (SwapOperation.INITIALIZE, SwapOperation.PAUSE) else (
             SwapExtent.NOT_APPLIED if read else SwapExtent.COMMITTED,)
         if (receipt.stage is not SwapStage.COMPLETE or system or sqlite or cleanup
                 or receipt.extent not in accepted_extent):

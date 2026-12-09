@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 
 namespace pal::native_v1::memory::swap {
-enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish };
+enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish, pause };
 enum class Stage { complete, input, open, begin, schema, read, stale, guard, candidate, write, archive, commit, cleanup };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
@@ -135,6 +135,43 @@ inline int exists(sqlite3* db, char const* sql, std::string value, bool& out) {
   if(code != SQLITE_ROW) return code;
   out = true;
   return done(stmt.get());
+}
+// Called only after the caller has joined the exact resident worker (or
+// established that the independent composition has none). A Dreaming
+// job belongs to a different owner and cannot be paused by this port.
+struct PausedJob {
+  Job job;
+  bool changed;
+};
+inline std::variant<PausedJob, int> pause_loaded(sqlite3* db, Job old, std::string stamp) {
+  auto id = old.id;
+  bool duplicate = false;
+  if(auto code = exists(db, "SELECT 1 FROM json_tree(?1) WHERE key IS NOT NULL GROUP BY parent,key HAVING count(*)>1 LIMIT 1", old.original, duplicate);
+     code != SQLITE_OK)
+    return code;
+  if(duplicate) return SQLITE_CORRUPT;
+  if(old.phase == State::Complete || old.phase == State::Superseded) return PausedJob{std::move(old), false};
+  if(!old.dreaming.empty()) return SQLITE_AUTH;
+  constexpr std::string_view notice = "Migration paused; resume this job to continue";
+  // Change exactly two owned fields, retaining opaque JSON lexemes and
+  // every other row field. No reconstruction of the job or phase.
+  auto code = execute(db, "UPDATE memory_swap_jobs SET state_json=json_set(state_json,'$.paused',json('true'),'$.error',?1),updated_at=?2 WHERE job_id=?3",
+                      {notice, stamp, id});
+  if(code != SQLITE_OK) return code;
+  old.value["paused"] = true;
+  old.value["error"] = notice;
+  auto observed = read_job(db, id, true);
+  if(auto* error = std::get_if<int>(&observed)) return *error;
+  auto row = std::get<std::optional<Job>>(std::move(observed));
+  if(!row || row->value != old.value) return SQLITE_CORRUPT;
+  return PausedJob{std::move(*row), true};
+}
+inline std::variant<PausedJob, int> pause_job(sqlite3* db, std::string id, std::string stamp) {
+  auto loaded = read_job(db, std::move(id), true);
+  if(auto* error = std::get_if<int>(&loaded)) return *error;
+  auto old = std::get<std::optional<Job>>(std::move(loaded));
+  if(!old) return SQLITE_NOTFOUND;
+  return pause_loaded(db, std::move(*old), std::move(stamp));
 }
 // The lexical adapter contributes text only. Independently verify each
 // unarchived revision under the candidate's actual exclusive lease.
@@ -270,7 +307,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(receipt.cleanup && stage == Stage::complete) receipt.stage = Stage::cleanup;
     return std::move(receipt);
   };
-  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::publish) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
+  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::pause) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
   auto op = static_cast<Operation>(action);
   bool writable = op != Operation::load && op != Operation::pending;
   if(writable && (stamp.empty() || !text(stamp))) return finish(Stage::input, SQLITE_MISUSE);
@@ -301,7 +338,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
   } else if(op == Operation::create || op == Operation::save || op == Operation::reserve || op == Operation::advance) {
     job = decode_job(std::move(payload));
     if(!job) return finish(Stage::input, SQLITE_MISUSE);
-  } else if(op == Operation::load && !identifier(payload)) return finish(Stage::input, SQLITE_MISUSE);
+  } else if((op == Operation::load || op == Operation::pause) && !identifier(payload)) return finish(Stage::input, SQLITE_MISUSE);
   if(!connection.open(root, writable)) return finish(Stage::open, connection.code);
   auto db = connection.db.get();
   if(op == Operation::initialize) {
@@ -333,6 +370,15 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(auto* error = std::get_if<int>(&shape)) return finish(Stage::schema, *error);
     std::get<sqlite::Statement>(shape).reset();
     return exists_table ? finish(Stage::complete) : commit();
+  }
+  if(op == Operation::pause) {
+    mutation = true; // a failed readback must roll back the possible write
+    auto result = pause_job(db, std::move(payload), std::move(stamp));
+    if(auto* error = std::get_if<int>(&result))
+      return finish(*error == SQLITE_NOTFOUND || *error == SQLITE_CORRUPT ? Stage::read : *error == SQLITE_AUTH ? Stage::guard : Stage::write, *error);
+    auto value = std::get<PausedJob>(std::move(result));
+    receipt.jobs.push_back(std::move(value.job.original));
+    return value.changed ? commit() : finish(Stage::complete);
   }
   if(op == Operation::load) {
     auto row = read_job(db, payload);

@@ -803,6 +803,7 @@ public:
     case ConfigurationQuery::memory_inspect:
     case ConfigurationQuery::memory_refresh:
     case ConfigurationQuery::memory_swap_status:
+    case ConfigurationQuery::memory_swap_cancel:
     case ConfigurationQuery::memory_providers:
       return ConfigurationUnavailable{};
     }

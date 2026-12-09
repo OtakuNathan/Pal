@@ -222,10 +222,10 @@ public:
     auto directory = guard.directory();
     if(!directory.valid()) return failure({persistence::Code::io, errno});
     auto admission = memory_inspection->submit({root, std::move(directory), storage_configuration,
-                                                query == ConfigurationQuery::memory_refresh       ? l3::InspectionKind::refresh
-                                                : query == ConfigurationQuery::memory_providers   ? l3::InspectionKind::providers
-                                                : query == ConfigurationQuery::memory_swap_status ? l3::InspectionKind::swap_status
-                                                                                                  : l3::InspectionKind::inventory,
+                                                query == ConfigurationQuery::memory_refresh     ? l3::InspectionKind::refresh
+                                                : query == ConfigurationQuery::memory_providers ? l3::InspectionKind::providers
+                                                : memory_swap_query(query)                      ? l3::InspectionKind::swap_status
+                                                                                                : l3::InspectionKind::inventory,
                                                 std::move(refresh), std::move(operation), std::move(swap)});
     if(!admission.failure.ok()) return failure(admission.failure);
     return ConfigurationReadWait{query, admission.ticket.value, memory_inspection->wake_fd()};
@@ -235,18 +235,17 @@ public:
     auto ticket = persistence::JournalNumber{wake.wait.sequence};
     auto query = wake.wait.query;
     auto failure = [query](l3::InspectionFailure value) -> ConfigurationStep { return ConfigurationReply{MemoryInspectionReceipt{query, std::move(value)}}; };
-    if(wake.system) return failure(memory_inspection->failed_wait(ticket, wake.system, query == ConfigurationQuery::memory_refresh));
+    if(wake.system) return failure(memory_inspection->failed_wait(ticket, wake.system, memory_mutating_query(query)));
     auto received = memory_inspection->take(ticket);
     if(received.ready) {
       if(!received.transport.ok()) {
-        if(query == ConfigurationQuery::memory_refresh) received.transport.extent = persistence::Extent::unknown;
+        if(memory_mutating_query(query)) received.transport.extent = persistence::Extent::unknown;
         return failure({received.transport, std::move(received.reply)});
       }
       return ConfigurationReply{MemoryInspectionReceipt{query, std::move(received.reply)}};
     }
     if(!received.transport.ok())
-      return failure(
-          memory_inspection->failed_wait(ticket, received.transport.system ? received.transport.system : UV_EIO, query == ConfigurationQuery::memory_refresh));
+      return failure(memory_inspection->failed_wait(ticket, received.transport.system ? received.transport.system : UV_EIO, memory_mutating_query(query)));
     return wake.wait;
   }
   bool admitted() { return on_owner() && owner && human && configuration_routes && configuration_routes->admitted(); }
@@ -358,8 +357,19 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t tick
       if(patch || refresh || operation || swap) return ConfigurationReply{ConfigurationUnavailable{}};
       return impl_->human->begin_configuration(query);
     case configuration::Domain::memory:
-      if(patch || !impl_->memory_inspection || (query == ConfigurationQuery::memory_swap_status) != bool(swap))
-        return ConfigurationReply{ConfigurationUnavailable{}};
+      if(patch || !impl_->memory_inspection || memory_swap_query(query) != bool(swap)) return ConfigurationReply{ConfigurationUnavailable{}};
+      if(swap) {
+        const bool pausing = query == ConfigurationQuery::memory_swap_cancel;
+        if(pausing != (swap->action == memory::l3_inventory::SwapControl::pause)) return ConfigurationReply{ConfigurationUnavailable{}};
+        if(pausing) {
+          if(!cache_idle || impl_->human->consuming())
+            return ConfigurationReply{
+                MemoryInspectionReceipt{query, memory::l3_inventory::Outcome{memory::l3_inventory::Fault{memory::l3_inventory::Stage::swap_job, SQLITE_BUSY}}}};
+          auto now = dialogue_timestamp();
+          if(!now) return ConfigurationReply{ConfigurationUnavailable{}};
+          swap->stamp = std::move(*now);
+        }
+      }
       if(query == ConfigurationQuery::memory_refresh) {
         if(!refresh || refresh->limit < 1 || refresh->limit > 10000) return ConfigurationReply{ConfigurationUnavailable{}};
         // Review and refresh are explicit provider effects; hold the one
@@ -425,11 +435,19 @@ std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_select
 }
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return read_configuration(query, joiner, {}); }
 ConfigurationReply HumanDialogueHost::memory_swap_status(memory::l3_inventory::SwapStatusQuery query, IdentityReceiptJoiner& joiner) {
-  return read_configuration(ConfigurationQuery::memory_swap_status, joiner, std::move(query));
+  if(!impl_->admitted()) return ConfigurationUnavailable{};
+  auto method = query.action == memory::l3_inventory::SwapControl::pause ? ConfigurationQuery::memory_swap_cancel : ConfigurationQuery::memory_swap_status;
+  if(method == ConfigurationQuery::memory_swap_cancel) {
+    if(impl_->human->consuming()) return ConfigurationUnavailable{};
+    auto now = dialogue_timestamp();
+    if(!now) return ConfigurationUnavailable{};
+    query.stamp = std::move(*now);
+  }
+  return read_configuration(method, joiner, std::move(query));
 }
 ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner,
                                                          std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
-  if((query == ConfigurationQuery::memory_swap_status) != bool(swap)) return ConfigurationUnavailable{};
+  if(memory_swap_query(query) != bool(swap)) return ConfigurationUnavailable{};
   if(!impl_->admitted()) return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(query);
   if(auto* fault = std::get_if<configuration::Fault>(&route)) return *fault;
@@ -453,9 +471,9 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
       auto admission = lane.submit({impl_->root,
                                     std::move(directory),
                                     impl_->storage_configuration,
-                                    query == ConfigurationQuery::memory_providers     ? l3::InspectionKind::providers
-                                    : query == ConfigurationQuery::memory_swap_status ? l3::InspectionKind::swap_status
-                                                                                      : l3::InspectionKind::inventory,
+                                    query == ConfigurationQuery::memory_providers ? l3::InspectionKind::providers
+                                    : memory_swap_query(query)                    ? l3::InspectionKind::swap_status
+                                                                                  : l3::InspectionKind::inventory,
                                     {},
                                     {},
                                     std::move(swap)});
@@ -463,12 +481,17 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
       for(;;) {
         auto received = lane.take(admission.ticket);
         if(received.ready) {
-          if(!received.transport.ok()) return MemoryInspectionReceipt{query, l3::InspectionFailure{received.transport, std::move(received.reply)}};
+          if(!received.transport.ok()) {
+            if(memory_mutating_query(query)) received.transport.extent = persistence::Extent::unknown;
+            return MemoryInspectionReceipt{query, l3::InspectionFailure{received.transport, std::move(received.reply)}};
+          }
           return MemoryInspectionReceipt{query, std::move(received.reply)};
         }
         if(!received.transport.ok())
-          return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, received.transport.system ? received.transport.system : UV_EIO)};
-        if(auto error = joiner.wait_identity(lane.wake_fd())) return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, error)};
+          return MemoryInspectionReceipt{
+              query, lane.failed_wait(admission.ticket, received.transport.system ? received.transport.system : UV_EIO, memory_mutating_query(query))};
+        if(auto error = joiner.wait_identity(lane.wake_fd()))
+          return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, error, memory_mutating_query(query))};
       }
     }
     }
@@ -610,10 +633,11 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
   using Q = ConfigurationQuery;
   using D = configuration::Domain;
-  auto routes = configuration::Directory::build({{D::identity, {Q::identity_inspect, Q::identity_refresh}},
-                                                 {D::control, {Q::control_inspect}},
-                                                 {D::model, {Q::cache_inspect, Q::cache_configure}},
-                                                 {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status}}});
+  auto routes =
+      configuration::Directory::build({{D::identity, {Q::identity_inspect, Q::identity_refresh}},
+                                       {D::control, {Q::control_inspect}},
+                                       {D::model, {Q::cache_inspect, Q::cache_configure}},
+                                       {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel}}});
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};

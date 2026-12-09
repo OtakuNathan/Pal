@@ -82,12 +82,8 @@ class MemorySwapManager:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            job = store.load(job_id)
-            if job.phase not in (SwapPhase.COMPLETE, SwapPhase.SUPERSEDED):
-                job.paused = True
-                job.error = "Migration paused; resume this job to continue"
-                store.save(job)
-            return self.status(job_id)
+            job = await run_worker(lambda: store.pause(job_id))
+            return self._status(store, job)
         finally:
             self._pausing.discard(job_id)
 
@@ -134,11 +130,13 @@ class MemorySwapManager:
 
     def status(self, job_id: str) -> dict[str, Any]:
         store = self._store(job_id)
-        job = store.load(job_id)
-        head = store.storage.current()
+        return self._status(store, store.load(job_id))
+
+    def _status(self, store: SwapStore, job: SwapJob) -> dict[str, Any]:
+        head, provider = store.storage.committed_binding()
         return {"status": "error" if job.error else "ok", "activation": "live" if head == job.candidate_generation else "pending",
-                "state": {**asdict(job), "running": job_id in self.tasks,
-                          "active_generation": head, "active_provider_id": store.storage.active_provider_id()}}
+                "state": {**asdict(job), "running": job.job_id in self.tasks,
+                          "active_generation": head, "active_provider_id": provider}}
 
     async def recover_pending(self) -> None:
         if self.closing:

@@ -1634,8 +1634,8 @@ The existing human `memory swap-status <job-id>` command now uses the
 same Native directory and FF inventory lane. Its typed query reaches
 the shared durable swap-job decoder on a single read-only catalogue
 snapshot, returning the actual job, committed generation and provider.
-It does not initialize missing schema, launch, resume, cancel or mark a
-job as running. The independent composition has no swap runner, so the
+It does not initialize missing schema, launch, resume or mark a job
+as running. The independent composition has no swap runner, so the
 runtime-only `running` fact is false. The status/activation/state
 projection matches the existing human contract, including error exit
 status for jobs carrying an error. Invalid identity, missing/corrupt
@@ -1644,7 +1644,19 @@ extent. Normal reads may join during an active model stream; private
 job facts do not enter model IR. The public Python CLI may hand this
 command directly to the exact installed native executable. A stopped
 runtime or unavailable live socket refuses without portable fallback.
-Actual managed generation runner composition is still a separate gate.
+The existing `memory swap-cancel <job-id>` is also mounted as an
+idle human-only durable pause operation. This composition has no swap
+worker to cancel; the resident root lease and exact scoped catalogue
+transaction own the admitted local job. The shared C++ job operation
+changes only paused/error and the row timestamp, never the phase,
+source/candidate, generation head or provider identity. Terminal jobs
+are a no-op. Dreaming-owned jobs refuse rather than crossing that
+owner boundary. The response uses the actual joined pause receipt,
+including committed or uncertain extent on a storage/cleanup fault;
+a paused job retains the legacy error status and exit code. The
+transitional selected manager joins its exact worker first and uses
+this same durable pause operation instead of load/mutate/save.
+Actual managed generation runner composition remains a separate gate.
 
 ### Native configuration directory and graph withdrawal
 

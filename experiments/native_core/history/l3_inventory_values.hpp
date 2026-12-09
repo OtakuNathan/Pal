@@ -13,6 +13,7 @@ enum class Stage { catalogue, binding, generation, readers, inventory, migration
 struct Fault {
   Stage stage;
   int sqlite = 0, system = 0, cleanup = 0;
+  p::Extent extent = p::Extent::not_applied;
 };
 struct EmbeddingError {
   std::string embedding, document, kind, provider, model;

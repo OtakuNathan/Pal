@@ -13519,3 +13519,64 @@ FDs at exit. Log:
 No claim of an independent active migration runner or full Memory
 cutover. Native source admission remains refused at 18 legacy
 construction/effect sites. No production activation or remote CI.
+
+### Native durable Memory swap pause, after exact worker custody
+
+The selected MemorySwapManager retains its existing exact worker join
+and exclusion against recovery relaunch. After joining, it transfers
+the job identity to the ABI 2 native swap-store pause command on the
+owned worker. Native re-reads and changes the actual durable row in one
+writer transaction; the Python facade consumes the joined job receipt
+instead of independently changing paused/error and saving a materialized
+job. It no longer reopens and reloads the job to report cancellation,
+and obtains head/provider together. Terminal jobs are a no-write
+receipt. Nonterminal Dreaming-owned jobs refuse rather than taking
+their foreign ownership. Native changes only the paused/error fields
+and row timestamp; the existing JSON lexemes (including wide opaque
+integers), phase, generation head and provider identity are retained.
+Duplicate keys, missing records, storage faults and unauthorized owner
+refusal preserve distinct typed evidence.
+
+The actual independent Native resident also mounts the existing
+human `memory swap-cancel` syntax. It admits the inactive local job
+while idle (no independent swap runner is mounted), takes the exact
+scoped catalogue lease, validates presentation bounds before changing
+anything, and uses the same native pause reducer. On success the
+joined job and committed head/provider come from the same transaction.
+It preserves the legacy paused/error status and program exit code;
+commit/rollback/cleanup extent remains explicit on refusal, including
+a joined receipt after transport failure. A storage trigger refusal
+is not misclassified as a foreign-owner refusal. No generation
+publication, automatic migration launch/resume or Sidecar/Dreaming
+worker effect is introduced.
+
+Validation: rebuilt standalone executable, image, common/diagnostic
+resident drivers, exact configuration-directory and no-exception swap
+driver, and the selected full Portal extension (ABI 2). The actual
+common and diagnostic socket/private CLI tests exercise pending
+pause, terminal no-op, foreign/corrupt/wide refusal, busy control
+refusal during generation, unchanged head and exact failure rollback
+under a storage trigger. The no-exception durable test checks wide
+integer preservation, duplicate keys, terminal unchanged rows and
+trigger rollback. Existing native/portable migration tests include
+worker join before pause, recovery relaunch exclusion and post-commit
+pause/resume. Generated MemorySwapPhase conformance and 2816 finite
+transition/guard observations match the portable oracle. Actual
+MemoryBackendSwap/MemorySwapRecovery positives, negative cases and
+resume witness passed; configuration-directory and local-text
+relation TLC passed seven positive models and 37 expected mutants.
+Contract mypy (128 files), targeted four files and formal inventory
+passed. Full native managed swap runner/restart/resume and public
+resident cutover remain open; no production activation or remote CI.
+
+Final focused selected bridge/portable/native store and binding tests:
+79 passed, 19 unrelated selections deselected; 61 inventory/refresh
+regressions passed. Final actual common/diagnostic cases passed 2,
+with the public-launch case already passing the preceding integration
+run. Native no-exception configuration/control CTests passed. Actual
+final common Resident Memcheck (including cancellation, its refused
+storage effect, real ordinary generation, compact and shutdown) and
+the direct durable pause driver both passed: zero definite, indirect
+or possible loss, zero reported errors; only standard FDs at exit.
+Logs: `build/native-resident-cutover-direct/swap-pause-final2-memcheck-*.log`.
+Source admission still refuses at 18 old construction/effect sites.

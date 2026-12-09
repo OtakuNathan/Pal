@@ -162,3 +162,60 @@ def test_noexcept_swap_publication_driver(tmp_path, kind):
         if candidate is not None:
             candidate.close()
         source.close()
+
+
+def test_noexcept_pause_is_exact_and_preserves_opaque_job_data(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    job = SwapJob("job-pause", "sqlite_vec_l3", "replacement", storage.current(),
+                  phase=SwapPhase.COPYING, report={"wide": 2**100, "note": "opaque"})
+    terminal = SwapJob("job-terminal", "sqlite_vec_l3", "replacement", storage.current(), phase=SwapPhase.COMPLETE)
+    foreign = SwapJob("job-foreign", "sqlite_vec_l3", "replacement", storage.current(), dreaming_run_id="separate-owner")
+    duplicate = SwapJob("job-duplicate", "sqlite_vec_l3", "replacement", storage.current())
+    for item in (job, terminal, foreign, duplicate):
+        store.save(item)
+    with storage.connection(write=True) as db:
+        raw = db.execute("SELECT state_json FROM memory_swap_jobs WHERE job_id=?", (duplicate.job_id,)).fetchone()[0]
+        db.execute("UPDATE memory_swap_jobs SET state_json=? WHERE job_id=?", (raw[:-1] + ',"error":"duplicate"}', duplicate.job_id))
+
+    def rows():
+        with storage.connection() as db:
+            return {row[0]: tuple(row) for row in db.execute("SELECT * FROM memory_swap_jobs")}
+    before = rows()
+
+    def pause(identity):
+        command = [str(driver), str(tmp_path), "8", identity, "fixture-pause", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode != 99, result.stderr
+        header, *data = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    receipt, observed = pause(job.job_id)
+    assert receipt == (0, 0, 0, 0, 1)
+    assert observed == [{**asdict(job), "paused": True, "error": "Migration paused; resume this job to continue"}]
+    assert store.load(job.job_id).report == job.report
+    receipt, observed = pause(terminal.job_id)
+    assert receipt == (0, 0, 0, 0, 0) and observed == [asdict(terminal)]
+    for identity, stage, code in ((foreign.job_id, SwapStage.GUARD, sqlite3.SQLITE_AUTH),
+                                  (duplicate.job_id, SwapStage.READ, sqlite3.SQLITE_CORRUPT),
+                                  ("missing", SwapStage.READ, sqlite3.SQLITE_NOTFOUND)):
+        receipt, _ = pause(identity)
+        assert receipt[0] == stage and receipt[2] == code and receipt[4] == 0
+    assert {key: row for key, row in rows().items() if key != job.job_id} == {key: row for key, row in before.items() if key != job.job_id}
+
+    with storage.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_pause BEFORE UPDATE ON memory_swap_jobs BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    snapshot = rows()
+    receipt, _ = pause(job.job_id)
+    assert receipt[0] == SwapStage.WRITE and receipt[4] == 0
+    assert rows() == snapshot
+    assert storage.current() == job.source_generation

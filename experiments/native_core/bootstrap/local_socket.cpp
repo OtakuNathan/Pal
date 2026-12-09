@@ -333,12 +333,18 @@ Parsed parse_configuration_frame(std::string bytes) {
     }
     return ConfigurationRequest{std::move(request), *query, std::move(patch)};
   }
-  if(*query == ConfigurationQuery::memory_swap_status) {
+  if(memory_swap_query(*query)) {
     auto id = params->find("job_id");
     if(params->size() != 1 || id == params->end() || !id->is_string() || id->get_ref<std::string const&>().empty() ||
        id->get_ref<std::string const&>().size() > 255 || id->get_ref<std::string const&>().find('\0') != std::string::npos)
       return Refusal{std::move(request), "Migration job_id is required"};
-    return ConfigurationRequest{std::move(request), *query, {}, {}, memory::l3_inventory::SwapStatusQuery{id->get<std::string>()}};
+    return ConfigurationRequest{std::move(request),
+                                *query,
+                                {},
+                                {},
+                                memory::l3_inventory::SwapStatusQuery{id->get<std::string>(), *query == ConfigurationQuery::memory_swap_cancel
+                                                                                                  ? memory::l3_inventory::SwapControl::pause
+                                                                                                  : memory::l3_inventory::SwapControl::inspect}};
   }
   if(*query == ConfigurationQuery::memory_refresh) {
     memory::index_refresh::Request refresh;

@@ -21,12 +21,11 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
         command = commands.add_parser(name)
         command.add_argument("name")
         add_config_options(command, online=True)
-    status = commands.add_parser("swap-status")
-    configure_native_configuration_arguments(status, ("memory", "swap-status"))
-    for name in ("swap-resume", "swap-cancel"):
-        command = commands.add_parser(name)
-        command.add_argument("job_id")
-        add_config_options(command, online=True)
+    for name in ("swap-status", "swap-cancel"):
+        configure_native_configuration_arguments(commands.add_parser(name), ("memory", name))
+    resume = commands.add_parser("swap-resume")
+    resume.add_argument("job_id")
+    add_config_options(resume, online=True)
     embedding = commands.add_parser("embedding", help="Plan or resume an offline embedding-space migration")
     operations = embedding.add_subparsers(dest="embedding_command", required=True)
     for name in ("plan", "migrate", "resume", "status"):

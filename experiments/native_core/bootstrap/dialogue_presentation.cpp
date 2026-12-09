@@ -274,33 +274,45 @@ Json configuration_response(ConfigurationReply reply) {
     auto refused = [](std::string message, Json details) -> Json {
       return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(message)}, {"details", std::move(details)}}}};
     };
-    if(auto* failure = std::get_if<l3::InspectionFailure>(&inspection->outcome))
+    if(auto* failure = std::get_if<l3::InspectionFailure>(&inspection->outcome)) {
+      auto extent = failure->transport.extent;
+      if(inspection->query == ConfigurationQuery::memory_swap_cancel && failure->joined) {
+        if(auto* value = std::get_if<l3::SwapStatusSnapshot>(&*failure->joined))
+          extent = value->pause_committed ? persistence::Extent::committed : persistence::Extent::not_applied;
+        else if(auto* fault = std::get_if<l3::Fault>(&*failure->joined)) extent = fault->extent;
+      }
       return refused("Native memory inventory lane receipt failed", {{"transport_code", static_cast<int>(failure->transport.code)},
                                                                      {"system", failure->transport.system},
                                                                      {"cleanup", failure->transport.cleanup},
                                                                      {"physical_joined", failure->joined.has_value()},
-                                                                     {"extent", static_cast<int>(failure->transport.extent)}});
+                                                                     {"extent", static_cast<int>(extent)}});
+    }
     auto outcome = std::get<l3::Outcome>(std::move(inspection->outcome));
     if(auto* fault = std::get_if<l3::Fault>(&outcome)) {
       Json details{{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}};
-      if(inspection->query == ConfigurationQuery::memory_swap_status) {
-        details["extent"] = static_cast<int>(persistence::Extent::not_applied);
-        std::string diagnostic = "Native memory swap status refused";
+      if(memory_swap_query(inspection->query)) {
+        details["extent"] = static_cast<int>(fault->extent);
+        std::string diagnostic =
+            inspection->query == ConfigurationQuery::memory_swap_cancel ? "Native memory swap pause refused" : "Native memory swap status refused";
         if(fault->stage == l3::Stage::swap_job) {
           if(fault->sqlite == SQLITE_NOTFOUND) diagnostic = "Unknown memory swap job";
           else if(fault->sqlite == SQLITE_MISUSE) diagnostic = "Invalid memory swap job identity";
           else if(fault->sqlite == SQLITE_CORRUPT) diagnostic = "Invalid or unrepresentable memory swap job record";
+          else if(fault->sqlite == SQLITE_AUTH) diagnostic = "Memory swap job is not owned by this migration owner";
+          else if(fault->sqlite == SQLITE_BUSY) diagnostic = "Native memory swap pause is busy";
         }
         return refused(std::move(diagnostic), std::move(details));
       }
       return refused("Native memory inventory refused", std::move(details));
     }
-    if(inspection->query == ConfigurationQuery::memory_swap_status) {
+    if(memory_swap_query(inspection->query)) {
       auto* status = std::get_if<l3::SwapStatusSnapshot>(&outcome);
       if(!status) return refused("Native memory swap status receipt kind mismatch", Json::object());
       auto parsed = ir::parse_json(status->job);
       auto* state = std::get_if<Json>(&parsed);
-      if(!state || !state->is_object()) return refused("Memory swap status exceeds local presentation range", Json::object());
+      if(!state || !state->is_object())
+        return refused("Memory swap status exceeds local presentation range",
+                       {{"extent", static_cast<int>(status->pause_committed ? persistence::Extent::committed : persistence::Extent::not_applied)}});
       (*state)["running"] = false; // this composition has no migration runner
       (*state)["active_generation"] = std::move(status->generation);
       (*state)["active_provider_id"] = std::move(status->provider);

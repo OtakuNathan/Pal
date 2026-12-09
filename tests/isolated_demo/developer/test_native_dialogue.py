@@ -521,7 +521,13 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     wide_job = SwapJob("swap_fixture_wide", "sqlite_vec_l3", "fixture-target", memory_generation,
                         report={"wide": 2**100})
                     corrupt_job = SwapJob("swap_fixture_corrupt", "sqlite_vec_l3", "fixture-target", memory_generation)
-                    for job in (pending_job, committed_job, wide_job, corrupt_job):
+                    cancel_job = SwapJob("swap_fixture_cancel", "sqlite_vec_l3", "fixture-target", memory_generation,
+                        report={"exact": 2**63 + 7}, phase=SwapPhase.COPYING)
+                    terminal_job = SwapJob("swap_fixture_terminal", "fixture-source", "sqlite_vec_l3", "previous-generation",
+                        candidate_generation=memory_generation, phase=SwapPhase.COMPLETE, indexes_ready=True)
+                    dreaming_job = SwapJob("swap_fixture_dreaming", "sqlite_vec_l3", "fixture-target", memory_generation,
+                        dreaming_run_id="external-owner")
+                    for job in (pending_job, committed_job, wide_job, corrupt_job, cancel_job, terminal_job, dreaming_job):
                         swap_store.save(job)
                     with sqlite3.connect(memory_storage.catalog_path) as connection:
                         connection.execute("UPDATE memory_swap_jobs SET phase='complete' WHERE job_id=?", (corrupt_job.job_id,))
@@ -1508,6 +1514,36 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                                 assert error.value.payload["details"]["extent"] == 0
                             with sqlite3.connect(memory_storage.catalog_path) as connection:
                                 assert connection.execute("SELECT * FROM memory_swap_jobs ORDER BY job_id").fetchall() == swap_before
+                            before_cancel = await config.request("memory.swap-status", {"job_id": cancel_job.job_id})
+                            expected_cancel = {**before_cancel, "status": "error", "state": {**before_cancel["state"],
+                                "paused": True, "error": "Migration paused; resume this job to continue"}}
+                            assert await native_command("swap-cancel", "memory", extra=(cancel_job.job_id,), expect=2) == expected_cancel
+                            assert await config.request("memory.swap-status", {"job_id": cancel_job.job_id}) == expected_cancel
+                            before_terminal = await config.request("memory.swap-status", {"job_id": terminal_job.job_id})
+                            assert before_terminal["status"] == "ok"
+                            assert await config.request("memory.swap-cancel", {"job_id": terminal_job.job_id}) == before_terminal
+                            for job, diagnostic in ((dreaming_job, "not owned"), (wide_job, "Invalid or unrepresentable"),
+                                                    (corrupt_job, "Invalid or unrepresentable")):
+                                with pytest.raises(SidecarRpcError, match=diagnostic) as refusal:
+                                    await config.request("memory.swap-cancel", {"job_id": job.job_id})
+                                assert refusal.value.payload["details"]["extent"] == 0
+                            with sqlite3.connect(memory_storage.catalog_path) as connection:
+                                after = connection.execute("SELECT * FROM memory_swap_jobs ORDER BY job_id").fetchall()
+                                old_rows = {row[0]:row for row in swap_before}
+                                assert all(row == old_rows[row[0]] for row in after if row[0] != cancel_job.job_id)
+                                assert connection.execute("SELECT generation_id FROM memory_head").fetchone() == (memory_generation,)
+                            # This isolated fixture trigger targets only this
+                            # job. Close the connection before the owner reads it.
+                            from contextlib import closing
+                            with closing(sqlite3.connect(memory_storage.catalog_path)) as connection:
+                                connection.execute("CREATE TRIGGER refuse_fixture_pause BEFORE UPDATE ON memory_swap_jobs "
+                                                   "WHEN OLD.job_id='swap_fixture_pending' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+                                connection.commit()
+                            with pytest.raises(SidecarRpcError, match="Native memory swap pause refused") as blocked:
+                                await config.request("memory.swap-cancel", {"job_id": pending_job.job_id})
+                            assert blocked.value.payload["details"]["extent"] == 0
+                            assert await config.request("memory.swap-status", {"job_id": pending_job.job_id}) == swap_oracle[0]
+                            assert not seen
                             cache = await config.request("cache_reminder.inspect", {})
                             assert cache == {"status": "ok", "activation": "on_start", "timer_owner": "not_mounted",
                                              "state": {"mode": "reminder", "enabled": True, "lead_seconds": 300,
@@ -1638,6 +1674,9 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             changed_memory = await config.request("memory.inspect", {})
                             assert changed_memory["state"]["inventory"]["fact_count"] == 0
                             assert await config.request("memory.swap-status", {"job_id": pending_job.job_id}) == swap_oracle[0]
+                            if mode == "cli-common-config":
+                                with pytest.raises(SidecarRpcError, match="Native memory swap pause is busy"):
+                                    await config.request("memory.swap-cancel", {"job_id": pending_job.job_id})
                             assert not socket_preview_release.is_set() and len(seen) == 1
                             with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as busy_cache:
                                 await config.request("cache_reminder.configure", {"enabled": True})

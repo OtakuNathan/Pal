@@ -103,6 +103,17 @@ class SwapStore:
         value["phase"] = SwapPhase(value["phase"])
         return SwapJob(**value)
 
+    def pause(self, job_id: str) -> SwapJob:
+        """Persist pause only after the manager has joined the job worker."""
+        if self.native is not None:
+            return self._job(self.native.perform(self.storage.root.parent, SwapOperation.PAUSE, job_id)[0])
+        job = self.load(job_id)
+        if job.phase not in (SwapPhase.COMPLETE, SwapPhase.SUPERSEDED):
+            job.paused = True
+            job.error = "Migration paused; resume this job to continue"
+            self.save(job)
+        return job
+
     def pending(self) -> list[SwapJob]:
         if self.native is not None:
             return [self._job(value) for value in self.native.perform(self.storage.root.parent, SwapOperation.PENDING)]
