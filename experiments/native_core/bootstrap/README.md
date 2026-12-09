@@ -2250,3 +2250,19 @@ single owning transfer, publication and refusal properties on the
 generated TurnProgramPhase. Actual rich-body tests exercise the real
 Resident/History/Model/Shape/HTTP/restore path and the legacy semantic
 oracle tests continue to use the independent Python checkout.
+
+### Explicit physical adapter composition
+
+The independently built common Resident exposes a unique owning
+external physical factory parameter. The configured startup path
+admits only explicitly registered kinds, composes their physical
+slots with the existing socket and passive providers under one
+HubDirectory, and uses the native human control and presentation
+contracts for every active slot. It supports external-only operation
+when such a human adapter is actually registered. The default CLI
+supplies no external factory and therefore continues to refuse
+unsupported configured providers. No Python interpreter or legacy
+core owner is introduced into the independent executable. See the
+[channel contract](../channel/README.md#explicit-type-erased-physical-adapter-contract)
+for exact admission and delivery credit semantics. Full dynamic
+language/provider composition is still a separate completion gate.

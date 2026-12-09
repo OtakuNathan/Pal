@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_presentation.hpp"
+#include "local_socket.hpp"
 
 namespace pal::native_v1::bootstrap {
 // The already implemented ordinary-human Native graph. This is a reusable
@@ -7,5 +8,5 @@ namespace pal::native_v1::bootstrap {
 // The diagnostic sink belongs to the caller and never enters model context.
 enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_failed };
 [[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
-                                                        channel::LocalMountMode mode = channel::LocalMountMode::recovery);
+                                                        channel::LocalMountMode mode = channel::LocalMountMode::recovery, ExternalChannelFactory factory = {});
 }

@@ -1797,3 +1797,90 @@ def test_resident_bootstrap_library(tmp_path, provider, fresh_native):
         assert db.execute("SELECT endpoint_id,channel_kind,enabled,detached_at FROM channel_endpoints").fetchall() == [
             ("socket_default", "socket", 1, None)
         ]
+
+
+@pytest.mark.parametrize("mode", ["external-only", "mixed", "bad-route", "setup-refused", "bad-receipt", "lost-receipt"])
+def test_common_resident_external_physical_provider(tmp_path, provider, mode):
+    """The real common Native owner drives a distinct typed physical adapter."""
+    executable = _build() / "native_resident_bootstrap_driver"
+    assert executable.is_file()
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    mixed = mode in ("mixed", "setup-refused")
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        rows = [("fixture-external", "fixture_provider", "private-provider-binding")]
+        if mixed:
+            rows += [("fixture-socket", "socket", str(root / "pal.sock")), ("fixture-sink", "null", "/dev/null")]
+        for identity, kind, binding in rows:
+            connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                               (identity, kind, binding, 1, None, None, 0, 1, 0, 0, 0, '{}', '{}', "created", "original", None))
+        before = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+        for operation in ("INSERT", "UPDATE", "DELETE"):
+            connection.execute(f"CREATE TRIGGER deny_external_{operation.lower()} BEFORE {operation} ON channel_endpoints "
+                               "BEGIN SELECT RAISE(ABORT, 'configured adapter must not write the roster'); END")
+
+    # The default executable has no external factory registration, so it
+    # must refuse rather than implicitly activating a provider from config.
+    denied = subprocess.run(_command(_build() / "pal-native", root, entry="dialogue-configured-socket"),
+                            capture_output=True, text=True, env=_environment(), timeout=30)
+    assert denied.returncode != 0 and json.loads(denied.stdout.splitlines()[0])["stage"] == "configured_channel"
+    assert not seen
+
+    entry = {"bad-route": "dialogue-external-invalid-route", "setup-refused": "dialogue-external-refused",
+             "bad-receipt": "dialogue-external-invalid-receipt", "lost-receipt": "dialogue-external-lost-receipt"}.get(mode, "dialogue-external-fixture")
+    command = _command(executable, root, entry=entry)
+    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+        command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+    for iteration in range(2 if mode in ("external-only", "mixed") else 1):
+        result = subprocess.run(command, capture_output=True, text=True, env=_environment(), timeout=45)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        messages = [json.loads(line) for line in result.stdout.splitlines()]
+        assert not (root / "pal.sock").exists()
+        config = root / "data" / "control" / "config.sock"
+        assert not config.exists()
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == before
+        if mode in ("bad-route", "setup-refused"):
+            assert result.returncode == 1, (messages, result.stderr)
+            assert not seen and not (root / "channel" / "last_user_route.json").exists()
+            assert not any(message["event"] == "external_reply" for message in messages)
+            if mode == "bad-route":
+                assert any(message.get("channel_closed") is False for message in messages), messages
+            else:
+                assert messages[0]["stage"] == "common_socket_start"
+            return
+        if mode in ("bad-receipt", "lost-receipt"):
+            assert result.returncode == 1 and len(seen) == 1, (messages, result.stderr)
+            replies = [item for item in messages if item["event"] == "external_reply"]
+            assert len(replies) == 1 and replies[0]["request"] == "fixture-private-0"
+            assert any(item.get("channel_closed") is False and item.get("remaining_hubs") == 1 for item in messages), messages
+            from pal.channel.user_route import load_user_route
+            route = load_user_route(root / "channel" / "last_user_route.json")
+            assert route.correlation_id == "fixture-private-0"
+            return
+        assert result.returncode == 0, (messages, result.stderr)
+        ready, *replies, closed = messages
+        assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
+        assert ready["channel_endpoints"] == (["fixture-socket", "fixture-sink", "fixture-external"] if mixed else ["fixture-external"])
+        assert ready["checkpoint"] == iteration * 3
+        assert [item["request"] for item in replies] == ["fixture-private-0", "fixture-private-1", "fixture-private-2"]
+        assert replies[0]["generation"] and not replies[0]["failed"]
+        assert all(not item["generation"] and not item["failed"] for item in replies[1:])
+        assert "activity" in json.loads(replies[1]["text"])
+        assert replies[2]["text"] == "Closing native dialogue."
+        assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
+        assert closed["route_writes"] == closed["route_committed"] == 3
+        wire = json.dumps(seen[-1])
+        assert "/status as ordinary user text" in wire and "external fixture question" in wire
+        assert "private-fixture-peer" not in wire and "fixture-private-" not in wire
+        assert "opaque_peer" not in wire and "control_scope_key" not in wire
+        from pal.channel.user_route import load_user_route
+        route = load_user_route(root / "channel" / "last_user_route.json")
+        assert route.endpoint_id == "fixture-external" and route.channel_kind == "fixture_provider"
+        assert route.correlation_id == "fixture-private-2"
+        assert route.control_scope_key == "fixture:fixture-external:actor"
+        assert route.reply_target == {"opaque_peer": "private-fixture-peer", "private_request": "fixture-private-2"}
+    assert len(seen) == 2

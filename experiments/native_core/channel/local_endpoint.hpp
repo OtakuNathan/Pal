@@ -23,10 +23,18 @@ using LocalSocketPlan = std::vector<LocalSocketDeclaration>;
 struct NullSinkDeclaration {
   std::string endpoint;
 };
+// An explicitly supplied adapter declaration, not a discovered network target.
+struct ExternalChannelKind {
+  std::string kind, provider;
+};
+struct ExternalChannelDeclaration {
+  std::string endpoint, kind, provider;
+};
 struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;
   std::vector<NullSinkDeclaration> sinks;
   std::uint64_t unmounted = 0;
+  std::vector<ExternalChannelDeclaration> external;
 };
 enum class LocalMountMode { recovery, configured };
 enum class LocalSelectionCode { storage, missing, unsupported, ambiguous, binding };

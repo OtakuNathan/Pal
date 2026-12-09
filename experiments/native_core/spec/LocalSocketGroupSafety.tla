@@ -1,6 +1,6 @@
 ---- MODULE LocalSocketGroupSafety ----
 EXTENDS LocalResidentTextPhase, Naturals
-\* Two human sockets and one passive discard provider, on one common
+\* Two human physical adapters and one passive discard provider, on one common
 \* lifecycle. The passive provider participates in mount/retirement,
 \* but cannot manufacture a human input or reply route.
 Endpoints == 0..2
@@ -8,12 +8,12 @@ HumanEndpoints == 0..1
 Routes == HumanEndpoints \X (1..2) \X (1..2)
 NoRoute == <<3,0,0>>
 Scope(r) == r[1]*4+r[2]
-VARIABLES attempted, mounted, joined, debt, main, immediate, delivered, expected, last, success
-vars == <<state,event,attempted,mounted,joined,debt,main,immediate,delivered,expected,last,success>>
+VARIABLES attempted, mounted, joined, debt, main, immediate, delivered, expected, last, success, sourceSlot, plain, matched
+vars == <<state,event,attempted,mounted,joined,debt,main,immediate,delivered,expected,last,success,sourceSlot,plain,matched>>
 GroupInit ==
   /\ Init /\ attempted={} /\ mounted={} /\ joined={} /\ debt={}
   /\ main=NoRoute /\ immediate=NoRoute /\ delivered=NoRoute /\ expected=NoRoute
-  /\ last="init" /\ success=FALSE
+  /\ last="init" /\ success=FALSE /\ sourceSlot=3 /\ plain=FALSE /\ matched=FALSE
 Mount ==
   /\ state="Fresh" /\ attempted=mounted /\ attempted # Endpoints
   /\ \E e \in Endpoints \ attempted:
@@ -28,11 +28,14 @@ Start ==
 Admit ==
   /\ state="Serving" /\ mounted=Endpoints /\ main=NoRoute /\ immediate=NoRoute
   /\ main' \in Routes /\ last'="admit"
+  /\ sourceSlot' \in Endpoints /\ main'[1]=sourceSlot' /\ UNCHANGED <<plain,matched>>
   /\ UNCHANGED <<state,event,attempted,mounted,joined,debt,immediate,delivered,expected,success>>
 Immediate ==
   /\ state="Serving" /\ main#NoRoute /\ immediate=NoRoute
   /\ immediate' \in Routes /\ Scope(immediate')#Scope(main)
   /\ last'="immediate"
+  /\ sourceSlot' \in Endpoints /\ immediate'[1]=sourceSlot'
+  /\ plain' \in BOOLEAN /\ matched' \in BOOLEAN /\ plain' /\ matched'
   /\ UNCHANGED <<state,event,attempted,mounted,joined,debt,main,delivered,expected,success>>
 Deliver ==
   /\ state \in {"Serving","Draining"}
@@ -64,7 +67,7 @@ JoinGroup ==
   /\ joined=attempted /\ Next /\ event'="Joined"
   /\ success'=(debt={}) /\ last'="joined"
   /\ UNCHANGED <<attempted,mounted,joined,debt,main,immediate,delivered,expected>>
-GroupNext == Mount \/ Start \/ Admit \/ Immediate \/ Deliver \/ Refuse \/ Stop \/ Close \/ JoinSlot \/ JoinGroup
+GroupNext == Admit \/ Immediate \/ ((Mount \/ Start \/ Deliver \/ Refuse \/ Stop \/ Close \/ JoinSlot \/ JoinGroup) /\ UNCHANGED <<sourceSlot,plain,matched>>)
 GroupSpec == GroupInit /\ [][GroupNext]_vars
 AllMountsBeforeServing == state="Serving" => mounted=Endpoints
 NoSamePeerImmediate == immediate#NoRoute /\ main#NoRoute => Scope(immediate)#Scope(main)
@@ -74,5 +77,7 @@ SuccessWithoutDebt == success => state="Closed" /\ debt={}
 NoUnjoinedRelease == joined \subseteq attempted /\ debt \subseteq joined
 NoPendingAfterClose == state \in {"Closing","Closed"} => main=NoRoute /\ immediate=NoRoute
 HumanRoutesOnly == (main=NoRoute \/ main \in Routes) /\ (immediate=NoRoute \/ immediate \in Routes)
+ExactIngressSlot == (last="admit" => main[1]=sourceSlot) /\ (last="immediate" => immediate[1]=sourceSlot)
+NativeControlClass == last="immediate" => plain /\ matched
 NamespaceDisjoint == state="Serving" => \A a,b \in Routes: a[1]#b[1] => Scope(a)#Scope(b)
 ====

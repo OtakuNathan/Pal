@@ -1,4 +1,5 @@
 #pragma once
+#include "../channel/human_presentation.hpp"
 #include "dialogue_host.hpp"
 #include <functional>
 
@@ -16,6 +17,6 @@ enum class DisplayResult { more, quit, failed };
 [[nodiscard]] Json status_json(DialogueStatus value);
 [[nodiscard]] Json configuration_response(ConfigurationReply reply);
 [[nodiscard]] DisplayResult present(EventSink const& output, HumanReply value);
-[[nodiscard]] std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix);
+[[nodiscard]] channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix);
 int startup_error(HumanStartupFailure failure, DiagnosticSink const& output);
 }

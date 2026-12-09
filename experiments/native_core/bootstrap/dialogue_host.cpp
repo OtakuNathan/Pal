@@ -279,8 +279,9 @@ HumanDialogueHost::~HumanDialogueHost() {
 HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope input) {
   auto route = input.route;
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return {route, HumanFailed{HumanError::not_ready}};
-  if(!route.scope || !route.request) return {route, HumanFailed{HumanError::invalid_input}};
-  return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope}, *this)};
+  auto* text = std::get_if<std::string>(&input.input);
+  if(!route.scope || !route.request || !text) return {route, HumanFailed{HumanError::invalid_input}};
+  return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(*text), route.scope}, *this)};
 }
 HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait wait) {
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return HumanFailed{HumanError::not_ready};
@@ -449,7 +450,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 }
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
-                                         channel::LocalMountMode mode) {
+                                         channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -467,7 +468,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   std::optional<channel::ConfiguredChannelPlan> configured;
   if(mode == channel::LocalMountMode::configured) {
-    auto selection = channel::configured_local_endpoint(root);
+    auto selection = channel::configured_local_endpoint(root, std::move(external));
     if(auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection)) return fail(Stage::configured_channel, *refusal);
     configured.emplace(std::get<channel::ConfiguredChannelPlan>(std::move(selection)));
   }

@@ -16,7 +16,7 @@ struct LocalResidentChannelReport {
 };
 // Actual private AF_UNIX human transport on the common Resident loop.
 // The socket owns exact reply routing; the model receives only text.
-using LocalCatalogueFrames = std::function<void(std::vector<ir::Json>)>;
+using LocalCatalogueFrames = std::function<void(channel::HumanFrames)>;
 using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueFrames)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
@@ -24,17 +24,17 @@ struct LocalStatusFacts {
   bool running, finalizing, control;
   std::size_t queued;
 };
-using LocalStatusPort = std::function<std::vector<ir::Json>(LocalStatusFacts)>;
+using LocalStatusPort = std::function<channel::HumanFrames(LocalStatusFacts)>;
 // Only the unanswered-route settlement takes this path. Consume the
 // actual domain receipt into detached frames; never invent Reply success.
-using LocalTurnSettlementRender = std::function<std::vector<ir::Json>(DialogueTurn, std::string)>;
+using LocalTurnSettlementRender = std::function<channel::HumanFrames(DialogueTurn, std::string)>;
 // Terminal rendering is synchronous: it consumes the exact accepted
 // preview prefix and returns detached wire frames, not a provider pin.
 // The configuration adapter owns only local route identity and typed
 // requests; the retained host/actual domain owns the operation.
 using LocalConfigurationDone = std::function<void(ir::Json)>;
 using LocalConfigurationPort = std::function<Enqueue(ConfigurationQuery, std::optional<model::cache_configuration::Patch>, bool, LocalConfigurationDone)>;
-using LocalSideRender = std::function<std::vector<ir::Json>(std::string)>;
+using LocalSideRender = std::function<channel::HumanFrames(std::string)>;
 using LocalSideDone = std::function<void(LocalSideRender)>;
 struct LocalSidePort {
   std::function<Enqueue(DialogueTextDelivery, LocalSideDone)> begin;
@@ -49,8 +49,8 @@ public:
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
-                           LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                           LocalTurnSettlementRender) noexcept;
+                           LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort, LocalTurnSettlementRender,
+                           ExternalChannelFactory = {}) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;

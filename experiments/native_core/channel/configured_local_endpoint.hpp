@@ -8,8 +8,13 @@ namespace pal::native_v1::channel {
 // Only exact active declarations can mount. This cold read is performed
 // under the retained runtime-root lease before opening the dialog graph.
 // The generic roster carries no unrelated provider-private bindings.
-[[nodiscard]] inline LocalSelection configured_local_endpoint(std::string root) {
+[[nodiscard]] inline LocalSelection configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external = {}) {
   using C = LocalSelectionCode;
+  std::set<std::string> kinds;
+  for(auto const& entry : external)
+    if(entry.kind == "socket" || entry.kind == "null" || !configuration::valid_identity(entry.kind) || !configuration::valid_identity(entry.provider) ||
+       !kinds.insert(entry.kind).second)
+      return LocalSelectionFailure{C::unsupported};
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database db(raw);
@@ -23,7 +28,14 @@ namespace pal::native_v1::channel {
   std::set<std::string> bindings;
   for(auto& row : rows) {
     if(!row.enabled || row.detached) continue;
-    if(row.kind != "socket" && row.kind != "null") return LocalSelectionFailure{C::unsupported};
+    if(row.kind != "socket" && row.kind != "null") {
+      auto adapter = std::ranges::find_if(external, [&](auto const& item) { return item.kind == row.kind; });
+      if(adapter == external.end()) return LocalSelectionFailure{C::unsupported};
+      if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
+      // The generic owner does not materialize private binding or credentials.
+      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider});
+      continue;
+    }
     if(row.kind == "null") {
       // The built-in provider's declared default is enabled. Read the
       // existing exact first-party preference in this same transaction.
@@ -37,7 +49,7 @@ namespace pal::native_v1::channel {
         continue;
       }
     }
-    if(selected.sockets.size() + selected.sinks.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
+    if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
     sqlite3_stmt* statement = nullptr;
     code = sqlite3_prepare_v2(raw, "SELECT binding_key FROM channel_endpoints WHERE endpoint_id=?1", -1, &statement, nullptr);
     sqlite::Statement query(statement);
@@ -56,7 +68,7 @@ namespace pal::native_v1::channel {
     if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
     else selected.sinks.push_back({std::move(row.id)});
   }
-  if(selected.sockets.empty()) return LocalSelectionFailure{C::missing};
+  if(selected.sockets.empty() && selected.external.empty()) return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto* closing = db.release();
   if((code = sqlite3_close(closing)) != SQLITE_OK) {

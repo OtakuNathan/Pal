@@ -2,6 +2,8 @@
 #include "dialogue_host.hpp"
 #include "../channel/recovery_endpoint.hpp"
 #include "../channel/hub_mount.hpp"
+#include "../channel/human_presentation.hpp"
+#include "../channel/user_route.hpp"
 #include <functional>
 #include <uv.h>
 
@@ -43,6 +45,44 @@ using LocalHubStage = channel::MountStage;
 using LocalHubFailure = channel::MountFailure;
 using LocalHubCloseReceipt = channel::MountCloseReceipt;
 using HumanImmediateResolver = std::function<std::optional<HumanImmediateControl>(std::string)>;
+// A provider adapter owns only physical input/output. It is constructed
+// and destroyed on the resident owner lane. Its assigned scope prefix
+// stays unique across the complete mounted group.
+inline constexpr unsigned human_scope_bits = 48;
+inline constexpr std::uint64_t human_scope_mask = (std::uint64_t{1} << human_scope_bits) - 1;
+struct HumanRouteFacts {
+  std::string reply_target, scope;
+};
+class HumanPhysicalTransport {
+public:
+  virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
+  virtual bool ready() const noexcept = 0;
+  virtual bool reserved() const noexcept = 0;
+  virtual std::size_t buffered_messages() const noexcept = 0;
+  virtual LocalSocketInput take() noexcept = 0;
+  virtual std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver) noexcept = 0;
+  virtual LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
+  virtual LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
+  virtual LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text) noexcept = 0;
+  virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
+  virtual bool output_pending() const noexcept = 0;
+  virtual std::optional<HumanRouteFacts> route_facts(HumanReplyRoute, std::string endpoint, std::string request, std::string session) noexcept = 0;
+  virtual void close_wakeup(std::function<void()>) noexcept = 0;
+  virtual bool close_started() const noexcept = 0;
+  virtual void begin_close() noexcept = 0;
+  virtual std::optional<bool> finish_close() noexcept = 0;
+  virtual bool close() noexcept = 0; // only standalone synchronous join
+  virtual ~HumanPhysicalTransport() = default;
+};
+class ExternalChannelFactoryPort {
+public:
+  virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t scope_prefix) noexcept = 0;
+  virtual ~ExternalChannelFactoryPort() = default;
+};
+struct ExternalChannelFactory {
+  std::vector<channel::ExternalChannelKind> kinds;
+  std::unique_ptr<ExternalChannelFactoryPort> port;
+};
 class LocalFramedSocket;
 class LocalHumanSocket final {
   class Impl;
@@ -55,8 +95,9 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured = {});
   [[nodiscard]] std::optional<LocalHubFailure> start_group(std::string root, channel::LocalSocketPlan declarations);
-  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations);
+  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations, ExternalChannelFactory = {});
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
+  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session);
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;
   [[nodiscard]] LocalSocketInput take();
@@ -66,12 +107,12 @@ public:
   [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false,
                                                                     HumanImmediateResolver const& resolver = {});
   [[nodiscard]] std::size_t buffered_messages() const;
-  [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   // Admission transfers one bounded batch into the exact peer outbox.
   // Physical send/completion is independent; no provider operation retries.
   // A preview is optional local presentation, not terminal admission.
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
-  [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, std::vector<ir::Json> frames);
+  [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   [[nodiscard]] bool output_pending() const noexcept;
   // The same owner loop receives wake notifications when physical

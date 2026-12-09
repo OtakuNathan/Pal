@@ -85,10 +85,10 @@ void attached_and_retired() {
   assert(owner.start(root.path())->hub == c::HubCode::busy);
   auto fd = send_human(root.socket());
   auto request = opening(&loop.loop, owner);
-  assert(request.envelope.text == "hello" && request.request_id == "fixture");
+  assert(std::get<std::string>(request.envelope.input) == "hello" && request.request_id == "fixture");
   auto route = request.envelope.route;
-  assert(owner.deliver({route.scope, route.request + 1}, "fixture", {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
-  auto accepted = owner.deliver(route, "fixture", {{{"type", "message_end"}}});
+  assert(owner.deliver({route.scope, route.request + 1}, "fixture", {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
+  auto accepted = owner.deliver(route, "fixture", {c::MessageEnd{}});
   assert(accepted.accepted() && owner.output_pending());
   bool received = false;
   for(unsigned trial = 0; owner.output_pending() && trial < 1000; ++trial) {
@@ -104,7 +104,7 @@ void attached_and_retired() {
   assert(owner.lifecycle().value == c::HubSnapshot{} && !std::filesystem::exists(root.socket()));
   assert(!owner.close());
   assert(owner.start(root.path())->hub == c::HubCode::busy);
-  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
+  assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
   assert(!::close(fd));
 }
 void asynchronous_close_and_reuse() {
@@ -117,7 +117,7 @@ void asynchronous_close_and_reuse() {
   auto first = send_human(root.socket());
   auto request = opening(&loop.loop, owner);
   auto route = request.envelope.route;
-  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
+  assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).accepted());
   for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
     uv_run(&loop.loop, UV_RUN_NOWAIT);
     if(auto receipt = owner.take_delivery()) assert(receipt->code == b::LocalDeliveryCode::ok);
@@ -155,7 +155,7 @@ void asynchronous_close_and_reuse() {
   auto second = send_human(root.socket());
   auto successor = opening(&loop.loop, owner);
   assert(successor.envelope.route.scope != route.scope);
-  assert(owner.deliver(successor.envelope.route, "fixture", {{{"type", "message_end"}}}).accepted());
+  assert(owner.deliver(successor.envelope.route, "fixture", {c::MessageEnd{}}).accepted());
   for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
     uv_run(&loop.loop, UV_RUN_NOWAIT);
     if(auto receipt = owner.take_delivery()) assert(receipt->code == b::LocalDeliveryCode::ok);
@@ -242,7 +242,7 @@ void unresolved_delivery() {
     auto fd = send_human(root.socket());
     auto request = opening(&loop.loop, owner);
     auto route = request.envelope.route;
-    assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
+    assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).accepted());
     // The accepted batch still owns a physical delivery receipt. Losing it
     // cannot produce a successful retirement, even if handles are joined.
     assert(owner.output_pending());
@@ -286,8 +286,8 @@ void multiple_hubs() {
     auto invalid = one.envelope.route;
     invalid.scope = std::numeric_limits<std::uint64_t>::max();
     assert(!owner.endpoint(invalid));
-    assert(owner.deliver(invalid, one.request_id, {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
-    assert(owner.deliver(one.envelope.route, one.request_id, {{{"type", "message_end"}}}).accepted());
+    assert(owner.deliver(invalid, one.request_id, {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
+    assert(owner.deliver(one.envelope.route, one.request_id, {c::MessageEnd{}}).accepted());
     for(unsigned trial = 0; trial < 1000 && owner.output_pending(); ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
       if(auto receipt = owner.take_delivery()) assert(receipt->route == one.envelope.route && receipt->code == b::LocalDeliveryCode::ok);
@@ -297,8 +297,8 @@ void multiple_hubs() {
     assert(owner.endpoint(two.envelope.route) == "second");
     assert(one.request_id == two.request_id && one.envelope.route.request == two.envelope.route.request);
     assert(one.envelope.route.scope != two.envelope.route.scope);
-    assert(owner.deliver(one.envelope.route, two.request_id, {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
-    assert(owner.deliver(two.envelope.route, two.request_id, {{{"type", "message_end"}}}).accepted());
+    assert(owner.deliver(one.envelope.route, two.request_id, {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
+    assert(owner.deliver(two.envelope.route, two.request_id, {c::MessageEnd{}}).accepted());
     for(unsigned trial = 0; trial < 1000 && owner.output_pending(); ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
       if(auto receipt = owner.take_delivery()) assert(receipt->route == two.envelope.route && receipt->code == b::LocalDeliveryCode::ok);

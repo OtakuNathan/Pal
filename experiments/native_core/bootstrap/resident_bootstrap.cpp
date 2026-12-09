@@ -55,6 +55,7 @@ class CommonTextService final : public LoopService {
   std::string root_;
   std::optional<std::string> deployment_;
   channel::LocalMountMode mount_mode_;
+  ExternalChannelFactory external_factory_;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -76,7 +77,7 @@ class CommonTextService final : public LoopService {
   std::array<bool, 2> signal_initialized_{};
   DialogueClose dialogue_{true, {}};
 
-  static std::vector<Json> terminal_frames(DialogueTurn value, std::string prefix) {
+  static channel::HumanFrames terminal_frames(DialogueTurn value, std::string prefix) {
     std::vector<DisplayEvent> events;
     auto shown = present(
         [&events](DisplayKind kind, Json event) {
@@ -91,9 +92,9 @@ class CommonTextService final : public LoopService {
           return true;
         },
         HumanReply{std::move(value)});
-    return socket_frames(std::move(events), shown, std::move(prefix));
+    return human_frames(std::move(events), shown, std::move(prefix));
   }
-  static std::vector<Json> control_frames(HumanResidentReply value) {
+  static channel::HumanFrames control_frames(HumanResidentReply value) {
     std::vector<DisplayEvent> events;
     auto output = [&events](DisplayKind kind, Json body) {
       events.push_back({kind, std::move(body)});
@@ -109,12 +110,12 @@ class CommonTextService final : public LoopService {
                                     {"diagnostic", std::move(fault.diagnostic)}});
       shown = DisplayResult::failed;
     }
-    return socket_frames(std::move(events), shown, {});
+    return human_frames(std::move(events), shown, {});
   }
-  std::vector<Json> status(LocalStatusFacts facts) {
+  channel::HumanFrames status(LocalStatusFacts facts) {
     auto observed = effects_.status();
     if(auto* failure = std::get_if<DialogueFault>(&observed))
-      return {{{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(*failure).dump()}}};
+      return {channel::PresentationFailure{channel::FailureKind::terminal, fault_json(*failure).dump()}};
     auto value = std::get<DialogueStatus>(std::move(observed));
     // The dialogue observes native model/usage/record state. The common
     // Resident may already own an admitted turn whose domain Open has
@@ -126,7 +127,7 @@ class CommonTextService final : public LoopService {
     }
     if(facts.running || facts.finalizing) value.active_turns = std::max<std::uint64_t>(value.active_turns, 1);
     value.queued_messages = facts.queued;
-    return {{{"type", "text_delta"}, {"text", status_json(std::move(value)).dump()}}, {{"type", "done"}, {"finish_reason", "stop"}}};
+    return {channel::TextDelta{status_json(std::move(value)).dump()}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}};
   }
   Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
     if(!done) return Enqueue::invalid;
@@ -151,7 +152,7 @@ class CommonTextService final : public LoopService {
       }
       // All domain and DSO-backed values are consumed above. The local
       // channel applies its own accepted prefix to these detached events.
-      done([events = std::move(events), shown](std::string prefix) mutable { return socket_frames(std::move(events), shown, std::move(prefix)); });
+      done([events = std::move(events), shown](std::string prefix) mutable { return human_frames(std::move(events), shown, std::move(prefix)); });
     });
   }
   void finish_configuration(ConfigurationReply reply) {
@@ -250,10 +251,11 @@ class CommonTextService final : public LoopService {
                                               if(failed) {
                                                 Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
                                                 if(!frames.empty()) {
-                                                  if(frames.back().contains("error_text")) diagnostic["prior_error"] = std::move(frames.back()["error_text"]);
+                                                  if(auto* prior = std::get_if<channel::PresentationFailure>(&frames.back()))
+                                                    diagnostic["prior_error"] = std::move(prior->diagnostic);
                                                   frames.pop_back(); // replace the single terminal
                                                 }
-                                                frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostic.dump()}});
+                                                frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostic.dump()});
                                               }
                                               done(std::move(frames));
                                             }};
@@ -273,8 +275,9 @@ public:
   std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
-  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode)
-      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode) {}
+  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
+                    ExternalChannelFactory factory)
+      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)) {}
   // The Resident ABI borrows this exact stable port until stop_and_join.
   EffectPort& effect_port() noexcept { return effects_; }
   bool report(Json value) { return output_ && output_(std::move(value)); }
@@ -284,7 +287,7 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     ColdDialogueJoiner cold;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_);
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds);
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;
@@ -293,6 +296,7 @@ public:
     host_ = std::move(ready.host);
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
+    root_ = ready.root;
     channel::ConfiguredChannelPlan declarations;
     if(mount_mode_ == channel::LocalMountMode::configured) {
       if(!ready.configured_channel) return false;
@@ -310,16 +314,16 @@ public:
       }
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
-    if(declarations.sockets.empty()) return false;
-    root_ = declarations.sockets.front().root;
-    auto channel_id = declarations.sockets.front().endpoint;
-    auto unmounted = declarations.sockets.front().unmounted + declarations.unmounted;
+    if(declarations.sockets.empty() && declarations.external.empty()) return false;
+    auto channel_id = declarations.sockets.empty() ? declarations.external.front().endpoint : declarations.sockets.front().endpoint;
+    auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
     for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
     for(auto const& declaration : declarations.sinks) {
       channel_ids.push_back(declaration.endpoint);
       sink_ids.push_back(declaration.endpoint);
     }
+    for(auto const& declaration : declarations.external) channel_ids.push_back(declaration.endpoint);
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -358,7 +362,7 @@ public:
            [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool idle, LocalConfigurationDone done) {
              return configuration(query, std::move(patch), idle, std::move(done));
            },
-           terminal_frames)) {
+           terminal_frames, std::move(external_factory_))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
@@ -437,10 +441,13 @@ public:
   }
 };
 }
-ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode) {
+ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
+                                          ExternalChannelFactory factory) {
   if(!output) return ResidentBootstrapCode::output_failed;
+  if(!factory.kinds.empty() && (!factory.port || mode != channel::LocalMountMode::configured))
+    return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
   CommonTextTrace trace;
-  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode);
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory));
   auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});

@@ -56,7 +56,7 @@ struct HumanReplyRoute {
 };
 struct HumanEnvelope {
   HumanReplyRoute route;
-  std::string text;
+  std::variant<std::string, history::HumanBody> input;
 };
 struct HumanDelivery {
   HumanReplyRoute route;
@@ -91,7 +91,8 @@ public:
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
   [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false,
-                                             channel::LocalMountMode mode = channel::LocalMountMode::recovery);
+                                             channel::LocalMountMode mode = channel::LocalMountMode::recovery,
+                                             std::vector<channel::ExternalChannelKind> external = {});
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.

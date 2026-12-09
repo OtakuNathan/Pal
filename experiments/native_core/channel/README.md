@@ -284,3 +284,37 @@ LocalSocketGroupSafety model covers two socket slots and one passive
 provider with the generated LocalResidentTextPhase and receipt guards;
 the original HubPhase/Publication/Directory models verify individual
 pin and lifecycle authority.
+
+### Explicit type-erased physical adapter contract
+
+The common local group now owns socket and explicitly registered external
+`HumanPhysicalTransport` instances through the same unique slot contract.
+A host-supplied `ExternalChannelFactoryPort` owns the factory lifetime
+outside the slot lifetimes; each created transport is uniquely owned.
+The configured declaration supplies only endpoint identity, kind and
+provider. No external kind is implicitly discovered or admitted by the
+standalone executable. A registered external human provider can be
+mounted without a socket, or together with the configured socket and
+passive discard providers.
+
+The shared Resident receives either plain human text (classified for
+control by the native resolver) or an owning normalized semantic body
+(which cannot trigger slash classification). It emits typed human
+presentation frames; only the socket transport converts them to its
+existing wire JSON. Physical adapters own their opaque reply facts,
+not History or control authority. The group checks the exact slot
+namespace, route and native control classification before accepting
+an admission. A bounded per-slot credit ledger distinguishes accepted
+presentation bytes from actual delivery receipts; incorrect routes,
+uncredited or mismatched bytes and unresolved delivery cannot settle
+the hub as successfully closed. A failed transport leaves explicit
+unresolved ownership rather than synthesizing a success or retry.
+
+The actual common Resident has been exercised with a local in-memory
+external adapter, including rich ingress, typed presentation, human
+control, shutdown and cold restore. This is a transport contract and
+injected native adapter, not yet a language facade or an automatic
+dynamic provider loader. The associated bounded logical checks are
+`check_local_socket_group.py` and `check_human_delivery_credit.py`;
+generated relation conformance does not establish arbitrary adapter
+I/O correctness.

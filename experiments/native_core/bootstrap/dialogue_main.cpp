@@ -144,7 +144,7 @@ class Consumer final : public DialogueJoiner {
         // The mailbox has admitted a distinct, exact peer route. Only
         // the scoped human text contract can start this operation.
         side_.emplace(SidePresentation{request->message.envelope.route, std::move(request->message.request_id)});
-        auto opening = ingress->begin(owner, {std::move(request->message.envelope.text), side_->route.scope});
+        auto opening = ingress->begin(owner, {std::get<std::string>(std::move(request->message.envelope.input)), side_->route.scope});
         if(auto* step = std::get_if<DialogueStep>(&opening)) {
           if(auto* wait = std::get_if<DialogueWait>(step)) side_->wait.emplace(std::move(*wait));
           else complete_side(human_text_result(std::move(*step)));
@@ -152,23 +152,23 @@ class Consumer final : public DialogueJoiner {
         else complete_side(std::get<HumanRefused>(std::move(opening)));
         return true;
       }
-      std::vector<Json> frames;
+      channel::HumanFrames frames;
       if(request->command == HumanImmediateControl::status) {
         auto result = owner.status();
         if(auto* refused = std::get_if<DialogueFault>(&result))
-          frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(*refused).dump()}});
+          frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, fault_json(*refused).dump()});
         else {
           auto view = std::get<DialogueStatus>(std::move(result));
           view.queued_messages = socket_->buffered_messages();
-          frames.push_back({{"type", "text_delta"}, {"text", status_json(std::move(view)).dump()}});
-          frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+          frames.emplace_back(channel::TextDelta{status_json(std::move(view)).dump()});
+          frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
         }
       } else {
         auto stopped = owner.stop(ticket);
-        if(stopped) frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(stopped).dump()}});
+        if(stopped) frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, fault_json(stopped).dump()});
         else {
-          frames.push_back({{"type", "text_delta"}, {"text", "Interrupt requested for the current turn."}});
-          frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+          frames.emplace_back(channel::TextDelta{"Interrupt requested for the current turn."});
+          frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
           if(side_only && side_) side_->paused = true;
           else preview_paused_ = true;
         }
@@ -284,7 +284,7 @@ public:
     presentation_route_.reset();
     return {std::move(preview_prefix_), presentation_ok_};
   }
-  LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, std::vector<Json> frames) {
+  LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, channel::HumanFrames frames) {
     return socket_ ? socket_->deliver(route, std::move(request), std::move(frames)) : LocalDeliveryAdmission{LocalDeliveryCode::wrong_route, route};
   }
   bool drain_socket() {
@@ -442,7 +442,7 @@ void Consumer::complete_side(HumanReply reply) {
         return true;
       },
       std::move(reply));
-  auto admitted = socket_->deliver_immediate(local.route, std::move(local.request), socket_frames(std::move(events), shown, std::move(local.prefix)));
+  auto admitted = socket_->deliver_immediate(local.route, std::move(local.request), human_frames(std::move(events), shown, std::move(local.prefix)));
   presentation_ok_ = delivery_diagnostic(std::move(admitted)) && presentation_ok_;
 }
 } // namespace
@@ -496,7 +496,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
               return true;
             },
             std::move(delivery.reply));
-        auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), socket_frames(std::move(events), shown, std::move(prefix)));
+        auto admitted = consumer.deliver(delivery.route, std::move(message->request_id), human_frames(std::move(events), shown, std::move(prefix)));
         auto delivered = delivery_diagnostic(std::move(admitted));
         auto side_drained = consumer.drain_side(*ready.host);
         if(!delivered || !presentation_ok || !side_drained) return 1;

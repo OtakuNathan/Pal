@@ -663,8 +663,8 @@ DisplayResult present(EventSink const& output, HumanReply value) {
 }
 // Adapt presentation only. Native receipts and admission stay exactly
 // the same for stdin and local TTY; the socket protocol sees no owner metadata.
-std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
-  std::vector<Json> frames;
+channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
+  channel::HumanFrames frames;
   bool failed = result == DisplayResult::failed, generated = false, interrupted = false;
   Json diagnostics = Json::array();
   for(auto& item : events) {
@@ -678,26 +678,26 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
         diagnostics.push_back({{"event", "presentation_prefix_mismatch"}});
       } else if(text.size() > prefix.size()) {
         text.erase(0, prefix.size());
-        frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+        frames.emplace_back(channel::TextDelta{std::move(text)});
       }
       prefix.clear();
     } else if(kind == DisplayKind::reset_offer) {
-      frames.push_back({{"type", "text_delta"}, {"text", event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()}});
+      frames.emplace_back(channel::TextDelta{event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()});
     } else if(kind == DisplayKind::model_advice) {
       auto text = event.dump();
       if(event.value("confirmable", false) || event.value("compact_confirmable", false)) text += "\nConfirm with /confirm.";
-      frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+      frames.emplace_back(channel::TextDelta{std::move(text)});
     } else if(kind == DisplayKind::interrupted) {
       // The historical TTY protocol ends a clean interruption with
       // llm_error + llm_done(interrupted), never with a successful stop.
       interrupted = true;
       prefix.clear();
-      frames.push_back({{"type", "llm_error"}, {"error_text", "interrupted"}});
+      frames.emplace_back(channel::PresentationFailure{channel::FailureKind::generation, "interrupted"});
     } else if(kind == DisplayKind::failure) {
       failed = true;
       diagnostics.push_back(std::move(event));
     } else {
-      frames.push_back({{"type", "text_delta"}, {"text", event.dump()}});
+      frames.emplace_back(channel::TextDelta{event.dump()});
     }
   }
   if(!prefix.empty() && !failed) {
@@ -705,9 +705,11 @@ std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult 
     diagnostics.push_back({{"event", "presentation_without_terminal"}});
   }
   if(failed)
-    frames.push_back(
-        {{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostics.empty() ? "Native human request failed." : diagnostics.dump()}});
-  else frames.push_back({{"type", generated || interrupted ? "llm_done" : "done"}, {"finish_reason", interrupted ? "interrupted" : "stop"}});
+    frames.emplace_back(
+        channel::PresentationFailure{channel::FailureKind::terminal, diagnostics.empty() ? "Native human request failed." : diagnostics.dump()});
+  else
+    frames.emplace_back(channel::Completed{generated || interrupted ? channel::CompletionKind::generation : channel::CompletionKind::control,
+                                           interrupted ? channel::FinishReason::interrupted : channel::FinishReason::stop});
   return frames;
 }
 int startup_error(HumanStartupFailure failure, DiagnosticSink const& output) {

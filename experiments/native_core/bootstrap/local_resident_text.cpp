@@ -81,10 +81,10 @@ std::optional<std::string> session_id() noexcept {
   }
   return result;
 }
-std::vector<Json> control_reply(std::string text) {
-  return {{{"type", "text_delta"}, {"text", std::move(text)}}, {{"type", "done"}, {"finish_reason", "stop"}}};
+channel::HumanFrames control_reply(std::string text) {
+  return {channel::TextDelta{std::move(text)}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}};
 }
-std::vector<Json> error_reply(std::string text) { return {{{"type", "error"}, {"error_text", std::move(text)}, {"finish_reason", "error"}}}; }
+channel::HumanFrames error_reply(std::string text) { return {channel::PresentationFailure{channel::FailureKind::terminal, std::move(text)}}; }
 std::string failure_text(DialogueTextDiagnostic const& value) {
   Json fault{{"code", static_cast<int>(value.domain)}, {"kind", static_cast<int>(value.kind)}};
   if(value.domain == DialogueCode::settings_unobserved) fault["diagnostic"] = value.diagnostic;
@@ -103,13 +103,14 @@ std::string failure_text(DialogueTextDiagnostic const& value) {
   if(value.submission) record["extent"] = static_cast<int>(*value.submission);
   return Json::array({std::move(record)}).dump();
 }
-std::vector<Json> interrupted_reply() {
-  return {{{"type", "llm_error"}, {"error_text", "interrupted"}}, {{"type", "llm_done"}, {"finish_reason", "interrupted"}}};
+channel::HumanFrames interrupted_reply() {
+  return {channel::PresentationFailure{channel::FailureKind::generation, "interrupted"},
+          channel::Completed{channel::CompletionKind::generation, channel::FinishReason::interrupted}};
 }
-std::vector<Json> answer_reply(std::string text) {
-  std::vector<Json> frames;
-  if(!text.empty()) frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
-  frames.push_back({{"type", "llm_done"}, {"finish_reason", "stop"}});
+channel::HumanFrames answer_reply(std::string text) {
+  channel::HumanFrames frames;
+  if(!text.empty()) frames.emplace_back(channel::TextDelta{std::move(text)});
+  frames.emplace_back(channel::Completed{channel::CompletionKind::generation, channel::FinishReason::stop});
   return frames;
 }
 }
@@ -276,12 +277,12 @@ class LocalResidentTextChannel::Impl {
     }
   }
   std::string identity(HumanReplyRoute route) const { return "local-" + session_ + "-" + std::to_string(route.scope) + "-" + std::to_string(route.request); }
-  std::vector<Json> status() {
+  channel::HumanFrames status() {
     auto facts = ingress_->view();
     return status_({std::holds_alternative<Running>(facts.phase), std::holds_alternative<Finalizing>(facts.phase), bool(control_route_),
                     socket_->buffered_messages() + facts.pending_users});
   }
-  std::vector<Json> interrupt(std::optional<InterruptClaim> claim = {}) {
+  channel::HumanFrames interrupt(std::optional<InterruptClaim> claim = {}) {
     auto current = ingress_->current();
     bool ordinary = current && pending_ && current->turn_id == pending_->message;
     if(claim && ((claim->ordinary && (!ordinary || pending_->route != claim->route)) ||
@@ -319,7 +320,8 @@ class LocalResidentTextChannel::Impl {
   }
   void immediate(LocalImmediateRequest request, std::optional<InterruptClaim> claim) {
     if(request.command == HumanImmediateControl::side_question) {
-      auto text = human_side_question(std::move(request.message.envelope.text));
+      auto* plain = std::get_if<std::string>(&request.message.envelope.input);
+      auto text = plain ? human_side_question(std::move(*plain)) : std::nullopt;
       if(text) return begin_side(std::move(request.message), std::move(*text), true);
       admission(
           socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), error_reply("Invalid native side question.")));
@@ -328,17 +330,42 @@ class LocalResidentTextChannel::Impl {
     auto frames = request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(std::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
   }
-  void catalogue_reply(HumanReplyRoute route, std::vector<Json> frames) {
+  void catalogue_reply(HumanReplyRoute route, channel::HumanFrames frames) {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route.scope != route.scope || control_route_->route.request != route.request) return;
     auto exact = std::exchange(control_route_, {});
     admission(socket_->deliver(route, std::move(exact->external), std::move(frames)));
     wake();
   }
+  void offer_ordinary(LocalSocketMessage value, history::HumanBody body) {
+    auto route = value.envelope.route;
+    if(!retire_advice_(route.scope)) {
+      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native human control boundary refused.")));
+      return;
+    }
+    auto message = identity(route);
+    auto binding = "binding:" + message;
+    pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
+    auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
+    if(offered == Enqueue::queued) ++report_.offered;
+    else {
+      admission(socket_->deliver(route, std::move(pending_->external), error_reply("Native human ingress refused.")));
+      pending_.reset();
+    }
+  }
   void ordinary(LocalSocketMessage value) {
     auto route = value.envelope.route;
-    auto text = std::move(value.envelope.text);
+    if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
+      if(history::human_body_code(*body) == history::HumanBodyCode::invalid) {
+        (void)retire_advice_(route.scope);
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Invalid native human semantic body.")));
+        return;
+      }
+      auto owned = std::move(*body);
+      return offer_ordinary(std::move(value), std::move(owned));
+    }
+    auto text = std::get<std::string>(std::move(value.envelope.input));
     if(text.empty()) {
-      admission(socket_->deliver(route, std::move(value.request_id), {{{"type", "done"}, {"finish_reason", "stop"}}}));
+      admission(socket_->deliver(route, std::move(value.request_id), {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
       return;
     }
     if(text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) {
@@ -348,7 +375,7 @@ class LocalResidentTextChannel::Impl {
     }
     if(control::slash_candidate(text, false)) {
       auto command = classify_(std::move(text));
-      std::vector<Json> frames;
+      channel::HumanFrames frames;
       bool quit = false;
       if(command.route == HumanControlRoute::side_question) {
         if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(command.text), false);
@@ -368,8 +395,8 @@ class LocalResidentTextChannel::Impl {
         // One exact local route owns the control until its terminal
         // receipt. Ordinary generation cannot overtake it.
         control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
-        auto admitted =
-            catalogue_(HumanLine{std::move(command.text), route.scope}, [this, route](std::vector<Json> result) { catalogue_reply(route, std::move(result)); });
+        auto admitted = catalogue_(HumanLine{std::move(command.text), route.scope},
+                                   [this, route](channel::HumanFrames result) { catalogue_reply(route, std::move(result)); });
         if(admitted != Enqueue::queued)
           catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                           : "Native catalogue control admission refused."));
@@ -382,20 +409,7 @@ class LocalResidentTextChannel::Impl {
       }
       return;
     }
-    if(!retire_advice_(route.scope)) {
-      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native human control boundary refused.")));
-      return;
-    }
-    auto message = identity(route);
-    auto binding = "binding:" + message;
-    pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
-    history::HumanBody body{{history::HumanText{std::move(text)}}};
-    auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
-    if(offered == Enqueue::queued) ++report_.offered;
-    else {
-      admission(socket_->deliver(route, std::move(pending_->external), error_reply("Native human ingress refused.")));
-      pending_.reset();
-    }
+    offer_ordinary(std::move(value), history::HumanBody{{history::HumanText{std::move(text)}}});
   }
   static LocalSocketMessage const& route_message(RouteInput const& input) noexcept {
     if(auto* value = std::get_if<LocalSocketMessage>(&input)) return *value;
@@ -442,25 +456,23 @@ class LocalResidentTextChannel::Impl {
   void remember_route(RouteInput input) {
     if(route_write_) std::terminate();
     auto const& message = route_message(input);
-    auto const& text = message.envelope.text;
-    // Empty/refused frames have no admitted human activity. The transport
-    // has already authenticated the peer and normalized the envelope.
-    if(text.empty() || text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) return dispatch_route(std::move(input));
+    // Empty/refused frames have no admitted human activity. Rich semantic
+    // bodies do not acquire slash-control authority.
+    if(auto* text = std::get_if<std::string>(&message.envelope.input)) {
+      if(text->empty() || text->size() > 1024 * 1024 || !ir::valid_utf8(*text) || text->find('\0') != text->npos) return dispatch_route(std::move(input));
+    } else if(history::human_body_code(std::get<history::HumanBody>(message.envelope.input)) == history::HumanBodyCode::invalid)
+      return dispatch_route(std::move(input));
     auto route = message.envelope.route;
-    auto session = session_ + "-" + std::to_string(route.scope);
-    auto endpoint = socket_->endpoint(route);
-    if(!endpoint) return refuse_route(std::move(input), "Native human route identity refused.");
-    auto scope = "socket:" + *endpoint + ":" + session;
-    channel::UserRoute value{std::move(*endpoint), "socket",
-                             Json{{"session_id", std::move(session)}, {"request_id", message.request_id}, {"control_scope_key", scope}}.dump(),
-                             std::move(scope), message.request_id};
+    auto value = socket_->user_route(route, message.request_id, session_);
+    if(!value) return refuse_route(std::move(input), "Native human route identity refused.");
     route_write_.emplace(std::move(input));
     ++report_.route_writes;
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
     RouteReceiver receiver{this, route};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
-    if(!runner(UserRouteWriteJob{loop_, root_, std::move(value)})) receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
+    if(!runner(UserRouteWriteJob{loop_, root_, std::move(*value)}))
+      receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
   }
   void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
     if(receipt.ready) human_close_ = std::move(receipt);
@@ -532,6 +544,16 @@ class LocalResidentTextChannel::Impl {
       // side question until the ordinary settlement has retired.
       if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
                                                 [this](std::string text) { return immediate_control(classify_(std::move(text)).route); })) {
+        auto scope = request->message.envelope.route.scope;
+        if((pending_ && pending_->route.scope == scope) || (side_route_ && side_route_->presentation.route.scope == scope) ||
+           (control_route_ && control_route_->route.scope == scope)) {
+          // A provider may not manufacture a second active reply for the
+          // same actor, even if its transport-specific queue is incorrect.
+          report_.system = UV_EPROTO;
+          stop_admission();
+          ingress_->stop();
+          return;
+        }
         std::optional<InterruptClaim> claim;
         if(request->command == HumanImmediateControl::interrupt) {
           if(main) claim = InterruptClaim{pending_->route, true};
@@ -566,7 +588,7 @@ class LocalResidentTextChannel::Impl {
 public:
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
-             LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
+             LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
        !catalogue || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
@@ -614,7 +636,7 @@ public:
     }
     socket_ = std::make_unique<LocalHumanSocket>(&loop, std::move(directory));
     if(!socket_->close_wakeup([this] { wake(); })) return false;
-    if(auto failure = socket_->start_provider_group(root, std::move(configured))) {
+    if(auto failure = socket_->start_provider_group(root, std::move(configured), std::move(factory))) {
       report_.failure = failure;
       return false;
     }
@@ -668,7 +690,7 @@ public:
     if(!on_owner() || !pending_ || value.binding != pending_->binding || value.message != pending_->message) return;
     if(!pending_->terminal) {
       collect_deliveries();
-      std::vector<Json> frames;
+      channel::HumanFrames frames;
       if(value.terminal) frames = terminal_render_(std::move(*value.terminal), std::move(pending_->preview_prefix));
       else {
         auto description = pending_->diagnostic ? failure_text(*pending_->diagnostic)
@@ -723,9 +745,10 @@ LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice,
                                      LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port,
-                                     LocalTurnSettlementRender terminal_render) noexcept {
+                                     LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory) noexcept {
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(classify),
-                      std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port), std::move(terminal_render));
+                      std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port), std::move(terminal_render),
+                      std::move(factory));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

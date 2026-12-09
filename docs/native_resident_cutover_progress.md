@@ -12497,3 +12497,56 @@ representation restriction and advances the unified human body contract.
 The external provider transport/language facade, artifact exposure,
 full independent Bootstrap composition and remaining legacy Owner paths
 are still open. No production activation, push or remote CI.
+
+### Typed external physical adapter on the actual common Resident
+
+The actual common Resident now composes explicitly declared external
+human providers through a unique owning type-erased physical transport
+and factory. Local sockets use the same transport contract; passive
+discard still participates in the same stable native HubDirectory.
+External-only startup is possible when an explicit factory supplies the
+registered provider; the default independent CLI has no such registration
+and refuses unknown active kinds. Cold configured startup is read-only.
+The factory lifetime contains every adapter lifetime and no shared
+ownership or Python interpreter is added to the independent binary.
+
+Typed human semantic ingress and typed presentation frames replace the
+socket-specific representation at the common group boundary. Only
+plain text is eligible for native human control classification; normalized
+semantic bodies remain ordinary user input. Provider-private route data
+stays at the physical transport and is never exposed to the model.
+The exact slot namespace and native admission classification are checked
+before accepting an ingress. Per-slot bounded accepted-delivery credits
+verify exact routes, preview/terminal byte counts and coalescing against
+actual delivery receipts. Incorrect or missing receipts cause explicit
+failure and unresolved hub membership instead of false cleanup success.
+
+The actual independent Resident's fixture external provider exercises
+external-only and socket/null mixed composition, normalized rich human
+input, native status/quit, typed presentation, and cold restore. It also
+checks startup refusal, cross-slot ingress, wrong delivery receipt and
+lost receipt failures. It is a local in-memory adapter, not a language
+bridge or a production external provider. The ordinary socket wire
+representation remains unchanged.
+
+The final rebuilt exception-disabled executable and native drivers
+passed 19 focused dialogue cases, 19 bundle/recovery cases including
+six external-provider cases, and five CTests. The independent pinned
+legacy semantic oracle passed eight cases before the final factory
+ownership and noexcept signature tightening. Generated relation
+conformance and actual TLC: LocalSocketGroupSafety and
+HumanDeliveryCreditSafety each passed the generated phase and bounded
+safety model; ten and four respective expected mutants produced
+counterexamples. The logical checks do not certify arbitrary external
+adapter effects.
+
+The external language facade, actual independent production extension
+graph, complete artifact exposure and remaining legacy core construction
+sites are still open. No production activation, push or remote CI.
+
+Final Valgrind validation also passed the native local hub driver and
+all six external physical adapter cases (eight independent Resident
+process lifetimes). Zero definite, indirect or possible loss, zero
+memory-access errors, no suppressions. Reachable allocations remain
+reported in the logs, not counted as freed. Build and validation logs
+are in `build/native-resident-cutover-direct/external-channel-*`.
