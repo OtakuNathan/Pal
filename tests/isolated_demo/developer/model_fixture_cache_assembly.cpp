@@ -4,8 +4,10 @@ namespace pal::native_v1::model {
 namespace {
 class Fixture final : public ModelAssembler {
 public:
-  CacheLifetime describe_cache(CacheLifetimeQuery) const noexcept override {
-    return {77, CacheLifetimeSource::model, keepalive::Terms{.125, 2., 3., 1.5, 77, 4}};
+  CacheLifetime describe_cache(CacheLifetimeQuery value) const noexcept override {
+    // Private short lifetime for the real due-time heartbeat fixture.
+    auto ttl = value.reminder_ttl == 10 ? std::uint64_t(10) : std::uint64_t(77);
+    return {ttl, CacheLifetimeSource::model, keepalive::Terms{.125, 2., 3., 1.5, ttl, 4}};
   }
   BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
     BindingPolicy result;

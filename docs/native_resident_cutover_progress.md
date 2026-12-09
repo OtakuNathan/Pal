@@ -15259,3 +15259,54 @@ submission/usage and retire or renew the same anchor before rearming.
 Confirmed economic renewal must also refresh the observer's epoch
 lifetime, and any fallback card must explicitly distinguish the reason.
 No external provider request, background paid schedule, or activation.
+
+### One native paid heartbeat transaction
+
+A dedicated typed ModelAsync operation now accepts only a detached
+paid deadline key and its exact expiry. It re-observes persisted
+settings, the current bound model/turn/account/carrier, the actual
+Book decision and due time. An early, duplicate, foreign, stopped
+or replaced observation cannot begin a payment. One admitted
+Book action owns a single native asynchronous continuation through
+the existing retained-shape heartbeat, physical observation and
+join. The first physical pull rechecks paid policy and current
+carrier; there is no generation compiler, retry, tool or history
+effect on this path.
+
+The owner folds detached HTTP/usage/provider evidence and the
+existing reasoning-removal proof, preserves submission extent, and
+settles the existing generated economic Book only after closing
+the physical stream. The separate native usage bucket records
+one attempt, including conservative estimated cost when final
+usage is missing or uncertain. Confirmed renewal refreshes the
+same reminder epoch using the actual request start time. Invalid
+usage, failed or stale settlement and uncertain cleanup receive
+typed evidence; inactive carriers are physically released.
+Cancellation is a separately acknowledged intent, stops at the next
+owned observation boundary, and cannot grant renewal credit. The
+physical operation remains owned until join rather than treating
+the cancellation acknowledgment as completion. Host synchronous
+shutdown refuses an active transaction; final destructor drain
+waits for it before closing lower owners. No new handwritten
+transition relation: the existing Jacquard economic Book and
+HostStream own the action/physical phases.
+
+Checked Release/no-exceptions ModelHost SONAME 163 and standalone
+resident rebuilt. Six due-time native ModelHost fixtures use short
+synthetic economics and actual private loopback Responses/Anthropic
+shapes: successful renewal and exact cost on both, missing usage,
+provider failure, cancellation and abandoned host drain. They
+assert foreign and early refusal, no duplicate submission or
+in-flight duplicate, actual usage ledger separation, exact expiry
+renewal, and joined retirement. No production provider policy was
+relaxed. Final six fixtures passed, the prior deadline/ordinary/
+installed Telegram regression 13/13, native deadline/Book/catalogue
+CTest 3/3. Generated HostStream and KeepaliveAccount relations
+match Jacquard; actual TLC eight checks (five positive and three
+expected mutants). Unsuppressed Valgrind on actual successful
+renewal and abandoned drain: zero definite/indirect/possible loss,
+zero errors, 528 still-reachable bytes each. The drain fixture
+explicitly reports its abandoned consumer receipt after producer join.
+No automatic Resident scheduling, hot compact, external provider
+request or production activation. The production source gate
+still refuses 18 old construction/effect sites.

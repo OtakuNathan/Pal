@@ -619,6 +619,21 @@ class ModelHostState {
     std::optional<PaidSource> source;
   };
   std::optional<PaidCarrier> paid_carrier_;
+  struct PaidWork {
+    keepalive::DeadlineKey key;
+    usage::Identity identity;
+    double started;
+    std::uint64_t attempt;
+    std::function<void(PaidHeartbeatReceipt)> done;
+    std::optional<HostNumber> stream;
+    std::optional<ir::Usage> usage;
+    std::optional<unsigned> head;
+    std::string provider, rejection;
+    bool completed = false, stop = false;
+    PaidHeartbeatReceipt receipt;
+  };
+  std::unique_ptr<PaidWork> paid_work_;
+  std::optional<Task> paid_drain_;
   reminder::Book reminders_;
 
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
@@ -1278,6 +1293,7 @@ public:
       return receipt;
     }
     if(action == keepalive::Action::settle && linked && !heartbeat_current({token})) value.accepted = false;
+    auto started = value.started;
     auto elapsed = std::max(0., value.now - value.started);
     auto receipt = keepalive_account_.apply(std::move(value));
     if((action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) || (action == keepalive::Action::consume && receipt.accepted))
@@ -1286,6 +1302,10 @@ public:
       auto at = anchor::now();
       auto duration = static_cast<anchor::Tick>(std::min<double>(elapsed * 1000., static_cast<double>(at)));
       streams_.write([token, at = at - std::min(at, duration)](HostStreams& streams) { streams.anchors.renew(token, at); });
+      if(paid_carrier_ && paid_carrier_->source) {
+        auto renewed = reminders_.apply({reminder::Action::renew, {"pal:resident", paid_carrier_->binding, paid_carrier_->epoch}, started});
+        if(renewed.code != reminder::Code::ok) std::fputs("native confirmed cache observer renewal refused\n", stderr);
+      }
     }
     return receipt;
   }
@@ -1419,7 +1439,8 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
-    if(!delays_.empty() || !retries_.empty() || !recovery_programs_.empty() || !compact_programs_.empty()) return {{RegistryCode::bound_with_work}, false};
+    if(paid_work_ || !delays_.empty() || !retries_.empty() || !recovery_programs_.empty() || !compact_programs_.empty())
+      return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
@@ -3224,6 +3245,193 @@ public:
              }
            });
   }
+  void complete_paid() {
+    auto work = std::move(paid_work_);
+    if(!work) host_invariant("native paid action completion lost owner");
+    work->done(std::move(work->receipt));
+    if(paid_drain_) {
+      auto resumed = std::move(*paid_drain_);
+      paid_drain_.reset();
+      defer(std::move(resumed));
+    }
+  }
+  void observe_paid_evidence(ProviderResponseEvidence value) {
+    auto& work = *paid_work_;
+    if(value.usage) {
+      if(!work.usage || !work.usage->final || value.usage->final) work.usage = std::move(value.usage);
+    }
+    if(value.actual_provider) {
+      if(!work.provider.empty() && work.provider != *value.actual_provider) work.rejection = "provider_changed";
+      else work.provider = std::move(*value.actual_provider);
+    }
+    if(value.input_transformations)
+      for(auto const& item : *value.input_transformations)
+        if(item.action == "removed" && (item.type == "reasoning" || item.reason == "prefix_mismatch")) work.rejection = "reasoning_removed";
+  }
+  void finish_paid() {
+    auto& work = *paid_work_;
+    auto& receipt = work.receipt;
+    const bool accepted = work.completed && work.head && *work.head >= 200 && *work.head < 300 && !work.stop && !receipt.failure && !receipt.physical_cleanup;
+    auto evidence = work.usage ? reminder::settlement_usage(*work.usage) : keepalive::Usage{};
+    if(work.stop && work.rejection.empty()) work.rejection = "cancelled";
+    auto& key = work.key;
+    receipt.account = keepalive_account({keepalive::Action::settle,
+                                         key.account,
+                                         key.anchor.epoch,
+                                         key.anchor.binding,
+                                         reminder::clock_now(),
+                                         work.started,
+                                         {},
+                                         evidence,
+                                         accepted,
+                                         std::move(work.provider),
+                                         std::move(work.rejection),
+                                         key.carrier});
+    auto raw_usage = work.usage ? human_usage_facts(*work.usage) : usage::Facts{};
+    const auto estimated = receipt.account.last_cost * receipt.account.terms.price / 1000000.;
+    auto accounting =
+        usage_ledger_.apply(usage::Attempt{std::move(work.identity), "keepalive:" + std::to_string(key.account) + ":" + std::to_string(work.attempt), accepted,
+                                           true, std::move(raw_usage), estimated});
+    receipt.accounting = accounting.code;
+    receipt.accounted = accounting.accepted;
+    const bool clean = receipt.account.code == keepalive::Code::ok && receipt.accounting == usage::Code::ok && receipt.accounted && !receipt.physical_cleanup;
+    receipt.code = !clean ? PaidHeartbeatCode::failed : receipt.account.accepted ? PaidHeartbeatCode::renewed : PaidHeartbeatCode::stopped;
+    if(!clean && paid_carrier_ && paid_carrier_->account == key.account && paid_carrier_->token == key.carrier)
+      if(keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok)
+        std::fputs("native paid action failure account retirement refused\n", stderr);
+    if(!clean || receipt.account.release_carrier) {
+      drop_keepalive({{key.carrier}}, [this](CloseResult released) {
+        if(auto* error = std::get_if<Failure>(&released)) {
+          paid_work_->receipt.carrier_cleanup.emplace(std::move(*error));
+          paid_work_->receipt.code = PaidHeartbeatCode::failed;
+        }
+        complete_paid();
+      });
+      return;
+    }
+    complete_paid();
+  }
+  void close_paid() {
+    auto& work = *paid_work_;
+    if(!work.stream) {
+      finish_paid();
+      return;
+    }
+    auto number = *work.stream;
+    work.stream.reset();
+    close(number, [this](CloseResult result) {
+      if(auto* error = std::get_if<Failure>(&result)) paid_work_->receipt.physical_cleanup.emplace(std::move(*error));
+      finish_paid();
+    });
+  }
+  void schedule_paid_next() {
+    Task task{[this]() noexcept { paid_next(); }};
+    if(ff_.try_dispatch_batch(&task, 1) == 1) return;
+    paid_work_->receipt.failure = host_failure(FailureKind::unavailable, paid_work_->receipt.extent, "native paid continuation admission refused");
+    close_paid();
+  }
+  void paid_next() {
+    auto& work = *paid_work_;
+    if(work.stop) {
+      close_paid();
+      return;
+    }
+    if(work.receipt.extent == Extent::not_submitted) {
+      auto const& key = work.key;
+      auto settings = configure_cache({});
+      auto permit = keepalive_account_.apply({keepalive::Action::current, key.account, key.anchor.epoch, key.anchor.binding, reminder::clock_now()});
+      if(!settings.storage || !settings.current || !settings.current->enabled || settings.current->mode != cache_configuration::Mode::keep_alive ||
+         !permit.accepted || !heartbeat_current({key.carrier})) {
+        work.receipt.failure = host_failure(FailureKind::closed, Extent::not_submitted, "native paid carrier retired before pull");
+        close_paid();
+        return;
+      }
+      work.receipt.extent = Extent::unknown;
+    }
+    next_observed(*work.stream, [this](Observed result) {
+      auto& work = *paid_work_;
+      auto& receipt = work.receipt;
+      if(auto* actual = std::get_if<HostObservation>(&result)) {
+        if(auto* activity = std::get_if<Activity>(&actual->value)) {
+          if(activity->http_status) work.head = activity->http_status;
+          if(activity->http_status || activity->wire_send || activity->first_socket_frame) receipt.extent = Extent::submitted;
+          observe_paid_evidence(std::move(activity->evidence));
+          schedule_paid_next();
+          return;
+        }
+        if(auto* terminal = std::get_if<KeepaliveCompleted>(&actual->value)) {
+          work.completed = true;
+          receipt.extent = Extent::submitted;
+          observe_paid_evidence(std::move(terminal->evidence));
+        } else if(auto* error = std::get_if<Failure>(&actual->value)) {
+          if(receipt.extent != Extent::submitted || error->extent == Extent::submitted) receipt.extent = error->extent;
+          observe_paid_evidence(std::move(error->evidence));
+          receipt.failure.emplace(std::move(*error));
+        } else if(std::holds_alternative<Cancelled>(actual->value)) work.stop = true;
+        else receipt.failure = host_failure(FailureKind::protocol, receipt.extent, "unexpected paid cache observation");
+      } else receipt.failure = host_failure(FailureKind::protocol, receipt.extent, "unexpected paid cache receipt");
+      close_paid();
+    });
+  }
+  template <class Done> void run_paid_heartbeat(PaidHeartbeat command, Done done) {
+    if(paid_work_) {
+      done(PaidHeartbeatReceipt{PaidHeartbeatCode::busy});
+      return;
+    }
+    auto observation = configure_cache_observed({});
+    auto* plan = observation.paid_deadline ? std::get_if<keepalive::DeadlinePlan>(&*observation.paid_deadline) : nullptr;
+    if(!plan) {
+      PaidHeartbeatReceipt receipt;
+      receipt.refusal = observation.paid_deadline ? std::get<keepalive::DeadlineRefusal>(*observation.paid_deadline) : keepalive::DeadlineRefusal::unavailable;
+      done(std::move(receipt));
+      return;
+    }
+    if(plan->key != command.key || plan->expires_at != command.expires_at || plan->action != keepalive::Decision::heartbeat) {
+      PaidHeartbeatReceipt receipt;
+      receipt.refusal = keepalive::DeadlineRefusal::stale;
+      done(std::move(receipt));
+      return;
+    }
+    const auto now = reminder::clock_now();
+    if(now < plan->notice_at) {
+      done(PaidHeartbeatReceipt{PaidHeartbeatCode::not_due});
+      return;
+    }
+    auto identity = paid_carrier_ && paid_carrier_->source ? human_identity(paid_carrier_->source->catalog) : std::nullopt;
+    if(!identity || now >= plan->expires_at) {
+      PaidHeartbeatReceipt receipt;
+      receipt.refusal = identity ? keepalive::DeadlineRefusal::expired : keepalive::DeadlineRefusal::unavailable;
+      done(std::move(receipt));
+      return;
+    }
+    auto& key = command.key;
+    auto admitted = keepalive_account_.apply({keepalive::Action::begin, key.account, key.anchor.epoch, key.anchor.binding, now});
+    if(!admitted.accepted) {
+      PaidHeartbeatReceipt receipt;
+      receipt.refusal = admitted.code == keepalive::Code::ok ? keepalive::DeadlineRefusal::no_action : keepalive::DeadlineRefusal::unavailable;
+      receipt.account = std::move(admitted);
+      done(std::move(receipt));
+      return;
+    }
+    paid_work_ = std::make_unique<PaidWork>(PaidWork{std::move(command.key), std::move(*identity), now, admitted.attempts, std::move(done)});
+    prepare_keepalive({{paid_work_->key.carrier}, paid_work_->key.anchor.endpoint, 30000, false}, [this](HostGenerateResult result) {
+      if(auto* opened = std::get_if<HostOpened>(&result)) {
+        paid_work_->stream = opened->id;
+        schedule_paid_next();
+      } else {
+        if(auto* error = std::get_if<Failure>(&result)) {
+          paid_work_->receipt.extent = error->extent;
+          paid_work_->receipt.failure.emplace(std::move(*error));
+        } else paid_work_->receipt.failure = host_failure(FailureKind::unavailable, Extent::not_submitted, "paid carrier opening refused");
+        finish_paid();
+      }
+    });
+  }
+  PaidHeartbeatCancelReceipt cancel_paid_heartbeat(PaidHeartbeatCancel command) {
+    if(!paid_work_ || paid_work_->key != command.key || paid_work_->receipt.account.id) return {};
+    paid_work_->stop = true;
+    return {true};
+  }
   template <class Done> void drop_keepalive(HostDropKeepalive input, Done done) {
     auto slot = keepalive_.write([input](KeepaliveState& value) -> std::optional<KeepaliveSlot> {
       if(!value.slot || value.slot->token.value != input.token.value) return {};
@@ -3643,6 +3851,15 @@ public:
            std::move(done));
   }
   template <class Done> void drain(Done done) {
+    if(paid_work_) {
+      if(paid_drain_) {
+        done(RegistryJoin{{RegistryCode::invariant}});
+        return;
+      }
+      paid_work_->stop = true;
+      paid_drain_.emplace(Task{[this, done = std::move(done)]() mutable noexcept { drain(std::move(done)); }});
+      return;
+    }
     if(drain_.read([](auto const& batch) { return bool(batch); })) {
       done(RegistryJoin{{RegistryCode::invariant}});
       return;
@@ -3831,6 +4048,12 @@ public:
                 open_bound_count_on_lane(*state_, std::move(value), [producer](HostBudgetOpening result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostBudgetOpening>, std::move(result)));
                 });
+              else if constexpr(std::is_same_v<Input, PaidHeartbeat>)
+                state_->run_paid_heartbeat(std::move(value), [producer](PaidHeartbeatReceipt result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<PaidHeartbeatReceipt>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, PaidHeartbeatCancel>)
+                producer.complete(ModelAsyncResult(std::in_place_type<PaidHeartbeatCancelReceipt>, state_->cancel_paid_heartbeat(std::move(value))));
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
                 state_->close_human(value.stream, value.retain_cache,
                                     [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,

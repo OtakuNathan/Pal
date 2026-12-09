@@ -1677,3 +1677,95 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, sha
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("shape,outcome", [
+    ("openai_response", "success"), ("anthropic_messages", "success"),
+    ("openai_response", "missing_usage"), ("anthropic_messages", "provider_failure"),
+    ("openai_response", "cancel"), ("anthropic_messages", "drain"),
+])
+def test_native_paid_heartbeat_transaction(tmp_path, shape, outcome):
+    """A due, exact paid account admits at most one fixed loopback request."""
+    import sqlite3
+    import time
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            heartbeat = len(seen) > 1
+            assert not body.get("tools")
+            if heartbeat and outcome in {"cancel", "drain"}:
+                time.sleep(.3)
+            if shape == "anthropic_messages":
+                assert self.path.endswith("/messages")
+                assert body["max_tokens"] == (0 if heartbeat else 64)
+                response = {"id": f"msg_{len(seen)}", "type": "message", "model": "offline", "role": "assistant",
+                            "content": [] if heartbeat else [{"type": "text", "text": "fixture answer"}],
+                            "stop_reason": "end_turn", "stop_sequence": None,
+                            "usage": {"input_tokens": 1000, "output_tokens": 0 if heartbeat else 3,
+                                      "cache_read_input_tokens": 49000 if heartbeat else 40000,
+                                      "cache_creation_input_tokens": 0 if heartbeat else 9000}}
+            else:
+                assert self.path.endswith("/responses")
+                assert body["max_output_tokens"] == (16 if heartbeat else 64)
+                response = {"id": f"resp_{len(seen)}", "object": "response", "model": "offline", "status": "completed",
+                            "output": [{"type": "message", "id": f"msg_{len(seen)}", "role": "assistant", "status": "completed",
+                                        "content": [{"type": "output_text", "text": "PING" if heartbeat else "fixture answer", "annotations": []}]}],
+                            "usage": {"input_tokens": 50000, "output_tokens": 1 if heartbeat else 3,
+                                      "input_tokens_details": {"cached_tokens": 49000 if heartbeat else 40000,
+                                                               "cache_write_tokens": 0 if heartbeat else 9000}}}
+            status = 200
+            if heartbeat and outcome == "missing_usage":
+                response.pop("usage")
+            if heartbeat and outcome == "provider_failure":
+                status, response = 503, {"type": "error", "error": {"type": "overloaded_error", "message": "private fixture"}}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in (shape, "fixture_cache_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        mode = "--human-paid-heartbeat-anthropic" if shape == "anthropic_messages" else "--human-paid-heartbeat"
+        command = [str(driver), mode, str(images / f"pal_model_{shape}.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db), outcome]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native paid heartbeat transaction passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) in ({1, 2} if outcome in {"cancel", "drain"} else {2})
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

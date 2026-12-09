@@ -275,7 +275,7 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   return 0;
 }
 
-int human_reminder_generation(std::string image, std::string url, std::string db, bool paid = false, bool anthropic = false) {
+int human_reminder_generation(std::string image, std::string url, std::string db, bool paid = false, bool anthropic = false, std::string heartbeat_mode = {}) {
   m::ModelHostPort host(4);
   check(bool(host.status()));
   NativeConsumer consumer(host);
@@ -319,7 +319,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   const auto retired_path = assembly_path.string() + ".private-fixture";
   endpoint.cache_declaration = m::HostCacheDeclaration{anthropic ? "anthropic" : "openai",
                                                        url,
-                                                       {{"reminder_ttl_seconds", 600}},
+                                                       {{"reminder_ttl_seconds", heartbeat_mode.empty() ? 600 : 10}},
                                                        m::HostCacheReminderDeclaration{scoped ? "explicit" : "implicit", std::string(64, 'c'), paid, scoped}};
   endpoint.access = m::HostAccessSelection{source.assembly_image,
                                            {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
@@ -435,7 +435,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
     auto first = account();
     std::cerr << "paid fixture token=" << last_token << " account=" << first.id << " accepted=" << first.accepted << " target=" << first.target
               << " uncached=" << first.uncached << " ttl=" << first.terms.ttl << "\n";
-    if(paid) check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == 77);
+    if(paid) check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == (heartbeat_mode.empty() ? 77u : 10u));
     else check(!last_token && !first.accepted);
     auto first_token = last_token;
     m::cache_configuration::Patch paid_mode;
@@ -446,8 +446,64 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       auto* plan = std::get_if<m::keepalive::DeadlinePlan>(&*selected_paid.paid_deadline);
       check(plan && plan->key.anchor.catalogue == 1 && plan->key.anchor.epoch == "ordinary" && plan->key.turn == "ordinary:turn" &&
             plan->key.account == first.id && plan->key.carrier == first_token && plan->action == m::keepalive::Decision::heartbeat && plan->target == 49000 &&
-            plan->expires_at == first.expires && plan->notice_at == first.expires - 15.);
+            plan->expires_at == first.expires && plan->notice_at == first.expires - (heartbeat_mode.empty() ? 15. : 2.));
     } else check(std::get<m::keepalive::DeadlineRefusal>(*selected_paid.paid_deadline) == m::keepalive::DeadlineRefusal::absent);
+    if(!heartbeat_mode.empty()) {
+      auto plan = std::get<m::keepalive::DeadlinePlan>(*selected_paid.paid_deadline);
+      m::PaidHeartbeat action{plan.key, plan.expires_at};
+      auto forged = action;
+      ++forged.key.carrier;
+      auto wrong = consumer.call<m::PaidHeartbeatReceipt>(std::move(forged));
+      check(wrong.code == m::PaidHeartbeatCode::refused && wrong.refusal == m::keepalive::DeadlineRefusal::stale && account().attempts == 0);
+      auto early = consumer.call<m::PaidHeartbeatReceipt>(action);
+      check(early.code == m::PaidHeartbeatCode::not_due && early.extent == m::Extent::not_submitted && account().attempts == 0);
+      std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., plan.notice_at - now()) + .03));
+      m::PaidHeartbeatReceipt result;
+      if(heartbeat_mode == "cancel" || heartbeat_mode == "drain") {
+        auto pending = host.begin_native_async(m::ModelAsyncInput(action));
+        check(bool(pending.status));
+        auto duplicate_inflight = consumer.call<m::PaidHeartbeatReceipt>(action);
+        check(duplicate_inflight.code == m::PaidHeartbeatCode::busy && duplicate_inflight.extent == m::Extent::not_submitted);
+        check(host.shutdown().status.code == m::RegistryCode::bound_with_work);
+        if(heartbeat_mode == "drain") {
+          // The host destructor owns the pending operation and joins its
+          // physical/Book cleanup even though this test abandons the receipt.
+          std::cout << "native paid heartbeat transaction passed\n";
+          return 0;
+        }
+        auto requested = consumer.call<m::PaidHeartbeatCancelReceipt>(m::PaidHeartbeatCancel{plan.key});
+        check(requested.accepted);
+        result = std::get<m::PaidHeartbeatReceipt>(consumer.receive(std::move(pending)));
+      } else result = consumer.call<m::PaidHeartbeatReceipt>(action);
+      std::cerr << "heartbeat receipt code=" << static_cast<int>(result.code) << " account=" << result.account.id << " reason=" << result.account.stopped
+                << " extent=" << static_cast<int>(result.extent) << " accounting=" << static_cast<int>(result.accounting)
+                << " estimated=" << result.account.last_cost << "\n";
+      if(result.failure) std::cerr << "heartbeat failure: " << result.failure->diagnostic << "\n";
+      check(result.accounting == m::usage::Code::ok && result.accounted && result.account.id == first.id && result.account.attempts == 1 &&
+            !result.physical_cleanup && !result.carrier_cleanup);
+      if(heartbeat_mode == "success") {
+        check(result.code == m::PaidHeartbeatCode::renewed && result.account.accepted && result.account.renewals == 1 &&
+              result.extent == m::Extent::submitted && result.account.expires > first.expires && !result.account.release_carrier);
+        auto renewed = configure_deadline({});
+        auto& next = std::get<m::keepalive::DeadlinePlan>(*renewed.paid_deadline);
+        check(next.key == plan.key && next.expires_at == result.account.expires && next.renewals == 1 && next.attempts == 1);
+        check(renewed.reminder->observation.remaining > 7.);
+        check(result.account.last_cost == (anthropic ? 7125. : 7128.));
+      } else {
+        check(result.code == m::PaidHeartbeatCode::stopped && !result.account.accepted && !result.account.renewals && result.account.release_carrier);
+        auto stopped = configure_deadline({});
+        check(stopped.paid_deadline && std::holds_alternative<m::keepalive::DeadlineRefusal>(*stopped.paid_deadline));
+      }
+      auto duplicate = consumer.call<m::PaidHeartbeatReceipt>(std::move(action));
+      check(duplicate.code == m::PaidHeartbeatCode::refused && duplicate.extent == m::Extent::not_submitted);
+      auto ledger = host.apply_usage(m::usage::ReadSnapshot{});
+      check(ledger.snapshot && ledger.snapshot->total.request_count == 1 && ledger.snapshot->keepalive.request_count == 1);
+      check(std::abs(ledger.snapshot->estimated_keepalive_cost - result.account.last_cost * result.account.terms.price / 1000000.) < 1e-12);
+      if(heartbeat_mode == "missing_usage" || heartbeat_mode == "provider_failure") check(result.account.last_cost == 7201.);
+      check(bool(host.shutdown()));
+      std::cout << "native paid heartbeat transaction passed\n";
+      return 0;
+    }
     m::cache_configuration::Patch disabled_paid;
     disabled_paid.enabled = false;
     auto disabled = configure_deadline({std::move(disabled_paid), "fixture-time"});
@@ -521,6 +577,9 @@ int main(int argc, char** argv) {
   if(argc == 5 && std::string_view(argv[1]) == "--human-paid-generation") return human_reminder_generation(argv[2], argv[3], argv[4], true);
   if(argc == 5 && std::string_view(argv[1]) == "--human-paid-anthropic") return human_reminder_generation(argv[2], argv[3], argv[4], true, true);
   if(argc == 5 && std::string_view(argv[1]) == "--human-unpriced-anthropic") return human_reminder_generation(argv[2], argv[3], argv[4], false, true);
+  if(argc == 6 && std::string_view(argv[1]) == "--human-paid-heartbeat") return human_reminder_generation(argv[2], argv[3], argv[4], true, false, argv[5]);
+  if(argc == 6 && std::string_view(argv[1]) == "--human-paid-heartbeat-anthropic")
+    return human_reminder_generation(argv[2], argv[3], argv[4], true, true, argv[5]);
   if(argc == 2 && std::string_view(argv[1]) == "--compact-decimals") {
     std::cout << ir::Json(*m::compact::native_decimal_ranges()).dump();
     return 0;

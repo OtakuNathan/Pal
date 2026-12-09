@@ -1205,6 +1205,29 @@ struct AsyncCancel {
 struct AsyncAccept {
   HostNumber stream;
 };
+// Fixed economic action: the caller supplies only previously observed
+// deadline identity; the Model lane owns the physical request and policy.
+struct PaidHeartbeat {
+  keepalive::DeadlineKey key;
+  double expires_at;
+};
+enum class PaidHeartbeatCode { refused, busy, not_due, renewed, stopped, failed };
+struct PaidHeartbeatReceipt {
+  PaidHeartbeatCode code = PaidHeartbeatCode::refused;
+  Extent extent = Extent::not_submitted;
+  std::optional<keepalive::DeadlineRefusal> refusal;
+  keepalive::Receipt account;
+  usage::Code accounting = usage::Code::unavailable;
+  bool accounted = false;
+  std::optional<Failure> failure, physical_cleanup, carrier_cleanup;
+};
+struct PaidHeartbeatCancel {
+  keepalive::DeadlineKey key;
+};
+// Admission of cancellation intent is not physical completion.
+struct PaidHeartbeatCancelReceipt {
+  bool accepted = false;
+};
 // Explicit human control operations share the existing model-lane owners.
 // No arbitrary repository write or model-generated control invocation.
 using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
@@ -1213,10 +1236,11 @@ using ModelControlInput = std::variant<settings::Configure, HostCatalogueSetting
 using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
                  HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, HostCacheConfigurationObservation>;
-using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
-                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount>;
+using ModelAsyncInput =
+    std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate,
+                 BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount, PaidHeartbeat, PaidHeartbeatCancel>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
-                                      compact::FailureDisposition, HumanCloseReceipt, HostBudgetOpening>;
+                                      compact::FailureDisposition, HumanCloseReceipt, HostBudgetOpening, PaidHeartbeatReceipt, PaidHeartbeatCancelReceipt>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

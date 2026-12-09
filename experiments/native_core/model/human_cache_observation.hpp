@@ -2,6 +2,7 @@
 #include "pal_native/model_host_values.hpp"
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 
 namespace pal::native_v1::model::reminder {
@@ -49,19 +50,32 @@ inline bool input_reported(usage::Facts const& value) noexcept {
   return std::find(value.fields.begin(), value.fields.end(), "input_tokens") != value.fields.end() ||
          (value.reported && value.legacy_unknown && value.fields.empty() && value.input != 0);
 }
-inline std::optional<keepalive::Usage> paid_usage(ir::Usage const& value) noexcept {
-  if(!value.final || !value.usage_anomaly.empty() || value.input_tokens < 0 || value.uncached_input_tokens < 0 || value.cached_input_tokens < 0 ||
-     value.cache_write_input_tokens < 0 || value.output_tokens < 0)
-    return {};
+inline keepalive::Usage settlement_usage(ir::Usage const& value) noexcept {
   auto has = [&](std::string_view field) {
     return std::find(value.reported_fields.begin(), value.reported_fields.end(), field) != value.reported_fields.end();
   };
-  // No legacy unknown counter is evidence for paid retention.
-  if(!has("input_tokens") || !has("cached_input_tokens") || !has("cache_write_input_tokens") || !has("output_tokens")) return {};
-  auto input = static_cast<std::uint64_t>(value.input_tokens), cached = static_cast<std::uint64_t>(value.cached_input_tokens),
-       written = static_cast<std::uint64_t>(value.cache_write_input_tokens), uncached = static_cast<std::uint64_t>(value.uncached_input_tokens);
-  if(cached > input || written > input - cached || uncached != input - cached - written || !(cached || written)) return {};
-  return keepalive::Usage{input, uncached, cached, written, static_cast<std::uint64_t>(value.output_tokens), true, true, true, false, has("cost"), value.cost};
+  auto nonnegative = [](std::int64_t n) { return static_cast<std::uint64_t>(std::max<std::int64_t>(0, n)); };
+  auto input = nonnegative(value.input_tokens), uncached = nonnegative(value.uncached_input_tokens), cached = nonnegative(value.cached_input_tokens),
+       written = nonnegative(value.cache_write_input_tokens), output = nonnegative(value.output_tokens);
+  bool valid = value.input_tokens >= 0 && value.uncached_input_tokens >= 0 && value.cached_input_tokens >= 0 && value.cache_write_input_tokens >= 0 &&
+               value.output_tokens >= 0 && cached <= input && written <= input - cached && uncached == input - cached - written;
+  bool cost_known = has("cost") && std::isfinite(value.cost) && value.cost >= 0.;
+  return {input,
+          uncached,
+          cached,
+          written,
+          output,
+          value.final,
+          valid && has("input_tokens") && has("cached_input_tokens") && has("cache_write_input_tokens"),
+          has("output_tokens"),
+          !valid || !value.usage_anomaly.empty() || (has("cost") && !cost_known),
+          cost_known,
+          cost_known ? value.cost : 0.};
+}
+inline std::optional<keepalive::Usage> paid_usage(ir::Usage const& value) noexcept {
+  auto usage = settlement_usage(value);
+  if(!usage.final || !usage.partition || !usage.output_reported || usage.anomaly || !(usage.cached || usage.written)) return {};
+  return usage;
 }
 inline std::string lifetime_source(CacheLifetimeSource source) {
   constexpr std::array<std::string_view, 5> names{"fallback_policy", "provider_policy", "model_policy", "endpoint_policy", "request_cache_ttl"};
