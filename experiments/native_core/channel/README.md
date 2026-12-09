@@ -341,9 +341,15 @@ own lane. This does not claim GIL-free language observation.
 
 `src/pal/channel/native_physical_queue.py` is a physical facade over the
 existing normalized `ChannelEnvelope` and `ResponseHandle` contracts.
-It retains the private reply handle, delivers detached text or rich-text
-parts through the contract, and schedules typed presentation on a provider
-lane. Returning from enqueue is not delivery; only the provider's render
+It retains the private reply handle, delivers detached text or ordered
+normalized text/image parts through the contract, and schedules typed
+presentation on a provider lane. Physical language ABI 7 accepts a text
+body or a tuple of exact `("text", value)` and
+`("image", data_uri, media_type)` parts. The native HumanBody owner checks
+bounded semantic framing before publication; the bound endpoint owns
+vision support. Invalid framing and unsupported vision refuse before
+generation submission, with safe local diagnostics. No path, external
+URL fetch, artifact exposure or channel-private metadata enters the body. Returning from enqueue is not delivery; only the provider's render
 completion publishes a receipt for the exact native ticket and logical
 UTF-8/frame extent. Encoding-specific wire byte counts are not inferred.
 A failed render produces an explicit failure receipt. Existing concrete

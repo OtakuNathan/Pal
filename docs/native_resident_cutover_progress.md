@@ -13344,3 +13344,45 @@ state machine or generated relation changes. It is not a claim
 that the Bunshin runtime, full checkpoint domain or public run
 graph is migrated. Source admission remains refused at 18 legacy
 construction/effect sites; no production activation or remote CI.
+
+### Actual physical channel forwards normalized image parts
+
+The optional language image ABI 7 now carries ordered detached text and
+inline image values through the existing typed HumanBody Portal
+converter to the common Native Resident. The physical adapter retains
+its private reply handle. Raw paths, external fetch operations and
+channel-local metadata are not part of the input contract. Existing
+HumanBody framing and endpoint semantic capability checks remain the
+authorities; the converter does not add a second compatibility gate.
+Actual Native History and Shape own L1 publication, image replay and
+wire encoding. Model preparation refusal now reports its typed catalogue,
+policy and budget codes, with the known local image-capability diagnostic
+rather than an uninformative outer error code. Provider diagnostics and
+raw response data are not exposed by this presentation change.
+
+Rebuilt the standalone executable, optional image, embedded channel
+driver and shape SOs. Focused physical channel, provider, Memory Review,
+index refresh and embedding CLI regressions: 85 passed. Dedicated actual
+image cases: three passed, including an ordered rich body, independent
+legacy Completion codec equality, persisted image replay after restart,
+malformed URI refusal without submission, and unsupported vision
+refusal (extent not submitted). Existing native resident-effects
+regression passed; shape SDK corpus: 220 passed. Contract mypy (128
+files) and targeted type checking passed. Existing generated
+TurnProgramPhase conformance and HumanBodyOpeningSafety TLC passed
+(two positive checks and five expected counterexamples). No new
+state machine or transfer authority was added.
+
+Unsuppressed physical-image whole-process Memcheck completed the first
+resident turn and closed its outbox, but returned 99: 240 bytes
+definitely lost, 1,584 possibly lost, zero indirectly lost, no invalid
+access reported and only the three standard descriptors open at exit.
+The definite allocations trace into pydantic-core. Independently
+importing the exact channel fixture reproduces 240 definite and
+1,696 possible bytes. The full physical process is not certified
+leak-free. No suppressions were introduced. Logs:
+`build/native-resident-cutover-direct/rich-image-*memcheck*.log`.
+This slice connects already normalized inline images, not automatic
+provider attachment ingestion, artifact exposure, arbitrary plugin
+mounts or complete public run cutover. The source gate remains refused
+at 18 old construction/effect sites. No production activation or remote CI.

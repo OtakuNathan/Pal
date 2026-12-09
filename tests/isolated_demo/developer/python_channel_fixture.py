@@ -47,7 +47,13 @@ class Provider(NativeEndpointAdapter):
         await super().start()
         if self.mode == "start-failure":
             raise OSError("fixture partial startup failed")
-        for i, body in enumerate(((("text", "/status as ordinary user text"), ("text", " external fixture question")), "/status", "/quit")):
+        first = (("text", "/status as ordinary user text"), ("text", " external fixture question"))
+        if self.mode in {"rich-image", "invalid-image", "image-no-vision"}:
+            data = "data:image/png;base64,YQ==" if self.mode != "invalid-image" else "file:///private-fixture-path"
+            first = (("text", "Compare image: "), ("image", data, "image/png"), ("text", " with this text."))
+        if self.mode == "after-image":
+            first = (("text", "Follow up after image."),)
+        for i, body in enumerate((first, "/status", "/quit")):
             self.endpoint.accept_raw(
                 {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
                 event_kind=EventKind.USER_MESSAGE,

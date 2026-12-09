@@ -103,11 +103,11 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     std::set<std::string_view> calls;
     for(auto const& part : m.parts) {
       if(std::holds_alternative<ir::Text>(part) && m.role != ir::Role::tool) continue;
-      if(vision && m.role == ir::Role::user) {
-        if(auto* image = std::get_if<ir::Image>(&part)) {
-          if(blank(image->source)) return invalid_shape_request("empty image source");
-          continue;
-        }
+      if(auto* image = std::get_if<ir::Image>(&part)) {
+        if(m.role != ir::Role::user) return invalid_shape_request("image input requires a user message");
+        if(!vision) return failure(FailureKind::unsupported, Extent::not_submitted, "selected endpoint does not support image input");
+        if(blank(image->source)) return invalid_shape_request("empty image source");
+        continue;
       }
       if(features.tools && m.role == ir::Role::assistant)
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {

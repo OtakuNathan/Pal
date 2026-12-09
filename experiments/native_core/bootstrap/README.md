@@ -2370,7 +2370,7 @@ declares the capability; the legacy integer receipt means unsupported.
 Only normalized authenticated interaction selections cross Portal,
 not action arguments. Non-opted-in adapters receive read-only review
 text with an explicit unsupported-interaction notice. The optional
-language image ABI is 6. The common Resident, rather than the
+language image ABI is 7. The common Resident, rather than the
 Channel group, owns the image lifetime. All physical channels and any
 in-flight FF review operation must join before interpreter retirement.
 
@@ -2491,7 +2491,7 @@ select another language implementation.
 The executable owns the exclusive runtime-directory and package leases
 before recovering a journal or observing a generation. It reuses the
 same native migration coordinator and generated transition relation as
-the existing binding. The physical language image (ABI 6) is loaded
+the existing binding. The physical language image (ABI 7) is loaded
 only on the first actual provider request, not for a pure recovery of an
 already published candidate. The scoped provider owns one candidate
 SQLite/index/embedding facet. It cannot create absent candidate storage

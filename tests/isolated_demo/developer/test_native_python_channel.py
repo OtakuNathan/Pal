@@ -425,3 +425,78 @@ def test_relocated_native_language_image(tmp_path, provider, relocated_bundle, i
     assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
     assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-external"]
     assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
+
+
+@pytest.mark.parametrize("mode", ["rich-image", "invalid-image", "image-no-vision"])
+def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, mode):
+    build = _build()
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        if mode != "image-no-vision":
+            connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
+    registry = _language_registry(tmp_path / "language.json")
+    args = _native_image_args(build, root, registry)
+
+    def run(selected, *, restored=False):
+        env = _edge_environment(selected)
+        env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+        command = args
+        if os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
+        result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=90)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        ready, *replies, closed = records
+        assert ready["event"] == "ready" and ready["restored"] == restored
+        assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
+        assert "activity" in json.loads(replies[1]["text"])
+        assert replies[2]["text"] == "Closing native dialogue."
+        assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
+        return replies[0]["text"]
+
+    first_reply = run(mode)
+    if mode == "invalid-image":
+        # The channel's tuple shape is valid; the semantic owner must
+        # reject invalid URI framing, not fetch anything or poison the lane.
+        assert "Invalid native human semantic body" in first_reply
+        assert "private-fixture-path" not in first_reply
+        assert not seen
+        return
+    if mode == "image-no-vision":
+        assert not seen
+        (refusal,) = json.loads(first_reply)
+        assert refusal["event"] == "turn_failed" and refusal["extent"] == 0
+        assert refusal["failure"]["diagnostic"] == "selected endpoint does not support image input"
+        return
+    assert len(seen) == 1 and first_reply == "answer 1"
+    first = next(message["content"] for message in seen[0]["messages"] if message["role"] == "user")
+    assert [part["type"] for part in first] == ["text", "image_url", "text"]
+    assert first[0]["text"] == "Compare image: "
+    assert first[1]["image_url"]["url"] == "data:image/png;base64,YQ=="
+    assert first[2]["text"] == " with this text."
+    if os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+        from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+        expected = _legacy(root, """
+import json
+from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, ImagePartIR, LLMRequestIR, GenerationPolicyIR, WireShape
+from pal.llm.shapes.base import ShapeContext
+from pal.llm.shapes.openai_completion import OpenAICompletionCodec
+msg=LLMMessageIR(MessageRole.USER, (TextPartIR("Compare image: "), ImagePartIR("data:image/png;base64,YQ==","image/png"), TextPartIR(" with this text.")))
+request=LLMRequestIR((msg,), (), GenerationPolicyIR(max_output_tokens=64, tool_choice="none"))
+encoded=OpenAICompletionCodec().encode(request, ShapeContext(WireShape.OPENAI_COMPLETION,"fixture-offline","offline",capabilities={"supports_vision":True}))
+print(json.dumps(encoded.payload["messages"][0]["content"]))
+""", {})
+        assert first == expected
+    # Actual native checkpoint recovery preserves the semantic body,
+    # while provider reply/actor metadata never enters the model request.
+    assert run("after-image", restored=True) == "answer 2"
+    assert len(seen) == 2
+    historical = next(message["content"] for message in seen[1]["messages"] if message["role"] == "user")
+    assert historical == first
+    assert "Follow up after image." in json.dumps(seen[1])
+    assert all("private-fixture-peer" not in json.dumps(body) and "python-private-" not in json.dumps(body) for body in seen)

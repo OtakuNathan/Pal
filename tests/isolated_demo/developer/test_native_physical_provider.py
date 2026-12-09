@@ -265,3 +265,13 @@ def test_interaction_selection_requires_explicit_capability_and_human_event():
         if capable:
             assert queue.take_input()[3] == body
         assert queue.close()
+
+
+def test_physical_queue_keeps_normalized_image_body_detached_from_reply_target():
+    queue = NativePhysicalQueue("endpoint", lambda: None)
+    try:
+        body = (("text", "image caption"), ("image", "data:image/png;base64,YQ==", "image/png"))
+        assert queue.offer(_envelope("endpoint", "request"), "actor", body)
+        assert queue.take_input() == ("actor", "request", '{"request":"request"}', body)
+    finally:
+        queue.close()

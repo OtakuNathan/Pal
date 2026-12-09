@@ -10,10 +10,26 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
   if(!fault) return nullptr;
   Json result = {{"code", static_cast<int>(fault->code)}};
   if(auto* usage = std::get_if<m::usage::Code>(&fault->evidence)) result["usage_code"] = static_cast<int>(*usage);
-  if(auto* model = std::get_if<m::Failure>(&fault->evidence)) {
-    result["model_kind"] = static_cast<int>(model->kind);
-    result["model_extent"] = static_cast<int>(model->extent);
-    if(model->http_status) result["http_status"] = *model->http_status;
+  const auto model_failure = [&](m::Failure const& failure) {
+    result["model_kind"] = static_cast<int>(failure.kind);
+    result["model_extent"] = static_cast<int>(failure.extent);
+    if(failure.http_status) result["http_status"] = *failure.http_status;
+    // Only publish a known local semantic refusal, never provider diagnostic frames or payloads.
+    if(failure.kind == m::FailureKind::unsupported && failure.extent == m::Extent::not_submitted &&
+       failure.diagnostic == "selected endpoint does not support image input")
+      result["diagnostic"] = "selected endpoint does not support image input";
+  };
+  if(auto* model = std::get_if<m::Failure>(&fault->evidence)) model_failure(*model);
+  if(auto* preparation = std::get_if<m::HostCataloguePrepared>(&fault->evidence)) {
+    result["catalogue_code"] = static_cast<int>(preparation->admission.code);
+    result["policy_code"] = static_cast<int>(preparation->admission.result.decision.code);
+    if(preparation->failure) model_failure(*preparation->failure);
+    if(preparation->prepared) {
+      auto const& measured = preparation->prepared->budget.count.plan.measured;
+      result["budget_code"] = static_cast<int>(measured.code);
+      if(measured.code == m::budget::Code::history_feature && measured.diagnostic == "image input not supported")
+        result["diagnostic"] = "selected endpoint does not support image input";
+    }
   }
   if(auto* journal = std::get_if<p::Failure>(&fault->evidence)) {
     result["storage_code"] = static_cast<int>(journal->code);

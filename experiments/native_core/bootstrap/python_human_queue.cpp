@@ -160,16 +160,23 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
       if(!text) return {};
       input = std::move(*text);
     } else {
-      if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) > 128) return {};
+      if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) > static_cast<Py_ssize_t>(h::human_part_limit)) return {};
       h::HumanBody rich;
+      rich.parts.reserve(PyTuple_GET_SIZE(body));
       for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(body); ++i) {
         auto* part = PyTuple_GET_ITEM(body, i);
-        if(!PyTuple_CheckExact(part) || PyTuple_GET_SIZE(part) != 2) return {};
+        if(!PyTuple_CheckExact(part) || PyTuple_GET_SIZE(part) < 2) return {};
         auto kind = string_value(ctx, PyTuple_GET_ITEM(part, 0));
         auto value = string_value(ctx, PyTuple_GET_ITEM(part, 1));
         if(!kind || !value) return {};
-        if(*kind == "text") rich.parts.emplace_back(h::HumanText{std::move(*value)});
-        else return {}; // unsupported part is an explicit conversion refusal
+        if(*kind == "text" && PyTuple_GET_SIZE(part) == 2) rich.parts.emplace_back(h::HumanText{std::move(*value)});
+        else if(*kind == "image" && PyTuple_GET_SIZE(part) == 3) {
+          auto media = string_value(ctx, PyTuple_GET_ITEM(part, 2));
+          if(!media) return {};
+          // Only the normalized detached value crosses this ABI. The
+          // existing HumanBody owner checks framing before L1 publication.
+          rich.parts.emplace_back(h::HumanInlineImage{std::move(*value), std::move(*media)});
+        } else return {}; // no raw attachment/path/URL operation
       }
       input = std::move(rich);
     }

@@ -18,7 +18,10 @@ from pal.shared.enums import EventKind, SourceKind
 
 
 NativeInteraction = tuple[Literal["interaction"], str, str, str | None]
-NativeBody = str | tuple[tuple[str, str], ...] | NativeInteraction
+NativeTextPart = tuple[Literal["text"], str]
+NativeInlineImagePart = tuple[Literal["image"], str, str]  # data URI, media type
+NativeHumanPart = NativeTextPart | NativeInlineImagePart
+NativeBody = str | tuple[NativeHumanPart, ...] | NativeInteraction
 NativeInput = tuple[str, str, str, NativeBody]
 NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, str, tuple[NativeFrame, ...], int, str]
