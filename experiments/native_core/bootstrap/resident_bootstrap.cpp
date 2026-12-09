@@ -55,6 +55,8 @@ class CommonTextService final : public LoopService {
   std::string root_;
   std::optional<std::string> deployment_;
   std::unique_ptr<HumanDialogueHost> host_;
+  // Construct and retire on the actual resident owner lane, outside the transport.
+  std::optional<channel::HubDirectory> channel_directory_;
   std::optional<std::uint64_t> ticket_;
   std::optional<HumanResidentContinuation> continuation_;
   struct ConfigurationWatch {
@@ -260,6 +262,8 @@ public:
   HumanHostClose host_close;
   LocalResidentChannelReport channel_close;
   bool joined = false;
+  bool channel_directory_closed = true;
+  std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
   CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output)
@@ -320,8 +324,9 @@ public:
       signals_[i].data = this;
       if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
     }
+    channel_directory_.emplace();
     if(!socket->start(
-           loop, root_, std::move(recovery), std::move(ingress),
+           loop, root_, std::move(recovery), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
            [this](std::string text) {
              return host_ && ticket_ ? host_->classify_text_control(*ticket_, std::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
@@ -348,6 +353,18 @@ public:
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {
     channel_close = std::move(receipt);
+    // The adapter has joined its handles and destroyed its bare writer.
+    // Re-observe the stable owner; an unresolved generation is not a
+    // successful drain even if the physical listener is gone.
+    if(channel_directory_) {
+      {
+        auto access = lease::access::make_ro(std::as_const(*channel_directory_));
+        auto directory = access->list(false);
+        remaining_hubs = directory.rows.size();
+        channel_directory_closed = directory.code == channel::HubCode::ok && directory.rows.empty() && !directory.recovery;
+      }
+      channel_directory_.reset();
+    }
     for(auto& watch : configuration_watches_) {
       if(!watch) continue;
       if(auto status = uv_poll_stop(&watch->handle)) signal_cleanup = status;
@@ -409,13 +426,15 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   auto resident = std::get<std::unique_ptr<Resident>>(std::move(created));
   trace.wait();
   auto drained = resident->stop_and_join();
-  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.host_close.controls_closed || !service.host_close.dialogue.closed ||
-     service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory ||
-     service.unresolved_control) {
+  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.channel_directory_closed || !service.host_close.controls_closed ||
+     !service.host_close.dialogue.closed || service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() ||
+     service.host_close.configuration_directory || service.unresolved_control) {
     service.report({{"event", "error"},
                     {"stage", "common_resident_close"},
                     {"drain_clean", drained.clean},
                     {"channel_closed", service.channel_close.closed},
+                    {"channel_directory_closed", service.channel_directory_closed},
+                    {"remaining_hubs", service.remaining_hubs},
                     {"configuration_closed", service.channel_close.configuration_closed},
                     {"configuration_failure", service.channel_close.configuration_failure},
                     {"signal_cleanup", service.signal_cleanup},

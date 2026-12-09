@@ -1578,7 +1578,8 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_sources(pal_native_local_channel PRIVATE bootstrap/local_resident_text.cpp channel/recovery_endpoint.cpp)
             target_link_libraries(pal_native_local_channel PRIVATE OpenSSL::Crypto)
         endif()
-        target_include_directories(pal_native_local_channel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/channel)
+        target_include_directories(pal_native_local_channel PUBLIC ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/channel)
         target_link_libraries(pal_native_local_channel PUBLIC pal_native_human_session SQLite::SQLite3
             PRIVATE pal_native_model_compile_mode ${PAL_NATIVE_LIBUV_LIBRARY})
         if(PAL_NATIVE_BUILD_TESTS)

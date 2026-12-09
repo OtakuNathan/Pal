@@ -10757,3 +10757,37 @@ case initially exposed a test-side pipe backpressure during Valgrind's
 post-close diagnostics; draining the process streams while joining
 made both independently linked restart cases pass with zero reported
 errors, without changing Native lifecycle behavior.
+
+### Stable Native Resident Channel directory ownership
+
+The actual common Resident composition now constructs its HubDirectory
+on the resident lane, outside the local socket transport. The currently
+mounted local listener receives one move-only bare Lease on that stable
+value; read observations use its scoped read reborrow. The physical
+adapter joins and destroys the writer before the common owner observes
+final directory retirement and closes the host. An unresolved hub
+generation refuses a clean close even if physical handles are gone.
+The serial diagnostic adapter alone retains its own isolated directory.
+No shared writer, new transport connection, tool surface or arbitrary
+operation route is introduced.
+
+The native local hub driver now binds two actual listener lifetimes to
+the same stable owner and proves their monotonically allocated mount
+generations and preservation of an unrelated unpublished fixture
+identity. A failed physical delivery/retirement leaves the degraded
+non-published directory evidence after the adapter is destroyed.
+The actual exception-disabled Lease-checked Release artifacts rebuilt.
+47 focused common-resident, bundle and socket checks passed without
+skips (92 unrelated cases deselected). The native hub, local hub,
+Resident and installed bundle CTest cases passed 4/4. Actual Jacquard
+relation checks and TLC: 5 safe models plus 12 expected mutant
+counterexamples, 17/17. No transition topology was changed.
+
+The direct local hub driver passed Valgrind with zero definite,
+indirect or possible loss and zero errors (200 bytes still reachable).
+The four actual common graph runtime/independent-driver cases also
+passed under Valgrind, including fresh Native root and installed bundle
+restart. No production activation or push. General multi-provider
+composition and the remaining extension graph are still open; the
+one mounted adapter's exclusive loan is not a claim of multiple
+concurrent writer support.

@@ -846,7 +846,9 @@ class LocalHumanSocket::Impl {
   using C = channel::HubCode;
   using S = channel::HubState;
   const std::thread::id owner_ = std::this_thread::get_id();
-  channel::HubDirectory directory_;
+  // Only the isolated comparison adapter owns its own directory.
+  std::optional<channel::HubDirectory> standalone_directory_;
+  channel::HubDirectoryAccess directory_;
   std::optional<channel::HubPin> pin_;
   std::optional<LocalHubFailure> close_failure_;
   LocalFramedSocket transport;
@@ -856,13 +858,13 @@ class LocalHumanSocket::Impl {
   std::optional<LocalHubFailure> step(LocalHubStage stage, A action) {
     if(!pin_) return LocalHubFailure{stage, C::stale};
     const auto drained = empty();
-    auto candidate = directory_.prepare({*pin_, {action, drained}});
+    auto candidate = directory_->prepare({*pin_, {action, drained}});
     if(candidate.code != C::ok) return LocalHubFailure{stage, candidate.code};
     if(!candidate.row || !candidate.row->lifecycle.ticket) return LocalHubFailure{stage, C::unavailable};
     auto ticket = candidate.row->lifecycle.ticket;
-    auto committed = directory_.commit({*pin_, {ticket, drained}});
+    auto committed = directory_->commit({*pin_, {ticket, drained}});
     if(committed.code != C::ok) {
-      auto reverted = directory_.abort({*pin_, {ticket, drained}});
+      auto reverted = directory_->abort({*pin_, {ticket, drained}});
       return LocalHubFailure{stage, committed.code, reverted.code};
     }
     if(!committed.row || committed.row->lifecycle.ticket) return LocalHubFailure{stage, C::unavailable};
@@ -902,7 +904,7 @@ class LocalHumanSocket::Impl {
       if(auto fault = step(LocalHubStage::retire, A::TransportRemoved)) return refused(std::move(*fault));
     if(auto fault = step(LocalHubStage::retire, A::BeginRemove)) return refused(std::move(*fault));
     if(auto fault = step(LocalHubStage::retire, A::RemoveComplete)) return refused(std::move(*fault));
-    auto erased = directory_.erase(*pin_);
+    auto erased = directory_->erase(*pin_);
     if(erased.code != C::ok) return refused({LocalHubStage::retire, erased.code});
     pin_.reset();
     return {true, {}};
@@ -917,14 +919,16 @@ class LocalHumanSocket::Impl {
   }
 
 public:
-  explicit Impl(uv_loop_t* loop) : transport(loop, SocketProfile::human) {}
+  explicit Impl(uv_loop_t* loop)
+      : standalone_directory_(std::in_place), directory_(lease::access::make_rw(*standalone_directory_)), transport(loop, SocketProfile::human) {}
+  Impl(uv_loop_t* loop, channel::HubDirectoryAccess access) : directory_(std::move(access)), transport(loop, SocketProfile::human) {}
   ~Impl() {
     if(auto fault = cleanup()) std::fprintf(stderr, "native local channel cleanup refused at stage %u\n", static_cast<unsigned>(fault->stage));
   }
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept {
     if(!on_owner()) return {C::foreign_owner};
     if(!pin_) return {};
-    return directory_.observe(pin_->endpoint, pin_->mount);
+    return directory_.borrow_ro()->observe(pin_->endpoint, pin_->mount);
   }
   [[nodiscard]] bool admitted() const noexcept {
     if(!on_owner() || close_failure_) return false;
@@ -936,8 +940,8 @@ public:
     if(pin_ || !transport.fresh()) return LocalHubFailure{LocalHubStage::discover, C::busy};
     if(configured && (configured->root != root || configured->binding != root + "/pal.sock" || configured->endpoint.empty()))
       return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
-    auto claimed = configured ? directory_.ensure({std::move(configured->endpoint), "socket", "socket", std::move(configured->binding)})
-                              : directory_.ensure({std::string(endpoint), "local-socket", "local", "pal.sock"});
+    auto claimed = configured ? directory_->ensure({std::move(configured->endpoint), "socket", "socket", std::move(configured->binding)})
+                              : directory_->ensure({std::string(endpoint), "local-socket", "local", "pal.sock"});
     if(claimed.code != C::ok) return LocalHubFailure{LocalHubStage::discover, claimed.code};
     if(!claimed.created || !claimed.row || !claimed.row->pin.mount) return LocalHubFailure{LocalHubStage::discover, C::unavailable};
     pin_ = std::move(claimed.row->pin);
@@ -960,6 +964,7 @@ public:
   }
 };
 LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Impl>(loop)) {}
+LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop, channel::HubDirectoryAccess access) : impl_(std::make_unique<Impl>(loop, std::move(access))) {}
 LocalHumanSocket::~LocalHumanSocket() = default;
 std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root, std::optional<channel::RecoveryEndpoint> configured) {
   return impl_->start(std::move(root), std::move(configured));

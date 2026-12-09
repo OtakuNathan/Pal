@@ -204,37 +204,73 @@ void refused_bind() {
   assert(!owner.close() && owner.lifecycle().value == c::HubSnapshot{});
   assert(std::filesystem::is_regular_file(root.socket()));
 }
+// The physical adapter receives a bounded bare writer, not ownership of
+// the directory. A second actual listener lifetime must reuse that owner.
+void stable_resident_directory() {
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  auto retained = directory.ensure({"unmounted-fixture", "fixture", "local", "fixture"});
+  assert(retained.code == c::HubCode::ok && retained.created && retained.row);
+  auto pin = retained.row->pin;
+  for(unsigned iteration = 0; iteration < 2; ++iteration) {
+    {
+      b::LocalHumanSocket adapter(&loop.loop, lease::access::make_rw(directory));
+      assert(!adapter.start(root.path()));
+      assert(adapter.lifecycle().value.published);
+      assert(!adapter.close());
+      assert(adapter.lifecycle().value == c::HubSnapshot{});
+    }
+    // The previous writer has joined; the owner did not lose unrelated
+    // discovered identity or manufacture a live transport for it.
+    auto view = lease::access::make_ro(std::as_const(directory))->list(false);
+    assert(view.code == c::HubCode::ok && view.rows.size() == 1 && view.rows.front().pin == pin);
+    assert(!view.rows.front().lifecycle.value.published);
+  }
+  auto next = directory.ensure({"after-fixture", "fixture", "local", "next"});
+  assert(next.code == c::HubCode::ok && next.created && next.row);
+  assert(next.row->pin.mount == pin.mount + 3);
+}
 void unresolved_delivery() {
   Root root;
   Loop loop;
-  b::LocalHumanSocket owner(&loop.loop);
-  assert(!owner.start(root.path()));
-  auto fd = send_human(root.socket());
-  auto request = opening(&loop.loop, owner);
-  auto route = request.envelope.route;
-  assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
-  // The accepted batch still owns a physical delivery receipt. Losing it
-  // cannot produce a successful retirement, even if handles are joined.
-  assert(owner.output_pending());
-  auto closing = owner.begin_close();
-  assert(!closing.ready && !closing.failure);
-  for(unsigned trial = 0; !closing.ready && trial < 1000; ++trial) {
-    uv_run(&loop.loop, UV_RUN_NOWAIT);
-    closing = owner.poll_close();
+  c::HubDirectory directory;
+  {
+    b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
+    assert(!owner.start(root.path()));
+    auto fd = send_human(root.socket());
+    auto request = opening(&loop.loop, owner);
+    auto route = request.envelope.route;
+    assert(owner.deliver(route, "fixture", {{{"type", "message_end"}}}).accepted());
+    // The accepted batch still owns a physical delivery receipt. Losing it
+    // cannot produce a successful retirement, even if handles are joined.
+    assert(owner.output_pending());
+    auto closing = owner.begin_close();
+    assert(!closing.ready && !closing.failure);
+    for(unsigned trial = 0; !closing.ready && trial < 1000; ++trial) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      closing = owner.poll_close();
+    }
+    assert(closing.ready && closing.failure && closing.failure->stage == b::LocalHubStage::transport_cleanup);
+    auto refused = closing.failure;
+    auto facts = owner.lifecycle();
+    assert(facts.code == c::HubCode::ok && facts.value.state == c::HubState::Degraded && !facts.value.published && !facts.value.intent);
+    assert(owner.close()->stage == refused->stage);
+    assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
+    assert(!std::filesystem::exists(root.socket()));
+    assert(!::close(fd));
   }
-  assert(closing.ready && closing.failure && closing.failure->stage == b::LocalHubStage::transport_cleanup);
-  auto refused = closing.failure;
-  auto facts = owner.lifecycle();
-  assert(facts.code == c::HubCode::ok && facts.value.state == c::HubState::Degraded && !facts.value.published && !facts.value.intent);
-  assert(owner.close()->stage == refused->stage);
-  assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
-  assert(!std::filesystem::exists(root.socket()));
-  assert(!::close(fd));
+  // Failed physical retirement must not disappear with the adapter.
+  auto retained = lease::access::make_ro(std::as_const(directory))->lookup("pal:local-human");
+  assert(retained.code == c::HubCode::ok && retained.row);
+  assert(retained.row->lifecycle.value.state == c::HubState::Degraded);
+  assert(!retained.row->lifecycle.value.published && !retained.row->lifecycle.value.intent);
 }
 }
 int main() {
   attached_and_retired();
   asynchronous_close_and_reuse();
   refused_bind();
+  stable_resident_directory();
   unresolved_delivery();
 }

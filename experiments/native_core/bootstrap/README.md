@@ -1723,11 +1723,14 @@ invoked explicitly by its isolated test entry, not the public launcher.
 The local human socket is composed through the shared native
 `pal_native_local_channel` library and the common channel HubDirectory.
 Physical setup and reply delivery remain in the scoped framed adapter;
-the directory owns publication and retirement of the exact local
-endpoint generation. Startup reports a typed hub-stage refusal if
+the resident composition owns the directory on its owner lane. The
+local adapter receives a unique bare Lease rather than owning that
+directory. It preserves exact publication and retirement generation
+evidence and releases its authority before the resident checks drain. Startup reports a typed hub-stage refusal if
 physical setup or publication fails. On close, publication is withdrawn
 before joining OS handles; a failed join/pending delivery receipt
-cannot erase the generation or reopen admission. The distinct
+cannot erase the generation or reopen admission. Final close refuses
+if the stable directory still contains a generation. The distinct
 configuration socket still serves only its closed typed query contract.
 
 ### Separate ordinary preparation and submit boundary

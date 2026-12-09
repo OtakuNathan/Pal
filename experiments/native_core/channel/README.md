@@ -105,8 +105,8 @@ owner to a worker thread.
 
 ## Physical hub directory
 
-The production native bootstrap constructs a single `HubDirectory`
-before composing the runtime graph. It owns all admitted physical
+The transitional Native-backed composition constructs a single
+`HubDirectory` before composing its Python facade graph. It owns all admitted physical
 hub identities and their existing Jacquard lifecycle/publication
 owners, monotonic mount pins, transition epochs, diagnostics, and
 the selected recovery endpoint. Discovery updates nonempty identity
@@ -132,8 +132,8 @@ The Portal facade converts owning row and receipt values, validates
 pin/ticket correspondence, and refuses missing or divergent physical
 observations rather than recreating a generation implicitly. The
 standalone HubOwner and portable Python reducer remain independent
-comparison paths. The actual production native composition uses one
-native directory, not the previous separate per-hub owner factory.
+comparison paths. That transitional composition uses one native
+directory, not the previous separate per-hub owner factory.
 
 Verification: the exception-disabled channel hub driver covers
 generation replacement, stale pins, committed epochs, recovery
@@ -146,8 +146,15 @@ operations, failure rollback and existing native delivery buffers.
 
 ## Independent local-human channel composition
 
-The independent native socket host uses the same `HubDirectory` in the
-actual `pal_native_local_channel` owner library. One concrete local
+The independent common Resident composition owns its `HubDirectory`
+as a stable value on the actual owner lane, outside the physical
+`pal_native_local_channel` adapter. The currently mounted local listener
+receives one move-only bare write Lease; generation observations use
+its scoped read reborrow. The adapter joins OS handles and releases
+that authority before the owner checks final directory retirement.
+The independent serial diagnostic adapter retains its own isolated
+directory. There is no concurrent-writer or additional provider
+mount contract implied by this boundary. One concrete local
 listener generation is declared before physical setup, registered only
 after the successful libuv/socket setup, and published through the
 generated hub relation and exact publication ticket. Human ingress and
@@ -161,7 +168,9 @@ with all delivery receipts accounted for can detach and erase the
 generation. A failed close retains its typed failure (including on a
 second close), refuses further ingress and does not report retirement.
 An occupied path is neither published nor removed by a failed bind.
-No network transport or new operation permission is introduced.
+An unresolved generation survives destruction of the physical adapter
+in the stable directory; the common owner does not report clean join
+if any hub remains. No network transport or new operation permission is introduced.
 
 The standalone actual-local-socket driver covers attach, real framed
 input/reply join, exact route refusal, owner affinity, failed bind and
