@@ -10506,3 +10506,37 @@ markers, unrelated history, old alias removal, unsupported schema,
 separate role-store evidence and unchanged durable catalogue/journal.
 Native check processes also ran with Valgrind error-exit and loss
 gating. No new state topology, runtime activation or push.
+
+### Actual checked Native catalogue replacement transaction
+
+The explicit native replacement operation now applies one complete
+admitted declaration to an exact existing endpoint identity. It repeats
+source/successor SO policy compilation, image observation and relevant
+authenticated resident-history inspection under the actual offline
+runtime lease. A prior read-only result is not admission. The enclosing
+owner alone constructs the move-only checked storage input. When a
+route change has no resident conflict, an existing independent role
+runtime still refuses; absence is protected by the existing lifecycle
+exclusion lock through the writer transaction. This is an absence
+fence only, not independent role checkpoint compatibility or process
+management. Same-route changes require no role-history claim.
+
+SQLite BEGIN IMMEDIATE verifies the exact predecessor row and applies
+the typed complete successor. Complete inventory/readback, exact total
+change count and explicit commit/rollback settlement retain unrelated
+rows and settings and never touch the credential store. The original
+creation timestamp remains. Public explicit declaration replacement
+does not import a Python business owner. The older flag-based
+add/replace wizard and full independent role-history compatibility
+remain open; production graph is not certified.
+
+The actual Native Release bundle rebuilt. 110 distinct focused
+configuration, public launcher and replacement checks passed with no
+skips. New cases include independent pinned repository durable parity,
+actual loopback history refusal after a previous clear observation,
+a compatible effort-set replacement followed by real Native restart
+and generation, held lifecycle/root leases, unverified role directory,
+trigger abort/ignore/rewrite/other-row writes and deferred COMMIT
+failure. All 12 dedicated replacement cases additionally passed native
+process Valgrind loss/error gating. No new topology, no runtime
+activation or push.

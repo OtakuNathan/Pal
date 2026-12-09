@@ -30,6 +30,7 @@ int erase_endpoint(std::string root, std::string endpoint);
 #ifdef PAL_NATIVE_DIALOGUE
 int add_endpoint(std::string root, std::string declaration);
 int check_endpoint_replacement(std::string root, std::string declaration);
+int replace_endpoint(std::string root, std::string declaration);
 #endif
 }
 #endif
@@ -106,6 +107,7 @@ constexpr char usage[] =
 #ifdef PAL_NATIVE_DIALOGUE
     "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory>\n"
     "       pal-native llm check-replacement --declaration <row.json> --runtime-root <offline-directory>\n"
+    "       pal-native llm replace --declaration <row.json> --runtime-root <offline-directory>\n"
     "       pal-native llm update <endpoint-id> --runtime-root <offline-directory> [--display-name <text>|--clear-display-name] [--notes <text>|--clear-notes] [--priority <integer>]\n"
 #endif
     "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
@@ -352,6 +354,7 @@ int main(int argc, char** argv) {
     auto operation = std::string_view(argv[2]);
     auto handle = operation == "add"                 ? pal::native_v1::bootstrap::add_endpoint
                   : operation == "check-replacement" ? pal::native_v1::bootstrap::check_endpoint_replacement
+                  : operation == "replace"           ? pal::native_v1::bootstrap::replace_endpoint
                                                      : nullptr;
     auto first = std::string_view(argv[3]), second = std::string_view(argv[5]);
     if(handle && first == "--declaration" && second == "--runtime-root") return handle(argv[6], argv[4]);

@@ -193,6 +193,12 @@ Exposes:
   --declaration <row.json>`, compares actual Model SO route facts and
   the authenticated resident History dependencies. It never applies a
   replacement and does not certify an independent role store.
+  `pal llm replace --declaration <row.json>` repeats the check and commits
+  one exact existing declaration under the offline Native owner. The
+  mutation preserves active/effort settings and credential material.
+  A changed wire route with an unverified role runtime is refused; a
+  genuinely absent role runtime must be protected by the existing
+  lifecycle exclusion until the commit settles.
 - `/status` for active-model, request, token, cache-hit, reasoning-token, and
   provider-reported cost statistics
 - semantic compaction consumes the same generation stream; bound native strategies use the same endpoint

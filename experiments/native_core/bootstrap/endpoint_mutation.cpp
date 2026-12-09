@@ -3,8 +3,10 @@
 #ifdef PAL_NATIVE_DIALOGUE
 #include "../model/endpoint_insert.hpp"
 #include "../model/endpoint_presentation.hpp"
+#include "../model/endpoint_replace.hpp"
 #include "bundle_deployment.hpp"
 #include "endpoint_history_guard.hpp"
+#include "endpoint_role_absence.hpp"
 #include "pal_native/cold_endpoint_policy.hpp"
 #include "pal_native/runtime_config.hpp"
 #endif
@@ -135,7 +137,105 @@ int update_endpoint_presentation(std::string root, std::string endpoint, e::Pres
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
-static int endpoint_declaration(std::string root, std::string declaration, bool check_replacement) {
+enum class EndpointDeclarationOp { insert, inspect_replacement, replace };
+struct EndpointReplacementOwner {
+  static int finish(std::filesystem::path directory, std::filesystem::path database, RuntimeRootLease lease, model::ColdEndpointTransition plan, bool mutate) {
+    std::vector<std::string> conflicts;
+    std::uint64_t sequence = 0;
+    bool unverified_roles = false;
+    if(plan.route_changed) {
+      auto retained = read_endpoint_history(directory.string());
+      if(!retained) {
+        auto cleanup = lease.close();
+        auto report = Json{{"status", "error"},
+                           {"stage", "resident_history"},
+                           {"code", static_cast<int>(retained.code)},
+                           {"journal_code", static_cast<int>(retained.journal.code)},
+                           {"system", retained.journal.system},
+                           {"journal_cleanup", retained.journal.cleanup},
+                           {"extent", static_cast<int>(s::Extent::not_applied)},
+                           {"package_cleanup", cleanup.package},
+                           {"root_cleanup", cleanup.root}}
+                          .dump();
+        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+        return 2;
+      }
+      sequence = retained.sequence;
+      for(auto const& affected : plan.affected)
+        if(retained.bindings.contains(affected)) conflicts.push_back(affected);
+      // A separate role store remains outside this verified history
+      // boundary. Never certify its compatibility by absence of a DB row.
+      std::error_code role_error;
+      auto role_status = std::filesystem::symlink_status(directory / "data/bunshin", role_error);
+      unverified_roles = role_status.type() != std::filesystem::file_type::not_found || (role_error && role_error != std::errc::no_such_file_or_directory);
+    }
+    auto blocked = !conflicts.empty() || unverified_roles;
+    if(mutate && !blocked) {
+      std::optional<RoleAbsenceLease> role;
+      if(plan.route_changed) {
+        auto acquired = RoleAbsenceLease::acquire(directory);
+        if(auto* fault = std::get_if<RoleAbsenceFailure>(&acquired)) {
+          auto cleanup = lease.close();
+          auto report = Json{{"status", "error"},
+                             {"stage", "role_history"},
+                             {"code", static_cast<int>(fault->code)},
+                             {"system", fault->system},
+                             {"role_cleanup", fault->cleanup},
+                             {"extent", static_cast<int>(s::Extent::not_applied)},
+                             {"package_cleanup", cleanup.package},
+                             {"root_cleanup", cleanup.root}}
+                            .dump();
+          std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+          return 2;
+        }
+        role.emplace(std::get<RoleAbsenceLease>(std::move(acquired)));
+      }
+      // The exact predecessor row is compared inside the writer transaction.
+      // No prior diagnostic receipt can construct this admission.
+      auto outcome = e::replace_persisted(database.string(), e::ReplacementAdmission(std::move(plan)));
+      auto role_cleanup = role ? role->close() : 0;
+      auto cleanup = lease.close();
+      if(auto* fault = std::get_if<e::ReplacementFault>(&outcome)) {
+        static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "missing", "stale", "endpoint", "verify", "commit"};
+        auto report = Json{{"status", "error"},
+                           {"stage", stages[static_cast<unsigned>(fault->stage)]},
+                           {"storage_code", static_cast<int>(fault->storage.code)},
+                           {"sqlite_code", fault->storage.sqlite_code},
+                           {"cleanup_code", fault->storage.cleanup_code},
+                           {"extent", static_cast<int>(fault->storage.extent)},
+                           {"role_cleanup", role_cleanup},
+                           {"package_cleanup", cleanup.package},
+                           {"root_cleanup", cleanup.root}}
+                          .dump();
+        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+        return 2;
+      }
+      auto receipt = std::get<e::ReplacementReceipt>(std::move(outcome));
+      if(role_cleanup || !cleanup.ok()) return error("lease_close", 1, role_cleanup, receipt.storage.extent, cleanup);
+      constexpr std::string_view output = "LLM endpoint declaration replaced. Active selection and stored credentials were unchanged.\n"
+                                          "Model declaration policy admitted; runtime access and binding are not verified by this operation.\n";
+      if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
+        return error("output", 1, errno, receipt.storage.extent);
+      return 0;
+    }
+    auto cleanup = lease.close();
+    if(!cleanup.ok()) return error("lease_close", 1, 0, s::Extent::not_applied, cleanup);
+    auto output = Json{{"status", blocked ? "blocked" : "observed"},
+                       {"route_changed", plan.route_changed},
+                       {"resident_history_checked", plan.route_changed},
+                       {"resident_sequence", sequence},
+                       {"conflicts", std::move(conflicts)},
+                       {"role_history_unverified", unverified_roles},
+                       {"extent", static_cast<int>(s::Extent::not_applied)}}
+                      .dump();
+    output.push_back('\n');
+    if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
+      return error("output", 1, errno, s::Extent::not_applied);
+    return blocked ? 2 : 0;
+  }
+};
+
+static int endpoint_declaration(std::string root, std::string declaration, EndpointDeclarationOp operation) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
   persistence::Descriptor file(::open(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -206,7 +306,7 @@ static int endpoint_declaration(std::string root, std::string declaration, bool 
     std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
     return 2;
   };
-  if(check_replacement) {
+  if(operation != EndpointDeclarationOp::insert) {
     auto catalogue = e::inspect_persisted(database.string(), true);
     if(auto* fault = std::get_if<e::InventoryFault>(&catalogue))
       return error("catalogue", static_cast<int>(fault->code), fault->sqlite_code, s::Extent::not_applied, lease.close());
@@ -221,50 +321,8 @@ static int endpoint_declaration(std::string root, std::string declaration, bool 
     if(!same_bundle_images(std::move(deployment), std::move(std::get<BundleInventory>(observed).query)))
       return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
 
-    std::vector<std::string> conflicts;
-    std::uint64_t sequence = 0;
-    bool unverified_roles = false;
-    if(plan.route_changed) {
-      auto retained = read_endpoint_history(directory.string());
-      if(!retained) {
-        auto cleanup = lease.close();
-        auto report = Json{{"status", "error"},
-                           {"stage", "resident_history"},
-                           {"code", static_cast<int>(retained.code)},
-                           {"journal_code", static_cast<int>(retained.journal.code)},
-                           {"system", retained.journal.system},
-                           {"journal_cleanup", retained.journal.cleanup},
-                           {"extent", static_cast<int>(s::Extent::not_applied)},
-                           {"package_cleanup", cleanup.package},
-                           {"root_cleanup", cleanup.root}}
-                          .dump();
-        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
-        return 2;
-      }
-      sequence = retained.sequence;
-      for(auto const& affected : plan.affected)
-        if(retained.bindings.contains(affected)) conflicts.push_back(affected);
-      // This diagnostic cannot certify a separate role store. No role
-      // operation, checkpoint mutation or endpoint write is authorized.
-      std::error_code role_error;
-      auto role_status = std::filesystem::symlink_status(directory / "data/bunshin/bunshin.sqlite3", role_error);
-      unverified_roles = role_status.type() != std::filesystem::file_type::not_found || (role_error && role_error != std::errc::no_such_file_or_directory);
-    }
-    auto cleanup = lease.close();
-    if(!cleanup.ok()) return error("lease_close", 1, 0, s::Extent::not_applied, cleanup);
-    auto blocked = !conflicts.empty() || unverified_roles;
-    auto output = Json{{"status", blocked ? "blocked" : "observed"},
-                       {"route_changed", plan.route_changed},
-                       {"resident_history_checked", plan.route_changed},
-                       {"resident_sequence", sequence},
-                       {"conflicts", std::move(conflicts)},
-                       {"role_history_unverified", unverified_roles},
-                       {"extent", static_cast<int>(s::Extent::not_applied)}}
-                      .dump();
-    output.push_back('\n');
-    if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
-      return error("output", 1, errno, s::Extent::not_applied);
-    return blocked ? 2 : 0;
+    return EndpointReplacementOwner::finish(std::move(directory), std::move(database), std::move(lease), std::move(plan),
+                                            operation == EndpointDeclarationOp::replace);
   }
   auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
   if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate)) return policy_error(std::move(*fault));
@@ -296,8 +354,15 @@ static int endpoint_declaration(std::string root, std::string declaration, bool 
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
-int add_endpoint(std::string root, std::string declaration) { return endpoint_declaration(std::move(root), std::move(declaration), false); }
-int check_endpoint_replacement(std::string root, std::string declaration) { return endpoint_declaration(std::move(root), std::move(declaration), true); }
+int add_endpoint(std::string root, std::string declaration) {
+  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::insert);
+}
+int check_endpoint_replacement(std::string root, std::string declaration) {
+  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::inspect_replacement);
+}
+int replace_endpoint(std::string root, std::string declaration) {
+  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::replace);
+}
 
 #endif
 }

@@ -16,10 +16,10 @@ from tests.isolated_demo.developer.test_native_endpoint_mutation import diagnost
 from tests.isolated_demo.developer.test_native_dialogue import create_identity_profile
 
 
-def check(root, value):
+def check(root, value, *, operation="check-replacement"):
     path = root / "replacement.json"
     path.write_text(json.dumps(value, ensure_ascii=False))
-    command = [str(app()), "llm", "check-replacement", "--declaration", str(path), "--runtime-root", str(root)]
+    command = [str(app()), "llm", operation, "--declaration", str(path), "--runtime-root", str(root)]
     if os.environ.get("PAL_NATIVE_ENDPOINT_REPLACEMENT_MEMCHECK") == "1":
         command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
                    "--errors-for-leak-kinds=definite,indirect,possible", *command]
@@ -162,6 +162,9 @@ def test_actual_native_transition_observes_authenticated_history_and_legacy_rout
         report = json.loads(result.stdout)
         assert report["conflicts"] == expected and report["resident_sequence"] == retained["sequence"]
         assert report["route_changed"] is True and report["resident_history_checked"] is True
+        if expected:
+            refused = check(root, changed, operation="replace")
+            assert refused.returncode == 2 and json.loads(refused.stdout)["conflicts"] == expected
         assert "private reasoning marker" not in result.stdout + result.stderr
         alias_check = check(root, removed_alias)
         alias_expected = sorted(bindings & {"fixture-alias"})
@@ -179,6 +182,23 @@ def test_actual_native_transition_observes_authenticated_history_and_legacy_rout
     retained = open_resident_journal(root, read_only=True).read()
     failure = check(root, changed)
     assert failure.returncode == 2 and diagnostic(failure)["stage"] == "resident_history"
+    failure = check(root, changed, operation="replace")
+    assert failure.returncode == 2 and diagnostic(failure)["stage"] == "resident_history"
     assert open_resident_journal(root, read_only=True).read() == retained
     assert (root / "pal.sqlite3").read_bytes() == before
     assert len(requests) == 1
+
+    # Restore the authentic ordinary-text history (no affected route
+    # evidence), shrink the effort set under the actual replacement
+    # transaction, and restart the existing Native resident.
+    journal = open_resident_journal(root)
+    journal.read()
+    assert journal.save(original, rebase=True)
+    journal.close()
+    previous = open_resident_journal(root, read_only=True).read()
+    replacement = check(root, {**source, "thinking_levels_blob": ["off"]}, operation="replace")
+    assert replacement.returncode == 0, replacement
+    assert open_resident_journal(root, read_only=True).read() == previous
+    resumed = _run(app(), root, "second private question\n/quit\n")
+    assert resumed[0]["restored"] and resumed[0]["checkpoint"] == previous["sequence"]
+    assert resumed[1]["text"] == "answer 2" and len(requests) == 2

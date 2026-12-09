@@ -1391,8 +1391,9 @@ permission to modify an existing endpoint. Full catalogue publication,
 actual access and binding are still checked at startup/refresh. Use the
 existing explicit human selection flow after the candidate is admitted.
 Legacy wizard defaults, custom explicit-deployment insertion, credential
-provisioning, replacement guards and live configuration mutation remain
-separate cutover work.
+provisioning, complete independent role-history compatibility and live
+configuration mutation remain separate cutover work. The explicit
+offline replacement operation is described below.
 
 
 ### Read-only endpoint replacement preparation
@@ -1420,8 +1421,36 @@ the journal or unknown Memory schemas refuse the observation. A separate
 role database, unresolved link or failed role-store observation is
 reported as `role_history_unverified`; this command does not certify that
 domain. The status is `observed` or `blocked`, never permission to perform
-a replacement. The final mutation transaction and complete independent
-role-history guard remain separate work.
+a replacement. The replacement transaction below repeats this observation under its
+own lease; a full independent role-history guard remains separate work.
+
+### Explicit offline endpoint replacement
+
+```sh
+pal llm replace --declaration <complete-row.json> --runtime-root <offline-directory>
+```
+
+Replacement requires an existing exact endpoint identity. It never
+renames provider/model identity or inserts an absent row. The Native
+owner repeats declaration admission, image observation and the relevant
+retained-history checks within this invocation, then constructs a
+move-only checked replacement value. A previous diagnostic result is
+not a write capability. When the wire route changes, a separate role
+runtime directory remains unverified and refuses replacement. For a
+genuinely absent role runtime the owner must also hold the existing
+independent lifecycle exclusion lock through settlement, rechecking
+absence with the lock held. This does not run or manage role processes.
+Same-route changes do not require that role-history check.
+
+The actual SQLite writer uses one BEGIN IMMEDIATE transaction and
+compares the exact source declaration to the current row before
+updating. Complete readback and total-change verification reject trigger
+side effects or a stale source. The old creation timestamp, unrelated
+rows, active selection, effort settings and stored credential material
+are retained. Success follows the actual commit and cleanup receipt;
+uncertain or failed settlement is never reported as applied. The
+legacy flag-based wizard, credential provisioning, complete independent
+role-history compatibility and live mutation are still separate work.
 
 ### Explicit offline endpoint presentation update
 
