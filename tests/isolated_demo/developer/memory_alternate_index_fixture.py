@@ -7,6 +7,20 @@ import sqlite3
 from pal.memory.storage import MemoryStorage
 
 
+def review_binding_facet(root, provider, generation):
+    storage = MemoryStorage(Path(root), read_only=True)
+    if provider != "fixture-alternate" or storage.committed_binding() != (generation, provider):
+        return 1, provider, generation, "", False, "Fixture binding changed"
+    with closing(sqlite3.connect(storage.path(generation).as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("SELECT 1 FROM memory_facts LIMIT 0").fetchall()
+    if (Path(root) / "fixture-bad-binding-proof").exists():
+        return 0, provider, generation, "wrong-generation", True, ""
+    if (Path(root) / "fixture-change-physical-binding").exists():
+        with MemoryStorage(Path(root)).connection(write=True) as db:
+            db.execute("UPDATE generation_bindings SET provider_id='sqlite_vec_l3' WHERE generation_id=?", (generation,))
+    return 0, provider, generation, generation, True, ""
+
+
 def review_facet(root, generation, request, embedding_values):
     return 2, "", "", "", "", "Fixture does not admit proposals"
 

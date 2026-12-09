@@ -1,4 +1,5 @@
 """Private malformed physical receipt used to exercise native refusal."""
+from pal.plugins.l3.native_review_facade import review_binding_facet
 from pal.plugins.l3.native_review_facade import review_facet
 
 

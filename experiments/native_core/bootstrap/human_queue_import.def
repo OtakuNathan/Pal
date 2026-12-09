@@ -18,6 +18,11 @@ BEGIN_CALLABLE_GROUP(close_queue)
     DECL_CALLABLE(int, std::string)
 END_CALLABLE_GROUP
 
+// Physical binding observation, separate from business review effects.
+BEGIN_CALLABLE_GROUP(review_binding_facet)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::ReviewBindingProof, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
 // Separate memory provider physical effect. Authorization and review
 // coordination remain with the native Memory owner.
 BEGIN_CALLABLE_GROUP(review_facet)

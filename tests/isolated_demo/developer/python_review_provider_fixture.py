@@ -2,6 +2,7 @@
 from pathlib import Path
 import time
 
+from pal.plugins.l3.native_review_facade import review_binding_facet
 from pal.plugins.l3.native_review_facade import review_facet as actual_review_facet
 
 

@@ -1009,3 +1009,23 @@ implementation continues to own all its physical embedding/index
 rules; another declared provider can implement the same typed receipt
 contract without a new core branch. Cross-provider prepublication
 generation transfer and generic live attach/detach are still open.
+
+Physical language image ABI 12 requires the review binding facet.
+Cold mounting is no longer inferred from a successful import: the
+resident owns a real generated L3 directory claim and exact binding
+operation. Its FF worker observes the committed catalogue before and
+after invoking the provider's read-only repository observation. The
+provider must return the exact provider, selected and actual repository
+generation, and an affirmative readiness receipt. SQLiteVec observes
+its physical repository and required review schema without provisioning
+storage or claiming an embedding profile; this proof does not assert
+embedding service health. A failure settles the exact binding as an
+abort and withdraws its membership. The review factory is published
+only after successful settlement. An ordinary generation publication
+uses the already-joined physical bind receipt from final work to
+replace the active factory under its exact mount ticket, rather than
+issuing a duplicate provider action. Runtime admission and published
+roster facts require that same directory membership and selection.
+Shutdown withdraws the exact mount after all operation joins, before
+retiring the physical language image. The native owner still needs
+human live attach/detach of non-selected declarations.

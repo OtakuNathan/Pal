@@ -45,7 +45,27 @@ Receipt execute(Command command) noexcept {
   return std::visit(
       [&](auto value) -> Receipt {
         using T = decltype(value);
-        if constexpr(std::is_same_v<T, Start>) {
+        if constexpr(std::is_same_v<T, BindReview>) {
+          Receipt receipt;
+          auto selected = std::move(value.selection);
+          auto observe = [&] {
+            auto observed =
+                l3::providers(selected.root, persistence::Descriptor(::open(selected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+            auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
+            return binding && binding->provider == selected.provider && binding->generation == selected.generation;
+          };
+          if(!value.facet || !observe()) {
+            receipt.binding = ReviewBindingProof{ReviewBindingCode::refused, {}, {}, {}, false, "Native committed Memory binding changed"};
+            return receipt;
+          }
+          auto proof = value.facet->invoke();
+          if(proof.code == ReviewBindingCode::complete &&
+             (proof.provider != selected.provider || proof.generation != selected.generation || proof.repository_generation != selected.generation ||
+              !proof.ready || !proof.diagnostic.empty() || !observe()))
+            proof = {ReviewBindingCode::unconfirmed, {}, {}, {}, false, "Physical Memory binding observation differs from committed identity"};
+          receipt.binding = std::move(proof);
+          return receipt;
+        } else if constexpr(std::is_same_v<T, Start>) {
           const bool automatic = bool(value.recovery);
           if(!automatic) {
             auto before = status(value.root, value.id);

@@ -62,6 +62,42 @@ def _reply(code: int, *, digest: str = "", refs: str = "", result: str = "",
     return code, digest, refs, result, status, diagnostic
 
 
+def review_binding_facet(root: str, provider_id: str, generation: str) -> tuple[int, str, str, str, bool, str]:
+    """Read-only proof of the actual repository mounted by this facet.
+
+    This does not provision a database, claim an embedding identity, or
+    imply that a later embedding request is healthy.
+    """
+    refused = (1, provider_id, generation, "", False, "Physical Memory repository binding unavailable")
+    if provider_id != "sqlite_vec_l3" or not generation:
+        return refused
+    storage = MemoryStorage(Path(root), read_only=True)
+    try:
+        if storage.committed_binding() != (generation, provider_id):
+            return refused
+        path = storage.path(generation)
+        if (not stat.S_ISREG(path.lstat().st_mode)
+                or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+                or not stat.S_ISDIR(storage.root.lstat().st_mode)):
+            return refused
+        repository = storage.open(generation, read_only=True)
+        try:
+            repository.database.execute_sql("SELECT 1 FROM memory_facts LIMIT 0").fetchall()
+            repository.database.execute_sql("SELECT 1 FROM memory_cases LIMIT 0").fetchall()
+            repository.database.execute_sql("SELECT 1 FROM memory_batch_receipts LIMIT 0").fetchall()
+            actual = repository.generation_id
+        finally:
+            repository.close()
+        if actual != generation or storage.committed_binding() != (generation, provider_id):
+            return refused
+        return 0, provider_id, generation, actual, True, ""
+    except Exception as error:
+        logging.getLogger(__name__).error("Native Memory binding observation refused: %s", type(error).__name__)
+        return 2, provider_id, generation, "", False, "Physical Memory binding observation unconfirmed"
+
+
 def review_facet(root: str, generation: str, request: ReviewFacet, embedding_values: EmbeddingValues) -> ReviewReceipt:
     kind, provider_id, batch, _source, requests, refs = request
     if provider_id != "sqlite_vec_l3" or not batch:

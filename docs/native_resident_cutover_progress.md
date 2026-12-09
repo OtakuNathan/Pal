@@ -14167,3 +14167,37 @@ Remaining Memory: actual scoped physical binding/retirement and live
 attach/detach, cross-provider prepublication generation effects,
 unsolicited external notice and final independent composition. Strict
 production source gate is still refused; no deployment or remote CI.
+
+### Actual common Resident uses the generated L3 binding owner
+
+Physical language ABI 12 adds the typed read-only `review_binding_facet`
+and a detached FF operation. Cold startup obtains the exact catalogue
+selection, claims its actual native L3 mount ticket, and begins the
+generated binding phase. The worker observes the catalogue before and
+after the physical repository receipt. Only an exact successful
+provider/generation/repository-generation/readiness receipt settles
+the binding and publishes the factory. Incorrect identity, missing
+physical repository or changed catalogue aborts and withdraws that
+exact claim. SQLiteVec proves read-only repository/schema availability
+without creating storage or claiming embedding identity; it does not
+claim embedding service health. Existing physical final-generation work
+already returns the exact committed candidate binding receipt; the
+common owner consumes it to settle the generated binding under the
+active mount ticket and replace the factory, with no duplicate physical
+bind. Common operation admission and roster presentation check the
+actual L3 membership/selection. Joined shutdown releases the exact
+ticket before retiring the physical language image.
+
+Coherent standalone and physical image build passed. Actual provider
+roster and index refresh regressions: 23 passed, including new wrong
+physical repository generation, changed catalogue during physical
+observation, and missing repository refusal before readiness. Actual
+review, generation and both cold recovery related regressions passed.
+The generated L3 binding relation and actual TLC phase/safety checks
+passed, including all eight expected mutants. Contract mypy (128
+files), formal inventory and diff checks passed.
+
+Remaining Memory: dynamic declared-provider attach/detach using
+the actual native roster, cross-provider prepublication effects,
+unsolicited external notice and independent composition. No
+production activation or remote CI.

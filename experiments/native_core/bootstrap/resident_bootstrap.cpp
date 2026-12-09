@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "../history/l3_directory.hpp"
 #include "local_resident_text.hpp"
 #include "memory_review_control.hpp"
 #include "memory_swap_background.hpp"
@@ -32,14 +33,12 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
     return watch.take();
   }
-  std::optional<swap_work::Receipt> scan_recovery(std::string root, std::optional<memory::index_refresh::Binding> index, bool allow_prepublication) noexcept {
+  std::optional<swap_work::Receipt> memory_work(swap_work::Command command) noexcept {
     if(!ready_) return {};
     std::optional<swap_work::Receipt> joined;
     // A cold synchronous join scope, not a second resident consumer.
     // The FF result callback runs on this loop before the cell retires.
-    if(swap_work::submit(loop_, swap_work::Scan{std::move(root), std::move(index), allow_prepublication},
-                         [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) != Enqueue::queued)
-      return {};
+    if(swap_work::submit(loop_, std::move(command), [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) != Enqueue::queued) return {};
     while(!joined)
       if(!uv_run(&loop_, UV_RUN_ONCE) && !joined) std::terminate();
     return joined;
@@ -74,6 +73,9 @@ class CommonTextService final : public LoopService {
   std::optional<LanguageComposition> language_;
   std::unique_ptr<ReviewProviderFactory> review_provider_;
   std::optional<ReviewProviderSelection> review_selection_;
+  std::optional<memory::ResidentL3Directory> review_directory_;
+  std::optional<memory::ModuleReceipt> review_mount_;
+  std::uint64_t next_review_payload_ = 1;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -216,8 +218,7 @@ class CommonTextService final : public LoopService {
         if(auto* roster = std::get_if<memory::l3_inventory::ProviderSnapshot>(outcome)) {
           if(language_)
             for(auto const& entry : language_->reviews) roster->declarations.push_back(entry.provider);
-          roster->mounted =
-              review_provider_ && review_selection_ && review_selection_->provider == roster->provider && review_selection_->generation == roster->generation;
+          roster->mounted = review_bound() && review_selection_->provider == roster->provider && review_selection_->generation == roster->generation;
         }
     auto done = std::exchange(configuration_done_, {});
     auto response = configuration_response(std::move(reply));
@@ -280,10 +281,33 @@ class CommonTextService final : public LoopService {
   bool swap_running(std::string_view id) const noexcept {
     return (swap_background_ && swap_background_->running(id)) || (generation_background_ && generation_background_->running(id));
   }
+  bool review_bound() const {
+    if(!review_provider_ || !review_selection_ || !review_mount_ || !review_directory_) return false;
+    auto registered = review_directory_->lookup(review_selection_->provider);
+    auto selected = review_directory_->selection();
+    return registered.code == memory::ModuleCode::ok && registered.ticket == review_mount_->ticket && registered.payload == review_mount_->payload &&
+           selected.code == memory::ModuleCode::ok && selected.id == review_selection_->provider;
+  }
+  std::string review_catalogue() const { return root_ + "/memory/archive.sqlite3"; }
+  memory::BindingReceipt begin_review_binding(ReviewProviderSelection selected, memory::ModuleReceipt mount) {
+    if(!review_directory_ || mount.code != memory::ModuleCode::ok) return {memory::BindingCode::invalid};
+    return review_directory_->begin_binding(
+        {{selected.provider, selected.generation, selected.provider, selected.generation}, mount.ticket, mount.payload, review_catalogue()});
+  }
+  bool settle_review_binding(memory::BindingReceipt pin, ReviewBindingProof proof) {
+    if(!review_directory_ || pin.code != memory::BindingCode::ok || !pin.operation) return false;
+    bool success = proof.code == ReviewBindingCode::complete && proof.diagnostic.empty() && proof.ready && proof.provider == pin.provider &&
+                   proof.generation == pin.generation && proof.repository_generation == pin.generation;
+    auto settled = review_directory_->settle_binding(
+        {pin, success, std::move(proof.provider), std::move(proof.generation), std::move(proof.repository_generation), review_catalogue(), proof.ready});
+    return success && settled.code == memory::BindingCode::ok && settled.operation == pin.operation && settled.mount == pin.mount &&
+           settled.payload == pin.payload && settled.provider == pin.provider && settled.generation == pin.generation;
+  }
   bool mount_generation(memory::swap_generation::Result const& value) {
     auto row = memory::swap::detail::decode_job(value.job);
-    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !language_ ||
-       !language_->ports)
+    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !review_mount_ ||
+       !language_ || !language_->ports || row->target_provider != review_selection_->provider || value.stage != memory::swap_generation::Stage::published ||
+       !value.physical || !memory::swap_generation::detail::physical_ok(*value.physical, row->target_provider, row->candidate))
       return false;
     auto selected = *review_selection_;
     selected.generation = row->candidate;
@@ -292,6 +316,12 @@ class CommonTextService final : public LoopService {
     if(!registration) return false;
     auto replacement = language_->ports->create_review(registration->module, selected, registration->index_refresh);
     if(!replacement) return false;
+    // Final work already joined the exact physical bind effect and
+    // checked the committed candidate/profile. Consume that receipt.
+    auto pin = begin_review_binding(selected, *review_mount_);
+    if(!settle_review_binding(std::move(pin),
+                              {ReviewBindingCode::complete, value.physical->provider, value.physical->generation, value.physical->generation, true, {}}))
+      return false;
     review_provider_ = std::move(replacement);
     review_selection_ = std::move(selected);
     return true;
@@ -368,8 +398,7 @@ class CommonTextService final : public LoopService {
     const bool idle = (cache_idle || joined_pause) && !review_active_ && swap_background_ && (!swap_busy() || joined_pause);
     if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
     if(create) {
-      if(!review_selection_ || !review_provider_ || swap.provider != review_selection_->provider)
-        return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
+      if(!review_bound() || swap.provider != review_selection_->provider) return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
       return start_generation(query, swap_work::AdmitNewGeneration{{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
                                                                     review_provider_->make_swap_generation()}});
     }
@@ -386,9 +415,9 @@ class CommonTextService final : public LoopService {
             if(!status) return background_reply(query, receipt.status ? std::move(*receipt.status) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
             auto job = memory::swap::detail::decode_job(status->job);
             if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
-               review_provider_ && review_selection_ && job->target_provider == review_selection_->provider)
+               review_bound() && job->target_provider == review_selection_->provider)
               return start_generation(query, swap_work::AdmitGeneration{{root_, id, review_provider_->make_swap_generation()}}, id);
-            auto admitted = swap_background_->start(std::move(id), review_provider_ ? review_provider_->make_swap_index() : nullptr, std::move(done));
+            auto admitted = swap_background_->start(std::move(id), review_bound() ? review_provider_->make_swap_index() : nullptr, std::move(done));
             if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
           });
       if(submitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
@@ -415,7 +444,7 @@ class CommonTextService final : public LoopService {
                                              memory::index_refresh::Code::refused, {}, {}, "Invalid index refresh arguments: provider is not mounted"}}});
       return Enqueue::queued;
     }
-    auto operation = refresh && review_provider_ && cache_idle && !review_active_ && !swap_busy() ? review_provider_->make_refresh() : nullptr;
+    auto operation = refresh && review_bound() && cache_idle && !review_active_ && !swap_busy() ? review_provider_->make_refresh() : nullptr;
     auto owner_idle = cache_idle && (!refresh || !swap_busy());
     if(swap && query == ConfigurationQuery::memory_swap_status && swap->action == memory::l3_inventory::SwapControl::inspect && swap_running(swap->job_id))
       status_recheck_ = *swap;
@@ -611,6 +640,7 @@ public:
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
     root_ = ready.root;
+    review_directory_.emplace();
     if(language_ && !language_->reviews.empty()) {
       // Mount only the exact declared committed binding under the root lease.
       auto selected = host_->review_provider_selection();
@@ -619,19 +649,40 @@ public:
         report({{"event", "error"}, {"stage", "review_provider_binding"}});
         return false;
       }
-      review_selection_ = *selected;
-      review_provider_ = language_->ports->create_review(registration->module, std::move(*selected), registration->index_refresh);
-      if(!review_provider_) {
+      auto factory = language_->ports->create_review(registration->module, *selected, registration->index_refresh);
+      if(!factory) {
         report({{"event", "error"}, {"stage", "review_provider_open"}});
         return false;
       }
+      auto mount = review_directory_->claim({selected->provider, next_review_payload_++});
+      auto pin = begin_review_binding(*selected, mount);
+      if(pin.code != memory::BindingCode::ok || !pin.operation) {
+        if(mount.ticket) (void)review_directory_->release({selected->provider, mount.ticket});
+        report({{"event", "error"}, {"stage", "review_provider_binding"}});
+        return false;
+      }
+      auto joined = cold.memory_work(swap_work::BindReview{*selected, factory->make_binding()});
+      auto proof = joined && joined->binding && !joined->work_error ? std::move(*joined->binding) : ReviewBindingProof{};
+      auto diagnostic = proof.diagnostic;
+      if(!settle_review_binding(std::move(pin), std::move(proof))) {
+        auto retired = review_directory_->release({selected->provider, mount.ticket});
+        report({{"event", "error"},
+                {"stage", "review_provider_binding"},
+                {"diagnostic", std::move(diagnostic)},
+                {"retired", retired.code == memory::ModuleCode::ok && retired.ticket == mount.ticket}});
+        return false;
+      }
+      review_mount_ = mount;
+      review_selection_ = std::move(*selected);
+      review_provider_ = std::move(factory);
     }
-    auto recovery_facet = review_provider_ ? review_provider_->make_swap_index() : nullptr;
+    auto recovery_facet = review_bound() ? review_provider_->make_swap_index() : nullptr;
     auto generation_recovery_facet = recovery_facet && review_provider_ ? review_provider_->make_swap_generation() : nullptr;
     auto recovery_scan =
-        review_provider_ ? cold.scan_recovery(root_, recovery_facet ? std::optional<memory::index_refresh::Binding>(recovery_facet->binding()) : std::nullopt,
-                                              bool(generation_recovery_facet))
-                         : std::optional<swap_work::Receipt>{};
+        review_provider_
+            ? cold.memory_work(swap_work::Scan{root_, recovery_facet ? std::optional<memory::index_refresh::Binding>(recovery_facet->binding()) : std::nullopt,
+                                               bool(generation_recovery_facet)})
+            : std::optional<swap_work::Receipt>{};
     // The root lease precedes abandoned fence recovery. An uncertain
     // physical guard cannot be treated as a ready Memory provider.
     if(review_provider_ && (!recovery_scan || !recovery_scan->recovered_fence || recovery_scan->recovered_fence->stage != memory::fence::Stage::complete ||
@@ -763,7 +814,7 @@ public:
                 {"endpoint", ready.selection.setting.view->active.value_or("")},
                 {"effort", ready.selection.setting.view->effort},
                 {"common_resident", true},
-                {"review_provider_bound", bool(review_provider_)},
+                {"review_provider_bound", review_bound()},
                 {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
                 {"channel_endpoint", std::move(channel_id)},
                 {"channel_endpoints", std::move(channel_ids)},
@@ -775,7 +826,8 @@ public:
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
-    auto provider = !request.stage && review_provider_ ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    if(review_provider_ && !review_bound()) return Enqueue::closed;
+    auto provider = !request.stage && review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     review_active_ = true;
     auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider),
@@ -820,12 +872,26 @@ public:
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
     configuration_loop_ = nullptr;
-    review_provider_.reset();
+    bool review_retired = true;
+    if(review_mount_ && review_selection_ && review_directory_) {
+      auto retired = review_directory_->release({review_selection_->provider, review_mount_->ticket});
+      review_retired = retired.code == memory::ModuleCode::ok && retired.ticket == review_mount_->ticket && retired.payload == review_mount_->payload;
+    }
+    if(review_directory_) {
+      auto directory = review_directory_->read();
+      review_retired = review_retired && directory.code == memory::ModuleCode::ok && directory.rows.empty();
+    }
+    if(review_retired) {
+      review_provider_.reset();
+      review_selection_.reset();
+      review_mount_.reset();
+      review_directory_.reset();
+    }
     // The channel factory no longer owns or finalizes the language
     // image. Only this common owner observes both exact joins.
     external_factory_.port.reset();
     if(language_ && language_->ports) {
-      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed);
+      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed && review_retired);
       if(language_retired) language_->ports.reset();
     }
     if(host_) {

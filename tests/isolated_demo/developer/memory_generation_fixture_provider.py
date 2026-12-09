@@ -4,7 +4,7 @@ import time
 
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import (
-    review_facet, refresh_facet, swap_index_facet, swap_generation_facet as _generation,
+    review_binding_facet, review_facet, refresh_facet, swap_index_facet, swap_generation_facet as _generation,
 )
 
 

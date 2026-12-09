@@ -65,6 +65,18 @@ template <> struct py_backend::converter<b::ReviewEmbeddingConfiguration> {
         Backend::converter<std::string>::to(ctx, std::move(value.local_url)), urls.release(), value.local_timeout, value.remote_timeout, value.cooldown);
   }
 };
+template <> struct py_backend::converter<b::ReviewBindingProof> {
+  static optional<b::ReviewBindingProof> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    if(!code || *code > static_cast<unsigned>(b::ReviewBindingCode::unconfirmed) || !PyBool_Check(PyTuple_GET_ITEM(row, 4))) return {};
+    auto provider = string_value(ctx, PyTuple_GET_ITEM(row, 1)), generation = string_value(ctx, PyTuple_GET_ITEM(row, 2)),
+         repository = string_value(ctx, PyTuple_GET_ITEM(row, 3)), diagnostic = string_value(ctx, PyTuple_GET_ITEM(row, 5));
+    if(!provider || !generation || !repository || !diagnostic) return {};
+    return b::ReviewBindingProof{static_cast<b::ReviewBindingCode>(*code), std::move(*provider),  std::move(*generation), std::move(*repository),
+                                 PyTuple_GET_ITEM(row, 4) == Py_True,      std::move(*diagnostic)};
+  }
+};
 template <> struct py_backend::converter<review::FacetRequest> {
   static PyObject* to(context_t& ctx, review::FacetRequest value) {
     Ref refs(PyTuple_New(static_cast<Py_ssize_t>(value.refs.size())), Backend::ref_policy::owned);
@@ -335,6 +347,20 @@ public:
     return clean;
   }
 };
+class PythonReviewBinding final : public ReviewBindingOperation {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonReviewBinding(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  ReviewBindingProof invoke() noexcept override {
+    return checked(ReviewBindingProof{ReviewBindingCode::unconfirmed, {}, {}, {}, false, "Physical Memory binding observation unavailable"}, [&] {
+      auto module = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(module);
+      return portal::call_review_binding_facet(port, selection_.root, selection_.provider, selection_.generation);
+    });
+  }
+};
 class PythonReviewOperation final : public ReviewProviderOperation {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -397,6 +423,9 @@ class PythonReviewFactory final : public ReviewProviderFactory {
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
+  std::unique_ptr<ReviewBindingOperation> make_binding() noexcept override {
+    return std::unique_ptr<ReviewBindingOperation>(new(std::nothrow) PythonReviewBinding(module_, selection_));
+  }
   std::unique_ptr<ReviewProviderOperation> make() noexcept override {
     return std::unique_ptr<ReviewProviderOperation>(new(std::nothrow) PythonReviewOperation(module_, selection_));
   }
@@ -508,6 +537,7 @@ public:
     if(!checked(false, [&] {
          auto name = module.c_str();
          auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
+         auto binding = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(name);
          if(index_refresh) { auto refresh = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(name); }
          return true;
        }))

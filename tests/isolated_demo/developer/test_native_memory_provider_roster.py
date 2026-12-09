@@ -17,7 +17,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _build, 
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
 
 
-@pytest.mark.parametrize("mode", ["sqlite", "alternate", "alternate-index", "alternate-recovery", "wrong-index-receipt", "index-binding-changed", "missing", "duplicate", "invalid-id", "wrong-capability", "unmounted", "changed"])
+@pytest.mark.parametrize("mode", ["sqlite", "alternate", "alternate-index", "alternate-recovery", "wrong-index-receipt", "index-binding-changed", "bad-binding-proof", "physical-binding-changed", "missing-repository", "missing", "duplicate", "invalid-id", "wrong-capability", "unmounted", "changed"])
 def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
     url, model_calls = provider
     root = tmp_path / "runtime"
@@ -30,7 +30,7 @@ def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
     MemoryStorage(root).create_initial()
     catalogue = root / "memory/archive.sqlite3"
     indexed = mode in ("alternate-index", "alternate-recovery", "wrong-index-receipt", "index-binding-changed")
-    committed = "fixture-alternate" if mode in ("alternate", "missing") or indexed else "sqlite_vec_l3"
+    committed = "fixture-alternate" if mode in ("alternate", "missing", "bad-binding-proof", "physical-binding-changed", "missing-repository") or indexed else "sqlite_vec_l3"
     if committed == "fixture-alternate":
         with closing(sqlite3.connect(catalogue)) as con, con:
             con.execute("UPDATE generation_bindings SET provider_id=? WHERE generation_id='initial'", (committed,))
@@ -52,8 +52,16 @@ def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
     registry = _language_registry(tmp_path / "language.json")
     declaration = json.loads(registry.read_text())
     active = {"provider": committed, "module": "tests.isolated_demo.developer.python_review_provider_fixture"}
+    if committed == "fixture-alternate":
+        active["module"] = "tests.isolated_demo.developer.memory_alternate_index_fixture"
     if indexed:
-        active.update(module="tests.isolated_demo.developer.memory_alternate_index_fixture", index_refresh=True)
+        active["index_refresh"] = True
+    if mode == "bad-binding-proof":
+        (root / "fixture-bad-binding-proof").touch()
+    if mode == "physical-binding-changed":
+        (root / "fixture-change-physical-binding").touch()
+    if mode == "missing-repository":
+        (root / "memory/generations/initial/memory.sqlite3").unlink()
     inactive_id = "sqlite_vec_l3" if committed == "fixture-alternate" else "fixture-alternate"
     # If lookup or registration eagerly imports every declaration this
     # process cannot start. The actual selection is deliberately last.
@@ -81,9 +89,9 @@ def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
         stderr = asyncio.create_task(proc.stderr.read())
         try:
             first = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
-            if mode in ("duplicate", "invalid-id", "wrong-capability", "missing"):
+            if mode in ("duplicate", "invalid-id", "wrong-capability", "missing", "bad-binding-proof", "physical-binding-changed", "missing-repository"):
                 assert first["event"] == "error", first
-                assert first["stage"] == ("review_provider_binding" if mode == "missing" else "review_provider_open" if mode == "wrong-capability" else "physical_language_registry"), first
+                assert first["stage"] == ("review_provider_binding" if mode in ("missing", "bad-binding-proof", "physical-binding-changed", "missing-repository") else "review_provider_open" if mode == "wrong-capability" else "physical_language_registry"), first
                 assert await asyncio.wait_for(proc.wait(), 15) != 0
                 return
             assert first["event"] == "ready" and first["review_provider_bound"] == (mode != "unmounted"), first

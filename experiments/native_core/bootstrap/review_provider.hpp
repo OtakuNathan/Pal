@@ -17,6 +17,18 @@ struct ReviewProviderSelection {
   std::string root, provider, generation;
   ReviewEmbeddingConfiguration embedding;
 };
+enum class ReviewBindingCode { complete, refused, unconfirmed };
+struct ReviewBindingProof {
+  ReviewBindingCode code = ReviewBindingCode::unconfirmed;
+  std::string provider, generation, repository_generation;
+  bool ready = false;
+  std::string diagnostic;
+};
+class ReviewBindingOperation {
+public:
+  virtual ReviewBindingProof invoke() noexcept = 0;
+  virtual ~ReviewBindingOperation() = default;
+};
 class ReviewProviderOperation {
 public:
   virtual memory::review_coordinator::FacetReply invoke(memory::review_coordinator::FacetRequest) noexcept = 0;
@@ -24,6 +36,7 @@ public:
 };
 class ReviewProviderFactory {
 public:
+  virtual std::unique_ptr<ReviewBindingOperation> make_binding() noexcept = 0;
   virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
   virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept { return {}; }
   virtual std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept { return {}; }

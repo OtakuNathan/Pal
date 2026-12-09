@@ -1,4 +1,5 @@
 #pragma once
+#include "review_provider.hpp"
 #include "../history/memory_swap_index_runner.hpp"
 #include "../history/memory_swap_generation_runner.hpp"
 #include "../history/memory_swap_status_reader.hpp"
@@ -9,6 +10,10 @@
 struct uv_loop_s;
 namespace pal::native_v1::bootstrap {
 namespace swap_work {
+struct BindReview {
+  ReviewProviderSelection selection;
+  std::unique_ptr<ReviewBindingOperation> facet;
+};
 struct Start {
   std::string root, id;
   std::unique_ptr<memory::index_refresh::Operation> facet;
@@ -59,7 +64,7 @@ struct FinishGeneration {
   memory::swap_generation::Prepared work;
   NoticeAuthority authority;
 };
-using Command = std::variant<Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration, AdmitNewGeneration,
+using Command = std::variant<BindReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration, AdmitNewGeneration,
                              CopyGeneration, AbortGeneration, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
@@ -68,6 +73,7 @@ struct Receipt {
   std::optional<memory::swap_generation::Result> generation{};
   std::optional<NoticeAuthority> notice{};
   std::optional<memory::fence::Receipt> recovered_fence{};
+  std::optional<ReviewBindingProof> binding{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot

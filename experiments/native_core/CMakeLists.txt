@@ -1746,7 +1746,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_local_channel pal_native_dialogue_presentation
                 PRIVATE pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
             target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
-                ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence "${CMAKE_CURRENT_BINARY_DIR}/generated")
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/persistence "${CMAKE_CURRENT_BINARY_DIR}/generated")
             if(PAL_NATIVE_BUILD_CHANNEL_LANGUAGE_EDGE)
                 find_package(Python3 3.11 COMPONENTS Interpreter Development.Embed REQUIRED)
                 add_library(pal_native_python_human_queue STATIC bootstrap/python_human_queue.cpp)
