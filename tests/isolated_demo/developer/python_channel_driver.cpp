@@ -1,5 +1,8 @@
 #include "resident_bootstrap.hpp"
 #include "python_human_queue.hpp"
+#include "memory_swap_work.hpp"
+#include "runtime_root_lease.hpp"
+#include <uv.h>
 #include <Python.h>
 #include <cstdio>
 
@@ -10,9 +13,93 @@ bool output(b::presentation::Json value) {
   auto text = value.dump(-1, ' ', false, b::presentation::Json::error_handler_t::replace);
   return std::fputs(text.c_str(), stdout) >= 0 && std::fputc('\n', stdout) != EOF && std::fflush(stdout) == 0;
 }
+int swap_worker(std::string root, std::string id, std::string mode) {
+  namespace n = pal::native_v1;
+  namespace l3 = n::memory::l3_inventory;
+  namespace w = b::swap_work;
+  namespace r = n::memory::swap_runner;
+  auto acquired = b::RuntimeRootLease::acquire(root);
+  auto* guard = std::get_if<b::RuntimeRootLease>(&acquired);
+  if(!guard) return 2;
+  auto observed = l3::providers(root, guard->directory());
+  auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
+  if(!selected) return 2;
+  auto config = n::config::load_runtime_config(root + "/config.toml");
+  if(config.code != n::config::LoadCode::loaded) return 2;
+  auto const& cfg = config.value;
+  auto ports = b::make_python_language_ports({});
+  auto factory = ports->create_review(
+      "pal.plugins.l3.native_review_facade",
+      {root,
+       "sqlite_vec_l3",
+       selected->generation,
+       {cfg.embedding_ollama_model_name, cfg.embedding_model_revision, cfg.embedding_text_processing_version, cfg.embedding_ollama_keep_alive,
+        cfg.embedding_ollama_local_base_url, cfg.embedding_ollama_remote_base_urls, cfg.embedding_ollama_local_timeout_seconds,
+        cfg.embedding_ollama_remote_timeout_seconds, cfg.embedding_ollama_fallback_cooldown_seconds}},
+      true);
+  if(!factory) return 2;
+  uv_loop_t loop{};
+  if(uv_loop_init(&loop)) return 2;
+  std::optional<w::Receipt> joined;
+  auto step = [&](w::Command command) -> bool {
+    joined.reset();
+    if(w::submit(loop, std::move(command), [&joined](w::Receipt receipt) { joined.emplace(std::move(receipt)); }) != n::Enqueue::queued) return false;
+    while(!joined)
+      if(!uv_run(&loop, UV_RUN_ONCE) && !joined) return false;
+    return true;
+  };
+  auto* thread = PyEval_SaveThread();
+  bool ok = step(w::Start{root, id, factory->make_swap_index()});
+  unsigned batches = 0;
+  if(ok) {
+    auto result = std::move(joined->result);
+    output({{"event", "launch"},
+            {"code", static_cast<int>(result.code)},
+            {"job", result.job},
+            {"diagnostic", result.diagnostic},
+            {"work_error", joined->work_error}});
+    if(mode == "pause" && result.next) {
+      result.next.reset(); // exact launch receipt joined, no batch in flight
+      ok = step(w::Pause{root, id});
+      if(ok && joined->status) {
+        auto* value = std::get_if<l3::SwapStatusSnapshot>(&*joined->status);
+        ok = value && value->pause_committed;
+        if(value) output({{"event", "paused"}, {"job", value->job}});
+      } else ok = false;
+    } else if(mode == "interrupt" && result.next) {
+      ok = step(w::Interrupt{std::move(*result.next)});
+      if(ok) result = std::move(joined->result);
+    } else {
+      while(result.next && ok) {
+        ++batches;
+        ok = step(w::Next{std::move(*result.next)});
+        if(ok) result = std::move(joined->result);
+      }
+    }
+    if(ok)
+      output({{"event", "joined"},
+              {"code", static_cast<int>(result.code)},
+              {"job", result.job},
+              {"diagnostic", result.diagnostic},
+              {"batches", batches},
+              {"physical", static_cast<int>(result.physical)},
+              {"storage_extent", static_cast<int>(result.storage.extent)},
+              {"work_error", joined->work_error}});
+  }
+  joined.reset();
+  auto loop_code = uv_loop_close(&loop);
+  factory.reset();
+  auto retired = ports->retire(ok && !loop_code);
+  ports.reset();
+  auto closed = guard->close();
+  PyEval_RestoreThread(thread);
+  return ok && retired && closed.ok() && !loop_code ? 0 : 1;
+}
+
 }
 int main(int argc, char** argv) {
-  if(argc != 3) return 2;
+  const bool swap = argc == 5 && std::string_view(argv[1]) == "--swap-worker";
+  if(argc != 3 && !swap) return 2;
   PyConfig config;
   PyConfig_InitPythonConfig(&config);
   config.install_signal_handlers = 0;
@@ -21,6 +108,11 @@ int main(int argc, char** argv) {
   if(!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
   PyConfig_Clear(&config);
   if(PyStatus_Exception(status)) return 2;
+  if(swap) {
+    auto code = swap_worker(argv[2], argv[3], argv[4]);
+    auto final = Py_FinalizeEx();
+    return code || final ? 1 : 0;
+  }
   if(std::string_view(argv[1]) == "--import-only") {
     auto* module = PyImport_ImportModule(argv[2]);
     if(!module) PyErr_Print();

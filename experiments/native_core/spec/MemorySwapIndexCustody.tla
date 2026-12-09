@@ -34,11 +34,19 @@ Supersede ==
   /\ phase \in {"committed", "indexing"} /\ head="other" /\ ~paused
   /\ phase'="superseded" /\ last'="supersede"
   /\ UNCHANGED <<head,row,bound,paused,token,observed>>
-IndexNext == Prepare \/ ChangeRow \/ ChangeHead \/ ChangeBinding \/ Complete \/ Supersede
+RecordFailure ==
+  /\ phase="indexing" /\ token#0 /\ token=row /\ (~paused \/ head="other")
+  /\ observed'=[head |-> head,row |-> row,bound |-> bound,paused |-> paused,result |-> "error"]
+  /\ phase'=(IF head="other" THEN "superseded" ELSE "indexing") /\ last'="failure"
+  /\ UNCHANGED <<head,row,bound,paused,token>>
+IndexNext == Prepare \/ ChangeRow \/ ChangeHead \/ ChangeBinding \/ Complete \/ Supersede \/ RecordFailure
 IndexSpec == IndexInit /\ [][IndexNext]_vars
 ExactIndexRow == last="complete" => observed.row=token
 IndexCurrent == last="complete" => observed.head="candidate"
 IndexBinding == last="complete" => observed.bound
 IndexNotPaused == last="complete" => ~observed.paused
 IndexSucceeded == last="complete" => observed.result="indexed"
+FailureExactRow == last="failure" => observed.row=token
+FailureSettlement == last="failure" => phase=(IF observed.head="other" THEN "superseded" ELSE "indexing")
+FailureNotPaused == last="failure" /\ observed.head="candidate" => ~observed.paused
 ====

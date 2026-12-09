@@ -383,3 +383,93 @@ def test_noexcept_index_step_owns_batch_continuation_and_exact_generation(tmp_pa
     assert receipt == (0, 0, 0, 0, 1) and stopped["action"] == "stop"
     assert store.load(job.job_id).phase is SwapPhase.SUPERSEDED
     assert storage.current() == "initial"
+
+
+def test_noexcept_worker_failure_is_exact_and_reconciles_head(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    job = SwapJob("failure_custody", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial",
+                  phase=SwapPhase.INDEXING, report={"wide": 2**100})
+    store.save(job)
+
+    def row():
+        with storage.connection() as db:
+            return db.execute("SELECT state_json FROM memory_swap_jobs WHERE job_id=?", (job.job_id,)).fetchone()[0]
+
+    def invoke(expected, error="provider failed"):
+        # Operation 12 belongs to the independent C++ worker, not the
+        # selected Python facade's operation enumeration.
+        command = [str(driver), str(tmp_path), "12", json.dumps({"job_id": job.job_id, "job_json": expected, "error": error}), "fixture", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        value = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert value.returncode != 99, value.stderr
+        header, *data = value.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    original = row()
+    receipt, _ = invoke("")
+    assert receipt[0] == SwapStage.INPUT and row() == original
+    receipt, (failed,) = invoke(original)
+    assert receipt == (0, 0, 0, 0, 1) and failed == {**asdict(job), "error": "provider failed"}
+    assert store.load(job.job_id).report == job.report
+    receipt, _ = invoke(original, "stale")
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    assert row() != original
+    paused = store.pause(job.job_id)
+    receipt, _ = invoke(row())
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_AUTH
+    assert store.load(job.job_id) == paused
+    paused.paused = False
+    store.save(paused)
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO generations VALUES('new','fixture','fixture',NULL,0)")
+        db.execute("INSERT INTO generation_bindings VALUES('new','sqlite_vec_l3','{}')")
+        db.execute("UPDATE generations SET retired_at='fixture' WHERE generation_id='initial'")
+        db.execute("UPDATE memory_head SET generation_id='new'")
+    receipt, (superseded,) = invoke(row())
+    assert receipt == (0, 0, 0, 0, 1) and superseded["phase"] == "superseded" and not superseded["error"]
+    assert superseded["report"] == job.report and storage.current() == "new"
+
+
+def test_noexcept_postpublication_claim_checks_actual_catalogue_binding(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    job = SwapJob("published_claim", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial",
+                  phase=SwapPhase.COMMITTED, paused=True, error="paused", profile={"model_name": "fixture"})
+    store.save(job)
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id='initial'", (json.dumps(job.profile),))
+
+    def invoke(operation, payload):
+        command = [str(driver), str(tmp_path), str(int(operation)), json.dumps(payload), "fixture", "0", "0"]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        header, *data = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    code, (plan,) = invoke(SwapOperation.LAUNCH_PREPARE, {"job_id": job.job_id, "resume": True})
+    assert code == (0, 0, 0, 0, 0) and not plan["needs_source"]
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET profile_json='{}' WHERE generation_id='initial'")
+    claim = {"job_id": job.job_id, "resume": True, "head": plan["head"], "job_json": plan["job_json"],
+             "target_provider": job.target_provider, "profile": job.profile}
+    code, _ = invoke(SwapOperation.LAUNCH_CLAIM, claim)
+    assert code[0] == SwapStage.GUARD and code[2] == sqlite3.SQLITE_MISMATCH and code[4] == 0
+    assert store.load(job.job_id) == job
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id='initial'", (json.dumps(job.profile),))
+    code, (admitted,) = invoke(SwapOperation.LAUNCH_CLAIM, claim)
+    assert code == (0, 0, 0, 0, 1) and not json.loads(admitted["job_json"])["paused"]

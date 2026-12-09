@@ -105,6 +105,20 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION IndexSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        start = source.index("RecordFailure ==")
+        for name, guard, substitute, invariant in (
+            ("index_failure_stale_row", r"/\ token=row", "", "FailureExactRow"),
+            ("index_failure_false_completion", "phase'=(IF head=\"other\" THEN \"superseded\" ELSE \"indexing\")", "phase'=\"complete\"", "FailureSettlement"),
+        ):
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing failure mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / index_custody.name
+            module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION IndexSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

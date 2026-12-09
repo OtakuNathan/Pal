@@ -31,6 +31,12 @@ BEGIN_CALLABLE_GROUP(refresh_facet)
                   ::pal::native_v1::memory::index_refresh::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
 END_CALLABLE_GROUP
 
+// Committed migration indexing: read-only identity or one bounded batch.
+BEGIN_CALLABLE_GROUP(swap_index_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::index_refresh::Receipt, std::string, std::string,
+                  ::pal::native_v1::memory::index_refresh::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
+END_CALLABLE_GROUP
+
 // Scoped offline embedding provider facade, distinct from channel queues.
 BEGIN_CALLABLE_GROUP(open_embedding_facet)
     DECL_CALLABLE(int, std::string)

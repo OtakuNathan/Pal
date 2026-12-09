@@ -1,0 +1,121 @@
+#include "memory_swap_work.hpp"
+#include "pal_native/static_flow.hpp"
+#include <ctime>
+#include <openssl/crypto.h>
+#include <uv.h>
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native memory swap work requires explicit outcomes
+#endif
+namespace pal::native_v1::bootstrap::swap_work {
+struct WorkError {
+  int system;
+};
+}
+namespace flux_foundry {
+template <> struct awaitable_creating_error<pal::native_v1::bootstrap::swap_work::WorkError> {
+  static auto make() noexcept { return pal::native_v1::bootstrap::swap_work::WorkError{UV_ENOMEM}; }
+};
+template <> struct async_submission_failed_error<pal::native_v1::bootstrap::swap_work::WorkError> {
+  static auto make(int code) noexcept { return pal::native_v1::bootstrap::swap_work::WorkError{code}; }
+};
+template <> struct cancel_error<pal::native_v1::bootstrap::swap_work::WorkError> {
+  static auto make(cancel_kind) noexcept { return pal::native_v1::bootstrap::swap_work::WorkError{UV_ECANCELED}; }
+};
+}
+namespace pal::native_v1::bootstrap::swap_work {
+namespace {
+namespace l3 = memory::l3_inventory;
+namespace runner = memory::swap_runner;
+std::optional<std::string> stamp() noexcept {
+  auto now = std::time(nullptr);
+  std::tm time{};
+  char buffer[40]{};
+  if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
+  return std::string(buffer);
+}
+l3::Outcome status(std::string root, std::string id, l3::SwapControl action = l3::SwapControl::inspect, std::string timestamp = {}) {
+  auto directory = persistence::Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!directory.valid()) return l3::Fault{l3::Stage::catalogue, 0, errno};
+  return l3::swap_status(std::move(root), std::move(directory), {std::move(id), action, std::move(timestamp)});
+}
+Receipt execute(Command command) noexcept {
+  auto now = stamp();
+  if(!now) return {{}, {}, UV_EIO};
+  return std::visit(
+      [&](auto value) -> Receipt {
+        using T = decltype(value);
+        if constexpr(std::is_same_v<T, Start>) {
+          auto before = status(value.root, value.id);
+          if(!std::holds_alternative<l3::SwapStatusSnapshot>(before)) return {{}, std::move(before), 0};
+          auto result = runner::start(value.root, value.id, *now, std::move(value.facet));
+          auto after = status(value.root, value.id);
+          return {std::move(result), std::move(after)};
+        } else if constexpr(std::is_same_v<T, Pause>) {
+          auto observed = status(std::move(value.root), std::move(value.id), l3::SwapControl::pause, std::move(*now));
+          return {{}, std::move(observed)};
+        } else if constexpr(std::is_same_v<T, Next>) return {runner::next(std::move(value.batch), std::move(*now)), {}};
+        else return {runner::interrupt(std::move(value.batch), std::move(*now)), {}};
+      },
+      std::move(command));
+}
+struct Job {
+  uv_loop_t* loop;
+  Command command;
+};
+class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Receipt, WorkError> {
+  std::optional<Job> job_;
+  std::optional<Receipt> result_;
+  uv_work_t work_{};
+  static void work(uv_work_t* request) noexcept {
+    auto* self = static_cast<Awaitable*>(request->data);
+    self->result_.emplace(execute(std::move(self->job_->command)));
+    // The actual physical provider may use Python SSL on the libuv
+    // pool thread. Retire thread-local crypto state before the join.
+    OPENSSL_thread_stop();
+  }
+  static void joined(uv_work_t* request, int status) noexcept {
+    auto* self = static_cast<Awaitable*>(request->data);
+    self->job_.reset();
+    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+    else self->resume(async_result_type(flux_foundry::error_tag, WorkError{status ? status : UV_EIO}));
+  }
+
+public:
+  using async_result_type = flux_foundry::result_t<Receipt, WorkError>;
+  explicit Awaitable(flux_foundry::result_t<Job, WorkError>&& input) noexcept {
+    if(input.has_value()) job_.emplace(std::move(input.value()));
+  }
+  bool available() const noexcept { return bool(job_); }
+  int submit() noexcept {
+    work_.data = this;
+    auto code = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
+    if(code) {
+      job_.reset();
+      resume(async_result_type(flux_foundry::error_tag, WorkError{code}));
+    }
+    return 0;
+  }
+};
+struct Receiver {
+  using value_type = Awaitable::async_result_type;
+  Done* completion;
+  void emplace(value_type&& value) noexcept {
+    auto done = std::unique_ptr<Done>(completion);
+    (*done)(value.has_value() ? std::move(value.value()) : Receipt{{}, {}, value.error().system});
+  }
+};
+}
+Enqueue submit(uv_loop_s& loop, Command command, Done done) noexcept {
+  if(!done) return Enqueue::invalid;
+  static constexpr auto blueprint = flux_foundry::make_blueprint<Job, WorkError>() | ff_static::await_inline<Awaitable>() | flux_foundry::end();
+  auto completion = std::unique_ptr<Done>(new(std::nothrow) Done(std::move(done)));
+  if(!completion) return Enqueue::full;
+  auto runner = flux_foundry::make_runner_view(blueprint, Receiver{completion.get()});
+  auto* transferred = completion.release();
+  if(!runner(Job{&loop, std::move(command)})) {
+    delete transferred;
+    return Enqueue::full;
+  }
+  return Enqueue::queued;
+}
+}

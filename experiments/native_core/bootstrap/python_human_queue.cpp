@@ -332,15 +332,21 @@ public:
 class PythonRefreshOperation final : public memory::index_refresh::Operation {
   std::string module_;
   ReviewProviderSelection selection_;
+  const bool swap_;
 
 public:
-  PythonRefreshOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap = false)
+      : module_(std::move(module)), selection_(std::move(selection)), swap_(swap) {}
   memory::index_refresh::Receipt invoke(memory::index_refresh::Request request) noexcept override {
     using memory::index_refresh::Receipt;
     if(request.provider && *request.provider != selection_.provider) return {memory::index_refresh::Code::refused, {}, {}, "Unknown memory provider"};
     request.provider = selection_.provider;
     return checked(Receipt{memory::index_refresh::Code::unconfirmed, {}, {}, "Memory index refresh outcome unavailable or unconfirmed."}, [&] {
       auto module = module_.c_str();
+      if(swap_) {
+        auto port = portal::import_from<portal::import_symbols::swap_index_facet, Backend::context_t>(module);
+        return portal::call_swap_index_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
+      }
       auto port = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(module);
       return portal::call_refresh_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
     });
@@ -360,6 +366,10 @@ public:
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
     if(!refresh_) return {};
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
+  }
+  std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
+    if(!refresh_) return {};
+    return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_, true));
   }
 };
 namespace embedding = memory::embedding_resume;

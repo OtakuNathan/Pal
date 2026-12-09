@@ -13642,3 +13642,51 @@ Standalone executable and native resident drivers were rebuilt; nine
 actual standalone dialogue/index refresh regressions passed. Source
 admission remains refused at 18 old construction/effect sites; no
 production activation, remote CI or full runner acceptance.
+
+### Independent committed-generation Native swap worker
+
+An actual new Native worker path transfers an owning provider operation
+with the exact batch value through a constexpr FF/libuv work receipt.
+The physical language ABI 9 adds a scoped optional Portal symbol to the
+existing provider factory; the legacy manual index refresh contract is
+unchanged. Describe is read-only (zero-sized private request) and must
+match the real committed embedding profile before launch claim clears
+pause. Each batch is bounded to 32 physical rows and rechecks the exact
+job row, generation and profile before the effect. Native owns
+published precommit recovery and generated indexing transitions; durable
+failure/interruption record only the owned error field at the exact row
+or supersede the stale generation. No Python manager is constructed in
+this path. Work results preserve physical and durable submission
+observations; provider operation ownership is joined before its image
+retires. Added actual provider worker tests with the pinned legacy seed,
+loopback embedding responses and real Portal import: multi-batch,
+published recovery, joined pause, interruption, failure and explicit
+resume, identity mismatch, unpublished refusal, terminal no-op. The
+standalone worker path is real; common Resident slot/public resume,
+shutdown scheduling and automatic recovery still need integration, as
+does the full independent prepublication general-purpose provider
+migration. No production activation or remote CI.
+
+Validation: 17 actual independent worker/common dialogue/manual index
+refresh tests passed (including all 8 new worker modes). The direct
+no-exception durable index, worker-failure and published-claim cases
+passed three targeted tests including Memcheck for failure and index
+transactions. The generated phase relation matched 2816 exact
+transition/guard observations; actual TLC passed the expanded index
+custody model with six expected mutants and the existing launch model,
+four launch mutants and root publication/recovery models. Contract mypy
+(128 files), the physical Python facade and formal inventory passed.
+Initial unsuppressed physical worker Memcheck found SSL thread-local
+allocation losses; the worker now retires that state at the existing
+OpenSSL thread cleanup boundary. With a fixed Python hash seed of 7,
+actual two-batch worker and independent import-only process have exactly
+the same remaining third-party losses: 240 definite bytes in 3 blocks
+(pydantic-core), 0 indirect, 1696 possible in 15 blocks (rpds and
+pydantic-core), 8 error contexts, only standard FDs at exit. No native
+memory access failures were reported; this is not a whole-process clean
+Memcheck result and no loss was suppressed to claim a pass. Logs:
+`build/native-resident-cutover-direct/swap-worker-seeded-{import,physical}.log`.
+Final worker crypto-cleanup regression passed all eight fixtures; rebuilt
+the full selected extension and 86 focused bridge/portable/store/binding
+tests passed (19 deselected). Source admission remains refused at 18
+old construction/effect sites.

@@ -2546,3 +2546,15 @@ journal fields and preserves explicit failure/effect evidence. Neither
 a failed language load nor a provider failure triggers a portable
 retry. The general resident Memory owner and model/tool loop are
 separate admission gates.
+
+The physical language ABI 9 adds an optional committed-migration index
+facet to the existing provider factory. Manual `memory refresh-indexes`
+keeps the previous external contract. The independent `swap_work`
+constexpr FF blueprint launches, advances one physical batch, interrupts
+or joins a pause on a libuv work receipt. The durable runner owns exact
+row/head/profile, including published precommit recovery through the
+existing Jacquard phase relation; provider code owns only physical
+identity and indexing effects. The actual language worker driver proves
+this path without a Python Memory or turn owner. The common Resident's
+background slot/lifecycle and public resume route are still pending;
+this is not a mounted migration control or a complete release certificate.

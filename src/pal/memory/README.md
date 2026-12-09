@@ -840,3 +840,19 @@ releasing the worker lease, including cancellation during the commit
 acknowledgement. Provider I/O, the maintenance wake and redacted error
 recording remain on the existing manager; this is not yet an independent
 Native FF worker.
+
+The independent committed-generation runner now has a separate scoped
+physical index facet (`swap_index_facet`). Zero-size admission is a
+read-only provider identity observation, not a refresh; a batch is
+bounded to 32 rows, revalidates the committed identity and returns the
+actual counts. Its provider-only Python code cannot change a job or
+choose a generation. Native owns launch/claim, published-phase recovery,
+per-batch exact raw row admission, continuation, failure recording and
+interruption. The FF/libuv work adapter transfers the unique physical
+operation object with its exact batch value to the work lane and returns
+only after the receipt is joined. A slot owner can then dispatch the
+next batch or issue a joined pause; no Python MemorySwapManager is
+constructed in this worker path. The independent worker has been
+exercised with the actual physical Portal port, but the common Resident
+has not yet mounted its background slot, resume control or automatic
+recovery. Prepublication copy/fence/provider lifecycle remains separate.

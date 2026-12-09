@@ -175,3 +175,68 @@ def refresh_facet(root: str, generation: str, request: tuple[str | None, int, bo
     except Exception as error:
         logging.getLogger(__name__).error("Native memory index refresh outcome unconfirmed: %s", type(error).__name__)
         return 2, provider_id, "", "Memory index refresh outcome unconfirmed; inspect provider before retrying."
+
+
+def swap_index_facet(root: str, generation: str, request: tuple[str | None, int, bool],
+                     embedding_values: EmbeddingValues) -> tuple[int, str, str, str]:
+    """Only committed-provider physical facts; zero limit is read-only describe.
+
+    Native owns launch/claim, job progress, cancellation and terminal commit.
+    This private Portal symbol never changes a migration row or selects a
+    generation. It cannot be invoked through the human refresh limit parser.
+    """
+    provider_id, limit, retry_failed = request
+    if (provider_id != "sqlite_vec_l3" or type(limit) is not int or not 0 <= limit <= 32
+            or retry_failed is not True):
+        return 1, "", "", "Invalid memory swap index facet arguments"
+    storage = MemoryStorage(Path(root))
+    try:
+        if storage.committed_binding() != (generation, provider_id):
+            return 1, provider_id, "", "Memory swap index generation changed."
+        path = storage.path(generation)
+        if (not stat.S_ISREG(path.lstat().st_mode)
+                or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.lstat().st_mode)
+                or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+                or not stat.S_ISDIR(storage.root.lstat().st_mode)):
+            return 1, provider_id, "", "Memory swap index committed storage unavailable."
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        if embedding is None:
+            return 1, provider_id, "", "Memory swap index embedding configuration unavailable."
+        # A describe cannot claim a space, provision storage, advance the
+        # journal or ask the embedding service to generate vectors.
+        repo = storage.open(generation, read_only=True)
+        observer = None
+        try:
+            observer = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo,
+                                         embedding_provider=embedding, use_default_embedding=False, read_only=True)
+            identity = observer.migration_identity
+            if storage.committed_binding() != (generation, provider_id) or storage.generation_profile(generation) != identity:
+                return 1, provider_id, "", "Memory swap index provider identity differs from the committed profile."
+            if limit == 0:
+                return 0, provider_id, json.dumps({"profile": identity}, ensure_ascii=False), ""
+        finally:
+            if observer is not None:
+                observer.close()
+            else:
+                repo.close()
+        repository = storage.open(generation)
+        worker = None
+        try:
+            worker = SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repository,
+                                       embedding_provider=embedding, use_default_embedding=False)
+            if (storage.committed_binding() != (generation, provider_id)
+                    or worker.migration_identity != identity or storage.generation_profile(generation) != identity):
+                return 2, provider_id, "", "Memory swap index provider binding changed during opening."
+            result = worker.index_generation(generation, limit=limit)
+            report = {"profile": identity, "pending": result["pending"], "refreshed": result.get("refreshed", 0),
+                      "error": result.get("last_embedding_error", ""), "read_only": result.get("read_only", False)}
+            return 0, provider_id, json.dumps(report, ensure_ascii=False, allow_nan=False), ""
+        finally:
+            if worker is not None:
+                worker.close()
+            else:
+                repository.close()
+    except Exception as error:
+        logging.getLogger(__name__).error("Native memory swap index physical outcome unconfirmed: %s", type(error).__name__)
+        return 2, provider_id, "", "Memory swap index physical outcome unconfirmed; inspect before resuming."

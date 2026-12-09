@@ -25,6 +25,7 @@ class ReviewProviderFactory {
 public:
   virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
   virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept { return {}; }
+  virtual std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept { return {}; }
   virtual ~ReviewProviderFactory() = default;
 };
 }

@@ -1742,11 +1742,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         if(TARGET pal_native_resident_owner)
             # The common Resident composition does not link the old CLI
             # consumer or instantiate a second turn loop during cold startup.
-            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp bootstrap/memory_review_control.cpp)
+            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp bootstrap/memory_review_control.cpp bootstrap/memory_swap_work.cpp)
             target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_local_channel pal_native_dialogue_presentation
                 PRIVATE pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
             target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
-                ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence)
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence "${CMAKE_CURRENT_BINARY_DIR}/generated")
             if(PAL_NATIVE_BUILD_CHANNEL_LANGUAGE_EDGE)
                 find_package(Python3 3.11 COMPONENTS Interpreter Development.Embed REQUIRED)
                 add_library(pal_native_python_human_queue STATIC bootstrap/python_human_queue.cpp)
@@ -1768,7 +1768,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                     add_executable(native_python_channel_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/python_channel_driver.cpp)
                     target_link_libraries(native_python_channel_driver PRIVATE pal_native_python_human_queue pal_native_resident_bootstrap Python3::Python)
                     target_compile_definitions(native_python_channel_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
-                    target_include_directories(native_python_channel_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap)
+                    target_include_directories(native_python_channel_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap "${CMAKE_CURRENT_BINARY_DIR}/generated")
                     add_dependencies(native_python_channel_driver ${PAL_NATIVE_BUNDLE_IMAGES} native_physical_language_bad_abi)
                 endif()
             endif()
