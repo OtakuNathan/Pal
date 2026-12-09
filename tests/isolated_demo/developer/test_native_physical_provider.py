@@ -449,3 +449,9 @@ def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
         assert registry.submit_sleep_notice(successor, (4, request, target)) == -1
     finally:
         assert registry.close_queue(successor) == 0
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), -1, 0, 121, True])
+def test_physical_registration_rejects_invalid_lifecycle_interval(timeout):
+    with pytest.raises(ValueError, match="conflicting physical provider registration"):
+        PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), lambda *_: None, lifecycle_seconds=timeout),))

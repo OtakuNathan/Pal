@@ -339,3 +339,12 @@ The language image retains the loaded package declarations until
 retirement; online new-generation publication is a separate contract.
 This implements the installed package loading path, not an assertion
 that each shipped provider already supplies that contribution.
+
+The actual Telegram 0.3.6 provider implements the installed Native
+human text/image contribution. Physical settings are read only for
+the one selected endpoint; provider credentials and reply metadata
+never enter the semantic body. A registration may declare a bounded
+cold lifecycle interval (`lifecycle_seconds`, at most 120 seconds)
+for its own SDK startup and joined cleanup; this does not alter the
+native steady-state physical receipt deadline or grant additional
+presentation authority.

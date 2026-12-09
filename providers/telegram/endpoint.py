@@ -41,6 +41,16 @@ _TELEGRAM_MAX_MESSAGE_UTF16 = 4096
 _TYPING_REFRESH_SECONDS = 4.0
 
 
+def _is_format_rejection(error: Exception) -> bool:
+    # An explicit Telegram format rejection means that message was not
+    # accepted. A timeout or disconnected transport has unknown extent.
+    try:
+        from telegram.error import BadRequest
+    except ImportError:
+        return False
+    return isinstance(error, BadRequest) and "can't parse entities" in str(error).lower()
+
+
 @dataclass(frozen=True)
 class _FallbackBotCommand:
     command: str
@@ -1586,7 +1596,7 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
             try:
                 await self.application.bot.send_message(**kwargs)
             except Exception as exc:
-                if segment.parse_mode is None:
+                if segment.parse_mode is None or (self.physical_ingress_only and not _is_format_rejection(exc)):
                     self.last_delivery_error = str(exc)
                     raise ChannelDeliveryError(
                         str(exc) or "telegram message delivery failed",
@@ -2268,7 +2278,8 @@ class TelegramChannelEndpointFactory:
     channel_kind: str = "telegram"
     reload_modules: tuple[str, ...] = ()
 
-    def create(self, record: Any, *, runtime_root: Any) -> TelegramChannelEndpoint | None:
+    def create(self, record: Any, *, runtime_root: Any,
+               endpoint_type: type[TelegramChannelEndpoint] = TelegramChannelEndpoint) -> TelegramChannelEndpoint | None:
         metadata = dict(record.binding_metadata or {})
         endpoint = EndpointConfig(
             endpoint_id=record.endpoint_id,
@@ -2281,7 +2292,7 @@ class TelegramChannelEndpointFactory:
                 "preserve_code_blocks": bool(record.preserve_code_blocks),
             },
         )
-        runtime_endpoint = TelegramChannelEndpoint(
+        runtime_endpoint = endpoint_type(
             endpoint=endpoint,
             runtime_root=runtime_root,
             data_root=(

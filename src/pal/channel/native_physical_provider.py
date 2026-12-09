@@ -58,6 +58,7 @@ class PhysicalRegistration:
     factory: ProviderFactory
     interactive: bool = False
     sleep_notice: bool = False
+    lifecycle_seconds: float | None = None
 
 
 class PhysicalProviderRuntime:
@@ -192,6 +193,9 @@ class PhysicalProviderRegistry:
             if (
                 not registration.provider or not registration.version or not registration.kinds
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
+                or (registration.lifecycle_seconds is not None and
+                    (type(registration.lifecycle_seconds) not in (float, int)
+                     or not 0 < registration.lifecycle_seconds <= 120))
                 or registration.provider in self._registrations
                 or len(set(registration.kinds)) != len(registration.kinds)
                 or kinds.intersection(registration.kinds)
@@ -222,7 +226,7 @@ class PhysicalProviderRegistry:
         ):
             return -1
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
-        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice)
+        owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice)
         self._instances[ticket] = owner
         fd = owner.open()
         if fd >= 0 and registration.sleep_notice:

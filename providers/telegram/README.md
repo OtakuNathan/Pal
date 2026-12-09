@@ -70,3 +70,32 @@ provider updated directly on disk, use
 `manage_plugin(name="telegram", operation="reload")` at an idle boundary;
 rescan alone does not reload existing provider code. If online installation
 already activated the provider, do not reload it again.
+
+### Native physical contribution (0.3.6)
+
+This version also packages `native_physical.py` and declares its
+Native physical adapter in `provider.toml`. The existing legacy
+entrypoint remains unchanged. The independent Native Resident can mount
+the real installed provider through the explicitly bound language image
+without constructing the Python ChannelRuntime or provider manager.
+
+The contribution reuses Telegram's SDK polling, exact configured
+pairing and Markdown renderer. It preserves the update backlog at
+mount, forwards only normalized human text and inline image bytes
+(the channel owns identity, message/thread IDs and reply targets),
+uses the existing receipt reaction, and batches ordinary streaming
+text until its terminal physical delivery. The fixed Memory sleep
+notice uses the same exact observed reply authority. A failed or
+unconfirmed send is not acknowledged or automatically replayed; a
+plain-text formatting fallback is allowed only after a definite
+Telegram entity-parse rejection. SDK startup and shutdown require
+real receipts.
+
+This is an independent Native **human text/image** contribution, not
+the final production cutover. Non-image artifacts need the remaining
+Native artifact exposure contract and are explicitly refused. The
+legacy interaction/approval store is neither loaded nor consumed;
+old callbacks are explicitly refused in this mode. Native Memory
+review card presentation and the remaining status/UI parity are
+separate follow-up work. Do not activate this as a full legacy
+replacement before the common Resident release gates pass.

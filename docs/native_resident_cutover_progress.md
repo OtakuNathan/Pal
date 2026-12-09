@@ -14464,3 +14464,53 @@ the installed-package machinery is now actual, not a fixture plugin
 manifest substitute. Explicit cold language registry and final
 public Native service composition remain existing gates. No deployment
 or remote CI.
+
+### Actual installed Telegram human physical contribution
+
+Telegram provider 0.3.6 now ships the actual native physical contribution
+in its installed-package manifest and wheel. The selected physical
+facade reads only its exact endpoint's private settings in read-only
+mode, reuses the existing Telegram SDK polling and pairing, and
+preserves pending updates on mount. Native receives normalized human
+text or inline image bytes; provider credentials, file ID/path,
+actor and reply-target facts remain outside the semantic body. Rich
+image captions stay ordinary input rather than slash commands.
+Unpaired input never enters the Native queue. Unsupported non-image
+artifacts produce an explicit physical human refusal, not a
+caption-only successful turn.
+
+The provider sends its receipt reaction without accumulating a
+portable status outbox. Ordinary streaming fragments retain the
+existing Telegram batching behavior and terminal delivery waits on
+the actual SDK send. The fixed maintenance notice uses the exact
+already observed provider-owned handle. An ambiguous send failure
+is not replayed; a definite Telegram entity-parse rejection alone
+permits plain-text formatting fallback. Startup requires the actual
+polling/auth receipt, and failed SDK cleanup reports joined failure
+rather than falsely withdrawing physical ownership. Registration
+can supply a bounded cold lifecycle interval for SDK setup/retirement;
+it does not alter the common steady-state delivery credit/deadline.
+
+The native contribution does not initialize or consume the old
+interaction store or its legacy callback/input handlers. The actual
+Native graph is not yet a full artifact/UI/control replacement:
+non-image artifact exposure, Native Memory review card projection
+and remaining status/UI parity are open. The legacy provider
+entrypoint and ordinary legacy behavior remain unchanged.
+
+Actual installed Telegram package tests run the standalone Native
+executable and actual provider code against a private SDK substitute
+with no real credentials/network effects. They cover text/control,
+image and no-vision, unsupported attachment, pairing and opaque
+metadata isolation, startup failure, unknown-send failure, and
+cleanup failure; direct provider/queue tests check fixed maintenance
+notice, preview aggregation, and typed formatting fallback.
+Final related physical Channel regression: 92 passed; exact final
+Telegram subset rechecked (9 passed); legacy Telegram regression
+59 passed; release packaging 8 and import/port boundaries 15 passed.
+Strict contract mypy (132 files) and targeted provider mypy passed.
+Both private provider wheels built and passed existing artifact
+validation; the final Telegram wheel contains the exact native
+contribution and manifest. No real channel send, install, restart or
+production activation; the complete resident source/release gate
+remains open.
