@@ -217,12 +217,15 @@ def test_resume_refuses_unrelated_config_change_after_publication(stored_memory,
     assert 'untouched = "changed"' in config.read_text()
 
 
-def test_resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch):
+def _resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch, module=None):
     from pal.memory.embedding import OllamaEmbeddingProvider, build_ollama_embedding_provider_from_config
 
     root, storage, patch = stored_memory
     with (root / "config.toml").open("a") as stream:
         stream.write('embedding_ollama_remote_base_urls = ["http://remote:11434"]\n')
+    if module is not None:
+        from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+        storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(module))
     source = storage.current()
     monkeypatch.setattr(migration, "build_ollama_embedding_provider_from_config",
                         build_ollama_embedding_provider_from_config)
@@ -240,7 +243,7 @@ def test_resumed_ollama_migration_refuses_a_different_fallback_model(stored_memo
         return {"embeddings": [[1.0, 0.0] for _ in payload["input"]]}
 
     monkeypatch.setattr(OllamaEmbeddingProvider, "_request_json", request)
-    failed = migration.run_embedding_command(root, command("migrate", patch))
+    failed = migration.run_embedding_command(root, command("migrate", patch), storage=storage)
     assert failed["status"] == "error"
     assert "digest differs" in failed["state"]["error"]
     assert failed["state"]["model_digest"] == "primary-model"
@@ -248,12 +251,21 @@ def test_resumed_ollama_migration_refuses_a_different_fallback_model(stored_memo
     assert not local_batches
 
     local_digest = "primary-model"
-    completed = migration.run_embedding_command(root, command("resume"))
+    completed = migration.run_embedding_command(root, command("resume"), storage=storage)
     assert completed["status"] == "ok", completed
     assert completed["state"]["model_digest"] == "primary-model"
     assert completed["state"]["candidate_generation"] == failed["state"]["candidate_generation"]
     assert storage.current() == completed["state"]["candidate_generation"]
     assert len(local_batches) == 3  # Two documents and the verification query.
+
+
+
+def test_resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch):
+    _resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch)
+
+
+def test_native_resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch, native_module):
+    _resumed_ollama_migration_refuses_a_different_fallback_model(stored_memory, monkeypatch, native_module)
 
 
 @pytest.mark.parametrize("legacy_layout", ["generation", "monolithic"])
@@ -323,20 +335,12 @@ def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_
         stored_memory, native_module, monkeypatch, capsys):
     from pal.memory.cli import run_memory_cli_async
     from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
-    from pal.memory.native_generation_reindex import NativeGenerationReindex
-
     root, portable, patch = stored_memory
     monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
     storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(native_module))
     old = storage.current()
     storage.pin("reader")
-    original = NativeGenerationReindex.publish
-    calls = []
-    def observe(self, root, source, candidate, profile):
-        calls.append((source, candidate))
-        return original(self, root, source, candidate, profile)
-
-    monkeypatch.setattr(NativeGenerationReindex, "publish", observe)
+    monkeypatch.setattr(migration, "_resume", lambda *args, **kwargs: pytest.fail("portable orchestration invoked"))
     with portable.connection(write=True) as db:
         db.execute("CREATE TRIGGER refuse_clear BEFORE DELETE ON memory_settings WHEN OLD.key='frozen_generation' BEGIN SELECT RAISE(ABORT,'fixture'); END")
     args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
@@ -344,14 +348,18 @@ def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_
     assert asyncio.run(run_memory_cli_async(args)) == 2
     capsys.readouterr()
     state = migration._read_journal(root)
-    assert len(calls) == 1 and calls[0] == (old, state["candidate_generation"])
     assert state["stage"] == "publishing" and storage.current() == state["candidate_generation"]
+    with portable.connection() as db:
+        published_at = db.execute("SELECT published_at FROM generations WHERE generation_id=?", (state["candidate_generation"],)).fetchone()[0]
+    assert published_at
     assert storage.is_frozen(old) and storage.pinned("reader") == old
     with portable.connection(write=True) as db:
         db.execute("DROP TRIGGER refuse_clear")
     args = _build_parser().parse_args(["memory", "embedding", "resume", "--runtime-root", str(root), "--json"])
     assert asyncio.run(run_memory_cli_async(args)) == 0
-    assert len(calls) == 1 and not storage.is_frozen(old)
+    with portable.connection() as db:
+        assert db.execute("SELECT published_at FROM generations WHERE generation_id=?", (state["candidate_generation"],)).fetchone()[0] == published_at
+    assert not storage.is_frozen(old)
     assert storage.current() == state["candidate_generation"] and storage.pinned("reader") == old
     assert migration._read_journal(root)["stage"] == "completed"
     assert 'embedding_ollama_model_name = "new"' in (root / "config.toml").read_text()
@@ -361,35 +369,40 @@ def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_
 def test_native_configuration_receipt_survives_interrupted_migration(stored_memory, native_module, monkeypatch, capsys, after_commit):
     from pal.memory.cli import run_memory_cli_async
     from pal.memory.native_embedding_configuration import NativeEmbeddingConfiguration
+    from pal.memory.native_embedding_journal import NativeEmbeddingJournal, Operation
 
     root, storage, patch = stored_memory
     old = storage.current()
-    original = NativeEmbeddingConfiguration.settle
-    calls = []
-
-    def interrupt(self, root, patch, before, target):
-        calls.append((before, target))
-        if after_commit:
-            original(self, root, patch, before, target)
-        raise OSError("fixture interrupted configuration acknowledgement")
-
     monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
     monkeypatch.setattr(migration, "_write_config", lambda *args: pytest.fail("legacy config writer invoked"))
     monkeypatch.setattr(migration, "_render_config", lambda *args: pytest.fail("legacy config renderer invoked"))
-    monkeypatch.setattr(NativeEmbeddingConfiguration, "settle", interrupt)
+    monkeypatch.setattr(migration, "_resume", lambda *args, **kwargs: pytest.fail("legacy orchestration invoked"))
+    # Actual Native catalogue commit, followed by a refused fence settlement.
+    with storage.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_clear BEFORE DELETE ON memory_settings WHEN OLD.key='frozen_generation' BEGIN SELECT RAISE(ABORT,'fixture'); END")
     args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
                                        "--batch-size", "1", "--runtime-root", str(root), "--json"])
     assert asyncio.run(run_memory_cli_async(args)) == 2
     capsys.readouterr()
     state = migration._read_journal(root)
-    assert calls == [(state["config_before_digest"], state["config_target_digest"])]
-    assert state["stage"] == "configuring"
+    assert state["stage"] == "publishing"
     assert storage.current() == state["candidate_generation"] != old
+    with storage.connection(write=True) as db:
+        db.execute("DROP TRIGGER refuse_clear")
+    if after_commit:
+        # Reconstruct the exact durable boundary after configuration rename
+        # and before its final journal acknowledgement, using real owners.
+        from pal.memory.native_fence import NativeMemoryFenceRecovery
+        NativeMemoryFenceRecovery(native_module).recover(root)
+        journal = NativeEmbeddingJournal(native_module).session(root, recover=True)
+        state["stage"] = "configuring"
+        journal.save(Operation.PUBLISHED, state)
+        NativeEmbeddingConfiguration(native_module).settle(
+            root, state["patch"], state["config_before_digest"], state["config_target_digest"])
     config = root / "config.toml"
     assert migration._digest(config.read_text()) == state["config_target_digest" if after_commit else "config_before_digest"]
     inode = config.stat().st_ino
-
-    monkeypatch.setattr(NativeEmbeddingConfiguration, "settle", original)
+    monkeypatch.setattr(migration, "build_ollama_embedding_provider_from_config", lambda *args: pytest.fail("provider reopened after publication"))
     args = _build_parser().parse_args(["memory", "embedding", "resume", "--runtime-root", str(root), "--json"])
     assert asyncio.run(run_memory_cli_async(args)) == 0
     assert storage.current() == state["candidate_generation"]
@@ -474,3 +487,106 @@ def test_native_journal_lost_portal_receipt_requires_fresh_session(stored_memory
     assert recovered.state == state
     recovered.save(Operation.NOTE, {**state, "error": "recovered"})
     assert migration._read_journal(root)["error"] == "recovered"
+
+
+def test_native_resume_recovers_index_batch_without_recomputing_completed_batch(stored_memory, native_module, monkeypatch, capsys):
+    from pal.memory.cli import run_memory_cli_async
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    original = Embeddings.embed_documents
+    calls = []
+
+    def interrupt(self, texts):
+        calls.append(list(texts))
+        if len(calls) == 2:
+            raise RuntimeError("fixture transport interrupted")
+        return original(self, texts)
+
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    monkeypatch.setattr(migration, "_resume", lambda *args, **kwargs: pytest.fail("legacy orchestration invoked"))
+    monkeypatch.setattr(migration, "_verify", lambda *args: pytest.fail("legacy verification invoked"))
+    monkeypatch.setattr(Embeddings, "embed_documents", interrupt)
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    failed = migration._read_journal(root)
+    assert failed["stage"] == "reindexing" and failed["refreshed"] == 1
+    assert storage.current() == old
+    args = _build_parser().parse_args(["memory", "embedding", "resume", "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    completed = migration._read_journal(root)
+    assert completed["stage"] == "completed" and completed["candidate_generation"] == failed["candidate_generation"]
+    assert completed["refreshed"] == 2 and len(calls) == 4
+    assert calls[0] != calls[2]
+
+
+def test_native_numeric_coverage_refuses_zero_vectors(stored_memory, native_module, monkeypatch, capsys):
+    from pal.memory.cli import run_memory_cli_async
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    monkeypatch.setattr(Embeddings, "embed_documents", lambda self, texts: [[0.0, 0.0] for text in texts])
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    failed = migration._read_journal(root)
+    assert failed["stage"] == "reindexing" and "coverage" in failed["error"]
+    assert storage.current() == old
+
+
+def test_native_publication_rechecks_vector_proof_after_provider_retrieval(stored_memory, native_module, monkeypatch, capsys):
+    from pal.memory.cli import run_memory_cli_async
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    original = SQLiteVecL3Plugin._vector_candidates
+
+    def corrupt_after_retrieval(self, text, *, limit):
+        result = original(self, text, limit=limit)
+        self.repository.database.execute_sql("UPDATE memory_embedding_vec SET vector_blob=?", (b"[0.0,0.0]",))
+        return result
+
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    monkeypatch.setattr(SQLiteVecL3Plugin, "_vector_candidates", corrupt_after_retrieval)
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["state"]["stage"] == "publishing"
+    assert "memory_embedding_vec" in reply["state"]["error"]
+    assert reply["native_receipt"]["publication"] == 0
+    assert storage.current() == old and not storage.is_frozen(old)
+
+
+def test_native_embedding_facet_scope_does_not_retain_python_callback(stored_memory, native_module):
+    import gc
+    import sys
+    import weakref
+    from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+
+    root, portable, patch_file = stored_memory
+    storage = MemoryStorage(root, catalogue_initializer=NativeMemoryCatalogueInitialization(native_module))
+    patch = json.loads(patch_file.read_text())
+    journal = storage.catalogue_initializer.embedding_journal.session(root, recover=True)
+    migration._start(root, patch, migration._config_text(root),
+                     migration._identity(migration._target_config(root, patch)), storage=storage, journal=journal)
+
+    class Facet:
+        def __call__(self, request):
+            return (True, "", "", "", 0) if request[0] == 4 else (False, "fixture refusal", "", "", 0)
+
+    for _ in range(4):
+        facet = Facet()
+        before = sys.getrefcount(facet)
+        ref = weakref.ref(facet)
+        owner = native_module.EmbeddingMigration(str(root))
+        result = owner.resume(1, facet)
+        assert result[0] == 6 and "fixture refusal" in result[2]
+        assert sys.getrefcount(facet) == before
+        del owner, result, facet
+        gc.collect()
+        assert ref() is None
+    assert storage.current() == portable.current() == "initial"

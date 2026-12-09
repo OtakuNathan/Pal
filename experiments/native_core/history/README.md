@@ -712,3 +712,36 @@ The generated phase, dependent safety model, expected counterexamples
 and native relation grid are checked together; storage payload guards
 remain covered by the actual fixture and interruption tests rather
 than being assumed from the topology alone.
+
+### Native embedding resume coordinator
+
+`embedding_resume.hpp` is the actual synchronous offline coordinator.
+Under the existing offline runtime lease it opens and reconciles the
+journal, recovers abandoned generation fences, observes the exact source
+and configuration, reserves/snapshots the candidate, and advances the
+generated durable relation. The index provider is a single scoped
+type-erased `Facet` with owning values for open, prepare, refresh,
+representative retrieval and close. It cannot select a different
+generation or publish a journal/catalogue/configuration result. The
+Python Portal edge reacquires the GIL only for those declared calls;
+native storage operations execute outside it. No callback is retained
+after the operation returns.
+
+Native inventory determines whether another bounded refresh is needed
+and verifies observed progress. Native numeric coverage checks the
+actual ready row, profile fields, declared space dimension, finite
+nonzero vector and canonical primary coverage. The provider owns only
+its vector index implementation and representative retrieval. Before
+publication the provider repository closes; the existing reindex owner
+rechecks coverage under its exclusive candidate writer fence and proves
+the source/candidate content digest. Its other existing content-only
+publication contract remains explicit; the migration coordinator always
+selects complete embedding coverage. Post-publication recovery does not
+open a provider or repeat the publication. Configuration publication
+and the final journal acknowledgement use the preceding Native owners.
+
+The receipt preserves the exact journal extent and separate recovery,
+snapshot/reservation, seal/publication and configuration extents. An
+already completed run acknowledges its record without rewriting it.
+There is no new handwritten lifecycle topology; all the durable events
+are accepted through the EmbeddingMigrationPhase relation above.

@@ -2,10 +2,12 @@
 #include "generation_fence.hpp"
 #include "generation_seal.hpp"
 #include "generation_retention.hpp"
+#include "embedding_coverage.hpp"
 
 namespace pal::native_v1::memory::reindex {
 enum class Stage { complete, input, fence, lease, open, begin, verify, seal, write, commit, release, cleanup };
 using Extent = generation::Extent;
+enum class Verification { content_only, embedding_complete };
 struct Receipt {
   Stage stage = Stage::complete;
   int system = 0, sqlite = 0, cleanup = 0;
@@ -54,7 +56,8 @@ inline int validate_content(std::string source, std::string target, Receipt& res
   return old_proof.digest == new_proof.digest ? SQLITE_OK : SQLITE_CONSTRAINT;
 }
 }
-inline Receipt publish(std::string root, std::string source, std::string candidate, std::string profile, std::string stamp) {
+inline Receipt publish(std::string root, std::string source, std::string candidate, std::string profile, std::string stamp,
+                       Verification verification = Verification::content_only) {
   using namespace detail;
   Receipt result;
   result.generation = candidate;
@@ -116,7 +119,14 @@ inline Receipt publish(std::string root, std::string source, std::string candida
   auto opened = data::detail::open(target.path, true);
   if(auto* error = std::get_if<int>(&opened)) return finish(Stage::open, 0, *error);
   auto target_db = std::get<sqlite::Database>(std::move(opened));
-  code = profile_matches(target_db.get(), std::move(expected));
+  code = profile_matches(target_db.get(), expected);
+  if(code == SQLITE_OK && verification == Verification::embedding_complete) {
+    auto proof = embedding_coverage::verify(target_db.get(), std::move(expected));
+    if(auto* failed = std::get_if<int>(&proof)) {
+      code = *failed;
+      result.table = "memory_embedding_vec";
+    }
+  }
   if(auto error = generation::detail::close(target_db); error && !result.cleanup) result.cleanup = error;
   if(code != SQLITE_OK || result.cleanup) return finish(Stage::verify, 0, code);
   if((code = validate_content(root + "/memory/generations/" + source + "/memory.sqlite3", target.path, result)) != SQLITE_OK)

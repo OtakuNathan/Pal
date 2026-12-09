@@ -1,0 +1,2 @@
+#include "execution_file_scope_import.def"
+#include "embedding_resume_import.def"

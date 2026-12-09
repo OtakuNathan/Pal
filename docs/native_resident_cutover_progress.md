@@ -10965,3 +10965,76 @@ model/embedding request. The provider/index execution and high-level
 migration orchestration, and the full standalone resident composition
 remain open; this is the completed durable journal owner, not a claim
 that the entire Memory service is migrated.
+
+### Actual Native embedding resume with a scoped provider facet
+
+The admitted offline migration and upgrade now hand one scoped
+SQLiteVec index facet to the C++ resume coordinator. The actual
+coordinator owns journal recovery, abandoned fence recovery, source and
+config observation, native candidate snapshot/reservation, the
+inventory-driven bounded refresh loop and progress receipts, native
+numeric vector/identity/primary-coverage verification, publication,
+configuration settlement and terminal journal acknowledgement. It also
+closes the provider repository before acquiring the native publication
+writer exclusion. This is the same actual owner used by the
+independent recovery driver, not a diagnostic reproduction. Native
+resume refuses a missing provider on an unpublished candidate and does
+not open one after catalogue publication. The old portable Python
+resume cannot accept Native storage.
+
+The existing SQLiteVec implementation provides open, prepare, refresh,
+representative retrieval and close through one typed Portal callable.
+It owns the provider-specific index and model digest behavior, not
+migration decisions. The C++ owner evaluates actual inventory and
+requires decreasing pending work; it validates vector dimensions,
+profile fields, nonzero finite values and complete canonical primary
+coverage. The native publication owner rechecks that proof under the
+exclusive candidate writer fence after retrieval and proves the
+source/candidate content digest. Its other existing content-only
+publication contract remains separate and explicit. The native receipt
+keeps journal, snapshot/reservation, seal/publication, config and
+recovered-fence extents separate.
+
+The actual exception-disabled standalone driver, independent Native
+executable and Release Portal edge rebuilt. 83 standalone journal,
+configuration, L3 and resume cases passed; 67 actual focused Memory,
+generation, catalogue, role-memory and callback ownership cases
+passed. These include failure after a catalogue commit, config-before/
+after-rename recovery without provider reopening, interrupted batches
+without recomputing the completed batch, pinned Ollama fallback
+identity using intercepted fixture transport, zero vector refusal,
+and corruption after provider retrieval refused by the publication
+fence. The shared inventory projection now has one implementation.
+Mypy (124 files) and 22 architecture/ownership checks passed. The
+existing generated Jacquard relation and actual TLC safety checks
+passed again, including all 48 relation observations and three
+expected mutants. No new state topology.
+
+All five standalone resume cases passed with Valgrind definite/
+indirect/possible-loss and access-error gating. The full actual Python
+provider/Portal regression under unsuppressed Valgrind passed its
+functional assertion but **did not pass the whole-process loss gate**:
+4,004,318 bytes definite, 1,902,052 possible, zero indirect, compared
+to the separately executed portable Python regression with the same
+extension loaded (3,647,650 definite, 1,885,785 possible, zero indirect).
+Two possible-loss records in Python allocation stacks included the new
+callback frame (56 and 2,408 bytes); no definite-loss record included
+that frame, and no invalid-read/write/uninitialized diagnostics were
+reported in the new full-path log. The import-only minimal Python
+baseline also reports loss. In isolated actual Portal calls with no
+third-party provider imports, one versus 32 complete callback/refusal
+lifetimes had *identical* Memcheck counts (165,175 definite,
+432 possible, zero indirect, 172,777 reachable); every callback
+returned to its initial Python reference count and was collectible.
+The extra minimal baseline allocations were in Python frames, not
+growing per callback. This is evidence against a retained native
+callback, not a certification of whole-process Python provider leak
+freedom; the unsuppressed full-path discrepancy remains open. Logs
+are retained in the private full build directory under
+`embedding-resume-*-memcheck.log`. No suppressions were added.
+
+Initial plan/run declaration assembly is still performed at the
+existing cold Python CLI/upgrade edge before the Native journal start;
+the actual provider/index implementation remains a plugin facet.
+The independent full resident composition and release acceptance
+remain open. No online provider request, production activation or push.

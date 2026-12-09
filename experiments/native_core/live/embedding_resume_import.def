@@ -1,0 +1,3 @@
+BEGIN_CALLABLE_GROUP(embedding_index_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::embedding_resume::Reply, ::pal::native_v1::memory::embedding_resume::Request)
+END_CALLABLE_GROUP

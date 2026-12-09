@@ -765,3 +765,14 @@ The C++ journal validates the generated phase relation, exact predecessor
 digest, immutable run/candidate fields and actual publication/configuration
 facts before committing. A mirror failure after head commit is explicit;
 resume repairs the mirror rather than resubmitting an uncertain write.
+
+`MEMORY_EMBEDDING_RESUME_ENABLED=1` admits the complete Native resume
+coordinator. The actual offline migration/upgrade hands it one bounded
+SQLiteVec embedding facet. The facet prepares and refreshes its own
+indexes, performs its provider-specific pinned model identity/retrieval
+operations and closes its repository; Native owns candidate allocation,
+inventory-driven progress, vector/data verification, catalogue
+publication, configuration settlement and the durable phase decisions.
+The portable Python resume implementation is no longer callable with an
+admitted Native storage owner. No new public tool or provider transport
+is introduced.
