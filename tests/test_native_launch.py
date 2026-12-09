@@ -37,10 +37,41 @@ def test_native_run_error_never_enters_mixed_or_legacy_owner(tmp_path, monkeypat
         patch("pal.native_launch.os.execv", side_effect=FileNotFoundError("missing bundle")) as replace,
     ):
         assert main() == 2
-    replace.assert_called_once_with(binary, [str(binary), "run", "--runtime-root", str(tmp_path)])
+    replace.assert_called_once_with(binary, [str(binary), "run", "--runtime-root", str(tmp_path),
+                                             "--installed-language-python", str(Path(sys.executable).absolute()),
+                                             "--installed-language-path", str(Path(native_launch.__file__).resolve().parents[1])])
     legacy.assert_not_called()
     assert "native resident executable is unavailable" in capsys.readouterr().err
     assert not (tmp_path / "pal.sqlite3").exists()
+
+
+def test_native_language_location_preserves_venv_launcher_and_ignores_ambient_paths(tmp_path, monkeypatch):
+    system = tmp_path / "system-python"
+    system.touch()
+    venv = tmp_path / "venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.symlink_to(system)
+    monkeypatch.setattr(sys, "executable", str(venv))
+    monkeypatch.setenv("PATH", str(tmp_path / "unrelated"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "unrelated"))
+    assert native_launch.installed_language_location() == (
+        str(venv), str(Path(native_launch.__file__).resolve().parents[1]),
+    )
+
+
+def test_unavailable_language_location_does_not_execute_or_fall_back(tmp_path, monkeypatch, capsys):
+    binary = tmp_path / "pal-native"
+    monkeypatch.setattr(sys, "executable", "")
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: binary)
+    monkeypatch.setattr(sys, "argv", ["pal", "run", "--runtime-root", str(tmp_path), "--native-core"])
+    with (
+        patch("pal.native_launch.os.execv") as replace,
+        patch("pal.main._run_resident", new_callable=AsyncMock) as legacy,
+    ):
+        assert main() == 2
+    replace.assert_not_called()
+    legacy.assert_not_called()
+    assert "native language location is unavailable" in capsys.readouterr().err
 
 
 def test_explicit_legacy_run_ignores_native_installation(tmp_path, monkeypatch):

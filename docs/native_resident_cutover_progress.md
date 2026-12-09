@@ -14656,3 +14656,42 @@ adapter, installed Telegram and model switch/recovery tests passed;
 strict mypy (132), formal inventory and diff checks passed. No new
 state-machine topology. Source admission still reports 18 legacy
 composition/effect sites. No deployment or actual Telegram messages.
+
+### Combined Native owner verification (physical image ABI 16)
+
+Coherent build at development commit 2085293e, directory
+`build/native-resident-cutover-direct`: GCC Release, Lease checking
+enabled, exception-disabled model targets, independent resident,
+HTTP, IR and physical language image. Rebuilt all 84 outstanding
+targets and ran the complete registered native CTest inventory:
+115/115 passed. Four actual shape images, independent SDK and stream
+corpus regression: 420 passed, no skipped tests. Re-ran the seven
+selected actual TLC cases for Channel hub/provider cleanup and Memory
+maintenance/ownership with the hash-verified v1.7.4 jar; four safety
+models and three expected counterexamples passed, in addition to
+the generated-relation inventory. This is not the full TLC suite.
+
+Unsuppressed Valgrind run of the actual independent common Resident
+socket dialogue, model/configuration operations, startup/restore and
+exit passed twice with zero definite, indirect or possible loss,
+zero reported memory-access errors and zero suppressions. The process
+still retained 3,523 bytes in 12 blocks (dynamic loader/CCTZ cache);
+this is not a whole-live-plugin Memcheck certificate. The previously
+isolated third-party Python image import losses remain an explicit
+separate release issue. Logs: /tmp/pal-native-cutover-stage-combined-build.log,
+/tmp/pal-native-cutover-stage-combined-ctest.log,
+/tmp/pal-native-stage-common-memcheck.log,
+/tmp/pal-native-stage-shapes.log, /tmp/pal-native-stage-tlc.log.
+
+The public thin launcher now supplies the exact installation's Python
+launcher spelling and Pal package root as optional installed-language
+location facts at the native exec boundary. It imports no old business
+owner and cannot resolve Python via ambient PATH/PYTHONPATH. This is
+only the future installed graph's location handoff; native admission
+still owns whether any language image is initialized. Missing location
+refuses without Python fallback. The actual incomplete public `run`
+continues to refuse before touching the runtime; it is not switched to
+the partial dialogue graph. Public launch, source audit and native
+configuration handoff suite: 36 passed with the pinned legacy oracle
+provided. Strict contract mypy (132) and diff checks passed. Source
+admission remains refused at 18 old composition/effect sites.

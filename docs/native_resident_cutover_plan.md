@@ -1,6 +1,8 @@
 # Native Resident 完整切换计划
 
-状态：**计划，尚未实施**。审计起点：Native 开发线 `c0a3e795`，
+状态：**施工中，正式切换尚未验收**。实际模块与验证记录见
+[迁移进展](native_resident_cutover_progress.md)，以本计划的完整完成门为准。
+审计起点：Native 开发线 `c0a3e795`，
 独立 Python `legacy` 基线 `27874658`。施工前重新固定提交、依赖与测试环境，
 保留正在进行的 File Registry 和其他未提交工作。
 

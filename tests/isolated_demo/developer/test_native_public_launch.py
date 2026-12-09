@@ -38,6 +38,9 @@ def replace(path, argv):
         "pal.main", "pal.native_launch", "pal.cli_paths",
     }, sorted(k for k in sys.modules if k.startswith("pal."))
     assert "_pal_native_resident" not in sys.modules
+    assert argv == [binary, "run", "--runtime-root", root,
+                    "--installed-language-python", str(Path(sys.executable).absolute()),
+                    "--installed-language-path", str(Path(source).resolve())], argv
     actual(path, argv)
 native_launch.os.execv = replace
 sys.argv = ["pal", "run", "--runtime-root", root] + (["--native-core"] if explicit == "1" else [])

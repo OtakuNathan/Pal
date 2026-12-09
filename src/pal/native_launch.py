@@ -28,10 +28,29 @@ def requested_native(requested: bool | None, executable: Path) -> bool:
     return os.path.lexists(executable) or find_spec("_pal_native_resident") is not None
 
 
+def installed_language_location() -> tuple[str, str]:
+    """Locate the optional language image in this installation, not ambient PATH/PYTHONPATH."""
+    if not sys.executable:
+        raise ValueError("installed Python executable is unavailable")
+    # Preserve the venv launcher spelling. Resolving its symlink would
+    # identify the system interpreter instead of the selected installation.
+    return str(Path(sys.executable).absolute()), str(Path(__file__).resolve().parents[1])
+
+
 def launch(executable: Path, root: Path) -> int:
     """Replace this process; never launch the Python business host on error."""
     try:
-        os.execv(executable, [str(executable), "run", "--runtime-root", str(root)])
+        python, package_root = installed_language_location()
+    except (OSError, ValueError) as exc:
+        print(f"Pal native language location is unavailable: {exc}. "
+              "Use --python-core for explicit rollback.", file=sys.stderr)
+        return 2
+    # The executable owns the installed declaration check and can leave
+    # this optional language image uninitialized for an entirely native graph.
+    try:
+        os.execv(executable, [str(executable), "run", "--runtime-root", str(root),
+                             "--installed-language-python", python,
+                             "--installed-language-path", package_root])
     except OSError as exc:
         print(f"Pal native resident executable is unavailable at {executable}: {exc}. "
               "Use --python-core for explicit rollback.", file=sys.stderr)
