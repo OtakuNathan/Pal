@@ -8,6 +8,7 @@
 #include "../config/plugin_batch.hpp"
 #include "../config/plugin_management.hpp"
 #include "../config/plugin_retirement.hpp"
+#include "../config/plugin_scope_cleanup.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
@@ -81,6 +82,28 @@ public:
   Step lookup(Number correlation) const { return compatible_ ? owner_.lookup(correlation.value) : Step{Code::unavailable}; }
   unsigned close(Number ticket) { return static_cast<unsigned>(compatible_ ? owner_.close(ticket.value) : Code::unavailable); }
   Number active() const noexcept { return {owner_.active()}; }
+};
+
+class PluginScopeCleanup {
+  using Owner = ::pal::native_v1::config::plugin_scope_cleanup::Owner;
+  using Slot = ::pal::native_v1::config::plugin_scope_cleanup::Slot;
+  using View = ::pal::native_v1::config::plugin_scope_cleanup::View;
+  using Claim = ::pal::native_v1::config::plugin_scope_cleanup::Claim;
+  using Settlement = ::pal::native_v1::config::plugin_scope_cleanup::Settlement;
+  using Number = ::pal::native_v1::config::plugin_scope_cleanup::Number;
+  using Code = ::pal::native_v1::config::plugin_scope_cleanup::Code;
+  Owner owner_;
+  bool compatible_;
+
+public:
+  explicit PluginScopeCleanup(unsigned version) noexcept : compatible_(version == 1) {}
+  Slot head() const { return compatible_ ? owner_.head() : Slot{Code::unavailable}; }
+  Slot lookup(Number token) const { return compatible_ ? owner_.lookup(token.value) : Slot{Code::unavailable}; }
+  View read() const { return compatible_ ? owner_.read() : View{Code::unavailable}; }
+  Slot push(Number token) { return compatible_ ? owner_.push(token.value) : Slot{Code::unavailable}; }
+  Slot begin(Claim claim) { return compatible_ ? owner_.begin(claim) : Slot{Code::unavailable}; }
+  Slot settle(Settlement value) { return compatible_ ? owner_.settle(std::move(value)) : Slot{Code::unavailable}; }
+  Slot settlement(Claim claim) const { return compatible_ ? owner_.settlement(claim) : Slot{Code::unavailable}; }
 };
 
 class PluginCleanup {

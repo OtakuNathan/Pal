@@ -13,6 +13,7 @@ from pal.plugins.native_attach import AttachOwner, NativeAttachCoordinator
 from pal.plugins.native_batch import BatchOwner, NativeBatchCoordinator, GraphNode
 from pal.plugins.native_management import ManagementOwner, NativeManagementCoordinator
 from pal.plugins.native_retirement import RetirementOwner, NativeRetirementCoordinator
+from pal.plugins.native_scope_cleanup import ScopeCleanupOwner, NativeScopeCleanup
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -90,6 +91,8 @@ class _Module(Protocol):
     PLUGIN_BATCH_ENABLED: int
     PLUGIN_MANAGEMENT_ENABLED: int
     PLUGIN_RETIREMENT_ENABLED: int
+    PLUGIN_SCOPE_CLEANUP_ENABLED: int
+    def PluginScopeCleanup(self, version: int) -> ScopeCleanupOwner: ...
     def PluginRetirement(self, version: int) -> RetirementOwner: ...
     def PluginManagement(self, version: int) -> ManagementOwner: ...
     def PluginBatch(self, version: int) -> BatchOwner: ...
@@ -133,7 +136,8 @@ class NativePluginData:
     def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner],
                  membership_factory: Callable[[int], MembershipOwner],
                  cleanup_factory: Callable[[int], CleanupOwner], attach_factory: Callable[[int], AttachOwner],
-                 batch_factory: Callable[[int], BatchOwner], management_factory: Callable[[int], ManagementOwner], retirement_factory: Callable[[int], RetirementOwner]) -> None:
+                 batch_factory: Callable[[int], BatchOwner], management_factory: Callable[[int], ManagementOwner], retirement_factory: Callable[[int], RetirementOwner],
+                 scope_cleanup_factory: Callable[[int], ScopeCleanupOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
         self._registration_factory = registration_factory
@@ -143,6 +147,12 @@ class NativePluginData:
         self._batch_factory = batch_factory
         self._management_factory = management_factory
         self._retirement_factory = retirement_factory
+        self._scope_cleanup_factory = scope_cleanup_factory
+
+    def scope_cleanup(self) -> NativeScopeCleanup:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativeScopeCleanup(self._scope_cleanup_factory(1))
 
     def retirement_coordinator(self) -> NativeRetirementCoordinator:
         if self.closed:
@@ -313,6 +323,10 @@ class NativePluginDataFactory:
             lambda: ((native.PLUGIN_RETIREMENT_ENABLED,), native.PluginRetirement),
             (1,), "native plugin retirement contract unavailable")
 
+        self._scope_cleanup_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_SCOPE_CLEANUP_ENABLED,), native.PluginScopeCleanup),
+            (1,), "native plugin scope cleanup contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
         return NativePluginData(self._factory(str(database.resolve())), self._registration_factory,
-                                self._membership_factory, self._cleanup_factory, self._attach_factory, self._batch_factory, self._management_factory, self._retirement_factory)
+                                self._membership_factory, self._cleanup_factory, self._attach_factory, self._batch_factory, self._management_factory, self._retirement_factory, self._scope_cleanup_factory)

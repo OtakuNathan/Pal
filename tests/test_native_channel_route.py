@@ -226,6 +226,8 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.plugin_host._batch._owner.active() == 0
             assert handle.plugin_host._management is not None and handle.plugin_host._management.active() == 0
             assert handle.plugin_host._retirement is not None and handle.plugin_host._retirement.active() == 0
+            from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+            assert all(isinstance(item.scope.cleanup_stack, NativeScopeCleanup) for item in handle.plugin_host.generations.values())
             code, members = membership._owner.read()
             assert code == 0
             assert {name: number for name, kind, _, number, _ in members if kind == 1} == {

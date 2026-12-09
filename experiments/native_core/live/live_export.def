@@ -1230,6 +1230,31 @@ BEGIN_CLASS(pal_live, PluginRetirement)
 END_CLASS
 
 // Exact per-generation logical cleanup phase and diagnostics.
+BEGIN_CLASS(pal_live, PluginScopeCleanup)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(head)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::View)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(push)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Claim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Settlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settlement)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Claim)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, PluginCleanup)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)

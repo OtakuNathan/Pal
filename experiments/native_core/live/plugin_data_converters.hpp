@@ -336,6 +336,42 @@ template <> struct py_backend::converter<plugin_retirement::Step> {
                       static_cast<int>(value.detail.result), errors.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
   }
 };
+
+namespace scope_cleanup = ::pal::native_v1::config::plugin_scope_cleanup;
+template <> struct py_backend::converter<scope_cleanup::Claim> {
+  static optional<scope_cleanup::Claim> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), token = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!ticket || !token || !seq) return {};
+    return scope_cleanup::Claim{*ticket, *token, *seq};
+  }
+};
+template <> struct py_backend::converter<scope_cleanup::Settlement> {
+  static optional<scope_cleanup::Settlement> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), token = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2)), outcome = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+    auto diagnostic = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
+    if(!ticket || !token || !seq || !outcome || *outcome > 2 || !diagnostic) return {};
+    return scope_cleanup::Settlement{{*ticket, *token, *seq}, static_cast<scope_cleanup::Outcome>(*outcome), std::move(*diagnostic)};
+  }
+};
+template <> struct py_backend::converter<scope_cleanup::Slot> {
+  static PyObject* to(context_t& ctx, scope_cleanup::Slot value) {
+    return history_py_detail::checked(Py_BuildValue("(iKKKiN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket),
+                                                    static_cast<unsigned long long>(value.token), static_cast<unsigned long long>(value.sequence),
+                                                    static_cast<int>(value.state), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
+template <> struct py_backend::converter<scope_cleanup::View> {
+  static PyObject* to(context_t&, scope_cleanup::View value) {
+    py_backend::object_ref tokens(history_py_detail::checked(PyTuple_New(value.tokens.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.tokens.size(); ++i)
+      PyTuple_SET_ITEM(tokens.get(), i, history_py_detail::checked(PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(value.tokens[i]))));
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), tokens.release()));
+  }
+};
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
     if(!catalog_py_detail::tuple(raw, 6)) return {};

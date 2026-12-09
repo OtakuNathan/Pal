@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_SCOPE_CLEANUP_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="scope cleanup contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_SCOPE_CLEANUP_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_RETIREMENT_ENABLED", 0)
     with pytest.raises(RuntimeError, match="retirement contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -247,6 +251,8 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         from pal.core.registration_state import RegistrationPhase
         from pal.plugins.native_data import NativeRegistrationState
         scopes = [item.scope for item in host.generations.values()]
+        from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+        assert all(isinstance(scope.cleanup_stack, NativeScopeCleanup) and scope.cleanups is scope.cleanup_stack for scope in scopes)
         assert all(isinstance(scope.registration, NativeRegistrationState) and
                    scope.registration.phase is RegistrationPhase.ACTIVE for scope in scopes)
         assert host.detach("fixture_base")["status"] == RuntimeStatus.OK
@@ -1051,3 +1057,89 @@ def test_native_retirement_matches_actual_portable_reversible_and_committed_hold
                 data.close()
             db.close()
     assert outcomes[0] == outcomes[1]
+
+
+def test_native_scope_cleanup_recovers_exact_receipts_without_replaying(native_module, caplog):
+    from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+    owner = native_module.PluginScopeCleanup(1)
+
+    class LostReceipts:
+        def __init__(self):
+            self.lose_push = self.lose_begin = self.lose_settle = True
+
+        def read(self):
+            return owner.read()
+
+        def head(self):
+            return owner.head()
+
+        def lookup(self, value):
+            return owner.lookup(value)
+
+        def settlement(self, value):
+            return owner.settlement(value)
+
+        def push(self, value):
+            result = owner.push(value)
+            if self.lose_push:
+                self.lose_push = False
+                raise RuntimeError("fixture lost registration")
+            return result
+
+        def begin(self, value):
+            result = owner.begin(value)
+            if self.lose_begin:
+                self.lose_begin = False
+                raise RuntimeError("fixture lost claim")
+            return result
+
+        def settle(self, value):
+            result = owner.settle(value)
+            if self.lose_settle:
+                self.lose_settle = False
+                raise RuntimeError("fixture lost settlement")
+            return result
+
+    stack = NativeScopeCleanup(LostReceipts())
+    calls = []
+    def earlier():
+        calls.append("earlier")
+    def later():
+        calls.append("later")
+        assert "already in progress" in stack.close(lambda _: None)[0]
+    stack.register(earlier)
+    stack.register(later)
+    assert list(stack) == [earlier, later]
+    assert stack.close(lambda _: None) == []
+    assert stack.close(lambda _: None) == [] and calls == ["later", "earlier"]
+    assert not stack and owner.read() == (0, ())
+    assert all(f"native scope cleanup {label}" in caplog.text for label in ("registration", "claim", "settlement"))
+
+
+def test_native_scope_cleanup_retains_unknown_settlement(native_module):
+    from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+    owner = native_module.PluginScopeCleanup(1)
+
+    class UnknownSettlement:
+        def read(self): return owner.read()
+        def head(self): return owner.head()
+        def lookup(self, value): return owner.lookup(value)
+        def push(self, value): return owner.push(value)
+        def begin(self, value): return owner.begin(value)
+        def settle(self, value):
+            owner.settle(value)
+            raise RuntimeError("fixture unknown settlement")
+        def settlement(self, value):
+            raise RuntimeError("fixture observation unavailable")
+
+    stack = NativeScopeCleanup(UnknownSettlement())
+    calls = []
+    callback = lambda: calls.append("once")
+    stack.register(callback)
+    with pytest.raises(RuntimeError, match="unknown settlement"):
+        stack.close(lambda _: None)
+    assert owner.read() == (0, ()) and list(stack._payloads.values()) == [callback]
+    with pytest.raises(RuntimeError, match="receipt remains unconfirmed"):
+        stack.close(lambda _: None)
+    assert calls == ["once"]
+    assert native_module.PluginScopeCleanup(0).read()[0] == 4

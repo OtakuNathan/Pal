@@ -12230,3 +12230,51 @@ reachable, 36 suppressed bytes). Logs:
 The physical extension scope publication/withdrawal/cleanup callbacks
 and full independent Bootstrap graph remain open. No production
 activation, push or remote CI.
+
+### Actual Native PluginScope deferred cleanup stack
+
+All selected Native scopes now bind required scope-cleanup ABI 1.
+C++ owns the deferred LIFO roster, non-reused callback ticket,
+exact attempt sequence, Ready/Invoking/Waiting/Checking/Done phase
+and the last exact settlement. Python retains only bound callback
+payloads and already returned language futures. A pending future
+is joined by observing that same future, never rerunning the
+callback while it waits. Failure retains the head and all earlier
+dependencies; success releases the exact opaque payload only after
+its Native receipt. Reentrant cleanup and registration during an
+in-flight head refuse; a missing conversion receipt reconciles
+only the exact registered token, claim or settlement. Unknown
+receipts retain the binding and refuse further cleanup. Native
+scope `cleanups` becomes a borrowed read-only inspection sequence;
+the portable declaration and `scope.defer` callback API are preserved.
+
+Jacquard supplies PluginScopeCleanupPhase. Actual generated relation
+conformance and TLC passed two positive checks and six expected
+mutants for wrong callback/sequence, LIFO, early pop, pending
+re-invocation and lost waiting token. The finite model covers two
+callbacks and bounded receipt attempts, not arbitrary Python future
+semantics. The standalone driver covers registration, exact pending
+poll, retry, duplicate/stale claims and clean retirement.
+Log: `build/native-resident-cutover-direct/plugin-scope-cleanup-tlc.log`.
+
+190 first focused regressions passed, and 321 final focused cases
+passed against the actual rebuilt rich Portal extension. The selected
+Bootstrap verifies actual per-scope Native ownership. The portable
+and Native scope tests both exercise an already scheduled Future,
+failed future followed by retry, same-loop task cancellation and
+dependency retention. Actual Portal lost registration/claim/settlement
+and unknown receipt tests prove callbacks are not repeated.
+Exception-disabled GCC CTest and Clang C++20 driver, 15 boundary
+tests and contract mypy (128 files plus two direct adapters) passed.
+
+Valgrind: independent native driver freed every allocation. The
+actual Portal adapter ran 32 scope owner lifetimes and 1024 pairs of
+LIFO callbacks with actual pending Python futures and repeated polls,
+zero definite/indirect/possible loss and zero access errors (628397
+reachable, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-scope-cleanup-memcheck.log`,
+`build/native-resident-cutover-full/plugin-scope-cleanup-portal-memcheck.log`.
+
+The generic physical registration and rollback orchestration and
+complete independent extension/bootstrap graph are still open.
+No production activation, push or remote CI.

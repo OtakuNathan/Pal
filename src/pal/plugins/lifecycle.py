@@ -5,7 +5,9 @@ import inspect
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, Protocol, TypeVar, overload, cast
+from collections.abc import Sequence
+from pal.plugins.native_scope_cleanup import NativeScopeCleanup
 
 from pal.shared.ports import PortKey
 from pal.shared.diagnostics import exception_report
@@ -196,13 +198,18 @@ class StagedMainContext:
 class PluginScope:
     core_context: Any
     plugin_id: str
-    cleanups: list[Cleanup] = field(default_factory=list)
+    cleanups: Sequence[Cleanup] = field(default_factory=list)
     handle: ModuleHandle | None = None
     registration: RegistrationPort = field(default_factory=RegistrationState)
+    cleanup_stack: NativeScopeCleanup | None = field(default=None, repr=False)
     _core_subscriptions: list[Any] = field(default_factory=list, repr=False)
     _pending_cleanup: asyncio.Future[Any] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.cleanup_stack is not None:
+            for callback in self.cleanups:
+                self.cleanup_stack.register(callback)
+            self.cleanups = self.cleanup_stack
         self.context = StagedMainContext(self.core_context, self)
 
     @property
@@ -235,7 +242,10 @@ class PluginScope:
             subscription.activate()
 
     def defer(self, cleanup: Cleanup) -> Cleanup:
-        self.cleanups.append(cleanup)
+        if self.cleanup_stack is not None:
+            self.cleanup_stack.register(cleanup)
+        else:
+            cast(list[Cleanup], self.cleanups).append(cleanup)
         return cleanup
 
     def track_task(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
@@ -286,6 +296,8 @@ class PluginScope:
             handle.shutdown_sync = None
 
     def close(self) -> list[str]:
+        if self.cleanup_stack is not None:
+            return self.cleanup_stack.close(_run_awaitable)
         while self.cleanups:
             cleanup = self.cleanups[-1]
             try:
@@ -306,7 +318,7 @@ class PluginScope:
                 # after its resource must finish before that resource closes.
                 # Retain both the failed step and all earlier dependencies.
                 return [exception_report(exc)]
-            self.cleanups.pop()
+            cast(list[Cleanup], self.cleanups).pop()
         return []
 
 

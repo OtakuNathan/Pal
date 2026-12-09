@@ -128,6 +128,19 @@ callbacks or mutating a newer binding. The adapter performs existing
 physical callbacks and record writes. `check_plugin_retirement.py`
 checks the generated phase and bounded cleanup/order/receipt model.
 
+Every selected Native PluginScope also owns its deferred cleanup stack
+through scope cleanup ABI 1. The original callback values and already
+created Python futures remain opaque bindings. Native owns LIFO order,
+the non-reused callback ticket and exact attempt sequence, invocation
+versus pending-future observation, completion and retry. A running
+future is observed, not re-invoked; earlier dependencies remain until
+the exact head's successful joined receipt. Missing receipts reconcile
+by exact token/claim/settlement observation and unknown receipts refuse
+further cleanup. The old `cleanups` attribute is a read-only
+inspection sequence on Native scopes. New declaration still uses
+`scope.defer`. `check_plugin_scope_cleanup.py` verifies the generated
+phase and bounded LIFO/receipt safety.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

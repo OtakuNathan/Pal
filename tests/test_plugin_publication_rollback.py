@@ -406,9 +406,12 @@ def test_pending_rollback_blocks_dependents_and_disable_until_reload_cleans(stag
     assert core.context.module_registry.get("publication_dependent") is None
 
 
-def test_pending_plugin_task_keeps_its_resource_alive_until_joined():
+@pytest.mark.parametrize("use_native", [False, True], ids=["portable", "native"])
+def test_pending_plugin_task_keeps_its_resource_alive_until_joined(use_native, request):
     async def scenario():
-        scope = PluginScope(build_core().context, "task-owner")
+        from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+        stack = NativeScopeCleanup(request.getfixturevalue("native_module").PluginScopeCleanup(1)) if use_native else None
+        scope = PluginScope(build_core().context, "task-owner", cleanup_stack=stack)
         events = []
         ready, finishing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
         scope.defer(lambda: events.append("resource_closed"))
@@ -458,10 +461,13 @@ def test_shutdown_retains_dependencies_when_dependent_cleanup_fails(staged_plugi
 
 
 @pytest.mark.parametrize("fail_first", [False, True])
-def test_scope_retains_scheduled_cleanup_and_its_dependencies(fail_first):
+@pytest.mark.parametrize("use_native", [False, True], ids=["portable", "native"])
+def test_scope_retains_scheduled_cleanup_and_its_dependencies(fail_first, use_native, request):
     async def scenario():
         core = build_core()
-        scope = PluginScope(core.context, "scheduled_cleanup")
+        from pal.plugins.native_scope_cleanup import NativeScopeCleanup
+        stack = NativeScopeCleanup(request.getfixturevalue("native_module").PluginScopeCleanup(1)) if use_native else None
+        scope = PluginScope(core.context, "scheduled_cleanup", cleanup_stack=stack)
         release = asyncio.Event()
         tasks = []
         events = []
