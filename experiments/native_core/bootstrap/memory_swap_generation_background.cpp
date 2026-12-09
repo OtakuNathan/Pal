@@ -50,6 +50,7 @@ struct GenerationBackground::Impl {
   std::optional<g::Admitted> admitted;
   std::optional<g::Prepared> prepared;
   std::uint64_t notice_sequence = 0;
+  NoticeAuthority authority = NoticeAuthority::operator_delivered;
   std::optional<g::Result> completed;
   std::optional<ControlLease> hold;
   uv_timer_t* timer = nullptr;
@@ -132,7 +133,7 @@ struct GenerationBackground::Impl {
       move<E::Claimed>();
       auto work = std::move(*prepared);
       prepared.reset();
-      return dispatch(FinishGeneration{std::move(work), true});
+      return dispatch(FinishGeneration{std::move(work), authority});
     }
     move<E::Retry>();
     if(pause_reply) return pause_work();
@@ -203,6 +204,11 @@ struct GenerationBackground::Impl {
         return abort(std::move(work), "Migration interrupted; resume this job");
       }
       move<E::Admitted>();
+      if(authority == NoticeAuthority::no_route) {
+        const bool proved = receipt.notice == NoticeAuthority::no_route;
+        if(done) done(std::move(receipt), {});
+        return notice(notice_sequence, proved);
+      }
       if(done) done(std::move(receipt), [this, sequence = notice_sequence](bool ok) { notice(sequence, ok); });
       else notice(notice_sequence, false);
       return;
@@ -287,6 +293,8 @@ Enqueue GenerationBackground::start(Command command, std::string id, AdmissionDo
   if(impl_->busy()) return Enqueue::full;
   if(!done || impl_->notice_sequence == std::numeric_limits<std::uint64_t>::max()) return Enqueue::invalid;
   if(!std::holds_alternative<AdmitGeneration>(command) && !std::holds_alternative<AdmitNewGeneration>(command)) return Enqueue::invalid;
+  impl_->authority = NoticeAuthority::operator_delivered;
+  if(auto* request = std::get_if<AdmitGeneration>(&command); request && request->request.recovery) impl_->authority = NoticeAuthority::no_route;
   ++impl_->notice_sequence;
   impl_->id = std::move(id);
   impl_->admission_reply = std::move(done);

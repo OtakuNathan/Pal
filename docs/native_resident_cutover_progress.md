@@ -14035,3 +14035,44 @@ refused at 18 old construction/effect sites. No production activation
 or remote CI.
 Final actual common recovery/background/worker/dialogue regressions:
 24 passed; no missing native image or driver skips.
+
+### Actual cold prepublication Memory recovery and writer fence custody
+
+The real common Resident now recovers an abandoned physical source
+writer fence under its root lease, before readiness, even for a
+mounted review provider without index refresh. A failed or uncertain
+fence recovery refuses startup. For providers offering both generation
+and index operations, the Native catalogue transaction selects an
+unpaused exact prepublication or committed-index observation, refusing
+mixed eligible jobs atomically before stale-row supersession. A
+prepublication job needs the currently mounted source and target
+binding and an absent persisted human reply route. A known existing
+route defers automatic admission, rather than inventing a notice.
+The actual worker checks the route before and after physical describe
+and again before final freeze under the exact maintenance lease.
+Known refusals record their error on the actual raw job row with
+preserved failure extent. The cold path uses the same joined FF
+background owner as explicit human maintenance; paused and foreign
+jobs retain their original state. Its postpublication handoff enters
+the index slot on the exact committed raw row and head, independently
+of the human-facing status decoder and opaque wide report data.
+
+Coherent standalone build and 56 actual focused regressions passed,
+including 12 cold prepublication cases: completion, wide report,
+abandoned source fence, paused job, persisted notice deferral, route
+arrival during describe or during copy, incompatible physical identity,
+mixed ambiguity, joined shutdown and restart, held writer refusal,
+and recovery without index capability. The selected extension was
+rebuilt and 92 selected/store/facet tests passed (19 deselected).
+Direct native exact-recovery store tests passed unsuppressed Memcheck
+(including possible leak checks and file descriptor tracking).
+The full Native Memory swap checker passed actual TLC and all expected
+mutants including the five new cold selection/admission/freeze mutants,
+and matched 2816 exact transition/guard observations. Contract mypy
+(128 files) and formal inventory passed. No claim of whole-process
+leak freedom is made for the optional physical language image.
+
+Remaining Memory ownership work: generic provider declaration and
+exact live attach/detach, unsolicited external notice, and final
+independent composition. Strict source gate remains refused at 18
+old construction/effect sites; no deployment or remote CI.

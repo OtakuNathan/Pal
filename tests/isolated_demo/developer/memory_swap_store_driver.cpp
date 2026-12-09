@@ -27,7 +27,10 @@ int main(int argc, char** argv) {
   if(r.recovery) {
     auto& plan = *r.recovery;
     Json chosen = nullptr, deferred = Json::array();
-    if(plan.selected) chosen = Json{{"id", plan.selected->id}, {"head", plan.selected->head}, {"row", plan.selected->row}};
+    if(plan.selected) {
+      chosen = Json{{"id", plan.selected->id}, {"head", plan.selected->head}, {"row", plan.selected->row}};
+      if(plan.selected->needs_source) chosen["needs_source"] = true;
+    }
     for(auto& entry : plan.deferred) deferred.push_back({{"id", entry.id}, {"reason", static_cast<int>(entry.reason)}});
     std::puts(Json{{"selected", std::move(chosen)}, {"superseded", std::move(plan.superseded)}, {"deferred", std::move(deferred)}}.dump().c_str());
   }

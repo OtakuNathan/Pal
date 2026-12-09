@@ -76,7 +76,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       }
       if(ok) {
         auto work = std::move(*joined->generation->next);
-        ok = step(w::FinishGeneration{std::move(work)}) && present("final");
+        ok = step(w::FinishGeneration{std::move(work), w::NoticeAuthority::no_route}) && present("final");
       }
     }
     if(ok && mode == "generation-pause" && joined->generation->next) {

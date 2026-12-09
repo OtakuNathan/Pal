@@ -61,11 +61,24 @@ Receipt execute(Command command) noexcept {
         } else if constexpr(std::is_same_v<T, Probe>) {
           return {{}, status(std::move(value.root), std::move(value.id))};
         } else if constexpr(std::is_same_v<T, Scan>) {
-          auto stored = memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), {}, std::move(*now), 0, 0);
-          runner::Result result;
-          result.code = stored.stage == memory::swap::Stage::complete && stored.recovery ? runner::Code::terminal : runner::Code::refused;
-          result.storage = std::move(stored);
-          return {std::move(result), {}};
+          Receipt receipt;
+          receipt.recovered_fence = memory::fence::recover(value.root);
+          auto const& fence = *receipt.recovered_fence;
+          if(fence.stage != memory::fence::Stage::complete || fence.system || fence.sqlite || fence.cleanup || fence.guard == memory::fence::Extent::unknown ||
+             fence.catalogue == memory::fence::Extent::unknown)
+            return receipt;
+          if(!value.scan_jobs) return receipt;
+          std::string scope;
+          if(value.generation_provider) {
+            channel::UserRouteOwner routes(value.root);
+            auto route = routes.read();
+            scope = memory::swap::Json{{"provider", std::move(*value.generation_provider)}, {"notice_free", route.failure.ok() && !route.value}}.dump();
+          }
+          auto stored =
+              memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), std::move(scope), *now, 0, 0);
+          receipt.result.code = stored.stage == memory::swap::Stage::complete && stored.recovery ? runner::Code::terminal : runner::Code::refused;
+          receipt.result.storage = std::move(stored);
+          return receipt;
         } else if constexpr(std::is_same_v<T, Pause>) {
           auto observed = status(std::move(value.root), std::move(value.id), l3::SwapControl::pause, std::move(*now));
           return {{}, std::move(observed)};
@@ -75,10 +88,40 @@ Receipt execute(Command command) noexcept {
             else return std::move(value);
           }();
           Receipt receipt;
-          if constexpr(std::is_same_v<T, AdmitGeneration>)
-            receipt.generation = memory::swap_generation::admit(request.root, request.id, std::move(request.facet), *now, request.resume);
-          else receipt.generation = memory::swap_generation::prepare(request.root, request.id, std::move(request.facet), *now, request.resume);
-          if(!receipt.generation->job.empty()) receipt.status = status(request.root, request.id);
+          const bool automatic = bool(request.recovery);
+          if constexpr(std::is_same_v<T, AdmitGeneration>) {
+            if(automatic) {
+              channel::UserRouteOwner routes(request.root);
+              auto route = routes.read();
+              if(!route.failure.ok() || route.value) {
+                receipt.generation.emplace();
+                auto& refused = *receipt.generation;
+                refused.stage = memory::swap_generation::Stage::notice;
+                refused.diagnostic = "Native cold migration now requires an actual sleep notice route";
+                refused.failure = memory::swap_runner::detail::transact(
+                    request.root, memory::swap::Operation::recovery_failure,
+                    {{"job_id", request.id}, {"head", request.recovery->head}, {"job_json", request.recovery->row}, {"error", refused.diagnostic}}, *now);
+                return receipt;
+              }
+            }
+            receipt.generation =
+                memory::swap_generation::admit(request.root, request.id, std::move(request.facet), *now, request.resume, {}, std::move(request.recovery));
+            if(automatic && receipt.generation->admitted) {
+              // The physical describe can yield long enough for a new human
+              // route to appear. Recheck after the exact durable claim.
+              auto route = channel::UserRouteOwner(request.root).read();
+              if(!route.failure.ok() || route.value) {
+                auto result = std::move(*receipt.generation);
+                auto work = std::move(result.admitted->work);
+                result.admitted.reset();
+                receipt.generation = memory::swap_generation::detail::fail_claimed(work, std::move(result), memory::swap_generation::Stage::notice,
+                                                                                   "Native cold migration now requires an actual sleep notice route", *now);
+                return receipt;
+              }
+              receipt.notice = NoticeAuthority::no_route;
+            }
+          } else receipt.generation = memory::swap_generation::prepare(request.root, request.id, std::move(request.facet), *now, request.resume);
+          if(!automatic && !receipt.generation->job.empty()) receipt.status = status(request.root, request.id);
           return receipt;
         } else if constexpr(std::is_same_v<T, CreateGeneration> || std::is_same_v<T, AdmitNewGeneration>) {
           auto request = [&] {
@@ -105,16 +148,18 @@ Receipt execute(Command command) noexcept {
           return receipt;
         } else if constexpr(std::is_same_v<T, FinishGeneration>) {
           Receipt receipt;
-          if(value.operator_notified) {
+          {
             // An exact local operator delivery covers socket-only
             // maintenance. Until an unsolicited external provider port
             // is mounted, refuse rather than assume a notice delivered.
             channel::UserRouteOwner routes(value.work.root);
             auto route = routes.read();
-            if(!route.failure.ok() || (route.value && route.value->channel != "socket")) {
+            if(!route.failure.ok() || (route.value && (value.authority == NoticeAuthority::no_route || route.value->channel != "socket"))) {
               receipt.generation.emplace();
               receipt.generation->stage = memory::swap_generation::Stage::notice;
-              receipt.generation->diagnostic = "Memory sleep notice requires an available external user route delivery";
+              receipt.generation->diagnostic = value.authority == NoticeAuthority::no_route
+                                                   ? "Native cold migration now requires an actual sleep notice route"
+                                                   : "Memory sleep notice requires an available external user route delivery";
               receipt.generation->failure = memory::swap_generation::detail::record_failure(value.work, receipt.generation->diagnostic, *now);
               return receipt;
             }

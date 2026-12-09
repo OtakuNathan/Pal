@@ -947,5 +947,22 @@ SQLiteVec provider only, not arbitrary new provider registration.
 It uses the acknowledged local operator response for socket-only
 maintenance; a persisted external user route without unsolicited
 delivery capability refuses before the physical fence. The external
-notice port, prepublication automatic recovery and generic provider
-mount/attach/detach lifecycle remain migration work.
+notice port and generic provider mount/attach/detach lifecycle remain
+migration work.
+
+Cold startup recovers an abandoned source writer fence under the real
+runtime root lease, even when the mounted provider does not offer
+index refresh. A failed or uncertain fence recovery refuses readiness.
+For a provider with generation and index capabilities, one transaction
+selects an exact unpaused prepublication or committed-index job. Mixed
+runnable jobs refuse atomically before modifying stale rows. Automatic
+prepublication admission is restricted to the current source/target
+provider and a known absent human reply route; a persisted route
+requires explicit maintenance or a future unsolicited delivery port.
+The worker rechecks the route around the physical describe and before
+final freeze. A newly arrived route causes a durable refusal on the
+exact job row, never an invented notice receipt. An admitted cold
+job resumes through the same FF background owner and exact maintenance
+lease as a human-triggered job. Its committed index handoff uses the raw
+publication row and head rather than parsing the human status view,
+so unrelated wide report data does not prevent indexing.

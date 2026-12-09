@@ -124,12 +124,19 @@ inline Result fail_claimed(Prepared const& job, Result value, Stage stage, std::
 // Launch and copy while ordinary turns still run. The returned owning
 // continuation has no live fence, repository or interpreter borrow.
 inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true,
-                    std::optional<swap_facet::Reply> physical = {}) {
+                    std::optional<swap_facet::Reply> physical = {}, std::optional<swap::RecoverySelection> recovery = {}) {
   using namespace detail;
   using swap_runner::detail::transact;
   using swap_runner::detail::one;
   Result result;
-  result.storage = transact(root, swap::Operation::launch_prepare, {{"job_id", id}, {"resume", resume}}, stamp);
+  Json preparation{{"job_id", id}, {"resume", resume}};
+  if(recovery) {
+    if(resume || !recovery->needs_source || recovery->id != id)
+      return fail(std::move(result), Stage::launch, "Native prepublication recovery identity invalid");
+    preparation["head"] = recovery->head;
+    preparation["job_json"] = recovery->row;
+  }
+  result.storage = transact(root, swap::Operation::launch_prepare, std::move(preparation), stamp);
   auto plan = one(result.storage);
   if(!plan || !facet || (*plan)["action"] != "run" || (*plan)["needs_source"] != true)
     return fail(std::move(result), Stage::launch, "Native prepublication launch unavailable");
@@ -139,14 +146,20 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
     return fail(std::move(result), Stage::launch, "Native prepublication launch identity invalid");
   Prepared work{root, id, job->source, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
   result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
+  auto settle_refusal = [&](Result value) {
+    if(recovery && value.storage.extent == swap::Extent::not_applied)
+      value.failure = transact(root, swap::Operation::recovery_failure,
+                               {{"job_id", id}, {"head", recovery->head}, {"job_json", recovery->row}, {"error", value.diagnostic}}, stamp);
+    return value;
+  };
   if(!profile_ok(*result.physical, work, work.source))
-    return fail(std::move(result), Stage::describe, "Physical target identity differs from the declared migration");
+    return settle_refusal(fail(std::move(result), Stage::describe, "Physical target identity differs from the declared migration"));
   result.storage =
       transact(root, swap::Operation::launch_claim,
                {{"job_id", id}, {"resume", resume}, {"job_json", *row}, {"head", *head}, {"target_provider", work.provider}, {"profile", work.profile}}, stamp);
   auto claim = one(result.storage);
   if(!claim || (*claim)["action"] != "run" || (*claim)["needs_source"] != true || (*claim)["head"] != *head)
-    return fail(std::move(result), Stage::claim, "Native prepublication claim refused");
+    return settle_refusal(fail(std::move(result), Stage::claim, "Native prepublication claim refused"));
   auto raw_claim = swap::detail::string(*claim, "job_json");
   if(!raw_claim) return fail(std::move(result), Stage::claim, "Native prepublication claim row unavailable");
   work.row = result.job = std::move(*raw_claim);

@@ -249,6 +249,24 @@ def main() -> int:
             module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=generation_background)
+        cold_prepublication = SPEC / "MemorySwapColdPrepublication.tla"
+        check(cold_prepublication, "cold_prepublication")
+        source = cold_prepublication.read_text()
+        for name, before, after, invariant in (
+            ("cold_prepublication_route", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ ~paused[j] /\ (j="B" \/ mounted)}', "SelectionEligible"),
+            ("cold_prepublication_unmounted", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ ~paused[j] /\ (j="B" \/ routeFree)}', "SelectionEligible"),
+            ("cold_prepublication_mixed_ambiguity", "stale'=(IF Cardinality(candidates)>1 THEN stale ELSE TRUE)", "stale'=TRUE", "MixedAmbiguity"),
+            ("cold_prepublication_stale_row", r"/\ row[chosen]=token.row", "", "ExactAdmission"),
+            ("cold_prepublication_route_changed", r'active="A" /\ routeFree', 'active="A"', "FreezeNotice"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing cold prepublication mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / cold_prepublication.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

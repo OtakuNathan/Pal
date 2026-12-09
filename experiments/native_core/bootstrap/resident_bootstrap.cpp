@@ -32,13 +32,13 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
     return watch.take();
   }
-  std::optional<swap_work::Receipt> scan_recovery(std::string root) noexcept {
+  std::optional<swap_work::Receipt> scan_recovery(std::string root, std::optional<std::string> generation_provider, bool scan_jobs) noexcept {
     if(!ready_) return {};
     std::optional<swap_work::Receipt> joined;
     // A cold synchronous join scope, not a second resident consumer.
     // The FF result callback runs on this loop before the cell retires.
-    if(swap_work::submit(loop_, swap_work::Scan{std::move(root)}, [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) !=
-       Enqueue::queued)
+    if(swap_work::submit(loop_, swap_work::Scan{std::move(root), std::move(generation_provider), scan_jobs},
+                         [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) != Enqueue::queued)
       return {};
     while(!joined)
       if(!uv_run(&loop_, UV_RUN_ONCE) && !joined) std::terminate();
@@ -298,10 +298,22 @@ class CommonTextService final : public LoopService {
     }
     report({{"event", "memory_swap_generation_published"}, {"job_id", id}, {"mounted", mounted}, {"released", released}});
     if(skip || (resident_view_ && (!resident_view_().serving || resident_view_().quiescing))) return;
-    auto admitted = swap_background_->start(id, review_provider_->make_swap_index(), [this, id](swap_work::Receipt r) {
-      if(r.work_error || (r.result.code != memory::swap_runner::Code::batch && r.result.code != memory::swap_runner::Code::terminal))
-        report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}, {"diagnostic", r.result.diagnostic}});
-    });
+    auto job = memory::swap::detail::decode_job(value->job);
+    if(!job || job->id != id || job->phase != memory::swap::State::Committed) {
+      report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}, {"diagnostic", "Exact publication handoff row unavailable"}});
+      return;
+    }
+    // Internal handoff is not a second human resume. Use the exact
+    // committed row/head and no presentation parse (wide owner
+    // metadata is irrelevant to the physical indexing contract).
+    memory::swap::RecoverySelection handoff{id, job->candidate, value->job, false};
+    auto admitted = swap_background_->start(
+        id, review_provider_->make_swap_index(),
+        [this, id](swap_work::Receipt r) {
+          if(r.work_error || (r.result.code != memory::swap_runner::Code::batch && r.result.code != memory::swap_runner::Code::terminal))
+            report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}, {"diagnostic", r.result.diagnostic}});
+        },
+        std::move(handoff));
     if(admitted != Enqueue::queued) report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}});
   }
   void start_generation(ConfigurationQuery query, swap_work::Command command, std::string id = {}) {
@@ -439,7 +451,8 @@ class CommonTextService final : public LoopService {
     return admitted;
   }
 
-  void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet) {
+  void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet,
+                           std::unique_ptr<memory::swap_facet::Operation> generation_facet) {
     if(!facet) return;
     namespace swap = memory::swap;
     namespace runner = memory::swap_runner;
@@ -463,9 +476,10 @@ class CommonTextService final : public LoopService {
     if(!plan.superseded.empty() || !plan.deferred.empty() || plan.selected) {
       Json deferred = Json::array();
       for(auto& entry : plan.deferred) {
-        auto reason = entry.reason == swap::RecoveryReason::prepublication  ? "prepublication_not_mounted"
-                      : entry.reason == swap::RecoveryReason::foreign_owner ? "foreign_prepublication_owner"
-                                                                            : "target_binding_changed";
+        auto reason = entry.reason == swap::RecoveryReason::prepublication    ? "prepublication_not_mounted"
+                      : entry.reason == swap::RecoveryReason::foreign_owner   ? "foreign_prepublication_owner"
+                      : entry.reason == swap::RecoveryReason::notice_required ? "prepublication_notice_required"
+                                                                              : "target_binding_changed";
         deferred.push_back({{"job_id", std::move(entry.id)}, {"reason", reason}});
       }
       report({{"event", "memory_swap_recovery"},
@@ -476,6 +490,31 @@ class CommonTextService final : public LoopService {
     }
     if(!plan.selected) return;
     auto id = plan.selected->id;
+    if(plan.selected->needs_source) {
+      auto admitted = generation_background_->start(
+          swap_work::AdmitGeneration{{root_, id, std::move(generation_facet), false, std::move(plan.selected)}}, id,
+          [this, id](swap_work::Receipt receipt, swap_work::GenerationBackground::Notice notice) {
+            auto const* result = receipt.generation ? &*receipt.generation : nullptr;
+            if(receipt.work_error || !result || result->stage != memory::swap_generation::Stage::admitted ||
+               receipt.notice != swap_work::NoticeAuthority::no_route) {
+              Json diagnostic{{"event", "memory_swap_recovery_launch_refused"},
+                              {"job_id", id},
+                              {"stage", result ? static_cast<int>(result->stage) : -1},
+                              {"diagnostic", result ? result->diagnostic : "Native cold prepublication receipt unavailable"},
+                              {"extent", result ? static_cast<int>(result->storage.extent) : 0},
+                              {"work_error", receipt.work_error}};
+              if(result && result->failure) {
+                auto const& r = *result->failure;
+                diagnostic["error_record"] = {{"stage", static_cast<int>(r.stage)}, {"sqlite", r.sqlite}, {"extent", static_cast<int>(r.extent)}};
+              }
+              report(std::move(diagnostic));
+            }
+            if(notice) notice(false);
+          });
+      if(admitted != Enqueue::queued)
+        report({{"event", "memory_swap_recovery_launch_refused"}, {"job_id", id}, {"diagnostic", "Native prepublication recovery slot unavailable"}});
+      return;
+    }
     auto admitted = swap_background_->start(
         id, std::move(facet),
         [this, id](swap_work::Receipt receipt) {
@@ -559,7 +598,31 @@ public:
       }
     }
     auto recovery_facet = review_provider_ ? review_provider_->make_swap_index() : nullptr;
-    auto recovery_scan = recovery_facet ? cold.scan_recovery(root_) : std::optional<swap_work::Receipt>{};
+    auto generation_recovery_facet = recovery_facet && review_provider_ ? review_provider_->make_swap_generation() : nullptr;
+    auto recovery_scan =
+        review_provider_
+            ? cold.scan_recovery(root_, generation_recovery_facet && review_selection_ ? std::optional<std::string>(review_selection_->provider) : std::nullopt,
+                                 bool(recovery_facet))
+            : std::optional<swap_work::Receipt>{};
+    // The root lease precedes abandoned fence recovery. An uncertain
+    // physical guard cannot be treated as a ready Memory provider.
+    if(review_provider_ && (!recovery_scan || !recovery_scan->recovered_fence || recovery_scan->recovered_fence->stage != memory::fence::Stage::complete ||
+                            recovery_scan->recovered_fence->system || recovery_scan->recovered_fence->sqlite || recovery_scan->recovered_fence->cleanup ||
+                            recovery_scan->recovered_fence->guard == memory::fence::Extent::unknown ||
+                            recovery_scan->recovered_fence->catalogue == memory::fence::Extent::unknown)) {
+      Json diagnostic{{"event", "error"}, {"stage", "memory_fence_recovery"}};
+      if(recovery_scan && recovery_scan->recovered_fence) {
+        auto const& f = *recovery_scan->recovered_fence;
+        diagnostic["receipt"] = {{"stage", static_cast<int>(f.stage)},
+                                 {"system", f.system},
+                                 {"sqlite", f.sqlite},
+                                 {"cleanup", f.cleanup},
+                                 {"guard", static_cast<int>(f.guard)},
+                                 {"catalogue", static_cast<int>(f.catalogue)}};
+      }
+      report(std::move(diagnostic));
+      return false;
+    }
     if(language_ && !language_->registrations.empty()) {
       external_factory_.port = make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports));
       if(!external_factory_.port) return false;
@@ -679,7 +742,7 @@ public:
                 {"passive_channel_endpoints", std::move(sink_ids)},
                 {"unmounted_channels", unmounted}}))
       return false;
-    start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet));
+    start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet), std::move(generation_recovery_facet));
     return true;
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {

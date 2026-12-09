@@ -19,6 +19,8 @@ struct Probe {
 };
 struct Scan {
   std::string root;
+  std::optional<std::string> generation_provider;
+  bool scan_jobs = true;
 };
 struct Next {
   memory::swap_runner::Batch batch;
@@ -33,6 +35,7 @@ struct PrepareGeneration {
   std::string root, id;
   std::unique_ptr<memory::swap_facet::Operation> facet;
   bool resume = true;
+  std::optional<memory::swap::RecoverySelection> recovery{};
 };
 struct CreateGeneration {
   std::string root, source, source_provider, target_provider;
@@ -51,9 +54,10 @@ struct AbortGeneration {
   memory::swap_generation::Prepared work;
   std::string diagnostic;
 };
+enum class NoticeAuthority { operator_delivered, no_route };
 struct FinishGeneration {
   memory::swap_generation::Prepared work;
-  bool operator_notified = false;
+  NoticeAuthority authority;
 };
 using Command = std::variant<Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration, AdmitNewGeneration,
                              CopyGeneration, AbortGeneration, FinishGeneration>;
@@ -62,6 +66,8 @@ struct Receipt {
   std::optional<memory::l3_inventory::Outcome> status;
   int work_error = 0;
   std::optional<memory::swap_generation::Result> generation{};
+  std::optional<NoticeAuthority> notice{};
+  std::optional<memory::fence::Receipt> recovered_fence{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot
