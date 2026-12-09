@@ -50,13 +50,18 @@ struct ReviewProviderRegistration {
 struct LanguageComposition {
   std::vector<PythonProviderRegistration> registrations;
   std::vector<channel::ExternalChannelKind> kinds;
-  std::optional<ReviewProviderRegistration> review;
+  std::vector<ReviewProviderRegistration> reviews;
   std::unique_ptr<LanguagePortFactory> ports;
+  [[nodiscard]] std::optional<ReviewProviderRegistration> review(std::string_view provider) const {
+    for(auto const& entry : reviews)
+      if(entry.provider == provider) return entry;
+    return {};
+  }
 };
 enum class LanguageRegistryCode { invalid, conflicting, allocation };
 using LanguageFactory = std::variant<LanguageComposition, LanguageRegistryCode>;
 LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration>, std::unique_ptr<LanguagePortFactory>,
-                                                 std::optional<ReviewProviderRegistration> = {}) noexcept;
+                                                 std::vector<ReviewProviderRegistration> = {}) noexcept;
 using LanguageHostAccess = lease::access::exclusive_access<LanguagePortFactory>;
 std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess) noexcept;
 }

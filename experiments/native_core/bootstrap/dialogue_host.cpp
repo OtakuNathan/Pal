@@ -451,7 +451,7 @@ std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_select
   if(!selected) return {};
   auto const& config = impl_->storage_configuration;
   return ReviewProviderSelection{impl_->root,
-                                 "sqlite_vec_l3",
+                                 std::move(selected->provider),
                                  std::move(selected->generation),
                                  {config.embedding_ollama_model_name, config.embedding_model_revision, config.embedding_text_processing_version,
                                   config.embedding_ollama_keep_alive, config.embedding_ollama_local_base_url, config.embedding_ollama_remote_base_urls,

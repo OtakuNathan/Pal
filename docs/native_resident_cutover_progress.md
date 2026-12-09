@@ -14076,3 +14076,42 @@ Remaining Memory ownership work: generic provider declaration and
 exact live attach/detach, unsolicited external notice, and final
 independent composition. Strict source gate remains refused at 18
 old construction/effect sites; no deployment or remote CI.
+
+### Generic cold-declared physical Memory provider roster
+
+The actual language descriptor schema 3 accepts a closed set of
+unique named review providers, while schema 2's singleton is converted
+to the same value roster. The host observes the exact published
+catalogue identity and mounts only its declared module. It does not
+import unselected declarations or interpret descriptor order as a
+selection. Missing, duplicate, invalid or unsupported capability
+declarations refuse explicitly. Provider-roster presentation now
+distinguishes declared, committed and exact mounted factory identity;
+a changed generation cannot be reported as mounted. Proposal staging
+and cold review selection use the actual committed provider ID. The
+existing L3 directory provider-name validator is shared without
+altering its generated topology. SQLite-specific inventory, index
+and generation capabilities still enforce their native schema and
+the explicit SQLite identity. This is generic review registration,
+not yet generic physical indexing or live attach/detach.
+
+Coherent standalone build and actual language image built successfully.
+Eight actual roster cases passed (selected SQLiteVec or another
+declared identity, missing binding, duplicate, invalid ID, unsupported
+index declaration, absent mount and changed binding); related actual
+review, generation, recovery and dialogue fixtures passed. The initial
+51-test related run had 50 passes and one index retry failure: live
+diagnostics proved the fixture had retained deleted WAL/SHM descriptors
+after a raw filesystem copy of an open SQLite database. A copied
+checkpointed image had clean integrity and correct rows. Explicit
+fixture connection closure before the raw copy fixed the ownership
+violation. Repeated focused roster and all index refresh cases passed
+(16). Rebuilt selected extension L3 directory tests: 30 passed.
+Generated L3 binding relation conformance and real TLC phase/safety
+models passed, with all eight expected mutants. Contract mypy
+(128 files), formal inventory and diff checks passed.
+
+Remaining Memory work: exact scoped physical binding/retirement and
+live registration and attach/detach, provider-neutral index and
+generation operation custody, unsolicited external notice and final
+independent composition. No deployment or remote CI.

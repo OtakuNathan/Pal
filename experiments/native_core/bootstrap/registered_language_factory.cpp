@@ -1,4 +1,5 @@
 #include "physical_language_image.hpp"
+#include "../history/l3_provider_id.hpp"
 #include <atomic>
 #include <limits>
 #include <set>
@@ -45,7 +46,7 @@ public:
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }
 }
 LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> registrations, std::unique_ptr<LanguagePortFactory> ports,
-                                                 std::optional<ReviewProviderRegistration> review) noexcept {
+                                                 std::vector<ReviewProviderRegistration> reviews) noexcept {
   std::set<std::string> kinds, providers;
   LanguageComposition result;
   for(auto& entry : registrations) {
@@ -57,10 +58,17 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
       result.kinds.push_back({kind, entry.provider, entry.version});
     }
   }
-  if(!ports || (registrations.empty() && !review)) return LanguageRegistryCode::invalid;
-  if(review && (review->provider != "sqlite_vec_l3" || !field(review->module))) return LanguageRegistryCode::invalid;
+  if(!ports || (registrations.empty() && reviews.empty())) return LanguageRegistryCode::invalid;
+  std::set<std::string> review_ids;
+  for(auto const& review : reviews) {
+    if(!field(review.provider) || !memory::valid_provider_id(review.provider) || !field(review.module)) return LanguageRegistryCode::invalid;
+    // The generic declaration currently mounts a review facet. The
+    // legacy SQLite index protocol remains a separate capability.
+    if(review.index_refresh && review.provider != "sqlite_vec_l3") return LanguageRegistryCode::invalid;
+    if(!review_ids.insert(review.provider).second) return LanguageRegistryCode::conflicting;
+  }
   result.registrations = std::move(registrations);
-  result.review = std::move(review);
+  result.reviews = std::move(reviews);
   result.ports = std::move(ports);
   return result;
 }

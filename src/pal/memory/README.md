@@ -966,3 +966,21 @@ job resumes through the same FF background owner and exact maintenance
 lease as a human-triggered job. Its committed index handoff uses the raw
 publication row and head rather than parsing the human status view,
 so unrelated wide report data does not prevent indexing.
+
+Physical language descriptor schema 3 declares an ordered
+`review_providers` array of unique provider IDs and module names;
+schema 2's single `review_provider` descriptor feeds the same roster.
+The common Resident reads the exact published, non-retired,
+non-collected catalogue binding, then mounts only its matching
+declaration. Unselected modules are not imported. A declared roster
+without the committed provider refuses startup. The provider identity
+validator is shared with the Native L3 directory. The online human
+`memory providers` response separates declared providers, the committed
+identity, and the actual factory bound to that exact committed
+generation; an unmounted or changed binding never masquerades as a
+mounted provider. Review proposal staging uses the committed provider
+instead of a constant. SQLite-specific inventory, embedding and
+index/generation capabilities still enforce their own schema and
+provider conditions; schema 3 currently rejects index refresh for
+other provider identities until those operation contracts are
+generalized. Dynamic registration/retirement remains separate work.

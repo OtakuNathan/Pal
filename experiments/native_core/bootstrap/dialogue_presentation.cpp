@@ -363,10 +363,16 @@ Json configuration_response(ConfigurationReply reply) {
     // invent health, a mounted provider, or an active model tool route.
     Json state;
     if(inspection->query == ConfigurationQuery::memory_providers) {
-      if(!std::holds_alternative<l3::ProviderSnapshot>(outcome)) return refused("Native memory receipt kind mismatch", Json::object());
-      state = {{"active_provider_id", nullptr},
-               {"committed_provider_id", "sqlite_vec_l3"},
-               {"items", Json::array({Json{{"provider_id", "sqlite_vec_l3"}, {"mounted", false}}})}};
+      auto* roster = std::get_if<l3::ProviderSnapshot>(&outcome);
+      if(!roster) return refused("Native memory receipt kind mismatch", Json::object());
+      auto ids = std::move(roster->declarations);
+      if(std::ranges::find(ids, roster->provider) == ids.end()) ids.push_back(roster->provider);
+      std::ranges::sort(ids);
+      Json items = Json::array();
+      for(auto const& id : ids) items.push_back({{"provider_id", id}, {"mounted", roster->mounted && id == roster->provider}});
+      state = {{"active_provider_id", roster->mounted ? Json(roster->provider) : Json(nullptr)},
+               {"committed_provider_id", std::move(roster->provider)},
+               {"items", std::move(items)}};
     } else {
       auto* value = std::get_if<l3::Snapshot>(&outcome);
       if(!value) return refused("Native memory receipt kind mismatch", Json::object());

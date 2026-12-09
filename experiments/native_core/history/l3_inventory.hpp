@@ -1,6 +1,7 @@
 #pragma once
 #include "../persistence/io.hpp"
 #include "l3_inventory_values.hpp"
+#include "l3_provider_id.hpp"
 #include "embedding_identity.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
@@ -42,7 +43,7 @@ inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage s
     return Fault{stage, code};
   return db;
 }
-inline std::variant<std::string, Fault> committed(sqlite3* db) {
+inline std::variant<ProviderSnapshot, Fault> committed_binding(sqlite3* db) {
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(db,
                                  "SELECT h.generation_id,b.provider_id,g.published_at,g.retired_at,g.collected "
@@ -53,11 +54,19 @@ inline std::variant<std::string, Fault> committed(sqlite3* db) {
   if(code != SQLITE_OK) return Fault{Stage::catalogue, sqlite3_extended_errcode(db)};
   if((code = sqlite3_step(raw)) != SQLITE_ROW) return Fault{Stage::binding, code == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db)};
   auto id = text_column(raw, 0), provider = text_column(raw, 1), published = text_column(raw, 2);
-  if(!id || !generation_name(*id) || !provider || *provider != "sqlite_vec_l3" || !published || published->empty() ||
+  if(!id || !generation_name(*id) || !provider || !memory::valid_provider_id(*provider) || !published || published->empty() ||
      sqlite3_column_type(raw, 3) != SQLITE_NULL || sqlite3_column_type(raw, 4) != SQLITE_INTEGER || sqlite3_column_int(raw, 4) != 0)
     return Fault{Stage::binding};
   if(sqlite3_step(raw) != SQLITE_DONE) return Fault{Stage::binding};
-  return std::move(*id);
+  return ProviderSnapshot{std::move(*id), std::move(*provider)};
+}
+// The inventory/embedding readers below still own SQLiteVec's schema.
+inline std::variant<std::string, Fault> committed(sqlite3* db) {
+  auto binding = committed_binding(db);
+  if(auto* fault = std::get_if<Fault>(&binding)) return *fault;
+  auto selected = std::get<ProviderSnapshot>(std::move(binding));
+  if(selected.provider != "sqlite_vec_l3") return Fault{Stage::binding};
+  return std::move(selected.generation);
 }
 inline constexpr char active_condition[] = "(document_id IN (SELECT 'fact:' || fact_id FROM memory_facts WHERE lifecycle='active') OR "
                                            "document_id IN (SELECT 'case:' || case_id FROM memory_cases WHERE lifecycle='active'))";
@@ -177,14 +186,14 @@ inline Outcome providers(std::string root, p::Descriptor directory) {
   auto opened = detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue);
   if(auto* fault = std::get_if<Fault>(&opened)) return *fault;
   auto db = std::get<sqlite::Database>(std::move(opened));
-  auto binding = detail::committed(db.get());
+  auto binding = detail::committed_binding(db.get());
   if(auto* fault = std::get_if<Fault>(&binding)) return *fault;
   if(!detail::same_entry(directory.get(), "memory", memory.get()) || !detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get()))
     return Fault{Stage::catalogue, 0, ESTALE};
   if(auto fault = detail::close_read(std::move(db))) return *fault;
   for(auto* fd : {&catalog_file, &memory, &directory})
     if(auto error = fd->close()) return Fault{Stage::close, 0, error};
-  return ProviderSnapshot{std::get<std::string>(std::move(binding))};
+  return std::get<ProviderSnapshot>(std::move(binding));
 }
 // The supplied root descriptor is a scoped capability from the exact
 // host or offline runtime lease. The committed catalogue read transaction and

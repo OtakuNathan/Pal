@@ -1,5 +1,6 @@
 #pragma once
 #include "../kernel/module_roster.hpp"
+#include "l3_provider_id.hpp"
 #include <string>
 #include <string_view>
 #include <thread>
@@ -85,14 +86,6 @@ public:
 };
 using ResidentL3CatalogIdentity = L3CatalogIdentity<true>;
 using SerializedL3CatalogIdentity = L3CatalogIdentity<false>;
-
-inline bool valid_provider_id(std::string_view id) noexcept {
-  auto first = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
-  if(id.empty() || !first(id.front())) return false;
-  for(auto c : id)
-    if(!first(c) && c != '-' && c != '.') return false;
-  return true;
-}
 
 // Provider membership uses the same generated vacant/self/other ownership
 // relation as module names, not a second transition graph. Selection is a

@@ -204,6 +204,14 @@ class CommonTextService final : public LoopService {
         if(auto* status = std::get_if<memory::l3_inventory::SwapStatusSnapshot>(outcome))
           status->running = (swap_background_ && swap_background_->running(status->identity)) ||
                             (generation_background_ && generation_background_->running(status->identity));
+    if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
+      if(auto* outcome = std::get_if<memory::l3_inventory::Outcome>(&inspection->outcome))
+        if(auto* roster = std::get_if<memory::l3_inventory::ProviderSnapshot>(outcome)) {
+          if(language_)
+            for(auto const& entry : language_->reviews) roster->declarations.push_back(entry.provider);
+          roster->mounted =
+              review_provider_ && review_selection_ && review_selection_->provider == roster->provider && review_selection_->generation == roster->generation;
+        }
     auto done = std::exchange(configuration_done_, {});
     auto response = configuration_response(std::move(reply));
     if(notice && response.value("ok", false) && response.contains("result") && response["result"].value("status", std::string{}) == "ok")
@@ -265,12 +273,14 @@ class CommonTextService final : public LoopService {
   bool mount_generation(memory::swap_generation::Result const& value) {
     auto row = memory::swap::detail::decode_job(value.job);
     if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !language_ ||
-       !language_->review || !language_->ports || row->target_provider != language_->review->provider)
+       !language_->ports)
       return false;
     auto selected = *review_selection_;
     selected.generation = row->candidate;
     selected.provider = row->target_provider;
-    auto replacement = language_->ports->create_review(language_->review->module, selected, language_->review->index_refresh);
+    auto registration = language_->review(selected.provider);
+    if(!registration) return false;
+    auto replacement = language_->ports->create_review(registration->module, selected, registration->index_refresh);
     if(!replacement) return false;
     review_provider_ = std::move(replacement);
     review_selection_ = std::move(selected);
@@ -582,16 +592,16 @@ public:
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
     root_ = ready.root;
-    if(language_ && language_->review) {
-      // The only admitted review plugin is the exact committed SQLite
-      // generation, observed under the already retained runtime root.
+    if(language_ && !language_->reviews.empty()) {
+      // Mount only the exact declared committed binding under the root lease.
       auto selected = host_->review_provider_selection();
-      if(!selected || selected->provider != language_->review->provider) {
+      auto registration = selected ? language_->review(selected->provider) : std::nullopt;
+      if(!registration) {
         report({{"event", "error"}, {"stage", "review_provider_binding"}});
         return false;
       }
       review_selection_ = *selected;
-      review_provider_ = language_->ports->create_review(language_->review->module, std::move(*selected), language_->review->index_refresh);
+      review_provider_ = language_->ports->create_review(registration->module, std::move(*selected), registration->index_refresh);
       if(!review_provider_) {
         report({{"event", "error"}, {"stage", "review_provider_open"}});
         return false;

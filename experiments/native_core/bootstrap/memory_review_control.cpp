@@ -84,8 +84,9 @@ OpenResult open_review(OpenJob job) {
     // the committed review source never chooses its own provider.
     namespace l3 = memory::l3_inventory;
     auto observed = l3::providers(job.root, persistence::Descriptor(::open(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
-    if(!std::holds_alternative<l3::ProviderSnapshot>(observed)) return {OpenCode::storage, "Native memory proposal has no admitted committed provider."};
-    stage_provider = "sqlite_vec_l3";
+    auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
+    if(!selected) return {OpenCode::storage, "Native memory proposal has no admitted committed provider."};
+    stage_provider = std::move(selected->provider);
   }
   r::Store store;
   auto initialized = store.configure({catalog.string(), false, false, true, bool(job.request.stage)});

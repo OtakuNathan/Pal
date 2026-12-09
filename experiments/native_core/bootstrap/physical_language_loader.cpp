@@ -21,7 +21,7 @@ constexpr std::size_t max_descriptor = 1024 * 1024, max_count = 64;
 struct Registry {
   LanguageRuntimeOptions runtime;
   std::vector<PythonProviderRegistration> providers;
-  std::optional<ReviewProviderRegistration> review;
+  std::vector<ReviewProviderRegistration> reviews;
 };
 std::optional<std::string> read_descriptor(std::string path) noexcept {
   persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
@@ -95,8 +95,8 @@ std::optional<Registry> parse_registry(std::string text) {
   auto* value = std::get_if<Json>(&parsed);
   if(!value || !value->is_object()) return {};
   auto schema = value->find("schema");
-  if(schema == value->end() || !schema->is_number_integer() || (*schema != 1 && *schema != 2)) return {};
-  bool review_registry = *schema == 2;
+  if(schema == value->end() || !schema->is_number_integer() || (*schema != 1 && *schema != 2 && *schema != 3)) return {};
+  bool review_registry = *schema != 1;
   if(value->size() != (review_registry ? 5 : 4)) return {};
   auto executable = field(*value, "python_executable");
   auto paths = strings(*value, "search_paths", true);
@@ -112,14 +112,23 @@ std::optional<Registry> parse_registry(std::string text) {
     if(!id || !version || !module || !kinds || !module_name(*module)) return {};
     result.providers.push_back({std::move(*id), std::move(*version), std::move(*module), std::move(*kinds)});
   }
-  if(review_registry) {
+  auto add_review = [&](Json const& review) {
+    if(!review.is_object() || (review.size() != 2 && review.size() != 3)) return false;
+    auto id = field(review, "provider"), module = field(review, "module");
+    if(!id || !module || !module_name(*module)) return false;
+    auto refresh = review.find("index_refresh");
+    if((review.size() == 3 && refresh == review.end()) || (refresh != review.end() && !refresh->is_boolean())) return false;
+    result.reviews.push_back({std::move(*id), std::move(*module), refresh != review.end() && refresh->get<bool>()});
+    return true;
+  };
+  if(*schema == 2) {
     auto review = value->find("review_provider");
-    if(review == value->end() || !review->is_object() || (review->size() != 2 && review->size() != 3)) return {};
-    auto id = field(*review, "provider"), module = field(*review, "module");
-    if(!id || *id != "sqlite_vec_l3" || !module || !module_name(*module)) return {};
-    auto refresh = review->find("index_refresh");
-    if((review->size() == 3 && refresh == review->end()) || (refresh != review->end() && !refresh->is_boolean())) return {};
-    result.review.emplace(ReviewProviderRegistration{std::move(*id), std::move(*module), refresh != review->end() && refresh->get<bool>()});
+    if(review == value->end() || !add_review(*review)) return {};
+  } else if(*schema == 3) {
+    auto reviews = value->find("review_providers");
+    if(reviews == value->end() || !reviews->is_array() || reviews->empty() || reviews->size() > max_count) return {};
+    for(auto const& review : *reviews)
+      if(!add_review(review)) return {};
   }
   return result;
 }
@@ -223,7 +232,7 @@ LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
   auto path = fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
   auto ports = std::unique_ptr<LanguagePortFactory>(new(std::nothrow) DynamicLanguagePorts(path.string(), std::move(registry->runtime)));
   if(!ports) return LanguageLoadCode::allocation;
-  auto factory = make_registered_language_factory(std::move(registry->providers), std::move(ports), std::move(registry->review));
+  auto factory = make_registered_language_factory(std::move(registry->providers), std::move(ports), std::move(registry->reviews));
   if(auto* result = std::get_if<LanguageComposition>(&factory)) return std::move(*result);
   return LanguageLoadCode::invalid_registry;
 }

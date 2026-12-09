@@ -37,7 +37,9 @@ struct Snapshot {
   std::string migration;
 };
 struct ProviderSnapshot {
-  std::string generation;
+  std::string generation, provider;
+  std::vector<std::string> declarations{};
+  bool mounted = false;
 };
 using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::Receipt, SwapStatusSnapshot, SwapWorkerFault>;
 
