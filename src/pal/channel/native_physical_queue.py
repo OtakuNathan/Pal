@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 import json
 import logging
 import os
@@ -22,9 +23,9 @@ NativeTextPart = tuple[Literal["text"], str]
 NativeInlineImagePart = tuple[Literal["image"], str, str]  # data URI, media type
 NativeHumanPart = NativeTextPart | NativeInlineImagePart
 NativeBody = str | tuple[NativeHumanPart, ...] | NativeInteraction
-NativeInput = tuple[str, str, str, NativeBody]
+NativeInput = tuple[str, str, int, NativeBody]
 NativeFrame = tuple[str, ...]
-NativePresentation = tuple[int, str, str, tuple[NativeFrame, ...], int, str]
+NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
 
 
@@ -45,7 +46,10 @@ class NativePhysicalQueue:
         self._input: deque[NativeInput] = deque()
         self._output: deque[NativePresentation] = deque()
         self._receipts: deque[NativeReceipt] = deque()
-        self._routes: dict[str, tuple[ResponseHandle, str]] = {}
+        # Provider-private reply authority and its existing durable snapshot
+        # stay with the physical owner. The queue carries only an exact token.
+        self._routes: dict[str, tuple[ResponseHandle, int, str]] = {}
+        self._next_route = 1
         self._inflight = 0
         # Only the Native caller submits and takes receipts. Count that
         # credit independently of provider-lane dequeue/render timing.
@@ -109,11 +113,17 @@ class NativePhysicalQueue:
             or not request
             or request in self._routes
             or len(self._routes) >= self.CAPACITY
+            or self._next_route >= 1 << 64
         ):
             return False
-        target = json.dumps(envelope.response_handle.reply_target, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        self._routes[request] = (envelope.response_handle, target)
-        self._input.append((actor, request, target, body))
+        # Detach the provider's exact reply facts once. Later mutation of
+        # the ingress envelope must not change either rendering or storage.
+        handle = ResponseHandle(self.endpoint_id, deepcopy(envelope.response_handle.reply_target))
+        target = json.dumps(handle.reply_target, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        token = self._next_route
+        self._next_route += 1
+        self._routes[request] = (handle, token, target)
+        self._input.append((actor, request, token, body))
         self._wake()
         return True
 
@@ -127,10 +137,17 @@ class NativePhysicalQueue:
             raise RuntimeError("physical provider lane failed")
         return self._input.popleft() if self._input else None
 
-    def submit(self, presentation: NativePresentation) -> int:
-        _, request, target, _, _, _ = presentation
+    def route_snapshot(self, request: str, token: int) -> str | None:
+        """Only the exact live route may export its existing durable metadata."""
         route = self._routes.get(request)
-        if self._closed or self._failed or route is None or route[1] != target:
+        if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
+            return None
+        return route[2]
+
+    def submit(self, presentation: NativePresentation) -> int:
+        _, request, token, _, _, _ = presentation
+        route = self._routes.get(request)
+        if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
             return -1
         if self._outstanding >= self.CAPACITY:
             return 1
@@ -171,10 +188,17 @@ class NativePhysicalQueue:
         """Run at most one physical presentation on the provider's lane."""
         if self._closed or not self._output:
             return False
-        ticket, request, _, frames, extent, kind = self._output.popleft()
+        ticket, request, token, frames, extent, kind = self._output.popleft()
+        route = self._routes.get(request)
+        if route is None or route[1] != token:
+            # A delayed value must not be rendered against a replacement
+            # request even if the provider reuses its correlation id.
+            self._receipts.append((ticket, 1, 0))
+            self._wake()
+            return True
         self._inflight += 1
         try:
-            await render(self._routes[request][0], frames, kind)
+            await render(route[0], frames, kind)
         except Exception as error:
             # A failed effect is not an accepted delivery. Keep the diagnostic
             # type local to the provider; do not send raw exception text to the model.

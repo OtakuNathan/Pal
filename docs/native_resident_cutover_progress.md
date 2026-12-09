@@ -13423,3 +13423,51 @@ standard descriptors remaining. Logs:
 The independent timer, dynamic extension control composition and
 public run graph remain open. Source admission still refuses at 18
 legacy construction/effect sites. No deployment or remote CI.
+
+### Physical Channel reply authority is separate from local persistence data
+
+Physical language ABI 8 replaces the provider-private reply-target JSON
+in queued ingress and presentation with a nonzero monotone uint64 reply
+token. The physical provider retains a detached exact ResponseHandle
+and its durable JSON snapshot. It rejects an old token even if the
+provider reuses the correlation id, including at the renderer after a
+delayed accepted presentation. A stale render refusal cannot remove the
+successor route. The Native transport rejects nonmonotone incoming
+tokens and binds the exact token to its admitted physical request.
+A distinct typed Portal route-snapshot operation reads the private
+JSON only for the local route persistence/Review owners, with exact
+mount/request/token custody. A missing snapshot refuses with no
+generation; no empty route or alternative provider is fabricated.
+The existing last-user-route and Review disk schemas and the
+model-visible semantic body are unchanged. No new provider startup,
+network route, tool or permission is introduced.
+
+Rebuilt the actual independent executable, physical language image,
+embedded physical driver and native queued provider fixture. Final
+focused regressions: 91 passed (physical language, queue lifecycle,
+Review, index refresh, embedding CLI and pure Native queued provider).
+The real embedded and independent image cases reject repeated input
+tokens and missing scoped snapshots; later valid human inputs still
+work following a snapshot refusal. Legacy durable route projection
+and absence of provider-private fields from the actual model wire
+are tested. The physical provider tests include reused request ids,
+delayed stale presentations, old mount and token refusal and ingress
+handle mutation after ownership transfer. Contract mypy 128 files,
+targeted two-file mypy and formal inventory passed. Actual generated
+LocalResidentTextPhase conformance, four positive TLC models and
+13 expected mutants passed, including the new bounded route custody
+payload abstraction. No new handwritten state-machine topology.
+
+Unsuppressed Memcheck of the pure Native queued common Resident on
+both startup and cold restore passed: zero definite, indirect or
+possible loss, zero errors, only three standard FDs open. The full
+optional CPython physical image completed the first rich-image turn
+and joined its outbox, but returned 99 due to 240 definite / 1,664
+possible bytes (zero indirect, no invalid access reported); the
+definite allocation stacks are pydantic-core. Import-only of the
+exact fixture independently reproduces 240 definite / 1,776 possible
+bytes. No leak suppressions and no whole-process Python-image leak-free
+claim. Logs:
+`build/native-resident-cutover-direct/route-token-*memcheck*.log`.
+Source admission still refuses at 18 legacy construction/effect sites.
+No production activation or remote CI.

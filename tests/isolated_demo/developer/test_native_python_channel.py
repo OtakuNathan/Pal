@@ -68,7 +68,7 @@ def _native_image_args(build, root, registry):
 
 
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
-@pytest.mark.parametrize("mode", ["normal", "bad-input", "bad-receipt", "lost-receipt", "render-failure",
+@pytest.mark.parametrize("mode", ["normal", "bad-input", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode, host):
     build = _build()
@@ -125,10 +125,24 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert messages[-1]["event"] == "closed" and messages[-1]["delivery_failed"] == 1
             assert messages[-1]["outbox_accepted"] == 3 and messages[-1]["delivered"] == 2
             return
+        if mode == "snapshot-refused":
+            assert result.returncode == 0 and not seen, (messages, result.stderr)
+            ready, *replies, closed = messages
+            assert ready["event"] == "ready" and closed["event"] == "closed"
+            assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
+            assert "Native human route identity refused" in replies[0]["text"]
+            assert "private-fixture-peer" not in replies[0]["text"]
+            assert "activity" in json.loads(replies[1]["text"])
+            assert replies[2]["text"] == "Closing native dialogue."
+            from pal.channel.user_route import load_user_route
+            route = load_user_route(root / "channel" / "last_user_route.json")
+            assert route.correlation_id == "python-private-2"
+            assert route.reply_target == {"opaque_peer": "private-fixture-peer", "request": "python-private-2"}
+            return
         if mode != "normal":
             assert result.returncode == 1, (messages, result.stderr)
             assert not any(item["event"] == "closed" for item in messages), json.dumps(messages)
-            if mode == "bad-input":
+            if mode in {"bad-input", "stale-token"}:
                 assert not seen
             else:
                 assert len(seen) == 1

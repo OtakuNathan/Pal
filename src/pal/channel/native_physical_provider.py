@@ -229,6 +229,10 @@ class PhysicalProviderRegistry:
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()
 
+    def route_snapshot(self, ticket: str, key: tuple[str, int]) -> str | None:
+        owner = self._instances.get(ticket)
+        return None if owner is None else owner.queue.route_snapshot(*key)
+
     def submit(self, ticket: str, presentation: NativePresentation) -> int:
         return self._instances[ticket].queue.submit(presentation)
 

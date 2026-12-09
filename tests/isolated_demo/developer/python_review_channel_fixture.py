@@ -100,6 +100,10 @@ def take_input(ticket):
     return _registry.take_input(ticket)
 
 
+def route_snapshot(ticket, key):
+    return _registry.route_snapshot(ticket, key)
+
+
 def submit(ticket, presentation):
     return _registry.submit(ticket, presentation)
 

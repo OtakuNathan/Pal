@@ -85,6 +85,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION PhysicalSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        custody = SPEC / "QueuedHumanRouteCustody.tla"
+        check(custody, "queued_route_custody")
+        source = custody.read_text()
+        for name, before, after, invariant in (
+            ("route_reuse", "active'=issued'", "active'=1", "Nonreuse"),
+            ("route_snapshot_stale", r"/\ claim'=active" + "\n  " + r"""/\ last'="snapshot" """.rstrip(), "\n  " + r"""/\ last'="snapshot" """.rstrip(), "ExactSnapshot"),
+            ("route_submit_stale", r"/\ claim'=active" + "\n  " + r"/\ \E terminal", "\n  " + r"/\ \E terminal", "ExactSubmit"),
+            ("route_render_stale", r"/\ claim'=Head(queued).token /\ claim'=active", r"/\ claim'=Head(queued).token", "ExactRender"),
+            ("route_retire_successor", "UNCHANGED <<issued,active>>", "active'=0 /\\ UNCHANGED issued", "RefusalPreservesSuccessor"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / custody.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, False, invariant)
     return 0
 
 

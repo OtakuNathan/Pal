@@ -330,8 +330,9 @@ A one-shot libuv deadline exists only while a delivery receipt is
 outstanding. A missing receipt retains unresolved credit and refuses
 clean retirement rather than replaying an unknown delivery.
 
-`bootstrap/human_queue_import.def` declares five Portal operations:
-open, take input, submit presentation, take receipt, close. The optional
+`bootstrap/human_queue_import.def` declares six Portal operations:
+open, take input, read exact route snapshot, submit presentation, take
+receipt, close. The optional
 CPython backend translates Portal conversion/exception failures before
 returning to the exception-disabled transport. The ordinary standalone
 executable does not link that backend or libpython. The optional host
@@ -343,14 +344,26 @@ own lane. This does not claim GIL-free language observation.
 existing normalized `ChannelEnvelope` and `ResponseHandle` contracts.
 It retains the private reply handle, delivers detached text or ordered
 normalized text/image parts through the contract, and schedules typed
-presentation on a provider lane. Physical language ABI 7 accepts a text
+presentation on a provider lane. Physical language ABI 8 accepts a text
 body or a tuple of exact `("text", value)` and
 `("image", data_uri, media_type)` parts. The native HumanBody owner checks
 bounded semantic framing before publication; the bound endpoint owns
 vision support. Invalid framing and unsupported vision refuse before
 generation submission, with safe local diagnostics. No path, external
-URL fetch, artifact exposure or channel-private metadata enters the body. Returning from enqueue is not delivery; only the provider's render
-completion publishes a receipt for the exact native ticket and logical
+URL fetch, artifact exposure or channel-private metadata enters the body.
+The hot queue now carries an owning actor/request and monotone nonzero
+64-bit reply token, never the private reply target JSON. The physical
+owner detaches the exact reply facts on admission, retains their
+snapshot, and validates the token both at output admission and before
+rendering. Retired tokens cannot resolve even if a provider repeats a
+correlation id; the native transport refuses nonmonotone input tokens.
+Only an explicit local route/persistence read can obtain the original
+opaque JSON, through the exact mount/request/token binding. It preserves
+the existing last-user-route and Memory Review disk schemas, without
+introducing authority from persisted metadata. Missing snapshots refuse
+before route publication or generation. This is not a new proactive
+delivery or remote execution route. Returning from enqueue is not
+delivery; only the provider's render completion publishes a receipt for the exact native ticket and logical
 UTF-8/frame extent. Encoding-specific wire byte counts are not inferred.
 A failed render produces an explicit failure receipt. Existing concrete
 endpoint code supplies its own render and lifecycle hooks; the local
@@ -363,7 +376,10 @@ reply route. A queued next message is then pending, not a listener error.
 This matters when a terminal was accepted but physical delivery has not
 joined. The existing generated LocalResidentTextPhase relation and
 QueuedHumanPhysicalSafety model cover bounded ordering, exact ticket and
-extent, and unresolved debt.
+extent, and unresolved debt. The bounded
+`QueuedHumanRouteCustody` payload model separately checks nonreused
+tokens, exact snapshot/admission/render authority and stale-refusal
+preservation of a successor. It does not add a lifecycle state machine.
 
 ### Installed declarations gate configured external mounts
 

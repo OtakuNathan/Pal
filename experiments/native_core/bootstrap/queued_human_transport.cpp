@@ -40,7 +40,8 @@ std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
 class QueuedTransport final : public HumanPhysicalTransport {
   struct Active {
     HumanReplyRoute route;
-    std::string request, target, actor;
+    std::string request, actor;
+    std::uint64_t token;
     bool terminal = false, preview = false;
   };
   struct Credit {
@@ -52,7 +53,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   };
   uv_loop_s* loop_;
   channel::ExternalChannelDeclaration declaration_;
-  std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1;
+  std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1, last_route_token_ = 0;
   std::unique_ptr<HumanQueuePort> port_;
   std::deque<QueuedHumanInput> input_;
   std::map<std::string, std::uint64_t, std::less<>> actors_;
@@ -116,10 +117,11 @@ class QueuedTransport final : public HumanPhysicalTransport {
         break;
       }
       auto message = std::get<QueuedHumanInput>(std::move(taken));
-      if(!field(message.actor) || !field(message.request) || !field(message.reply_target)) {
+      if(!field(message.actor) || !field(message.request) || message.route_token <= last_route_token_) {
         fault();
         break;
       }
+      last_route_token_ = message.route_token;
       if(message.interaction && (!port_->interaction_capable() || !std::holds_alternative<std::string>(message.body) ||
                                  !std::get<std::string>(message.body).empty() || !field(message.interaction->id) || !field(message.interaction->token) ||
                                  message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
@@ -181,7 +183,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     }
     HumanReplyRoute route{found->second, next_request_++};
     auto request = input.request;
-    active_.emplace(route.request, Active{route, std::move(input.request), std::move(input.reply_target), std::move(input.actor)});
+    active_.emplace(route.request, Active{route, std::move(input.request), std::move(input.actor), input.route_token});
     return LocalSocketMessage{{route, std::move(input.body)}, std::move(request), std::move(input.interaction)};
   }
   LocalDeliveryAdmission send(HumanReplyRoute route, std::optional<std::string> request, channel::HumanFrames frames, LocalDeliveryKind kind) noexcept {
@@ -195,7 +197,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     auto size = extent(frames);
     if(!size || !next_ticket_) return {LocalDeliveryCode::frame_limit, route, 0, kind};
     auto ticket = next_ticket_;
-    auto code = port_->submit({ticket, value.request, value.target, std::move(frames), *size, kind});
+    auto code = port_->submit({ticket, value.request, value.token, std::move(frames), *size, kind});
     if(code != LocalDeliveryCode::ok) {
       if(code != LocalDeliveryCode::busy) fault();
       return {code, route, 0, kind};
@@ -299,8 +301,10 @@ public:
   bool output_pending() const noexcept override { return (!failure_ && !pending_.empty()) || !receipts_.empty(); }
   std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string) noexcept override {
     auto found = active_.find(route.request);
-    if(found == active_.end() || found->second.route != route || found->second.request != request) return {};
-    return HumanRouteFacts{found->second.target, endpoint + ":" + found->second.actor};
+    if(found == active_.end() || found->second.route != route || found->second.request != request || found->second.terminal) return {};
+    auto snapshot = port_->route_snapshot({std::move(request), found->second.token});
+    if(!snapshot.reply_target || !field(*snapshot.reply_target)) return {};
+    return HumanRouteFacts{std::move(*snapshot.reply_target), endpoint + ":" + found->second.actor};
   }
   void close_wakeup(std::function<void()> wake) noexcept override { wake_ = std::move(wake); }
   bool close_started() const noexcept override { return closing_; }

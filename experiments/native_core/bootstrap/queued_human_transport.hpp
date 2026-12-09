@@ -5,9 +5,17 @@ namespace pal::native_v1::bootstrap {
 // The language edge exchanges detached, normalized values only. These calls
 // are bounded non-blocking queue operations, never physical network I/O.
 struct QueuedHumanInput {
-  std::string actor, request, reply_target;
+  std::string actor, request;
+  std::uint64_t route_token;
   std::variant<std::string, history::HumanBody> body;
   std::optional<HumanInteractionSelection> interaction{};
+};
+struct QueueRouteKey {
+  std::string request;
+  std::uint64_t token;
+};
+struct QueueRouteSnapshot {
+  std::optional<std::string> reply_target;
 };
 struct QueueOpenReceipt {
   int fd = -1;
@@ -17,7 +25,8 @@ enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
 struct QueuedHumanPresentation {
   std::uint64_t ticket;
-  std::string request, reply_target;
+  std::string request;
+  std::uint64_t route_token;
   channel::HumanFrames frames;
   std::size_t extent;
   LocalDeliveryKind kind;
@@ -34,6 +43,9 @@ public:
   virtual bool interaction_capable() const noexcept { return false; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;
+  // Only the owner of an exact live reply exports private persistence facts.
+  // Missing authority is a typed refusal, never a fabricated empty target.
+  virtual QueueRouteSnapshot route_snapshot(QueueRouteKey) noexcept = 0;
   virtual LocalDeliveryCode submit(QueuedHumanPresentation) noexcept = 0;
   virtual QueuedHumanDelivery take_receipt() noexcept = 0;
   virtual bool close() noexcept = 0;

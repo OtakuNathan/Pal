@@ -164,10 +164,15 @@ public:
     if(!next_) input = h::HumanBody{{h::HumanText{"/status as ordinary user text"}, h::HumanText{" external fixture question"}}};
     else input = next_ == 1 ? std::string("/status") : std::string("/quit");
     ++next_;
-    auto target = b::presentation::Json{{"opaque_peer", "private-fixture-peer"}, {"private_request", request}}.dump();
-    return b::QueuedHumanInput{"fixture-actor", std::move(request), std::move(target), std::move(input)};
+    return b::QueuedHumanInput{"fixture-actor", std::move(request), next_, std::move(input)};
+  }
+  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey key) noexcept override {
+    if(!key.token || key.token > next_ || key.request != "fixture-private-" + std::to_string(key.token - 1)) return {};
+    return {b::presentation::Json{{"opaque_peer", "private-fixture-peer"}, {"private_request", std::move(key.request)}}.dump()};
   }
   b::LocalDeliveryCode submit(b::QueuedHumanPresentation value) noexcept override {
+    if(!value.route_token || value.route_token > next_ || value.request != "fixture-private-" + std::to_string(value.route_token - 1))
+      return b::LocalDeliveryCode::wrong_route;
     bool generated = false, failed = false;
     for(auto& frame : value.frames) {
       if(auto* part = std::get_if<c::TextDelta>(&frame)) partial_ += part->text;

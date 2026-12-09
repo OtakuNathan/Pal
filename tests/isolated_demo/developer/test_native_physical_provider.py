@@ -64,6 +64,9 @@ def test_physical_provider_exact_ticket_lifetime(tmp_path):
     assert registry.close_queue("physical-2") == 0
     actor, request, target, body = registry.take_input("physical-1")
     assert (actor, request, body) == ("actor", "physical-1", "ordinary text")
+    assert type(target) is int and target != 0
+    assert registry.route_snapshot("physical-1", (request, target)) == '{"request":"physical-1"}'
+    assert registry.route_snapshot("physical-2", (request, target)) is None
     assert os.read(fd, 1) == b"\x01"
     assert registry.submit("physical-1", (1, request, target, (("text", "answer"), ("complete", "generation", "stop")), 8, "terminal")) == 0
     assert select.select([fd], [], [], 2)[0] == [fd]
@@ -272,6 +275,51 @@ def test_physical_queue_keeps_normalized_image_body_detached_from_reply_target()
     try:
         body = (("text", "image caption"), ("image", "data:image/png;base64,YQ==", "image/png"))
         assert queue.offer(_envelope("endpoint", "request"), "actor", body)
-        assert queue.take_input() == ("actor", "request", '{"request":"request"}', body)
+        assert queue.take_input() == ("actor", "request", 1, body)
+        assert queue.route_snapshot("request", 1) == '{"request":"request"}'
+        assert queue.route_snapshot("request", 2) is None
     finally:
         queue.close()
+
+
+def test_physical_route_token_rejects_stale_duplicate_request():
+    async def run():
+        queue = NativePhysicalQueue("endpoint", lambda: None)
+        observed = []
+        try:
+            envelope = _envelope("endpoint", "repeat")
+            assert queue.offer(envelope, "actor", "ordinary text")
+            envelope.response_handle.reply_target["request"] = "changed after admission"
+            _, request, first, _ = queue.take_input()
+            assert queue.route_snapshot(request, first) == '{"request":"repeat"}'
+            frame = (("text", "answer"),)
+            assert queue.submit((1, request, first, frame, 7, "terminal")) == 0
+            # A physical queue may receive a delayed already-enqueued value. It
+            # must not resolve to a successor just because request strings match.
+            assert queue.submit((2, request, first, frame, 7, "preview")) == 0
+
+            async def render(handle, frames, kind):
+                observed.append((handle, frames, kind))
+
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (1, 0, 7)
+            assert queue.route_snapshot(request, first) is None
+            assert queue.offer(_envelope("endpoint", "repeat"), "actor", "new text")
+            _, _, second, _ = queue.take_input()
+            assert second > first
+            assert queue.route_snapshot(request, first) is None
+            assert queue.submit((3, request, first, frame, 7, "terminal")) == -1
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (2, 1, 0)
+            assert len(observed) == 1 and observed[0][0].reply_target == {"request": "repeat"}
+            assert queue.route_snapshot(request, second) == '{"request":"repeat"}'
+            assert queue.submit((4, request, second, frame, 7, "terminal")) == 0
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (4, 0, 7)
+            assert len(observed) == 2
+            assert queue.close()
+        finally:
+            if not queue.closed:
+                queue.close()
+
+    asyncio.run(run())

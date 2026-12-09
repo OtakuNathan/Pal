@@ -105,9 +105,18 @@ def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str,
 
 def take_input(ticket: str):
     value = _registry.take_input(ticket)
-    if value is not None and os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "bad-input":
+    mode = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE")
+    if value is not None and mode == "bad-input":
         return ("bad",)
+    if value is not None and mode == "stale-token" and value[1] == "python-private-1":
+        return (value[0], value[1], value[2] - 1, value[3])
     return value
+
+
+def route_snapshot(ticket, key):
+    if os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "snapshot-refused" and key[0] == "python-private-0":
+        return None
+    return _registry.route_snapshot(ticket, key)
 
 
 def submit(ticket: str, presentation):

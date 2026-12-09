@@ -5,6 +5,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(take_input)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueuedHumanIngress, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(route_snapshot)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::QueueRouteSnapshot, std::string, ::pal::native_v1::bootstrap::QueueRouteKey)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(submit)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedHumanPresentation)
 END_CALLABLE_GROUP

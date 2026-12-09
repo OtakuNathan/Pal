@@ -139,8 +139,8 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 4) return {};
     auto actor = string_value(ctx, PyTuple_GET_ITEM(row, 0));
     auto request = string_value(ctx, PyTuple_GET_ITEM(row, 1));
-    auto target = string_value(ctx, PyTuple_GET_ITEM(row, 2));
-    if(!actor || !request || !target) return {};
+    auto route_token = unsigned_value(PyTuple_GET_ITEM(row, 2));
+    if(!actor || !request || !route_token || !*route_token) return {};
     auto body = PyTuple_GET_ITEM(row, 3);
     if(PyTuple_CheckExact(body) && PyTuple_GET_SIZE(body) == 4 && PyUnicode_CheckExact(PyTuple_GET_ITEM(body, 0))) {
       auto tag = string_value(ctx, PyTuple_GET_ITEM(body, 0));
@@ -151,7 +151,7 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
         value = string_value(ctx, field);
         if(!value) return {};
       }
-      return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), std::move(*target), std::string{},
+      return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), *route_token, std::string{},
                                                        b::HumanInteractionSelection{std::move(*id), std::move(*token), std::move(value)}}};
     }
     std::variant<std::string, h::HumanBody> input;
@@ -180,7 +180,7 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
       }
       input = std::move(rich);
     }
-    return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), std::move(*target), std::move(input)}};
+    return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), *route_token, std::move(input)}};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanDelivery> {
@@ -195,6 +195,20 @@ template <> struct py_backend::converter<b::QueuedHumanDelivery> {
         b::QueuedHumanReceipt{*ticket, *code == 0 ? b::LocalDeliveryCode::ok : b::LocalDeliveryCode::io, static_cast<std::size_t>(*written)}};
   }
 };
+template <> struct py_backend::converter<b::QueueRouteKey> {
+  static PyObject* to(context_t& ctx, b::QueueRouteKey value) {
+    return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token));
+  }
+};
+template <> struct py_backend::converter<b::QueueRouteSnapshot> {
+  static optional<b::QueueRouteSnapshot> from(context_t& ctx, PyObject* value) {
+    if(value == Py_None) return b::QueueRouteSnapshot{};
+    if(!PyUnicode_CheckExact(value)) return {};
+    auto target = string_value(ctx, value);
+    if(!target || target->empty() || target->size() > 64 * 1024 || target->find('\0') != target->npos) return {};
+    return b::QueueRouteSnapshot{std::move(*target)};
+  }
+};
 template <> struct py_backend::converter<b::QueuedHumanPresentation> {
   static PyObject* to(context_t& ctx, b::QueuedHumanPresentation value) {
     Ref frames(PyTuple_New(static_cast<Py_ssize_t>(value.frames.size())), Backend::ref_policy::owned);
@@ -204,9 +218,9 @@ template <> struct py_backend::converter<b::QueuedHumanPresentation> {
       if(!frame) return nullptr;
       PyTuple_SET_ITEM(frames.get(), static_cast<Py_ssize_t>(i), frame);
     }
-    return Py_BuildValue("(KNNNKs)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
-                         Backend::converter<std::string>::to(ctx, std::move(value.reply_target)), frames.release(),
-                         static_cast<unsigned long long>(value.extent), value.kind == b::LocalDeliveryKind::terminal ? "terminal" : "preview");
+    return Py_BuildValue("(KNKNKs)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
+                         static_cast<unsigned long long>(value.route_token), frames.release(), static_cast<unsigned long long>(value.extent),
+                         value.kind == b::LocalDeliveryKind::terminal ? "terminal" : "preview");
   }
 };
 }
@@ -234,12 +248,13 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
 }
 class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
-  Backend::context_t open_, input_, submit_, receipt_, close_;
+  Backend::context_t open_, input_, snapshot_, submit_, receipt_, close_;
   int fd_ = -1;
   bool attempted_ = false, contexts_live_ = false, interactive_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
+    snapshot_ = {};
     submit_ = {};
     receipt_ = {};
     close_ = {};
@@ -257,6 +272,7 @@ public:
       auto module = module_.c_str();
       open_ = portal::import_from<portal::import_symbols::open_queue, Backend::context_t>(module);
       input_ = portal::import_from<portal::import_symbols::take_input, Backend::context_t>(module);
+      snapshot_ = portal::import_from<portal::import_symbols::route_snapshot, Backend::context_t>(module);
       submit_ = portal::import_from<portal::import_symbols::submit, Backend::context_t>(module);
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
@@ -272,6 +288,9 @@ public:
   int wake_fd() noexcept override { return fd_; }
   QueuedHumanIngress take_input() noexcept override {
     return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });
+  }
+  QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept override {
+    return checked(QueueRouteSnapshot{}, [&] { return portal::call_route_snapshot(snapshot_, ticket_, std::move(key)); });
   }
   LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
     auto result = checked(-1, [&] { return portal::call_submit(submit_, ticket_, std::move(value)); });
