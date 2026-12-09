@@ -11885,3 +11885,51 @@ retirement, zero definite/indirect/possible loss and zero access errors
 The full independent plugin/Resident composition, extension callback
 orchestration and remaining transitional Owner construction sites
 remain open; no production activation, push or remote CI.
+
+### Native exact-generation cleanup phase and immutable terminal evidence
+
+The actual selected Native PluginHost now gives every bound generation
+its own Native cleanup Owner. The former Python cleanup_started and
+cleanup_errors fields become read-only projections of that owner.
+Logical unload commitment and retained rollback/cleanup failure are
+typed state operations, preserving the latest explicit diagnostic.
+The actual Host still withdraws the entry and joins the existing
+extension callbacks at the same boundaries. A proven exact membership
+release seals the old generation's cleanup value into an immutable
+terminal phase. Successful pre-commit rollback remains distinguishable
+from irreversible logical unload. A captured package-removal checkpoint
+can still observe the retired generation without a live roster slot,
+and cannot mutate or observe a replacement through that old object.
+Native cleanup ABI 1 is required at bootstrap, without per-operation
+fallback. Known missing pure-state receipts reconcile by observation,
+not by replaying a physical cleanup callback.
+
+Jacquard supplies PluginCleanupPhase. Actual generated relation and
+TLC passed two positive checks and six expected mutant counterexamples:
+early release without the external membership proof, lost failure
+evidence, evidence erased on begin or release, terminal mutation,
+and failure without retirement. The bounded model verifies the phase
+and evidence guards, not arbitrary callback effects. Log:
+`build/native-resident-cutover-direct/plugin-cleanup-tlc.log`.
+
+The independent exception-disabled driver and rich Portal extension
+rebuilt. Actual Native/portable cleanup state comparison includes
+successful pre-commit rollback, irreversible cleanup, multiple errors,
+retry, invalid diagnostics, terminal mutation refusal and lost
+receipt observation. The actual native membership test retains old
+terminal evidence across replacement. Entry-withdrawal/package tests
+now run with both portable and Native plugin owners and exercise the
+real removal checkpoint after cleanup failure and successful retry.
+Selected Bootstrap observes the per-generation Native owner.
+305 focused pytest regressions passed, the native cleanup CTest
+passed, and contract mypy (128 files plus direct adapter files) passed.
+
+The standalone driver frees every allocation; the actual Portal
+adapter exercised 32 membership owner lifetimes and 1024 generations
+with repeated cleanup failure evidence and final release. Zero
+definite/indirect/possible loss and zero access errors were reported.
+Logs: `build/native-resident-cutover-direct/plugin-cleanup-memcheck.log`,
+`build/native-resident-cutover-full/plugin-cleanup-portal-memcheck.log`.
+No production activation, push or remote CI. General plugin callback
+orchestration and complete independent Resident composition are not
+claimed complete.

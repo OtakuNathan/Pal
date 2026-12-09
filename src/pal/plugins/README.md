@@ -67,6 +67,17 @@ further membership operations. The extension callbacks themselves remain
 Python-owned. The `check_plugin_membership.py` native formal checker
 covers the generated relation and bounded ticket/cleanup guards.
 
+Each retained generation also owns a distinct Native logical-cleanup
+phase (ABI 1) and its latest cleanup failure evidence. The Host
+observes this owner rather than mutable Python cleanup flags. Entry
+withdrawal and physical callbacks remain the existing boundary; a
+successful exact membership release seals the old value into an
+immutable terminal receipt. An old package-removal checkpoint can
+still observe whether that generation entered irreversible unload,
+without retaining a live roster slot or affecting a replacement.
+The generated cleanup relation is checked by
+`check_plugin_cleanup.py`.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

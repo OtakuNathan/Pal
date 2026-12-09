@@ -1,0 +1,20 @@
+// Logical unload and retained cleanup evidence belong to one exact
+// generation, including its historical terminal observation.
+BEGIN_MACHINE(PluginCleanupPhase)
+  STATE(Available)
+  STATE(Retiring)
+  STATE(ReleasedAvailable)
+  STATE(ReleasedRetired)
+  EVENT(Begin)
+  EVENT(Failure)
+  EVENT(Release)
+  INIT(Available)
+  TERMINAL(ReleasedAvailable)
+  TERMINAL(ReleasedRetired)
+  ON(Available, Begin, Retiring)
+  ON(Available, Failure, Retiring)
+  ON(Retiring, Begin, Retiring)
+  ON(Retiring, Failure, Retiring)
+  ON(Available, Release, ReleasedAvailable)
+  ON(Retiring, Release, ReleasedRetired)
+END_MACHINE

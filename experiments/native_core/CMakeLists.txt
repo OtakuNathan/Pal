@@ -627,6 +627,12 @@ if(PAL_NATIVE_BUILD_TESTS)
                 ${CMAKE_CURRENT_SOURCE_DIR}/config ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
             target_compile_options(native_plugin_membership_driver PRIVATE -UNDEBUG -fno-exceptions)
             add_test(NAME native_plugin_membership_test COMMAND native_plugin_membership_driver)
+            add_executable(native_plugin_cleanup_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/plugin_cleanup_driver.cpp)
+            target_include_directories(native_plugin_cleanup_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/config ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_compile_options(native_plugin_cleanup_driver PRIVATE -UNDEBUG -fno-exceptions)
+            add_test(NAME native_plugin_cleanup_test COMMAND native_plugin_cleanup_driver)
             add_executable(native_channel_data_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/channel_data_driver.cpp)
             target_include_directories(native_channel_data_driver PRIVATE

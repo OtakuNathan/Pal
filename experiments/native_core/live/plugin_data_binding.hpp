@@ -3,9 +3,27 @@
 #include "../config/plugin_dependency.hpp"
 #include "../config/plugin_registration.hpp"
 #include "../config/plugin_membership.hpp"
+#include "../config/plugin_cleanup.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
+class PluginCleanup {
+  using Value = ::pal::native_v1::config::plugin_cleanup::Owner;
+  using Receipt = ::pal::native_v1::config::plugin_cleanup::Receipt;
+  Value owner_;
+  bool compatible_;
+  Receipt refused() const {
+    auto value = owner_.observe();
+    value.code = ::pal::native_v1::config::plugin_cleanup::Code::unavailable;
+    return value;
+  }
+
+public:
+  explicit PluginCleanup(unsigned version) noexcept : compatible_(version == 1) {}
+  Receipt observe() const { return compatible_ ? owner_.observe() : refused(); }
+  Receipt apply(::pal::native_v1::config::plugin_cleanup::Command value) { return compatible_ ? owner_.apply(std::move(value)) : refused(); }
+};
+
 class PluginMembership {
   using Value = ::pal::native_v1::config::plugin_membership::Owner;
   using Receipt = ::pal::native_v1::config::plugin_membership::Receipt;

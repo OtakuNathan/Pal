@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_CLEANUP_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="cleanup contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_CLEANUP_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_MEMBERSHIP_ENABLED", 0)
     with pytest.raises(RuntimeError, match="membership contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -320,7 +324,7 @@ def test_native_membership_exact_receipt_and_cleanup_debt(native_module, caplog)
                 raise RuntimeError("fixture lost release receipt")
             return result
 
-    roster = NativePluginMembership(LostReceipt())
+    roster = NativePluginMembership(LostReceipt(), native_module.PluginCleanup)
     def closed_scope():
         return SimpleNamespace(registration=RegistrationState(S.CLOSED))
     first_scope = SimpleNamespace(registration=RegistrationState(S.PUBLISHING))
@@ -334,6 +338,7 @@ def test_native_membership_exact_receipt_and_cleanup_debt(native_module, caplog)
     first_scope.registration.begin_retirement(owns_registration=False)
     first_scope.registration.advance(E.CLOSE, owns_registration=False)
     roster.release_generation("a", first)
+    assert first.cleanup.released and not first.cleanup_started
     assert not roster.generations and "Recovered exact native plugin membership" in caplog.text
     rollback = (closed_scope(), object())
     roster.retain_rollback("b", rollback)
@@ -343,11 +348,19 @@ def test_native_membership_exact_receipt_and_cleanup_debt(native_module, caplog)
     with pytest.raises(RuntimeError, match="exact payload"):
         roster.release_generation("a", first)
     assert roster.generations["a"] is second
+    with pytest.raises(RuntimeError, match="code=2"):
+        first.begin_cleanup()
+    assert not second.cleanup_started and not second.cleanup.released
+    second.begin_cleanup()
+    second.retain_cleanup_failure(("original failure",))
+    second.retain_cleanup_failure(("retry failure",))
+    assert second.cleanup_started and second.cleanup_errors == ("retry failure",)
     roster.release_rollback("b", rollback)
     roster.release_generation("a", second)
+    assert second.cleanup.released and second.cleanup_started and second.cleanup_errors == ("retry failure",)
     assert raw.read() == (0, ()) and not roster._payloads
     with pytest.raises(RuntimeError, match="initial receipt mismatch"):
-        NativePluginMembership(native_module.PluginMembership(0))
+        NativePluginMembership(native_module.PluginMembership(0), native_module.PluginCleanup)
     # The adapter's projection is a borrowed view, not a reference cycle
     # that prolongs the lifetime of the native membership owner.
     from weakref import ref
@@ -395,10 +408,59 @@ def test_native_membership_unconfirmed_claim_keeps_opaque_binding(native_module)
         def release(self, value):
             raise AssertionError("must not blindly release")
 
-    roster = NativePluginMembership(Lost())
+    roster = NativePluginMembership(Lost(), native_module.PluginCleanup)
     scope = SimpleNamespace(registration=RegistrationState())
     with pytest.raises(RuntimeError, match="claim receipt lost"):
         roster.bind_generation("x", object(), scope, ModuleHandle("x", MODULE_TIER_DETACHABLE))
     assert len(roster._payloads) == 1 and real.lookup("x")[1] == 1
     with pytest.raises(RuntimeError, match="remains unconfirmed"):
         list(roster.generations)
+
+
+def test_native_cleanup_owner_preserves_terminal_evidence(native_module, caplog):
+    from pal.plugins.native_cleanup import NativeGenerationCleanup
+    from pal.plugins.lifecycle import PortableGenerationCleanup
+
+    def calls(owner, sequence):
+        observations = []
+        for action, args in sequence:
+            try:
+                getattr(owner, action)(*args)
+            except (RuntimeError, ValueError):
+                refused = True
+            else:
+                refused = False
+            observations.append((refused, owner.started, owner.released, owner.errors))
+        return observations
+
+    sequences = (
+        (("release", ()), ("begin", ()), ("fail", (("late",),))),
+        (("begin", ()), ("begin", ()), ("fail", (("first", "second"),)),
+         ("fail", (("retry",),)), ("release", ()), ("release", ())),
+        (("fail", ((),)), ("fail", (("rollback",),)), ("release", ())),
+    )
+    for sequence in sequences:
+        native_owner = NativeGenerationCleanup(native_module.PluginCleanup(1))
+        assert calls(native_owner, sequence) == calls(PortableGenerationCleanup(), sequence)
+
+    raw = native_module.PluginCleanup(1)
+    assert raw.apply((2, (), False))[0] == 1
+    assert raw.observe() == (0, 0, False, False, ())
+    with pytest.raises(TypeError, match="argument conversion failed"):
+        raw.apply((1, ["error"], False))
+    with pytest.raises(RuntimeError, match="cleanup refused"):
+        NativeGenerationCleanup(native_module.PluginCleanup(0))
+
+    class Lost:
+        def observe(self):
+            return raw.observe()
+        def apply(self, command):
+            result = raw.apply(command)
+            assert result[0] == 0
+            raise RuntimeError("fixture lost cleanup phase receipt")
+
+    owner = NativeGenerationCleanup(Lost())
+    owner.fail(("failure",))
+    owner.release()
+    assert owner.started and owner.released and owner.errors == ("failure",)
+    assert "Recovered exact native plugin cleanup receipt" in caplog.text

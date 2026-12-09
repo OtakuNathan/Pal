@@ -5,7 +5,7 @@ import inspect
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, Protocol, TypeVar, overload
 
 from pal.shared.ports import PortKey
 from pal.shared.diagnostics import exception_report
@@ -332,11 +332,62 @@ def _run_awaitable(value: Awaitable[Any]) -> Any:
     return result[0] if result else None
 
 
+class GenerationCleanupPort(Protocol):
+    @property
+    def started(self) -> bool: ...
+    @property
+    def errors(self) -> tuple[str, ...]: ...
+    @property
+    def released(self) -> bool: ...
+    def begin(self) -> None: ...
+    def fail(self, errors: tuple[str, ...]) -> None: ...
+    def release(self) -> None: ...
+
+
+@dataclass
+class PortableGenerationCleanup:
+    started: bool = False
+    errors: tuple[str, ...] = ()
+    released: bool = False
+
+    def begin(self) -> None:
+        if self.released:
+            raise RuntimeError("plugin generation cleanup already released")
+        self.started = True
+
+    def fail(self, errors: tuple[str, ...]) -> None:
+        if not errors:
+            raise ValueError("plugin cleanup failure has no diagnostic")
+        self.begin()
+        self.errors = errors
+
+    def release(self) -> None:
+        if self.released:
+            raise RuntimeError("plugin generation cleanup already released")
+        self.released = True
+
+
 @dataclass
 class PluginGeneration:
     number: int
     instance: Any
     scope: PluginScope
     handle: ModuleHandle
-    cleanup_errors: tuple[str, ...] = ()
-    cleanup_started: bool = False
+    cleanup: GenerationCleanupPort = field(default_factory=PortableGenerationCleanup)
+
+    @property
+    def cleanup_errors(self) -> tuple[str, ...]:
+        return self.cleanup.errors
+
+    @property
+    def cleanup_started(self) -> bool:
+        return self.cleanup.started
+
+    def begin_cleanup(self) -> None:
+        self.cleanup.begin()
+
+    def retain_cleanup_failure(self, errors: tuple[str, ...]) -> None:
+        self.cleanup.fail(errors)
+
+    def release_membership(self) -> None:
+        self.cleanup.release()

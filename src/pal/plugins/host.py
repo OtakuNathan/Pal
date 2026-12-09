@@ -945,6 +945,7 @@ class PluginHost:
             self._membership.release_generation(plugin_id, generation)
         else:
             cast(dict[str, PluginGeneration], self.generations).pop(plugin_id)
+            generation.release_membership()
 
     def _release_rollback(self, plugin_id: str, rollback: Rollback) -> None:
         if self._membership is not None:
@@ -1050,8 +1051,7 @@ class PluginHost:
                 # rollback has succeeded; real cleanup failures retain ownership
                 # so detach can retry instead of losing live resources.
                 if len(errors) > 1:
-                    generation.cleanup_errors = tuple(errors[1:])
-                    generation.cleanup_started = True
+                    generation.retain_cleanup_failure(tuple(errors[1:]))
                     status = PLUGIN_STATUS_CLEANUP_FAILED
                 else:
                     self._release_generation(plugin_id, generation)
@@ -1182,7 +1182,7 @@ class PluginHost:
             assert record is not None
             errors = self._rollback_plugin_scope(plugin_id, generation.scope, record)
             if errors:
-                generation.cleanup_errors = tuple(errors)
+                generation.retain_cleanup_failure(tuple(errors))
                 self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED,
                                 error="\n".join(errors))
                 return RuntimeStatus.ERROR
@@ -1208,7 +1208,7 @@ class PluginHost:
             self._set_state(plugin_id, attached=True, status=PLUGIN_STATUS_ATTACHED, error=exception_report(exc))
             return RuntimeStatus.ERROR
         with self.context.execution_runtime._registry_lock:
-            generation.cleanup_started = True
+            generation.begin_cleanup()
             handle.mounted = False
         # This is the logical unload commit. Arbitrary RAII callbacks can have
         # irreversible effects; after this point failures retain cleanup ownership
@@ -1217,7 +1217,7 @@ class PluginHost:
         assert record is not None
         errors = self._rollback_plugin_scope(plugin_id, generation.scope, record)
         if errors:
-            generation.cleanup_errors = tuple(errors)
+            generation.retain_cleanup_failure(tuple(errors))
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error="; ".join(errors))
             return RuntimeStatus.ERROR
         try:

@@ -5,13 +5,14 @@ from collections.abc import Iterator, Mapping
 from enum import IntEnum
 import logging
 from threading import RLock
-from typing import Generic, Protocol, TypeVar, cast
+from typing import Callable, Generic, Protocol, TypeVar, cast
 from weakref import ref
 
 from pal.core.module_registry import ModuleHandle
 from pal.core.registration_state import RegistrationPhase
 from pal.plugins.contracts import PluginRecord
 from pal.plugins.lifecycle import PluginGeneration, PluginScope
+from pal.plugins.native_cleanup import CleanupOwner, NativeGenerationCleanup
 
 Rollback = tuple[PluginScope | None, PluginRecord]
 Payload = PluginGeneration | Rollback
@@ -62,8 +63,9 @@ class NativePluginMembership:
     No plugin callback or cleanup is executed while this lock is held.
     """
 
-    def __init__(self, owner: MembershipOwner) -> None:
+    def __init__(self, owner: MembershipOwner, cleanup_factory: Callable[[int], CleanupOwner]) -> None:
         self._owner = owner
+        self._cleanup_factory = cleanup_factory
         if owner.read() != (0, ()):
             raise RuntimeError("native plugin membership initial receipt mismatch")
         self._payloads: dict[int, Payload] = {}
@@ -175,7 +177,7 @@ class NativePluginMembership:
 
     def bind_generation(self, plugin_id: str, instance: object, scope: PluginScope,
                         handle: ModuleHandle) -> PluginGeneration:
-        generation = PluginGeneration(0, instance, scope, handle)
+        generation = PluginGeneration(0, instance, scope, handle, NativeGenerationCleanup(self._cleanup_factory(1)))
         self._claim(plugin_id, MembershipKind.GENERATION, generation)
         return generation
 
@@ -217,6 +219,7 @@ class NativePluginMembership:
     def release_generation(self, plugin_id: str, expected: PluginGeneration) -> None:
         self._release(plugin_id, MembershipKind.GENERATION, expected,
                       expected.scope.registration.phase is RegistrationPhase.CLOSED)
+        expected.release_membership()
 
     def release_rollback(self, plugin_id: str, expected: Rollback) -> None:
         scope = expected[0]

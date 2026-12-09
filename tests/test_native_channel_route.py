@@ -226,6 +226,9 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert all(isinstance(item.scope.registration, NativeRegistrationState) and
                        item.scope.registration.phase is RegistrationPhase.ACTIVE
                        for item in handle.plugin_host.generations.values())
+            from pal.plugins.native_cleanup import NativeGenerationCleanup
+            assert all(isinstance(item.cleanup, NativeGenerationCleanup) and not item.cleanup_started
+                       for item in handle.plugin_host.generations.values())
             assert len(histories) == 1
             history = histories[0]
             assert handle.memory_service.l1_store.turns is history.turns

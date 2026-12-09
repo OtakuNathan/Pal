@@ -1143,6 +1143,17 @@ BEGIN_CLASS(pal_live, RuntimeConfiguration)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Exact per-generation logical cleanup phase and diagnostics.
+BEGIN_CLASS(pal_live, PluginCleanup)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_cleanup::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_cleanup::Receipt, ::pal::native_v1::config::plugin_cleanup::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Plugin generation and rollback membership; no callback invocation.
 BEGIN_CLASS(pal_live, PluginMembership)
     DECL_CONSTRUCTOR(unsigned)

@@ -1,6 +1,32 @@
 #pragma once
 namespace portal {
 namespace plugin_data = ::pal::native_v1::config::plugin_data;
+namespace plugin_cleanup = ::pal::native_v1::config::plugin_cleanup;
+template <> struct py_backend::converter<plugin_cleanup::Command> {
+  static optional<plugin_cleanup::Command> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3) || !PyBool_Check(PyTuple_GET_ITEM(raw, 2))) return {};
+    auto event = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* errors = PyTuple_GET_ITEM(raw, 1);
+    if(!event || *event > static_cast<unsigned>(plugin_cleanup::Event::Release) || !PyTuple_CheckExact(errors)) return {};
+    std::vector<std::string> converted;
+    converted.reserve(PyTuple_GET_SIZE(errors));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(errors); ++i) {
+      auto value = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(errors, i));
+      if(!value) return {};
+      converted.push_back(std::move(*value));
+    }
+    return plugin_cleanup::Command{static_cast<plugin_cleanup::Event>(*event), std::move(converted), PyTuple_GET_ITEM(raw, 2) == Py_True};
+  }
+};
+template <> struct py_backend::converter<plugin_cleanup::Receipt> {
+  static PyObject* to(context_t& ctx, plugin_cleanup::Receipt value) {
+    py_backend::object_ref errors(history_py_detail::checked(PyTuple_New(value.errors.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.errors.size(); ++i) PyTuple_SET_ITEM(errors.get(), i, converter<std::string>::to(ctx, std::move(value.errors[i])));
+    return history_py_detail::checked(Py_BuildValue("(iiNNN)", static_cast<int>(value.code), static_cast<int>(value.state), PyBool_FromLong(value.started),
+                                                    PyBool_FromLong(value.released), errors.release()));
+  }
+};
+
 namespace plugin_membership = ::pal::native_v1::config::plugin_membership;
 template <> struct py_backend::converter<plugin_membership::Claim> {
   static optional<plugin_membership::Claim> from(context_t& ctx, PyObject* raw) {
