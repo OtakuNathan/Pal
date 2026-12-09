@@ -183,6 +183,27 @@ def main() -> int:
             module.write_text(source[:start] + source[start:].replace(guard, "", 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=phase)
+        publication = SPEC / "MemorySwapPublicationCustody.tla"
+        check(publication, "publication_custody", support=phase)
+        source = publication.read_text()
+        for name, action, guard, substitute, invariant in (
+            ("publication_stale_row", "Publish", r"/\ row=0", "", "ExactRow"),
+            ("publication_changed_head", "Publish", r"/\ h=0", "", "ExactHead"),
+            ("publication_unsealed", "Publish", r"/\ sealed", "", "PublicationSeal"),
+            ("publication_missing_fence", "Seal", r"/\ held", "", "SealCustody"),
+            ("publication_wrong_digest", "Seal", r"/\ proof", "", "SealProof"),
+            ("publication_missing_archive", "Seal", r"/\ lexical", "", "SealArchive"),
+            ("publication_false_readiness", "Publish", "recorded'=ready", "recorded'=TRUE", "ReadinessReceipt"),
+        ):
+            start = source.index(action + " ==")
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing publication mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / publication.name
+            module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION PublicationSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant, support=phase)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

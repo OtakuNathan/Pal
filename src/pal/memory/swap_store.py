@@ -16,6 +16,7 @@ from pal.memory.storage import MemoryStorage
 from pal.memory.swap_state import SwapEvent, SwapFacts, SwapPhase, SwapLaunch, can_publish, decide_launch, reduce_swap
 from pal.memory.native_swap_store import NativeLaunchPlan, SwapOperation
 from pal.memory.native_swap_precommit import PrecommitAction, PrecommitReceipt
+from pal.memory.native_swap_publication import PublicationReceipt
 
 
 @dataclass
@@ -174,7 +175,7 @@ class SwapStore:
         job.error = ""
         self.save(job)
 
-    def _adopt_precommit(self, job: SwapJob, receipt: PrecommitReceipt) -> None:
+    def _adopt_precommit(self, job: SwapJob, receipt: PrecommitReceipt | PublicationReceipt) -> None:
         observed = self._job(json.loads(receipt.job))
         if (observed.job_id != job.job_id or observed.source_generation != job.source_generation
                 or observed.source_provider != job.source_provider or observed.target_provider != job.target_provider
@@ -264,6 +265,18 @@ class SwapStore:
     def publish(self, job: SwapJob, source: MemoryDurableRepository, candidate: MemoryDurableRepository) -> None:
         if source.generation_id != job.source_generation or candidate.generation_id != job.candidate_generation:
             raise RuntimeError("Memory publication repository identity differs from the declared job")
+        if self.precommit is not None and not job.dreaming_run_id:
+            self.storage.native_repository_identity(source, job.source_generation)
+            identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
+            if self.archive is None:
+                raise RuntimeError("Native publication requires the lexical archive facet")
+            rows = self.archive.tokenized_revisions(self.storage.root.parent, identity)
+            # The Native owner holds the candidate's exclusive lease
+            # continuously across proof, seal, and publication.
+            candidate.close()
+            receipt = source.publish_native_swap(job.job_id, identity, json.dumps(rows, ensure_ascii=False))
+            self._adopt_precommit(job, receipt)
+            return
         facts = self.facts(job, source)
         allowed = self.native.can_publish(job.phase, facts) if self.native is not None else can_publish(job.phase, facts)
         if not allowed or not job.verified_digest:
@@ -284,8 +297,8 @@ class SwapStore:
         if self.native is not None:
             payload = json.dumps({"job": asdict(job), "revisions": rows,
                                   "profile_json": json.dumps(job.profile, sort_keys=True)}, ensure_ascii=False)
-            receipt = self._job(self.native.perform(self.storage.root.parent, SwapOperation.PUBLISH, payload, facts=facts)[0])
-            job.phase = receipt.phase
+            published_job = self._job(self.native.perform(self.storage.root.parent, SwapOperation.PUBLISH, payload, facts=facts)[0])
+            job.phase = published_job.phase
             return
         with self.storage.connection(write=True) as connection:
             head = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()[0]

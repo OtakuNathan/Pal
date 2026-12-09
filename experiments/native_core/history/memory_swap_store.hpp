@@ -612,6 +612,18 @@ inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::strin
   if(!next) return SQLITE_CONSTRAINT;
   job.phase = *next;
   job.value["phase"] = spelling(*next);
+  if(!job.original.empty() && job.dreaming.empty()) {
+    // The exact-row ordinary publisher changes only its owned fields;
+    // never round a wide opaque report through a JSON number.
+    code = execute(db,
+                   "UPDATE memory_swap_jobs SET phase=?1,state_json=json_set(state_json,'$.phase',?1,'$.indexes_ready',json(?2)),updated_at=?3 WHERE job_id=?4",
+                   {spelling(*next), job.value["indexes_ready"].get<bool>() ? "true" : "false", stamp, job.id});
+    if(code != SQLITE_OK) return code;
+    auto observed = read_job(db, job.id, true);
+    if(auto* error = std::get_if<int>(&observed)) return *error;
+    auto row = std::get<std::optional<Job>>(std::move(observed));
+    return row && row->value == job.value ? SQLITE_OK : SQLITE_CORRUPT;
+  }
   return write_job(db, std::move(job), stamp, false);
 }
 }

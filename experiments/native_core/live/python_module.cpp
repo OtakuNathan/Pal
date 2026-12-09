@@ -20,6 +20,7 @@
 #include "../history/catalogue_metadata.hpp"
 #include "../history/memory_swap_store.hpp"
 #include "../history/memory_swap_precommit.hpp"
+#include "../history/memory_swap_publication.hpp"
 #include "../history/generation_import.hpp"
 #include "../history/generation_data.hpp"
 #include "../history/generation_seal.hpp"
@@ -637,6 +638,12 @@ public:
     return ::pal::native_v1::memory::precommit::run(std::move(root), ::pal::native_v1::memory::precommit::Action::verify, std::move(id), std::move(generation),
                                                     std::move(candidate), std::move(stamp), lease::access::make_ro(std::as_const(owner_)));
   }
+  ::pal::native_v1::memory::publication::Receipt publish_swap(std::string root, std::string generation, std::string id, std::string candidate, std::string rows,
+                                                              std::string stamp) {
+    WithoutGil unlock;
+    return ::pal::native_v1::memory::publication::run(std::move(root), std::move(id), std::move(generation), std::move(candidate), std::move(rows),
+                                                      std::move(stamp), lease::access::make_ro(std::as_const(owner_)));
+  }
   ::pal::native_v1::memory::active_fence::Receipt release() {
     WithoutGil unlock;
     return owner_.release();
@@ -1033,6 +1040,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "memory_generation_converters.hpp"
 #include "generation_data_converters.hpp"
 #include "memory_swap_precommit_converters.hpp"
+#include "memory_swap_publication_converters.hpp"
 #include "revision_archive_converters.hpp"
 #include "generation_retention_converters.hpp"
 #include "generation_fence_converters.hpp"
@@ -1784,7 +1792,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_RESUME_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVISION_ARCHIVE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_RETENTION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 3) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 7) != 0 ||

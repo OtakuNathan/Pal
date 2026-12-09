@@ -13830,3 +13830,42 @@ adapter mypy and formal inventory passed. Source gate remains refused
 at 18 legacy construction/effect sites; final publication proof custody,
 independent prepublication provider lifecycle and composition still
 remain. No production activation or remote CI.
+
+### Native publication proof and durable commit custody (selected manager)
+
+Generation lifecycle ABI 3 joins ordinary publication to the actual
+live source fence token. The selected adapter passes the identity and
+physical lexical archive contribution, not a caller-calculated
+publication guard, digest, index readiness, phase, or proposed job.
+One native exclusive candidate reader/writer lease spans the real
+profile, exact source and candidate content proof, unarchived revision
+validation, retryable-index observation, integrity/space seal,
+WAL checkpoint/durability, and catalogue transaction. The transaction
+rechecks the raw Ready row, head, binding, frozen marker and source
+cursor, then publishes the archive, head, provider binding and generated
+Commit together. Only owned phase/readiness journal fields change;
+opaque wide JSON survives. The seal and catalogue receipts retain
+independent extents. The approved Dreaming path remains separate.
+
+The direct exception-disabled real SQLiteVec fixture verifies refusal
+without a fence, candidate mutation after Verified, incomplete lexical
+rows, seal transaction failure and a committed seal followed by failed
+catalogue CAS (archive rollback, unchanged head/Ready row), then an
+actual successful publication with preserved wide report and correct
+pending-index readiness. Final unsuppressed direct Memcheck passed.
+The generated phase and payload publication custody model passed
+actual TLC with seven expected guard mutants (row, head, seal, fence,
+proof, archive and false readiness); earlier swap models and the 2816
+transition/guard parity observations passed.
+
+Rebuilt the full selected extension: 91 focused selected/portable/store
+and binding tests passed (19 deselected). The actual selected manager
+regression forbids the old Python digest/profile/seal and caller-facts
+publication path and validates the joined receipt and archive. Contract
+mypy (128 files), targeted adapters, formal inventory passed.
+The independent prepublication provider lifecycle, maintenance
+admission and common Resident workflow are still open; source gate
+remains at 18 legacy construction/effect sites. No production activation
+or remote CI.
+Additional focused generation, native fence, maintenance, resource
+lifetime and import-boundary regressions: 96 passed.

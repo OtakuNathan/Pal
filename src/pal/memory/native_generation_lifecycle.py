@@ -8,6 +8,7 @@ from typing import Protocol, cast
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
+from pal.memory.native_swap_publication import PublicationReceipt, PublicationWire, require_publication
 from pal.memory.native_swap_precommit import PrecommitAction, PrecommitReceipt, PrecommitWire, require_precommit
 from pal.memory.native_fence import FenceExtent
 from pal.memory.native_generation import GenerationExtent, GenerationReceipt, require_receipt
@@ -57,6 +58,7 @@ _SealWire = tuple[int, int, int, int, int, int, str, str]
 class _Owner(Protocol):
     def acquire(self, root: str, generation: str) -> _FenceWire: ...
     def release(self) -> _FenceWire: ...
+    def publish_swap(self, root: str, generation: str, job_id: str, candidate: str, rows: str, stamp: str) -> PublicationWire: ...
     def verify_swap(self, root: str, generation: str, job_id: str, candidate: str, stamp: str) -> PrecommitWire: ...
 
 
@@ -98,6 +100,9 @@ class NativeGenerationFenceToken:
     def verify_swap(self, job_id: str, candidate: str) -> PrecommitReceipt:
         return require_precommit(self._owner.verify_swap(self._root, self._generation, job_id, candidate, utc_now()), PrecommitAction.VERIFY)
 
+    def publish_swap(self, job_id: str, candidate: str, rows: str) -> PublicationReceipt:
+        return require_publication(self._owner.publish_swap(self._root, self._generation, job_id, candidate, rows, utc_now()), candidate)
+
     def release(self) -> ActiveFenceReceipt:
         return _receipt(self._owner.release(), self._generation, held=False)
 
@@ -107,9 +112,9 @@ class NativeGenerationLifecycle:
         declared = cast(_Module, module)
         diagnostic = "native memory generation lifecycle contract unavailable"
         self._factory = bind_native_factory(
-            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.GenerationFenceOwner), (2,), diagnostic)
+            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.GenerationFenceOwner), (3,), diagnostic)
         self._seal = bind_native_factory(
-            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.seal_memory_generation), (2,), diagnostic)
+            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.seal_memory_generation), (3,), diagnostic)
 
     def acquire(self, root: Path, generation: str) -> NativeGenerationFenceToken:
         return NativeGenerationFenceToken(self._factory(1), root, generation)

@@ -888,3 +888,19 @@ and settles the generated Verified transition. The physical provider still
 owns preparation and the reviewed Dreaming path is unchanged. General
 independent prepublication orchestration, final publication and dynamic
 provider lifecycle remain separate work.
+
+The selected ordinary publication path is now an exact source-fence
+operation in generation lifecycle ABI 3. Its only external input besides
+the job and candidate identities is the provider's tokenized lexical
+archive contribution. The native owner reloads the exact Ready row,
+retains an exclusive candidate reader/writer lease across its actual
+profile, source/candidate content digests, revision snapshot, retryable
+index observation, seal and catalogue publication transaction. It derives
+readiness rather than accepting a caller flag. Its receipt distinguishes
+physical seal extent from catalogue extent: a successful seal followed by
+a refused catalogue CAS does not publish anything and does not report a
+successful migration. The committed head, binding, archive records,
+generation retirement and generated Commit transition are one catalogue
+transaction. Reviewed Dreaming continues through its separate approved
+publication path. Independent provider registration/mount and
+prepublication orchestration remain outstanding.

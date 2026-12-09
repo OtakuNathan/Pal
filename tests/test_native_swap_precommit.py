@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from pal.memory.contracts import L3CommitRequest
+from pal.memory.contracts import L3CommitRequest, L3CorrectRequest
 from pal.memory.embedding import HashingEmbedder
 from pal.memory.service import MemoryService
 from pal.memory.storage import MemoryStorage
@@ -34,12 +34,16 @@ def test_native_precommit_owns_snapshot_replay_and_exact_fence_verification(tmp_
     def commit(title):
         return provider.commit(L3CommitRequest(kind="fact", title=title, summary=title, search_text=title))
     try:
-        assert commit("first fixture").status == "ok"
+        first = commit("first fixture")
+        assert first.status == "ok"
+        assert provider.correct(L3CorrectRequest(first.document_id, summary="corrected fixture")).status == "ok"
         job = store.create(provider.provider_id, target.provider_id, target.migration_identity, source_generation="initial")
         job.report = {"wide": 2**100}
         store.save(job)
-        def invoke(action, target_id=""):
+        def invoke(action, target_id="", rows=None):
             command = [str(driver), str(tmp_path), str(action), job.job_id, "initial", target_id, "fixture-native"]
+            if rows is not None:
+                command.append(json.dumps(rows))
             if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
                 command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
             result = subprocess.run(command, text=True, capture_output=True, timeout=30)
@@ -95,6 +99,43 @@ def test_native_precommit_owns_snapshot_replay_and_exact_fence_verification(tmp_
         durable = store.load(job.job_id)
         assert durable.phase is SwapPhase.READY and durable.verified_digest == durable.source_digest == verified["source"]["digest"]
         assert durable.report == {"wide": 2**100} and storage.current() == "initial"
+        # Publication is a separate exact-fence native operation. It
+        # refuses stale proof and incomplete lexical contributions before
+        # seal, and reports a committed seal separately from failed CAS.
+        rows = [list(row) + ["fixture tokens"] for row in candidate.database.execute_sql(
+            "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()]
+        assert rows
+        candidate.close()
+        candidate = None
+        assert invoke(98, candidate_id, rows)["stage"] == 2
+        with sqlite3.connect(storage.path(candidate_id)) as conn:
+            conn.execute("UPDATE memory_facts SET summary='postverify difference' WHERE fact_id=?", (row[0],))
+        assert invoke(4, candidate_id, rows)["stage"] == 7
+        with sqlite3.connect(storage.path(candidate_id)) as conn:
+            conn.execute("UPDATE memory_facts SET summary=? WHERE fact_id=?", (row[1], row[0]))
+        assert invoke(4, candidate_id, [])["stage"] == 8
+        with sqlite3.connect(storage.path(candidate_id)) as conn:
+            conn.execute("CREATE TRIGGER refuse_seal BEFORE DELETE ON memory_change_log BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        refused = invoke(4, candidate_id, rows)
+        assert refused["stage"] == 10 and refused["seal"] == 0 and refused["settlement"] == 0, refused
+        with sqlite3.connect(storage.path(candidate_id)) as conn:
+            conn.execute("DROP TRIGGER refuse_seal")
+        with storage.connection(write=True) as db:
+            db.execute("CREATE TRIGGER refuse_publish BEFORE UPDATE ON memory_head BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        refused = invoke(4, candidate_id, rows)
+        assert refused["stage"] == 11 and refused["seal"] == 1 and refused["settlement"] == 0 and refused["fence_joined"], refused
+        assert storage.current() == "initial" and store.load(job.job_id).phase is SwapPhase.READY
+        with storage.connection(write=True) as db:
+            assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == 0
+            db.execute("DROP TRIGGER refuse_publish")
+        published = invoke(4, candidate_id, rows)
+        assert published["stage"] == 0 and published["seal"] == published["settlement"] == 1 and published["fence_joined"], published
+        assert storage.current() == candidate_id and storage.active_provider_id() == target.provider_id
+        durable = store.load(job.job_id)
+        assert durable.phase is SwapPhase.COMMITTED and durable.report == {"wide": 2**100} and not durable.indexes_ready
+        with storage.connection() as db:
+            assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == len(rows)
+
     finally:
         if candidate is not None:
             candidate.close()

@@ -6,7 +6,7 @@
 #include <openssl/rand.h>
 
 namespace pal::native_v1::memory::precommit {
-enum class Action { capture, copied, replay, verify };
+enum class Action { capture, copied, replay, verify, publish };
 enum class Stage { complete, input, entropy, admission, snapshot, replay, profile, source_proof, candidate_proof, fence, settlement, cleanup };
 struct Receipt {
   Stage stage = Stage::complete;
@@ -101,7 +101,7 @@ inline Result admit(sqlite3* db, Action action, std::string id, std::string sour
     if(!swap::precommit(job->phase)) return fault(swap::Stage::guard, SQLITE_CONSTRAINT);
   } else {
     if(candidate.empty() || candidate != job->candidate) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
-    auto phase = (action == Action::capture || action == Action::copied) ? State::Copying : State::CatchingUp;
+    auto phase = (action == Action::capture || action == Action::copied) ? State::Copying : (action == Action::publish ? State::Ready : State::CatchingUp);
     if(job->phase != phase) return fault(swap::Stage::guard, SQLITE_CONSTRAINT);
     if(auto code = data::detail::registered(db, candidate, true); code != SQLITE_OK) return fault(swap::Stage::candidate, code);
   }

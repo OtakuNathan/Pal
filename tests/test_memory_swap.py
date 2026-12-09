@@ -575,6 +575,43 @@ def test_index_worker_batches_preserve_provider_and_native_transition_authority(
 
 
 @pytest.mark.parametrize("swap_runtime", ["native"], indirect=True)
+def test_native_publication_uses_exact_fence_owner(swap_runtime, monkeypatch):
+    from pal.memory.native_swap_store import NativeMemorySwapStore, SwapOperation
+    from pal.memory.native_generation_lifecycle import NativeGenerationFenceToken
+    _, _, storage, source, target, command = swap_runtime
+    saved = source.commit(fact("native publication owns archive and readiness"))
+    assert saved.status == "ok"
+    assert source.correct(L3CorrectRequest(saved.document_id, summary="native publication revision")).status == "ok"
+    old_perform = NativeMemorySwapStore.perform
+    def checked_perform(owner, root, operation, *args, **kwargs):
+        assert operation is not SwapOperation.PUBLISH, "ordinary publication returned to caller-supplied facts"
+        return old_perform(owner, root, operation, *args, **kwargs)
+    monkeypatch.setattr(NativeMemorySwapStore, "perform", checked_perform)
+    def unexpected(*args, **kwargs):
+        pytest.fail("native publication returned to portable proof/seal construction")
+    monkeypatch.setattr(SwapStore, "_digest", unexpected)
+    monkeypatch.setattr(SwapStore, "_verify_space", unexpected)
+    monkeypatch.setattr(MemoryStorage, "seal", unexpected)
+    calls = []
+    publish = NativeGenerationFenceToken.publish_swap
+    def publish_checked(token, job_id, candidate, rows):
+        receipt = publish(token, job_id, candidate, rows)
+        calls.append(receipt)
+        return receipt
+    monkeypatch.setattr(NativeGenerationFenceToken, "publish_swap", publish_checked)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        completed = await settled(command, job_id)
+        assert completed["state"]["phase"] == "complete", completed
+        assert len(calls) == 1
+        assert calls[0].seal is not None and calls[0].seal.generation == storage.current()
+        assert target.repository.get_document(saved.document_id) is None
+        with storage.connection() as db:
+            assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("swap_runtime", ["native"], indirect=True)
 def test_native_index_commit_and_provider_finish_join_before_cancel(swap_runtime, monkeypatch):
     from pal.memory.native_swap_store import IndexAction, NativeMemorySwapStore
     _, _, storage, source, target, command = swap_runtime
