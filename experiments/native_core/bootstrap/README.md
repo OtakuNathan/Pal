@@ -1669,7 +1669,13 @@ bundle, or installed transitional native extension) selects only
 `<installation scripts directory>/pal-native run --runtime-root <root>`
 and replaces the launcher process. No PATH search, extension import,
 Python business composition, pilot matrix, or fallback occurs in this
-branch. The present independent executable explicitly refuses production
+branch. The already implemented shared-syntax configuration commands use
+the same installation selection: a transitional extension without its
+standalone executable is a failure, not permission to import a portable
+configuration Owner. A genuinely portable installation still keeps
+its existing commands. The legacy flag-based add and other unported
+configuration operations remain cutover debt.
+The present independent executable explicitly refuses production
 `run` because the complete graph is not linked; neither `dialogue` nor
 `dialogue-socket` is advertised as a replacement. The existing portable
 release remains separate, and the development tree retains explicit

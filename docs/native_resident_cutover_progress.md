@@ -10604,3 +10604,19 @@ replacement until stopped. Existing malformed artifact/identity tests
 remain enforced. No new transition topology. The legacy flag-based
 wizard, live configuration and full production owner graph remain open.
 No runtime activation or push.
+
+### One Native intent rule for public startup and installed configuration
+
+The shared-syntax configuration launcher no longer chooses legacy
+Python ownership merely because the standalone executable is missing.
+All eleven implemented shared routes use the same native-intent rule
+as public run, including an installation with a transitional extension
+but no standalone artifact. A missing executable or selection error
+does not import the Python operation owner. Genuinely portable
+installations still operate as before; explicit declaration operations
+always select Native. This corrects an actual public composition edge,
+not all remaining flag-based configuration operations.
+
+39 focused launch, actual installed Native public handoff, and LLM CLI
+checks passed without skips. The production graph remains unadmitted;
+no deployment, topology change or push.

@@ -65,3 +65,49 @@ def test_installed_native_path_not_selected_from_search_path(monkeypatch, tmp_pa
 def test_native_declaration_route_does_not_intercept_legacy_add(monkeypatch):
     monkeypatch.setattr(native_launch, "installed_executable", lambda: pytest.fail("legacy add selected native declaration"))
     assert native_launch.launch_configuration(["llm", "add", "--provider", "fixture", "--model-id", "model"]) is None
+
+
+@pytest.mark.parametrize("route,tail", [
+    (("identity", "show"), ()),
+    (("identity", "refresh"), ()),
+    (("control", "status"), ()),
+    (("memory", "inspect"), ("fixture-provider",)),
+    (("memory", "providers"), ()),
+    (("memory", "embedding", "status"), ()),
+    (("memory", "embedding", "plan"), ("--patch-file", "fixture.json")),
+    (("core", "cache-reminder", "show"), ()),
+    (("core", "cache-reminder", "configure"), ("--enabled",)),
+    (("llm", "list"), ("--all",)),
+    (("llm", "delete"), ("fixture-model",)),
+])
+def test_transitional_install_never_falls_back_to_shared_python_config(
+    tmp_path, monkeypatch, capsys, route, tail,
+):
+    binary = tmp_path / "missing" / "pal-native"
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: binary)
+    monkeypatch.setattr(native_launch, "find_spec", lambda _: object())
+    monkeypatch.setattr(sys, "argv", ["pal", *route, *tail, "--runtime-root", str(tmp_path)])
+    with (
+        patch("pal.main._build_parser", side_effect=AssertionError("Python business owner selected")),
+        patch("pal.native_launch.os.execv", side_effect=FileNotFoundError("missing bundle")) as replace,
+    ):
+        assert main() == 2
+    assert replace.call_args.args[0] == binary
+    assert replace.call_args.args[1][:1 + len(route)] == [str(binary), *route]
+    assert "native configuration executable is unavailable" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_portable_configuration_retains_legacy_shared_syntax(tmp_path, monkeypatch):
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: tmp_path / "pal-native")
+    monkeypatch.setattr(native_launch, "find_spec", lambda _: None)
+    assert native_launch.launch_configuration(["llm", "list", "--runtime-root", str(tmp_path)]) is None
+
+
+def test_configuration_intent_lookup_failure_is_not_portable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: tmp_path / "pal-native")
+    def failed_lookup(name):
+        raise ValueError("invalid installation metadata")
+    monkeypatch.setattr(native_launch, "find_spec", failed_lookup)
+    assert native_launch.launch_configuration(["llm", "list", "--runtime-root", str(tmp_path)]) == 2
+    assert "native configuration selection failed" in capsys.readouterr().err

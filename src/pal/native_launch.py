@@ -39,9 +39,10 @@ def launch(executable: Path, root: Path) -> int:
 def launch_configuration(argv: list[str]) -> int | None:
     """Replace the process for an admitted installed configuration route.
 
-    An absent standalone artifact retains the portable CLI for shared syntax;
-    explicit Native declaration operations instead refuse. A selected
-    native executable's failure never retries through a Python owner.
+    Shared syntax uses the same Native intent rule as public run. Only
+    a genuinely portable installation retains the legacy CLI. Explicit
+    Native declaration operations always select the standalone executable.
+    A selected executable's failure never retries through a Python owner.
     """
     import argparse
     from pal.cli_arguments import NATIVE_CONFIGURATION_ROUTES, configure_native_configuration_arguments
@@ -55,8 +56,14 @@ def launch_configuration(argv: list[str]) -> int | None:
         return None
     native_only = route in {("llm", "add"), ("llm", "update"), ("llm", "check-replacement"), ("llm", "replace")}
     executable = installed_executable()
-    if not native_only and not os.path.lexists(executable):
-        return None
+    if not native_only:
+        try:
+            native = requested_native(None, executable)
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"Pal native configuration selection failed: {exc}.", file=sys.stderr)
+            return 2
+        if not native:
+            return None
     parser = argparse.ArgumentParser(prog="pal " + " ".join(route))
     configure_native_configuration_arguments(parser, route)
     args = parser.parse_args(argv[len(route):])
