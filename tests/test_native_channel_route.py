@@ -113,6 +113,13 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
 
     from pal.bootstrap import native_passive
 
+    from pal.plugins.native_data import NativePluginData
+    dependency_calls = []
+    native_graph = NativePluginData.graph
+    def observe_graph(self, query):
+        dependency_calls.append(query[0])
+        return native_graph(self, query)
+    monkeypatch.setattr(NativePluginData, "graph", observe_graph)
     bundles = []
     identities = []
     bind = NativePassiveOwners.bind
@@ -204,6 +211,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert isinstance(handle.plugin_host.settings, NativePluginSettings)
             assert handle.plugin_host.third_party_repository._data is plugin_data
             assert handle.plugin_host.settings._data is plugin_data
+            assert 0 in dependency_calls and 2 in dependency_calls
             assert len(histories) == 1
             history = histories[0]
             assert handle.memory_service.l1_store.turns is history.turns

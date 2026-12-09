@@ -31,6 +31,19 @@ through resident shutdown and is released after the other consumers
 have joined. Explicit portable composition and offline package operations
 retain the old storage adapters.
 
+The Native plugin-data binding also requires dependency planner ABI 1.
+The same pure C++ graph contract serves the actual PluginHost startup/
+withdrawal order, transitive dependent closure and missing manifest/port
+checks, and the independent cold roster. The Host supplies detached
+manifest declarations and exact attached-or-cleanup-owned membership
+facts. The graph does not own or invoke extension code, grant a mount,
+or infer service availability. It preserves declared dependency order,
+stable root order and cycle failures; detached intermediates are still
+traversed for attached-only dependent queries. The portable owner retains
+the original algorithm for independent comparison. Payload loading,
+generation callbacks and physical lifecycle receipt coordination remain
+separate ownership work.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

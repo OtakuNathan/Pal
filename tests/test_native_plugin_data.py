@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_GRAPH_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_GRAPH_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_DATA_ENABLED", 0)
     monkeypatch.setattr(native_module, "PluginData", None)
     with pytest.raises(RuntimeError, match="contract unavailable"):
@@ -118,4 +122,107 @@ def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_pat
         assert data.repository.list_all() == []
         data.close()
     finally:
+        db.close()
+
+
+def test_plugin_dependency_graph_actual_portal_matches_portable_host(factory, tmp_path):
+    import random
+    from types import SimpleNamespace
+    from pal.plugins.contracts import PluginManifest
+    from pal.plugins.host import PluginHost
+
+    db = setup_db(tmp_path)
+    data = factory(db.db_path)
+    # Exercise the actual legacy/Native Host decision methods on detached
+    # declarations, without loading implementation payloads or tools.
+    host = object.__new__(PluginHost)
+    host.context = SimpleNamespace(port_registry={"port:a": object(), "port:c": object()})
+    rng = random.Random(726)
+    try:
+        for _ in range(100):
+            ids = ["p-a", "p-b", "p-茶", "p-z", "p-α"]
+            rng.shuffle(ids)
+            host.manifests = {}
+            host.generations = {}
+            host._pending_rollbacks = {}
+            for i, name in enumerate(ids):
+                deps = tuple(rng.sample(ids[:i] + ["missing"], rng.randrange(i + 2)))
+                ports = tuple(rng.sample(["port:a", "port:b", "port:c", "missing"], rng.randrange(5)))
+                host.manifests[name] = PluginManifest(name, "unresolved", "1",
+                                                     requires_plugins=deps, requires_ports=ports)
+                if rng.randrange(2):
+                    host.generations[name] = object()
+                elif rng.randrange(2):
+                    host._pending_rollbacks[name] = object()
+            def decisions():
+                return (
+                    host._topological_order(),
+                    host._topological_order(attached_only=True),
+                    [host._blocked_by(name) for name in ids + ["absent"]],
+                    [host._dependents_of(name, transitive=transitive, attached_only=attached)
+                     for name in ids + ["missing"] for transitive in (False, True) for attached in (False, True)],
+                )
+            host.native_data = None
+            expected = decisions()
+            host.native_data = data
+            assert decisions() == expected
+
+        host.manifests = {
+            "a": PluginManifest("a", "unresolved", "1", requires_plugins=("b",)),
+            "b": PluginManifest("b", "unresolved", "1", requires_plugins=("a",)),
+            "c": PluginManifest("c", "unresolved", "1", requires_plugins=("b",)),
+        }
+        host.generations = {"c": object()}
+        host._pending_rollbacks = {}
+        with pytest.raises(ValueError, match="plugin dependency cycle at a"):
+            host._topological_order()
+        assert host._topological_order(attached_only=True) == ["c"]
+        assert host._dependents_of("a", transitive=True, attached_only=True) == {"c"}
+        with pytest.raises(RuntimeError, match="dependency graph refused"):
+            data.graph((0, "", False, False, (("a", (), (), False), ("a", (), (), False)), ()))
+        for malformed in ((0, "", False, False, [], ()),
+                          (3, "", False, False, (), ()),
+                          (0, "", False, False, (("a", (), (), 1),), ())):
+            with pytest.raises(TypeError, match="argument conversion failed"):
+                data._owner.graph(malformed)
+
+    finally:
+        data.close()
+        db.close()
+
+
+def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path, monkeypatch):
+    import sys
+    from pal.plugins.host import PluginHost
+    from pal.shared import RuntimeStatus
+    from tests.core_factory import build_core
+    from tests.test_plugin_raii import _write_plugin
+
+    root = tmp_path / "builtin"
+    _write_plugin(root, "fixture_base")
+    _write_plugin(root, "fixture_leaf", requires=("fixture_base",))
+    db = setup_db(tmp_path)
+    data = factory(db.db_path)
+    ledger = []
+    host = PluginHost(context=build_core().context, runtime_root=tmp_path, builtin_root=root,
+                      services={"ledger": ledger}, native_data=data)
+    calls = []
+    plan = data.graph
+    def observed(query):
+        calls.append(query[0])
+        return plan(query)
+    monkeypatch.setattr(data, "graph", observed)
+    sys.path.insert(0, str(root))
+    try:
+        host.bootstrap()
+        assert [entry[:2] for entry in ledger] == [("fixture_base", "start"), ("fixture_leaf", "start")]
+        assert host.detach("fixture_base")["status"] == RuntimeStatus.OK
+        assert [entry[:2] for entry in ledger][-2:] == [("fixture_leaf", "cleanup"), ("fixture_base", "cleanup")]
+        assert host.attach("fixture_base")["status"] == RuntimeStatus.OK
+        assert [entry[:2] for entry in ledger][-2:] == [("fixture_base", "start"), ("fixture_leaf", "start")]
+        assert set(calls) == {0, 1, 2}
+    finally:
+        host.shutdown()
+        sys.path.remove(str(root))
+        data.close()
         db.close()

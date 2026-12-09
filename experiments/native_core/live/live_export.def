@@ -1152,6 +1152,9 @@ BEGIN_CLASS(pal_live, PluginData)
     BEGIN_MEMBER_CALLABLE_GROUP(apply)
         DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_data::Reply, ::pal::native_v1::config::plugin_data::Command)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(graph)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_dependency::Reply, ::pal::native_v1::config::plugin_dependency::Query)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 // Fixed endpoint persistence; no provider delivery interface.

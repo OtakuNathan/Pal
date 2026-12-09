@@ -1,11 +1,41 @@
 #include "plugin_data_lane.hpp"
+#include "plugin_dependency.hpp"
 #include <cassert>
 #include <unistd.h>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin data fixture requires no exceptions
 #endif
 namespace d = pal::native_v1::config::plugin_data;
+namespace g = pal::native_v1::config::plugin_dependency;
+static void dependency_graph() {
+  std::vector<g::Node> graph{{"base", {}, {}, true}, {"middle", {"base"}, {}, false}, {"leaf", {"middle", "missing"}, {"port", "missing"}, true}};
+  auto ordered = g::plan({graph, g::Topological{}});
+  assert((ordered.code == g::Code::ok && ordered.values == std::vector<std::string>{"base", "middle", "leaf"}));
+  assert(ordered.missing.size() == 1 && ordered.missing[0].plugin == "leaf" && ordered.missing[0].dependency == "missing");
+  auto attached = g::plan({graph, g::Topological{true}});
+  assert((attached.values == std::vector<std::string>{"base", "leaf"}));
+  auto closure = g::plan({graph, g::Dependents{"base", true, true}});
+  assert((closure.values == std::vector<std::string>{"leaf"}));
+  assert(g::plan({graph, g::Dependents{"base", false, true}}).values.empty());
+  auto blockers = g::plan({graph, g::Blocked{"leaf", {}}});
+  assert((blockers.values == std::vector<std::string>{"missing", "port"}));
+  graph[0].plugins.push_back("middle");
+  auto cyclic = g::plan({graph, g::Topological{}});
+  assert(cyclic.code == g::Code::cycle && cyclic.diagnostic == "base" && cyclic.values.empty());
+  auto finite = g::plan({graph, g::Dependents{"base", true, true}});
+  assert((finite.code == g::Code::ok && finite.values == std::vector<std::string>{"leaf"}));
+  auto duplicate = g::plan({{{"x"}, {"x"}}, g::Topological{}});
+  assert(duplicate.code == g::Code::invalid && duplicate.diagnostic == "x");
+  std::vector<g::Node> chain;
+  for(int i = 0; i < 4096; ++i) {
+    auto name = std::to_string(10000 + i);
+    chain.push_back({std::move(name), i == 4095 ? std::vector<std::string>{} : std::vector<std::string>{std::to_string(10001 + i)}});
+  }
+  auto deep = g::plan({std::move(chain), g::Topological{}});
+  assert(deep.code == g::Code::ok && deep.values.size() == 4096 && deep.values.front() == "14095" && deep.values.back() == "10000");
+}
 int main() {
+  dependency_graph();
   char path[] = "/tmp/pal-plugin-data-XXXXXX";
   auto fd = mkstemp(path);
   assert(fd >= 0 && close(fd) == 0);

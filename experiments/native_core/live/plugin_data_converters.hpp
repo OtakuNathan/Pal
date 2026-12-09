@@ -1,6 +1,61 @@
 #pragma once
 namespace portal {
 namespace plugin_data = ::pal::native_v1::config::plugin_data;
+namespace plugin_graph = ::pal::native_v1::config::plugin_dependency;
+template <> struct py_backend::converter<plugin_graph::Query> {
+  static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto* transitive = PyTuple_GET_ITEM(raw, 2);
+    auto* attached = PyTuple_GET_ITEM(raw, 3);
+    auto* rows = PyTuple_GET_ITEM(raw, 4);
+    if(!kind || *kind > 2 || !target || !PyBool_Check(transitive) || !PyBool_Check(attached) || !PyTuple_CheckExact(rows)) return {};
+    auto strings = [&](PyObject* values) -> optional<std::vector<std::string>> {
+      if(!PyTuple_CheckExact(values)) return {};
+      std::vector<std::string> result;
+      result.reserve(PyTuple_GET_SIZE(values));
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(values); ++i) {
+        auto item = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(values, i));
+        if(!item) return {};
+        result.push_back(std::move(*item));
+      }
+      return result;
+    };
+    auto ports = strings(PyTuple_GET_ITEM(raw, 5));
+    if(!ports) return {};
+    plugin_graph::Query query;
+    if(*kind == 0) query.action = plugin_graph::Topological{attached == Py_True};
+    else if(*kind == 1) query.action = plugin_graph::Dependents{std::move(*target), transitive == Py_True, attached == Py_True};
+    else query.action = plugin_graph::Blocked{std::move(*target), std::move(*ports)};
+    query.nodes.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!catalog_py_detail::tuple(row, 4) || !PyBool_Check(PyTuple_GET_ITEM(row, 3))) return {};
+      auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
+      auto dependencies = strings(PyTuple_GET_ITEM(row, 1));
+      auto required_ports = strings(PyTuple_GET_ITEM(row, 2));
+      if(!id || !dependencies || !required_ports) return {};
+      query.nodes.push_back({std::move(*id), std::move(*dependencies), std::move(*required_ports), PyTuple_GET_ITEM(row, 3) == Py_True});
+    }
+    return query;
+  }
+};
+template <> struct py_backend::converter<plugin_graph::Reply> {
+  static PyObject* to(context_t& ctx, plugin_graph::Reply value) {
+    auto str = [&](std::string item) { return converter<std::string>::to(ctx, std::move(item)); };
+    py_backend::object_ref values(history_py_detail::checked(PyTuple_New(value.values.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.values.size(); ++i) PyTuple_SET_ITEM(values.get(), i, str(std::move(value.values[i])));
+    py_backend::object_ref missing(history_py_detail::checked(PyTuple_New(value.missing.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.missing.size(); ++i) {
+      auto item = std::move(value.missing[i]);
+      PyTuple_SET_ITEM(missing.get(), i, history_py_detail::checked(Py_BuildValue("(NN)", str(std::move(item.plugin)), str(std::move(item.dependency)))));
+    }
+    return history_py_detail::checked(
+        Py_BuildValue("(iNNN)", static_cast<int>(value.code), str(std::move(value.diagnostic)), values.release(), missing.release()));
+  }
+};
+
 template <> struct py_backend::converter<plugin_data::Command> {
   static optional<plugin_data::Command> from(context_t& ctx, PyObject* raw) {
     using namespace plugin_data;

@@ -1,4 +1,5 @@
 #include "plugin_roster.hpp"
+#include "plugin_dependency.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/text_trim.hpp"
@@ -230,28 +231,20 @@ RosterResult observe_roster(fs::path root, Snapshot preferences) {
     index.emplace(id, result.rows.size());
     result.rows.push_back(std::move(row));
   }
-  // Stable cold graph traversal; required port names remain declarative,
-  // not claims of available or authorized services.
-  std::vector<unsigned char> visited(result.rows.size());
-  auto visit = [&](auto& self, std::size_t at) -> std::optional<RosterFault> {
-    auto const& row = result.rows[at];
-    if(visited[at] == 2 || row.removal_pending) return {};
-    if(visited[at] == 1) return RosterFault{RosterStage::dependency_cycle, row.manifest.source, row.manifest.id};
-    visited[at] = 1;
-    for(auto const& required : row.manifest.requires_plugins) {
-      auto found = index.find(required);
-      if(found == index.end() || result.rows[found->second].removal_pending) {
-        result.missing.push_back({row.manifest.id, required});
-        continue;
-      }
-      if(auto fault = self(self, found->second)) return fault;
-    }
-    visited[at] = 2;
-    result.dependency_order.push_back(row.manifest.id);
-    return {};
-  };
-  for(auto const& [id, at] : index)
-    if(auto fault = visit(visit, at)) return *fault;
+  // Reuse the live dependency planner. Removed declarations are absent
+  // from cold admission, just as in the previous cold graph.
+  plugin_dependency::Query graph{{}, plugin_dependency::Topological{}};
+  for(auto const& row : result.rows)
+    if(!row.removal_pending) graph.nodes.push_back({row.manifest.id, row.manifest.requires_plugins, row.manifest.requires_ports});
+  auto planned = plugin_dependency::plan(std::move(graph));
+  if(planned.code != plugin_dependency::Code::ok) {
+    auto found = index.find(planned.diagnostic);
+    auto source = found == index.end() ? Source{} : result.rows[found->second].manifest.source;
+    return RosterFault{planned.code == plugin_dependency::Code::cycle ? RosterStage::dependency_cycle : RosterStage::declaration, source,
+                       std::move(planned.diagnostic)};
+  }
+  result.dependency_order = std::move(planned.values);
+  for(auto& missing : planned.missing) result.missing.push_back({std::move(missing.plugin), std::move(missing.dependency)});
   for(auto const& bundle : preferences.bundles) {
     auto found = index.find(bundle.id);
     if(found == index.end() || result.rows[found->second].manifest.source != Source::third_party) result.persisted_without_manifest.push_back(bundle.id);

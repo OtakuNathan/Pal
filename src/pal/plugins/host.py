@@ -33,7 +33,7 @@ from pal.plugins.contracts import (
 )
 from pal.plugins.lifecycle import PluginGeneration, PluginScope, _run_awaitable
 from pal.plugins.repository import PluginBundleRepository
-from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings
+from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings, GraphNode
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -755,7 +755,17 @@ class PluginHost:
         self.third_party_repository.set_attached(plugin_id, attached)
         self.third_party_repository.set_load_status(plugin_id, status=status, error_text=error)
 
+    def _dependency_declarations(self) -> tuple[GraphNode, ...]:
+        # Manifest payloads and generation handles remain extension-owned.
+        # Native receives only the exact declaration and membership facts.
+        return tuple((plugin_id, tuple(manifest.requires_plugins), tuple(manifest.requires_ports),
+                      plugin_id in self.generations or plugin_id in self._pending_rollbacks)
+                     for plugin_id, manifest in self.manifests.items())
+
     def _blocked_by(self, plugin_id: str) -> tuple[str, ...]:
+        if self.native_data is not None:
+            return self.native_data.graph((2, plugin_id, False, False,
+                                           self._dependency_declarations(), tuple(self.context.port_registry)))
         manifest = self.manifests.get(plugin_id)
         if manifest is None:
             return ("manifest",)
@@ -764,6 +774,9 @@ class PluginHost:
         return tuple(dict.fromkeys(blocked))
 
     def _topological_order(self, *, attached_only: bool = False) -> list[str]:
+        if self.native_data is not None:
+            return list(self.native_data.graph((0, "", False, attached_only,
+                                                self._dependency_declarations(), ())))
         nodes = {
             plugin_id
             for plugin_id in self.manifests
@@ -798,6 +811,9 @@ class PluginHost:
         return [plugin_id for plugin_id in self._topological_order() if plugin_id in plugin_ids]
 
     def _dependents_of(self, plugin_id: str, *, transitive: bool, attached_only: bool) -> set[str]:
+        if self.native_data is not None:
+            return set(self.native_data.graph((1, plugin_id, transitive, attached_only,
+                                               self._dependency_declarations(), ())))
         result: set[str] = set()
         frontier = {plugin_id}
         while frontier:

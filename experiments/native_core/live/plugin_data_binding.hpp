@@ -1,5 +1,6 @@
 #pragma once
 #include "../config/plugin_data_lane.hpp"
+#include "../config/plugin_dependency.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
@@ -15,6 +16,10 @@ public:
   explicit PluginData(std::string path) {
     Unlock unlock;
     lane_ = std::make_unique<Lane>(std::move(path));
+  }
+  ::pal::native_v1::config::plugin_dependency::Reply graph(::pal::native_v1::config::plugin_dependency::Query value) const {
+    Unlock unlock;
+    return ::pal::native_v1::config::plugin_dependency::plan(std::move(value));
   }
   ~PluginData() {
     Unlock unlock;

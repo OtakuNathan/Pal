@@ -15,15 +15,21 @@ Receipt = tuple[Status, tuple[Row, ...], str | None]
 Command = (tuple[int, str] | tuple[int, bool] | tuple[int, str, str, str, str, str, bool]
            | tuple[int, str, str, bool] | tuple[int, str, str, str, str | None]
            | tuple[int, str, str, str])
+GraphNode = tuple[str, tuple[str, ...], tuple[str, ...], bool]
+GraphQuery = tuple[int, str, bool, bool, tuple[GraphNode, ...], tuple[str, ...]]
+GraphReceipt = tuple[int, str, tuple[str, ...], tuple[tuple[str, str], ...]]
+
 
 
 class _Owner(Protocol):
     def status(self) -> Status: ...
     def apply(self, command: Command) -> Receipt: ...
+    def graph(self, query: GraphQuery) -> GraphReceipt: ...
 
 
 class _Module(Protocol):
     PLUGIN_DATA_ENABLED: int
+    PLUGIN_GRAPH_ENABLED: int
     def PluginData(self, path: str) -> _Owner: ...
 
 
@@ -76,6 +82,17 @@ class NativePluginData:
         status, rows, preference = owner.apply(command)
         _check(status, write=write)
         return rows, preference
+
+    def graph(self, query: GraphQuery) -> tuple[str, ...]:
+        owner = self._owner
+        if owner is None:
+            raise RuntimeError("native plugin data owner closed")
+        code, diagnostic, values, _missing = owner.graph(query)
+        if code == 2:
+            raise ValueError(f"plugin dependency cycle at {diagnostic}")
+        if code or diagnostic:
+            raise RuntimeError("native plugin dependency graph refused")
+        return values
 
     @property
     def closed(self) -> bool:
@@ -158,8 +175,8 @@ class NativePluginSettings:
 class NativePluginDataFactory:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        self._factory = bind_native_factory(lambda: ((native.PLUGIN_DATA_ENABLED,), native.PluginData),
-                                            (1,), "native plugin data contract unavailable")
+        self._factory = bind_native_factory(lambda: ((native.PLUGIN_DATA_ENABLED, native.PLUGIN_GRAPH_ENABLED), native.PluginData),
+                                            (1, 1), "native plugin data contract unavailable")
 
     def __call__(self, database: Path) -> NativePluginData:
         return NativePluginData(self._factory(str(database.resolve())))

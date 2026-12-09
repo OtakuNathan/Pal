@@ -11731,3 +11731,50 @@ The independent publication does not mount a general plugin callback,
 read-side route service, other external provider, Memory Review
 card, or general channel delivery authority. Those remain composition
 work. No production activation, push or remote CI.
+
+### One Native plugin dependency planner for the live Host and cold roster
+
+The actual selected Native PluginHost now delegates its dependency
+ordering, attached/cleanup-owned dependent closure, and manifest/port
+blocker decisions to a typed C++ planner via the existing Portal data
+binding. The same implementation replaces the independent cold roster's
+separate graph traversal. It preserves the legacy ordered DFS results,
+missing dependency identities, attached-only filter semantics (including
+traversal through detached intermediates), ordered deduplicated blockers,
+and cycle refusal. The iterative traversal avoids recursive stack growth;
+dependent traversal deduplicates visited vertices even if a cycle
+contains only detached intermediates.
+
+This is a pure detached graph/value authority, not plugin loading or
+callback invocation. The Host supplies current declaration and
+attached-or-cleanup-owned membership facts; its opaque payloads never
+cross the graph boundary. Native bootstrap requires planner ABI 1
+alongside plugin data ABI 1, with no per-query fallback. The portable
+legacy owner remains an independent comparison. No new lifecycle state
+machine or generated relation is introduced. Extension load/cleanup,
+generation ownership, publication receipts, and the complete independent
+plugin composition remain open.
+
+The actual standalone exception-disabled executable, plugin-data driver
+and rich Portal extension rebuilt. Twenty-one independent cold roster/
+preference cases passed. The actual Portal/Host differential covers 100
+random declared DAGs, Unicode identity order, attached-only closure,
+missing dependencies, cycles, duplicate facts and malformed converter
+inputs; a 4096-node chain passed in the native driver. The real
+local fixture plugin bootstrap/detach/reattach exercises all three
+planner operations and checks dependency cleanup/start order.
+The actual selected Bootstrap also observes native planner invocation.
+188 focused plugin lifecycle, native storage and bootstrap regressions
+passed; the amended five graph/data tests and native CTest passed.
+Mypy passed 128 source files.
+
+The native driver passed Valgrind without suppressions and with
+zero definite/indirect/possible loss or access errors. The raw Portal
+edge separately exercised 32 owner lifetimes and 2048 planner calls:
+zero definite/indirect/possible loss and zero access errors
+(574678 reachable bytes, 36 suppressed bytes; CPython/loader state
+is not certified leak-free by this check). Logs:
+`build/native-resident-cutover-direct/plugin-dependency-memcheck.log`,
+`build/native-resident-cutover-full/plugin-graph-portal-memcheck.log`.
+
+No production activation, push or remote CI.
