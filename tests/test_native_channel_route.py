@@ -212,6 +212,12 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.plugin_host.third_party_repository._data is plugin_data
             assert handle.plugin_host.settings._data is plugin_data
             assert 0 in dependency_calls and 2 in dependency_calls
+            from pal.plugins.native_data import NativeRegistrationState
+            from pal.core.registration_state import RegistrationPhase
+            assert handle.plugin_host.generations
+            assert all(isinstance(item.scope.registration, NativeRegistrationState) and
+                       item.scope.registration.phase is RegistrationPhase.ACTIVE
+                       for item in handle.plugin_host.generations.values())
             assert len(histories) == 1
             history = histories[0]
             assert handle.memory_service.l1_store.turns is history.turns

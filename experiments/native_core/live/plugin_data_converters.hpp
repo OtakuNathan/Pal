@@ -1,6 +1,22 @@
 #pragma once
 namespace portal {
 namespace plugin_data = ::pal::native_v1::config::plugin_data;
+namespace plugin_registration = ::pal::native_v1::config::plugin_registration;
+template <> struct py_backend::converter<plugin_registration::Advance> {
+  static optional<plugin_registration::Advance> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2) || !PyBool_Check(PyTuple_GET_ITEM(raw, 1))) return {};
+    auto event = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    if(!event || *event > static_cast<unsigned>(plugin_registration::Event::Close)) return {};
+    return plugin_registration::Advance{static_cast<plugin_registration::Event>(*event), PyTuple_GET_ITEM(raw, 1) == Py_True};
+  }
+};
+template <> struct py_backend::converter<plugin_registration::Receipt> {
+  static PyObject* to(context_t&, plugin_registration::Receipt value) {
+    return history_py_detail::checked(Py_BuildValue("(iiNi)", static_cast<int>(value.code), static_cast<int>(value.phase), PyBool_FromLong(value.publishing),
+                                                    value.attempted ? static_cast<int>(*value.attempted) : -1));
+  }
+};
+
 namespace plugin_graph = ::pal::native_v1::config::plugin_dependency;
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {

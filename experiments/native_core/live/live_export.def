@@ -1143,6 +1143,20 @@ BEGIN_CLASS(pal_live, RuntimeConfiguration)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Exact per-scope registration phase, separate from plugin callbacks.
+BEGIN_CLASS(pal_live, PluginRegistration)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt, ::pal::native_v1::config::plugin_registration::Advance)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Fixed plugin data persistence; not module invocation.
 BEGIN_CLASS(pal_live, PluginData)
     DECL_CONSTRUCTOR(std::string)

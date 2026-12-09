@@ -20,7 +20,7 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 from pal.core.module_registry import ModuleHandle
-from pal.core.registration_state import RegistrationEvent, RegistrationPhase, RegistrationState
+from pal.core.registration_state import RegistrationPhase, RegistrationPort, RegistrationState
 
 
 Cleanup = Callable[[], Any]
@@ -198,7 +198,7 @@ class PluginScope:
     plugin_id: str
     cleanups: list[Cleanup] = field(default_factory=list)
     handle: ModuleHandle | None = None
-    registration: RegistrationState = field(default_factory=RegistrationState)
+    registration: RegistrationPort = field(default_factory=RegistrationState)
     _core_subscriptions: list[Any] = field(default_factory=list, repr=False)
     _pending_cleanup: asyncio.Future[Any] | None = field(default=None, init=False, repr=False)
 
@@ -214,14 +214,9 @@ class PluginScope:
         return self.handle is not None and self.core_context.module_registry.get(self.handle.module_id) is self.handle
 
     def begin_retirement(self) -> None:
-        phase = self.registration.phase
-        if phase is RegistrationPhase.CLOSED:
-            return
-        owns = self.owns_registration
-        event = (RegistrationEvent.RETRY if phase is RegistrationPhase.CLEANING
-                 or (phase is RegistrationPhase.WITHDRAWING and owns)
-                 else RegistrationEvent.RETIRE if owns else RegistrationEvent.ABANDON)
-        self.registration.advance(event, owns_registration=owns)
+        # A closed scope no longer needs to consult a retired module roster.
+        if self.registration.phase is not RegistrationPhase.CLOSED:
+            self.registration.begin_retirement(owns_registration=self.owns_registration)
 
     def subscribe_core_events(self, topics=None, *, max_pending=128):
         """Read system observations in a plugin-owned worker, never inline I/O."""

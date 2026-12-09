@@ -957,7 +957,8 @@ class PluginHost:
             start = getattr(instance, "start", None)
             if not callable(start) or callable(getattr(instance, "register_with_core", None)):
                 raise TypeError("plugin must implement raii.v1 start(scope) and must not expose register_with_core")
-            scope = PluginScope(self.context, plugin_id)
+            scope = (PluginScope(self.context, plugin_id, registration=self.native_data.registration())
+                     if self.native_data is not None else PluginScope(self.context, plugin_id))
             handle = start(scope)
             if inspect.isawaitable(handle):
                 handle = _run_awaitable(handle)

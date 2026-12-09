@@ -11778,3 +11778,51 @@ is not certified leak-free by this check). Logs:
 `build/native-resident-cutover-full/plugin-graph-portal-memcheck.log`.
 
 No production activation, push or remote CI.
+
+### Native plugin scope registration and retirement phase ownership
+
+The actual selected Native PluginHost now constructs a unique Native
+registration owner for each PluginScope before invoking its start
+callback. The registration phase is no longer a Python mutable field
+in that graph. A typed Portal adapter observes the phase/publication
+fact and supplies the exact module-registry ownership guard on each
+claim, publishing, commit, withdrawal, retry, abandon or close receipt.
+Retirement event selection also belongs to the Native owner. Illegal
+operations preserve the phase and return the actual attempted event;
+closed scopes avoid a retired roster lookup. Plugin registration
+ABI 1 is required at Native bootstrap, without per-operation fallback.
+The portable reducer remains an independent reference.
+
+Jacquard supplies the new PluginRegistrationPhase relation.
+The exception-disabled driver exhaustively enters every phase and
+exercises 112 state/ownership/event combinations. Its 16 legal
+guarded edges exactly match the independently generated core
+registration reducer used by the existing ownership proof. The
+actual checker verifies native generated relation conformance,
+structural TLC, then the existing exact business relation under
+TLC: two positive checks, two expected safety counterexamples and
+one retry/replacement witness. It does not claim the structural
+model proves arbitrary Python callback effects. Log:
+`build/native-resident-cutover-direct/plugin-registration-tlc.log`.
+
+The rich Portal extension rebuilt. Its exhaustive 126 transition/
+retirement cases preserve phase, publication and refusal diagnostics;
+invalid converter values and ABI refusal are covered. Actual selected
+Bootstrap, real synthetic plugin scope lifecycle, and the existing
+registration ownership fixtures now exercise both portable and
+Native implementations, including old private cleanup retry after a
+replacement owns the module name, failed publication and stale owner
+isolation. 237 focused pytest regressions passed, one independent
+registration CTest passed, and mypy passed 128 files.
+
+Valgrind: the standalone driver has zero allocations and zero errors.
+The actual Python/Portal edge exercised 1024 complete registration
+lifetimes with zero definite/indirect/possible loss and zero access
+errors (628397 reachable bytes, 36 suppressed bytes).
+Logs: `build/native-resident-cutover-direct/plugin-registration-memcheck.log`,
+`build/native-resident-cutover-full/plugin-registration-portal-memcheck.log`.
+
+The per-scope registration phase is now Native in the mixed graph;
+plugin-generation membership, physical lifecycle orchestration and
+the full independent plugin/Resident composition remain open.
+No production activation, push or remote CI.

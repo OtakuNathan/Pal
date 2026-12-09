@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_REGISTRATION_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="registration contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_REGISTRATION_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_GRAPH_ENABLED", 0)
     with pytest.raises(RuntimeError, match="contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -216,7 +220,13 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
     try:
         host.bootstrap()
         assert [entry[:2] for entry in ledger] == [("fixture_base", "start"), ("fixture_leaf", "start")]
+        from pal.core.registration_state import RegistrationPhase
+        from pal.plugins.native_data import NativeRegistrationState
+        scopes = [item.scope for item in host.generations.values()]
+        assert all(isinstance(scope.registration, NativeRegistrationState) and
+                   scope.registration.phase is RegistrationPhase.ACTIVE for scope in scopes)
         assert host.detach("fixture_base")["status"] == RuntimeStatus.OK
+        assert all(scope.registration.phase is RegistrationPhase.CLOSED for scope in scopes)
         assert [entry[:2] for entry in ledger][-2:] == [("fixture_leaf", "cleanup"), ("fixture_base", "cleanup")]
         assert host.attach("fixture_base")["status"] == RuntimeStatus.OK
         assert [entry[:2] for entry in ledger][-2:] == [("fixture_base", "start"), ("fixture_leaf", "start")]
@@ -224,5 +234,55 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
     finally:
         host.shutdown()
         sys.path.remove(str(root))
+        data.close()
+        db.close()
+
+
+def test_native_registration_matches_every_legacy_transition(factory, native_module, tmp_path):
+    from itertools import product
+    from pal.core.registration_state import RegistrationEvent as E, RegistrationPhase as S, RegistrationState
+    from pal.plugins.native_data import NativeRegistrationState
+
+    db = setup_db(tmp_path)
+    data = factory(db.db_path)
+    paths = {
+        S.PREPARING: (),
+        S.REGISTERED: ((E.CLAIM, True),),
+        S.PUBLISHING: ((E.CLAIM, True), (E.PUBLISH, True)),
+        S.ACTIVE: ((E.CLAIM, True), (E.PUBLISH, True), (E.COMMIT, True)),
+        S.WITHDRAWING: ((E.RETIRE, True),),
+        S.CLEANING: ((E.ABANDON, False),),
+        S.CLOSED: ((E.ABANDON, False), (E.CLOSE, False)),
+    }
+    def native_at(phase):
+        owner = data.registration()
+        for event, owns in paths[phase]:
+            owner.advance(event, owns_registration=owns)
+        assert owner.phase is phase
+        return owner
+
+    def observe(owner, event, owns):
+        try:
+            if event is None:
+                owner.begin_retirement(owns_registration=owns)
+            else:
+                owner.advance(event, owns_registration=owns)
+        except ValueError as error:
+            diagnostic = str(error)
+        else:
+            diagnostic = None
+        return owner.phase, owner.publishing, diagnostic
+
+    try:
+        for phase, owns, event in product(S, (False, True), (*E, None)):
+            assert observe(native_at(phase), event, owns) == observe(RegistrationState(phase), event, owns)
+        with pytest.raises(RuntimeError, match="registration refused"):
+            NativeRegistrationState(native_module.PluginRegistration(0))
+        raw = native_module.PluginRegistration(1)
+        with pytest.raises(TypeError, match="argument conversion failed"):
+            raw.advance((8, True))
+        with pytest.raises(TypeError, match="argument conversion failed"):
+            raw.advance((0, 1))
+    finally:
         data.close()
         db.close()

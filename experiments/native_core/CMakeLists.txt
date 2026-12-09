@@ -445,6 +445,7 @@ if(PAL_NATIVE_BUILD_LIVE)
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/stagnation.cpp)
     target_include_directories(_pal_native_resident PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/config
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
@@ -614,6 +615,12 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_options(native_plugin_data_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_plugin_data_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
             add_test(NAME native_plugin_data_test COMMAND native_plugin_data_driver)
+            add_executable(native_plugin_registration_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/plugin_registration_driver.cpp)
+            target_include_directories(native_plugin_registration_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/config ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_compile_options(native_plugin_registration_driver PRIVATE -UNDEBUG -fno-exceptions)
+            add_test(NAME native_plugin_registration_test COMMAND native_plugin_registration_driver)
             add_executable(native_channel_data_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/channel_data_driver.cpp)
             target_include_directories(native_channel_data_driver PRIVATE

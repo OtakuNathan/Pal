@@ -1,9 +1,23 @@
 #pragma once
 #include "../config/plugin_data_lane.hpp"
 #include "../config/plugin_dependency.hpp"
+#include "../config/plugin_registration.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
+class PluginRegistration {
+  using Value = ::pal::native_v1::config::plugin_registration::Owner;
+  using Receipt = ::pal::native_v1::config::plugin_registration::Receipt;
+  Value owner_;
+  bool compatible_;
+  Receipt refused() const noexcept { return {::pal::native_v1::config::plugin_registration::Code::unavailable, owner_.observe().phase, false}; }
+
+public:
+  explicit PluginRegistration(unsigned version) noexcept : compatible_(version == 1) {}
+  Receipt observe() const noexcept { return compatible_ ? owner_.observe() : refused(); }
+  Receipt advance(::pal::native_v1::config::plugin_registration::Advance value) noexcept { return compatible_ ? owner_.advance(value) : refused(); }
+  Receipt retire(bool owns) noexcept { return compatible_ ? owner_.retire(owns) : refused(); }
+};
 class PluginData {
   using Lane = ::pal::native_v1::config::plugin_data::Lane;
   struct Unlock {

@@ -44,6 +44,17 @@ the original algorithm for independent comparison. Payload loading,
 generation callbacks and physical lifecycle receipt coordination remain
 separate ownership work.
 
+Selected Native scopes also require registration ABI 1 and own their
+registration phase through a distinct Portal-bound Jacquard owner.
+Claim/publish/commit, retire/abandon, withdraw/retry and close use actual
+module registry ownership guards. The extension scope supplies the
+exact handle ownership fact and invokes its existing cleanup callbacks;
+it does not compute or retain a second registration phase. The portable
+reducer remains the independently verified relation. Native structural
+and guarded business proof can be rerun with
+`experiments/native_core/spec/check_plugin_registration.py` and the
+`native_plugin_registration_driver` target.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

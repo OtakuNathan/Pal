@@ -18,20 +18,36 @@ from tests.test_plugin_publication_rollback import MemoryPluginRepository
 from tests.test_plugin_raii import _write_plugin
 
 
-@pytest.fixture
-def publication(tmp_path, monkeypatch):
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.fixture(params=("portable", "native"))
+def publication(tmp_path, monkeypatch, request):
+    native = request.getfixturevalue("native_module") if request.param == "native" else None
     root = tmp_path / "builtin"
     root.mkdir()
     monkeypatch.syspath_prepend(str(root))
     core = build_core()
     ledger = []
+    data = db = None
+    if native is not None:
+        from pal.plugins.native_data import NativePluginDataFactory
+        from tests.test_native_plugin_data import setup_db
+        db = setup_db(tmp_path)
+        data = NativePluginDataFactory(native)(db.db_path)
     host = PluginHost(core.context, tmp_path, builtin_root=root,
-                      services={"ledger": ledger}, third_party_repository=MemoryPluginRepository())
-    yield core, host, root, ledger
-    host.shutdown()
-    assert not host.shutdown_errors
-    core.close()
-    core.context.execution_runtime.shutdown()
+                      services={"ledger": ledger}, third_party_repository=MemoryPluginRepository(), native_data=data)
+    try:
+        yield core, host, root, ledger
+        host.shutdown()
+        assert not host.shutdown_errors
+        core.close()
+        core.context.execution_runtime.shutdown()
+    finally:
+        if data is not None:
+            data.close()
+        if db is not None:
+            db.close()
 
 
 def plugin(root, name, *, module_id=None, source_id=None):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 
 class RegistrationPhase(StrEnum):
@@ -50,12 +51,30 @@ def reduce_registration(phase: RegistrationPhase, event: RegistrationEvent, *, o
         raise ValueError(f"Illegal registration transition: {phase}, {event}, owns={owns_registration}") from None
 
 
+class RegistrationPort(Protocol):
+    @property
+    def phase(self) -> RegistrationPhase: ...
+    @property
+    def publishing(self) -> bool: ...
+    def advance(self, event: RegistrationEvent, *, owns_registration: bool) -> None: ...
+    def begin_retirement(self, *, owns_registration: bool) -> None: ...
+
+
 @dataclass
 class RegistrationState:
     phase: RegistrationPhase = RegistrationPhase.PREPARING
 
     def advance(self, event: RegistrationEvent, *, owns_registration: bool) -> None:
         self.phase = reduce_registration(self.phase, event, owns_registration=owns_registration)
+
+    def begin_retirement(self, *, owns_registration: bool) -> None:
+        phase = self.phase
+        if phase is RegistrationPhase.CLOSED:
+            return
+        event = (RegistrationEvent.RETRY if phase is RegistrationPhase.CLEANING
+                 or (phase is RegistrationPhase.WITHDRAWING and owns_registration)
+                 else RegistrationEvent.RETIRE if owns_registration else RegistrationEvent.ABANDON)
+        self.advance(event, owns_registration=owns_registration)
 
     @property
     def publishing(self) -> bool:

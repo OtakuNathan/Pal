@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Callable, Protocol, cast
+
+from pal.core.registration_state import RegistrationEvent, RegistrationPhase
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -27,9 +29,57 @@ class _Owner(Protocol):
     def graph(self, query: GraphQuery) -> GraphReceipt: ...
 
 
+RegistrationReceipt = tuple[int, int, bool, int]
+
+
+class _RegistrationOwner(Protocol):
+    def observe(self) -> RegistrationReceipt: ...
+    def advance(self, command: tuple[int, bool]) -> RegistrationReceipt: ...
+    def retire(self, owns: bool) -> RegistrationReceipt: ...
+
+
+class NativeRegistrationState:
+    """DTO-only adapter: the native scope owns every phase transition."""
+    _phases = tuple(RegistrationPhase)
+    _events = tuple(RegistrationEvent)
+
+    def __init__(self, owner: _RegistrationOwner) -> None:
+        self._owner = owner
+        if self._checked(owner.observe()) != (RegistrationPhase.PREPARING, False):
+            raise RuntimeError("native plugin registration initial receipt mismatch")
+
+    @classmethod
+    def _checked(cls, receipt: RegistrationReceipt, owns: bool = False) -> tuple[RegistrationPhase, bool]:
+        code, phase, publishing, attempted = receipt
+        if not 0 <= phase < len(cls._phases) or not -1 <= attempted < len(cls._events):
+            raise RuntimeError("native plugin registration receipt mismatch")
+        value = cls._phases[phase]
+        if code == 1 and attempted >= 0:
+            raise ValueError(f"Illegal registration transition: {value}, {cls._events[attempted]}, owns={owns}")
+        if code:
+            raise RuntimeError("native plugin registration refused")
+        return value, publishing
+
+    @property
+    def phase(self) -> RegistrationPhase:
+        return self._checked(self._owner.observe())[0]
+
+    @property
+    def publishing(self) -> bool:
+        return self._checked(self._owner.observe())[1]
+
+    def advance(self, event: RegistrationEvent, *, owns_registration: bool) -> None:
+        self._checked(self._owner.advance((self._events.index(event), owns_registration)), owns_registration)
+
+    def begin_retirement(self, *, owns_registration: bool) -> None:
+        self._checked(self._owner.retire(owns_registration), owns_registration)
+
+
 class _Module(Protocol):
     PLUGIN_DATA_ENABLED: int
     PLUGIN_GRAPH_ENABLED: int
+    PLUGIN_REGISTRATION_ENABLED: int
+    def PluginRegistration(self, version: int) -> _RegistrationOwner: ...
     def PluginData(self, path: str) -> _Owner: ...
 
 
@@ -63,9 +113,15 @@ def _check(status: Status, *, write: bool = False) -> None:
 
 
 class NativePluginData:
-    def __init__(self, owner: _Owner) -> None:
+    def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
+        self._registration_factory = registration_factory
+
+    def registration(self) -> NativeRegistrationState:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativeRegistrationState(self._registration_factory(1))
 
     @property
     def repository(self) -> NativePluginBundleRepository:
@@ -178,5 +234,9 @@ class NativePluginDataFactory:
         self._factory = bind_native_factory(lambda: ((native.PLUGIN_DATA_ENABLED, native.PLUGIN_GRAPH_ENABLED), native.PluginData),
                                             (1, 1), "native plugin data contract unavailable")
 
+        self._registration_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_REGISTRATION_ENABLED,), native.PluginRegistration),
+            (1,), "native plugin registration contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
-        return NativePluginData(self._factory(str(database.resolve())))
+        return NativePluginData(self._factory(str(database.resolve())), self._registration_factory)
