@@ -151,6 +151,7 @@ public:
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] Enqueue cancel_paid(model::PaidHeartbeatCancel, std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)>) noexcept;
+  [[nodiscard]] DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>) noexcept;
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;

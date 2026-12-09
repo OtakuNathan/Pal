@@ -957,6 +957,21 @@ public:
     auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
     return command_plan(std::move(command), kind);
   }
+  HumanResidentStep begin_resident_hot_compact(m::budget::PaidHotCompact permit) {
+    // This fixed background operation is not a synthetic human slash command.
+    // It cannot consume or replace a pending human confirmation.
+    if(!on_owner() || !generation_ || phase_.state() != S::Ready || draft_ || options_.cache_control != CacheControlMount::configured ||
+       permit.key.anchor.catalogue != generation_ || permit.key.anchor.scope != "pal:resident")
+      return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+    if(!phase_.dispatch<E::Consume>()) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+    auto id = identifier();
+    auto now = dialogue_timestamp();
+    if(!id || !now) return resident_finish(HumanFailed{HumanError::compact_prepare});
+    DialogueCompactInput work{std::move(*id),  std::move(*now),  identity_->archive_timezone(), generation_, policy(), limits(), options_.compact_ms, {},
+                              options_.review, std::move(permit)};
+    if(!resident_phase_.dispatch<RE::ProfileQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
+    return HumanResidentQuery{IdentityPromptRead{}, HumanProfileRead{std::move(work), {}}};
+  }
   HumanResidentStep begin_resident_control(HumanLine line) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>())
       return HumanResidentReply{HumanFailed{HumanError::not_ready}};
@@ -1142,6 +1157,15 @@ public:
         return HumanResidentQuery{std::move(*confirmation), HumanSwitchConfirm{}};
       }
       auto compact = std::get<DialogueCompactInput>(std::move(profile->operation));
+      if(profile->hot_cancelled && compact.hot_compact) {
+        // The identity read is physically joined before acknowledging
+        // cancellation; no Compact operation has been admitted.
+        DialogueCompactReport report;
+        report.run = std::move(compact.run);
+        report.ready = true;
+        report.cancelled = true;
+        return resident_finish(std::move(report));
+      }
       compact.next_authors = std::move(next_authors);
       if(!resident_phase_.dispatch<RE::ProfileCompact>()) return resident_finish(HumanFailed{HumanError::not_ready});
       return HumanResidentQuery{std::move(compact), HumanCompactCompletion{}};
@@ -1405,6 +1429,9 @@ HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, 
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }
 HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
+HumanResidentStep HumanDialogueSession::begin_resident_hot_compact(m::budget::PaidHotCompact permit) {
+  return impl_->begin_resident_hot_compact(std::move(permit));
+}
 HumanResidentStep HumanDialogueSession::resume_resident_control(HumanResidentContinuation next, CatalogueControlResult result, DialogueEpochResult observed) {
   return impl_->resume_resident_control(std::move(next), std::move(result), std::move(observed));
 }

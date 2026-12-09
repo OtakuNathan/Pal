@@ -823,6 +823,11 @@ public:
     else watch_fd(opened.fd);
     return Enqueue::queued;
   }
+  DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact permit) noexcept {
+    if(!on_owner()) return DialogueHotCancel::wrong_owner;
+    if(!owner_ || poisoned_ || !catalogue_done_) return DialogueHotCancel::stale;
+    return owner_->cancel_hot_compact(std::move(permit));
+  }
   std::variant<DialogueStatus, DialogueFault> status() const {
     if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
     auto result = owner_->status();
@@ -1021,6 +1026,9 @@ Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueContr
 Enqueue DialogueTextEffects::cancel_paid(model::PaidHeartbeatCancel value,
                                          std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)> done) noexcept {
   return impl_->cancel_paid(std::move(value), std::move(done));
+}
+DialogueHotCancel DialogueTextEffects::cancel_hot_compact(model::budget::PaidHotCompact permit) noexcept {
+  return impl_->cancel_hot_compact(std::move(permit));
 }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }

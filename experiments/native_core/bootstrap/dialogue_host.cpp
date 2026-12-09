@@ -331,6 +331,10 @@ HumanResidentStep HumanDialogueHost::begin_text_control(std::uint64_t ticket, Hu
   if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
   return impl_->human->begin_resident_control(std::move(line));
 }
+HumanResidentStep HumanDialogueHost::begin_text_hot_compact(std::uint64_t ticket, m::budget::PaidHotCompact permit) {
+  if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+  return impl_->human->begin_resident_hot_compact(std::move(permit));
+}
 HumanResidentStep HumanDialogueHost::resume_text_control(std::uint64_t ticket, HumanResidentContinuation next, CatalogueControlResult result,
                                                          DialogueEpochResult observed) {
   if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};

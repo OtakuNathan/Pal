@@ -24,8 +24,9 @@ def main() -> int:
     if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
         parser.error("TLC jar does not match the approved project pin")
     tool = jacquard / "tools/tla.py"
-    phases = (SPEC / "DialoguePhase.tla",)
+    phases = (SPEC / "DialoguePhase.tla", SPEC / "HumanResidentControlPhase.tla")
     safety = SPEC / "PaidHotDialogueSafety.tla"
+    profile = SPEC / "PaidHotProfileSafety.tla"
 
     def run(*command):
         subprocess.run([str(item) for item in command], check=True)
@@ -33,7 +34,7 @@ def main() -> int:
     def verify(module, name, *, mutant=None):
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
-        if module.name == safety.name:
+        if module.name in (safety.name, profile.name):
             for phase in phases:
                 command += ["--support-module", phase]
         if mutant:
@@ -44,6 +45,7 @@ def main() -> int:
         work = Path(directory)
         for phase, dsl, terminals in (
             (phases[0], "dialogue_phase.inc", '{"Closed"}'),
+            (phases[1], "human_resident_control_phase.inc", '{"Closed"}'),
         ):
             emitter = work / phase.stem
             run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}",
@@ -71,6 +73,24 @@ def main() -> int:
             module = root / safety.name
             module.write_text(source.replace(old, new, 1))
             module.with_suffix(".cfg").write_text(safety.with_suffix(".cfg").read_text())
+            verify(module, name, mutant=invariant)
+        verify(profile, "profile-safety")
+        source = profile.read_text()
+        for name, old, new, invariant in (
+            ("profile_proceed_cancelled", r'/\ state="Profile" /\ joined /\ ~cancelled',
+             r'/\ state="Profile" /\ joined', "NoAdmissionAfterCancel"),
+            ("profile_proceed_unjoined", r'/\ state="Profile" /\ joined /\ ~cancelled',
+             r'/\ state="Profile" /\ ~cancelled', "JoinBeforeAdmission"),
+            ("profile_finish_unjoined", 'FinishProfile ==\n' + r'  /\ state="Profile" /\ joined',
+             'FinishProfile ==\n' + r'  /\ state="Profile"', "JoinBeforeRelease"),
+        ):
+            if source.count(old) != 1:
+                raise ValueError(f"expected exact mutation target: {old!r}")
+            root = work / name
+            root.mkdir()
+            module = root / profile.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(profile.with_suffix(".cfg").read_text())
             verify(module, name, mutant=invariant)
     return 0
 

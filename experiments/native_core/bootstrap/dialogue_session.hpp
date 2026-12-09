@@ -160,6 +160,13 @@ struct HumanSwitchConfirm {};
 struct HumanProfileRead {
   std::variant<DialogueConfirmSelection, DialogueCompactInput, DialogueResetInput> operation;
   std::optional<IdentityPromptWait> waiting;
+  bool hot_cancelled = false;
+  [[nodiscard]] bool cancel_hot(model::budget::PaidHotCompact permit) {
+    auto* compact = std::get_if<DialogueCompactInput>(&operation);
+    if(!compact || compact->hot_compact != permit) return false;
+    hot_cancelled = true;
+    return true;
+  }
 };
 struct HumanCompactCompletion {};
 struct HumanResetOfferCompletion {};
@@ -297,6 +304,7 @@ public:
   [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
   [[nodiscard]] HumanControlPlan classify_control(std::string) const;
   [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
+  [[nodiscard]] HumanResidentStep begin_resident_hot_compact(model::budget::PaidHotCompact);
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_resident_control();
   [[nodiscard]] bool retire_resident_advice(std::uint64_t scope);

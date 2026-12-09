@@ -1367,6 +1367,43 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
     check(next.action == m::keepalive::Decision::compact && next.key == initial.key);
     wait_due(next.notice_at);
     m::budget::PaidHotCompact hot{next.key, next.expires_at};
+    // Actual HumanSession profile read joins before acknowledging a
+    // cancellation. A foreign deadline cannot cancel this continuation.
+    {
+      class ProfileJoiner final : public b::IdentityReceiptJoiner {
+      public:
+        int wait_identity(int fd) override { return wait_identity_fixture(fd); }
+      } joiner;
+      b::HumanDialogueSession session({64, 16, 3000, 3000});
+      check(session.configure_identity(db, {}) && session.initialize_identity(false, joiner) && session.activate(1));
+      auto foreign = hot;
+      ++foreign.key.anchor.catalogue;
+      check(take<b::HumanFailed>(take<b::HumanResidentReply>(session.begin_resident_hot_compact(foreign)).reply).stage == b::HumanError::not_ready);
+      auto query = take<b::HumanResidentQuery>(session.begin_resident_hot_compact(hot));
+      check(std::holds_alternative<b::IdentityPromptRead>(query.input));
+      check(take<b::HumanFailed>(take<b::HumanResidentReply>(session.begin_resident_hot_compact(hot)).reply).stage == b::HumanError::not_ready);
+      auto observed = owner.epoch();
+      auto prepared = session.resume_resident_control(std::move(query.next), b::IdentityPromptRead{}, observed);
+      auto waiting = take<b::HumanResidentQuery>(std::move(prepared));
+      auto read = take<b::IdentityPromptWait>(waiting.input);
+      auto* continuation = std::get_if<b::HumanProfileRead>(&waiting.next);
+      check(continuation && !continuation->cancel_hot(foreign) && continuation->cancel_hot(hot));
+      auto cancelled = take<b::HumanResidentReply>(
+          session.resume_resident_control(std::move(waiting.next), b::IdentityPromptWake{read, wait_identity_fixture(read.fd)}, observed));
+      auto report = take<b::DialogueCompactReport>(std::move(cancelled.reply));
+      check(report.ready && report.cancelled && !report.installed && !report.checkpoint && !report.failure && report.extent == m::Extent::not_submitted &&
+            std::holds_alternative<b::KeepDialogueRecipe>(cancelled.recipe));
+      // A fresh exact read returns the typed work, not a fabricated slash
+      // command. This test retires it before admitting the Dialogue step.
+      auto next_query = take<b::HumanResidentQuery>(session.begin_resident_hot_compact(hot));
+      auto next_prepared = session.resume_resident_control(std::move(next_query.next), b::IdentityPromptRead{}, observed);
+      auto next_waiting = take<b::HumanResidentQuery>(std::move(next_prepared));
+      auto next_read = take<b::IdentityPromptWait>(next_waiting.input);
+      auto compact = take<b::HumanResidentQuery>(
+          session.resume_resident_control(std::move(next_waiting.next), b::IdentityPromptWake{next_read, wait_identity_fixture(next_read.fd)}, observed));
+      auto input = take<b::DialogueCompactInput>(std::move(compact.input));
+      check(input.hot_compact == hot && input.next_authors && !input.next_authors->empty() && session.abandon_resident_control() && session.close());
+    }
     b::DialogueCompactInput work{"paid-compact",
                                  std::string(when),
                                  "UTC",

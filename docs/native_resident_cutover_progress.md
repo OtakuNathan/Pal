@@ -15592,3 +15592,37 @@ TLC two positive models and four expected safety mutants passed.
 Automatic resident schedule and physical result notice are still
 unmounted; no production activation or weakening of the 18-site
 source gate.
+
+### Fixed resident hot Compact intent and physical Identity continuation
+
+The human session now exposes a separate typed paid-hot-Compact
+entry (not a manufactured slash command). It requires the exact
+resident catalogue/scope, configured cache control and no outstanding
+human confirmation. It uses the same generated HumanSession and
+HumanResidentControl Profile -> Compact -> Rebind continuation as
+manual Compact. The next profile read supplies immutable next-epoch
+authors from the actual Identity owner. A matching cancellation on
+the profile continuation is latched as a payload guard; the admitted
+read must physically join before returning a not-submitted cancelled
+report. Foreign deadlines cannot cancel it. Physical read failure is
+still reported as failure rather than hidden as a cancelled success.
+Once Compact is admitted, the effects port forwards the exact permit
+to the Dialogue owner, not a generic cancellation or stop operation.
+
+Checked Release/no-exceptions resident and Dialogue driver built.
+All four actual paid Dialogue fixtures now also exercise the
+persisted asynchronous Identity read: wrong catalogue refusal,
+recursive admission refusal, wrong-permit cancellation refusal,
+exact cancellation before Compact admission (no provider request),
+and a fresh read producing the exact typed Compact work and next
+authors. Four hot cases and two existing human-session/host fixtures
+passed 6/6. Actual generation conformance for both DialoguePhase and
+HumanResidentControlPhase and TLC four positive checks plus seven
+expected mutants (including cancelled profile admission, admission
+before read join, release before read join) passed. No new handwritten
+state transition authority.
+
+The exact timer -> fixed resident operation -> physical result/Memory
+proposal delivery connection remains unmounted; this change only
+establishes and tests the resident control continuation and cancellation
+boundary. No production activation; the 18-site source gate remains.
