@@ -355,3 +355,55 @@ def test_native_offline_embedding_command_preserves_owner_and_resumes_committed_
     assert storage.current() == state["candidate_generation"] and storage.pinned("reader") == old
     assert migration._read_journal(root)["stage"] == "completed"
     assert 'embedding_ollama_model_name = "new"' in (root / "config.toml").read_text()
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_native_configuration_receipt_survives_interrupted_migration(stored_memory, native_module, monkeypatch, capsys, after_commit):
+    from pal.memory.cli import run_memory_cli_async
+    from pal.memory.native_embedding_configuration import NativeEmbeddingConfiguration
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    original = NativeEmbeddingConfiguration.settle
+    calls = []
+
+    def interrupt(self, root, patch, before, target):
+        calls.append((before, target))
+        if after_commit:
+            original(self, root, patch, before, target)
+        raise OSError("fixture interrupted configuration acknowledgement")
+
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    monkeypatch.setattr(migration, "_write_config", lambda *args: pytest.fail("legacy config writer invoked"))
+    monkeypatch.setattr(migration, "_render_config", lambda *args: pytest.fail("legacy config renderer invoked"))
+    monkeypatch.setattr(NativeEmbeddingConfiguration, "settle", interrupt)
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    capsys.readouterr()
+    state = migration._read_journal(root)
+    assert calls == [(state["config_before_digest"], state["config_target_digest"])]
+    assert state["stage"] == "configuring"
+    assert storage.current() == state["candidate_generation"] != old
+    config = root / "config.toml"
+    assert migration._digest(config.read_text()) == state["config_target_digest" if after_commit else "config_before_digest"]
+    inode = config.stat().st_ino
+
+    monkeypatch.setattr(NativeEmbeddingConfiguration, "settle", original)
+    args = _build_parser().parse_args(["memory", "embedding", "resume", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    assert storage.current() == state["candidate_generation"]
+    completed = migration._read_journal(root)
+    assert completed["stage"] == "completed" and completed["config_after_digest"] == state["config_target_digest"]
+    assert 'embedding_ollama_model_name = "new"' in config.read_text()
+    if after_commit:
+        assert config.stat().st_ino == inode
+
+
+def test_native_configuration_settle_requires_explicit_target_digest(tmp_path, native_module):
+    from pal.memory.native_embedding_configuration import NativeEmbeddingConfiguration
+
+    owner = NativeEmbeddingConfiguration(native_module)
+    with pytest.raises(ValueError, match="invalid planned"):
+        owner.settle(tmp_path, {"model_name": "new"}, migration._digest(""), "")
+    assert not (tmp_path / "config.toml").exists()

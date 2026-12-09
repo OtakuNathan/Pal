@@ -1,12 +1,12 @@
 #pragma once
 #include "embedding_identity.hpp"
-#include "pal_native/json_tokens.hpp"
+#include "embedding_configuration.hpp"
 #include <curl/curl.h>
 #include <memory>
 
 namespace pal::native_v1::memory::embedding_plan {
 namespace l3 = l3_inventory;
-enum class Code { invalid_patch, invalid_url, identity };
+enum class Code { invalid_patch, invalid_url, identity, unrenderable };
 struct Plan {
   l3::EmbeddingIdentity source, target;
   bool reembedding;
@@ -26,39 +26,22 @@ inline bool http_url(std::string value) {
 
 // No generation, provider or storage mutation. Calculate both identities
 // through the same configuration identity owner used by L3 inspection.
-inline Outcome prepare(config::RuntimeConfig source, std::string patch) {
-  auto members = ir::split_json_object_strict(patch);
-  auto* fields = std::get_if<ir::JsonObjectMembers>(&members);
-  if(!fields || fields->empty()) return Code::invalid_patch;
-  auto target = source;
-  for(auto& member : *fields) {
-    auto parsed = ir::parse_json(member.value);
-    auto* value = std::get_if<ir::Json>(&parsed);
-    if(!value) return Code::invalid_patch;
-    if(member.key == "remote_base_urls") {
-      if(!value->is_array()) return Code::invalid_patch;
-      std::vector<std::string> urls;
-      for(auto& row : *value) {
-        if(!row.is_string()) return Code::invalid_patch;
-        auto text = row.get<std::string>();
-        if(!http_url(text)) return Code::invalid_url;
-        urls.push_back(std::move(text));
-      }
-      target.embedding_ollama_remote_base_urls = std::move(urls);
-      continue;
-    }
-    if(!value->is_string()) return Code::invalid_patch;
-    auto text = value->get<std::string>();
-    if(text.empty()) return Code::invalid_patch;
-    if(member.key == "model_name") target.embedding_ollama_model_name = std::move(text);
-    else if(member.key == "model_revision") target.embedding_model_revision = std::move(text);
-    else if(member.key == "text_processing_version") target.embedding_text_processing_version = std::move(text);
-    else if(member.key == "local_base_url") {
-      if(!http_url(text)) return Code::invalid_url;
-      target.embedding_ollama_local_base_url = std::move(text);
-    } else return Code::invalid_patch;
+inline Outcome prepare(std::string source, std::string patch) {
+  auto edits = embedding_configuration::decode(std::move(patch));
+  if(!edits) return Code::invalid_patch;
+  for(auto const& edit : *edits) {
+    if(edit.field == config::EmbeddingField::remote_base_urls) {
+      for(auto const& url : std::get<std::vector<std::string>>(edit.value))
+        if(!http_url(url)) return Code::invalid_url;
+    } else if(edit.field == config::EmbeddingField::local_base_url && !http_url(std::get<std::string>(edit.value))) return Code::invalid_url;
   }
-  auto before = embedding_identity::from_configuration(std::move(source)), after = embedding_identity::from_configuration(std::move(target));
+  auto loaded = config::parse_runtime_config(source);
+  if(loaded.code != config::LoadCode::loaded) return Code::unrenderable;
+  auto rendered = config::render_embedding_config(std::move(source), std::move(*edits));
+  auto* next = std::get_if<config::EmbeddingRender>(&rendered);
+  if(!next) return Code::unrenderable;
+  auto before = embedding_identity::from_configuration(std::move(loaded.value));
+  auto after = embedding_identity::from_configuration(std::move(next->configuration));
   if(!before || !after) return Code::identity;
   bool changed = before->provider != after->provider || before->model != after->model || before->revision != after->revision ||
                  before->processing != after->processing || before->fingerprint != after->fingerprint;

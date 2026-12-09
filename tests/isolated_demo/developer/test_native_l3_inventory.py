@@ -386,3 +386,21 @@ def test_native_memory_inspection_json_refusal_has_no_partial_state(tmp_path):
     error = json.loads(result.stdout)
     assert error["status"] == "error" and error["stage"] == "catalogue"
     assert "state" not in error
+
+
+@pytest.mark.parametrize("kind", ["unrenderable", "symlink"])
+def test_native_embedding_plan_proves_configuration_is_admissible(tmp_path, kind):
+    (tmp_path / "pal.sqlite3").touch()
+    patch = tmp_path / "patch.json"
+    patch.write_text('{"model_name":"new"}')
+    config = tmp_path / "config.toml"
+    if kind == "symlink":
+        source = tmp_path / "source.toml"
+        source.write_text("[memory]\n")
+        config.symlink_to(source)
+    else:
+        config.write_text('[memory]\n"embedding_ollama_model_name" = "old"\n')
+    before = config.read_bytes()
+    result = embedding_command(tmp_path, "plan", "--patch-file", str(patch))
+    assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied"
+    assert config.read_bytes() == before

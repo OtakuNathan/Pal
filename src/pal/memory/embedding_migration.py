@@ -188,10 +188,16 @@ def run_embedding_command(root, args, *, storage=None):
 
 def _start(root, patch, before, target_identity, *, remote_only=False, storage=None):
     require_completed_migration(root)
+    storage = _storage(root, selected=storage)
+    before_digest = _digest(before)
+    if patch and storage.catalogue_initializer is not None:
+        target_digest = storage.catalogue_initializer.embedding_configuration.prepare(root, patch, before_digest)
+    else:
+        target_digest = _digest(_render_config(before, patch) if patch else before)
     state = {"run_id": uuid4().hex, "stage": "creating", "patch": patch,
-             "source_generation": _storage(root, selected=storage).current(), "candidate_generation": None,
-             "target_identity": target_identity, "config_before_digest": _digest(before),
-             "config_target_digest": _digest(_render_config(before, patch) if patch else before),
+             "source_generation": storage.current(), "candidate_generation": None,
+             "target_identity": target_identity, "config_before_digest": before_digest,
+             "config_target_digest": target_digest,
              "refreshed": 0, "remote_only": remote_only}
     backup = Path(root) / "memory" / "embedding-migrations" / (state["run_id"] + ".config-before.toml")
     backup.parent.mkdir(parents=True, exist_ok=True)
@@ -335,9 +341,15 @@ def _resume(root, state, batch_size, *, storage=None):
             storage.publish_reindexed(repo, source_generation=source, profile=provider.migration_identity)
         state["stage"] = "configuring"
         _save(root, state)
-        if state["patch"]:
-            _write_config(root, state["patch"])
-        state.update(stage="completed", config_after_digest=_digest(_config_text(root)), error="")
+        if state["patch"] and storage.catalogue_initializer is not None:
+            after_digest = storage.catalogue_initializer.embedding_configuration.settle(
+                root, state["patch"], state["config_before_digest"], state["config_target_digest"],
+            )
+        else:
+            if state["patch"]:
+                _write_config(root, state["patch"])
+            after_digest = _digest(_config_text(root))
+        state.update(stage="completed", config_after_digest=after_digest, error="")
         _save(root, state)
     finally:
         repo.close()

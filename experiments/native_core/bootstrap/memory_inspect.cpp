@@ -127,11 +127,17 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
       return fail("patch", static_cast<int>(after.failure.ok() ? persistence::Code::stale : after.failure.code),
                   after.failure.ok() ? ESTALE : after.failure.system, lease.close(), file.close());
     if(auto error = file.close()) return fail("patch_close", 0, error, lease.close());
-    config::Owner configuration((directory / "config.toml").string());
-    auto loaded = configuration.read();
-    if(loaded.code != config::LoadCode::loaded && loaded.code != config::LoadCode::missing)
-      return fail("configuration", static_cast<int>(loaded.code), 0, lease.close());
-    auto plan = memory::embedding_plan::prepare(std::move(loaded.value), std::string(bytes.begin(), bytes.end()));
+    namespace embedding = memory::embedding_configuration;
+    auto config_directory = lease.directory();
+    if(!config_directory.valid()) return fail("configuration_directory", 0, errno, lease.close());
+    auto loaded = embedding::read(config_directory.get());
+    if(auto* error = std::get_if<embedding::Receipt>(&loaded))
+      return fail("configuration", static_cast<int>(error->stage), error->system, lease.close(), error->cleanup);
+    auto source = std::get<embedding::Source>(std::move(loaded));
+    auto plan = memory::embedding_plan::prepare(std::move(source.text), std::string(bytes.begin(), bytes.end()));
+    if(!embedding::unchanged(config_directory.get(), source)) return fail("configuration_changed", 0, ESTALE, lease.close(), source.file.close());
+    if(auto error = source.file.close()) return fail("configuration_close", 0, error, lease.close());
+    if(auto error = config_directory.close()) return fail("configuration_directory_close", 0, error, lease.close());
     if(auto* code = std::get_if<memory::embedding_plan::Code>(&plan)) return fail("plan", static_cast<int>(*code), 0, lease.close());
     auto result = std::get<memory::embedding_plan::Plan>(std::move(plan));
     output = Json{{"status", "ok"},

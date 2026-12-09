@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <utility>
 #if defined(PAL_NATIVE_REQUIRE_CONFIG_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -235,12 +236,183 @@ LoadReceipt load_runtime_config(std::string path) noexcept {
   char buffer[16 * 1024];
   while(input.read(buffer, sizeof(buffer)) || input.gcount()) contents.append(buffer, static_cast<std::size_t>(input.gcount()));
   if(input.bad() || !input.eof()) return {LoadCode::unreadable};
+  return parse_runtime_config(std::move(contents));
+}
+LoadReceipt parse_runtime_config(std::string contents) noexcept {
   auto parsed = toml::parse(std::string_view(contents));
   if(!parsed) {
     auto where = parsed.error().source().begin;
     return {LoadCode::malformed, static_cast<std::uint32_t>(where.line), static_cast<std::uint32_t>(where.column)};
   }
   return Loader(std::move(parsed).table()).load();
+}
+namespace {
+constexpr std::string_view embedding_key(EmbeddingField field) {
+  switch(field) {
+  case EmbeddingField::model_name:
+    return "embedding_ollama_model_name";
+  case EmbeddingField::model_revision:
+    return "embedding_model_revision";
+  case EmbeddingField::text_processing_version:
+    return "embedding_text_processing_version";
+  case EmbeddingField::local_base_url:
+    return "embedding_ollama_local_base_url";
+  case EmbeddingField::remote_base_urls:
+    return "embedding_ollama_remote_base_urls";
+  }
+  return {};
+}
+// Legacy uses json.dumps(ensure_ascii=False) for TOML basic strings.
+std::string quote_embedding(std::string_view text) {
+  constexpr char digits[] = "0123456789abcdef";
+  std::string out = "\"";
+  for(unsigned char ch : text) {
+    switch(ch) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\b':
+      out += "\\b";
+      break;
+    case '\f':
+      out += "\\f";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if(ch < 32) {
+        out += "\\u00";
+        out += digits[ch >> 4];
+        out += digits[ch & 15];
+      } else out += static_cast<char>(ch);
+    }
+  }
+  return out + '"';
+}
+std::optional<std::string> section_name(std::string line) {
+  auto text = text::strip(std::move(line));
+  if(!text.starts_with('[') || text.starts_with("[[")) return {};
+  auto end = text.find(']');
+  if(end == text.npos) return {};
+  auto tail = text::strip(text.substr(end + 1));
+  if(!tail.empty() && !tail.starts_with('#')) return {};
+  return text::strip(text.substr(1, end - 1));
+}
+std::string line_key(std::string line) {
+  auto text = text::strip(std::move(line));
+  auto equal = text.find('=');
+  if(text.starts_with('#') || equal == text.npos) return {};
+  return text::strip(text.substr(0, equal));
+}
+std::vector<std::string> split_lines(std::string source) {
+  std::vector<std::string> lines;
+  std::size_t first = 0;
+  for(std::size_t i = 0; i < source.size();) {
+    auto view = std::string_view(source).substr(i);
+    auto c = source[i];
+    std::size_t width = (c == '\n' || c == '\r' || c == '\v' || c == '\f' || (c >= 0x1c && c <= 0x1e)) ? 1
+                        : view.starts_with("\xc2\x85")                                                 ? 2
+                        : (view.starts_with("\xe2\x80\xa8") || view.starts_with("\xe2\x80\xa9"))       ? 3
+                                                                                                       : 0;
+    if(!width) {
+      ++i;
+      continue;
+    }
+    if(c == '\r' && view.starts_with("\r\n")) width = 2;
+    lines.push_back(source.substr(first, i - first));
+    first = i += width;
+  }
+  if(first != source.size()) lines.push_back(source.substr(first));
+  return lines;
+}
+}
+EmbeddingRenderReceipt render_embedding_config(std::string source, std::vector<EmbeddingEdit> edits) noexcept {
+  auto parsed = toml::parse(std::string_view(source));
+  if(!parsed) return EmbeddingEditCode::invalid_source;
+  if(edits.empty()) return EmbeddingEditCode::invalid_patch;
+  auto expected = std::move(parsed).table();
+  if(!expected.contains("memory")) expected.insert("memory", toml::table{});
+  auto* memory = expected.get_as<toml::table>("memory");
+  if(!memory) return EmbeddingEditCode::invalid_source;
+  std::set<std::string, std::less<>> keys;
+  std::vector<std::string> managed;
+  for(auto& edit : edits) {
+    auto key = embedding_key(edit.field);
+    if(key.empty() || !keys.emplace(key).second) return EmbeddingEditCode::invalid_patch;
+    std::string lexeme;
+    if(edit.field == EmbeddingField::remote_base_urls) {
+      auto* urls = std::get_if<std::vector<std::string>>(&edit.value);
+      if(!urls) return EmbeddingEditCode::invalid_patch;
+      toml::array array;
+      lexeme = "[";
+      for(auto& url : *urls) {
+        if(lexeme.size() != 1) lexeme += ", ";
+        lexeme += quote_embedding(url);
+        array.push_back(std::move(url));
+      }
+      lexeme += ']';
+      memory->insert_or_assign(key, std::move(array));
+    } else {
+      auto* value = std::get_if<std::string>(&edit.value);
+      if(!value || value->empty()) return EmbeddingEditCode::invalid_patch;
+      lexeme = quote_embedding(*value);
+      memory->insert_or_assign(key, std::move(*value));
+    }
+    managed.push_back(std::string(key) + " = " + lexeme);
+  }
+  std::vector<std::string> out;
+  bool in_memory = false, saw_memory = false, inserted = false;
+  auto append = [&] {
+    if(!out.empty() && !text::strip(out.back()).empty()) out.emplace_back();
+    for(auto& line : managed) out.push_back(std::move(line));
+  };
+  for(auto& line : split_lines(std::move(source))) {
+    if(auto section = section_name(line)) {
+      if(in_memory && !inserted) {
+        append();
+        inserted = true;
+      }
+      in_memory = *section == "memory";
+      saw_memory |= in_memory;
+    } else if(in_memory && keys.contains(line_key(line))) continue;
+    out.push_back(std::move(line));
+  }
+  if(in_memory && !inserted) append();
+  if(!saw_memory) {
+    if(!out.empty() && !text::strip(out.back()).empty()) out.emplace_back();
+    out.emplace_back("[memory]");
+    append();
+  }
+  std::string generated;
+  for(auto& line : out) {
+    generated += line;
+    generated += '\n';
+  }
+  // This preserves legacy's exact trailing whitespace normalization, but
+  // parsing the complete candidate below prevents edits inside multiline
+  // values or unusual section syntax from changing unmanaged TOML data.
+  std::size_t last = 0;
+  for(std::size_t i = 0; i < generated.size();) {
+    if(auto width = text::space_width(std::string_view(generated).substr(i))) i += width;
+    else last = ++i;
+  }
+  generated.resize(last);
+  generated += '\n';
+  auto target = toml::parse(std::string_view(generated));
+  if(!target) return EmbeddingEditCode::invalid_target;
+  if(target.table() != expected) return EmbeddingEditCode::changed_unmanaged_data;
+  auto config = Loader(std::move(target).table()).load();
+  return EmbeddingRender{std::move(generated), std::move(config.value)};
 }
 Owner::Owner(std::string path) noexcept : receipt_(load_runtime_config(std::move(path))) {}
 LoadReceipt Owner::read() const { return receipt_; }

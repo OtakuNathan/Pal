@@ -740,3 +740,16 @@ required data/receipt methods and joins a failed admission; its factory
 is not rediscovered after provisioning. The explicit legacy and pilot
 paths remain separate; default Native does not choose a portable
 journal at RuntimeApp construction.
+
+#### Offline embedding configuration publication
+
+The Native offline storage capability includes
+`MEMORY_EMBEDDING_CONFIGURATION_ENABLED=1`. The migration plans its exact
+target configuration digest before creating a candidate, and after
+generation publication uses the same typed Portal transaction to compare
+the existing digest, validate the replacement TOML and durably publish it.
+The receipt distinguishes not applied, committed and unknown extent;
+resume acknowledges an already committed target without rewriting it.
+The original portable editor remains the legacy oracle. No configuration
+write occurs during the standalone advisory embedding plan. The enclosing
+offline migration still owns its journal and provider index verification.

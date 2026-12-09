@@ -10866,3 +10866,49 @@ unadmitted. They are not counted as passing, nor was a matching
 artifact fabricated. These results certify the independent local
 build/implemented functionality only, not the original complete
 production graph or the four ordinary CI batches.
+
+### Native embedding configuration commit and receipt recovery
+
+Moved the actual offline embedding migration configuration write from the
+Python line editor into an exception-disabled C++ configuration transaction.
+The admitted Native catalogue owner binds the typed Portal contract once;
+both planning the durable target digest and settling the post-publication
+configuration use that same owner. The legacy portable path remains the
+separate comparison oracle. Python receives a digest and precise operation
+extent, not the replacement document. Completion records the Native
+receipt's digest rather than reopening the configuration after success.
+
+The common TOML editor preserves the legacy byte spelling for ordinary
+configurations (including legacy text-mode CRLF digest semantics, edit
+order, Unicode and unrelated section formatting). It validates the complete
+candidate TOML against the intended changed keys and the full other table
+contents before admitting it. Malformed, ambiguous or unsafe legacy line
+edits refuse before publication. The standalone `embedding plan` now uses
+this same editor to report the identity of the actual proposed persisted
+configuration, not of an abstract patch alone.
+
+The settlement runs under the existing offline runtime/package exclusion.
+It verifies the exact planned source/target SHA-256, observes a regular
+no-follow file and its unchanged identity, creates a private mode-0600
+temporary, syncs it, renames, and syncs the directory. A proved target
+already on disk is acknowledged without rewriting; a failed directory
+sync reports unknown extent. Other configured owners must respect the
+runtime lease; this is not protection against a concurrent arbitrary
+manual writer that ignores the lease. There is no new state transition
+topology: this is one stateless compare/replace operation inside the
+existing migration workflow.
+
+The actual standalone Release and Portal edge rebuilt. 73 focused
+standalone configuration, L3, public CLI and pinned legacy-oracle cases
+passed. The standalone runtime configuration CTest passed. 47 focused
+Memory maintenance, Native generation and catalogue cases passed on the
+rebuilt edge and supplied standalone drivers with no skips;
+the actual CLI interruption cases exercise loss of the receipt both before
+and after native commit and disallow the Python editor on that route.
+The strict mypy gate (121 files) and 22 architecture/ownership tests passed.
+All four standalone Valgrind scenarios (prepare, commit, already-committed
+recovery and conflict refusal) returned zero definite, indirect or possible
+loss and zero errors, with the existing 200-byte reachable IR parser cache.
+No provider network request, production activation or push. The embedding
+migration's journal orchestration and provider indexing/coverage facet
+remain in Python; this does not claim completion of the full Memory owner.
