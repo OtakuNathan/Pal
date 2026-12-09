@@ -331,12 +331,12 @@ class NativePhysicalQueue:
         request: str | None
         frames: tuple[NativeFrame, ...]
         if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "result":
-            projection = presentation.projection
+            result_projection = presentation.projection
             if self._observed != presentation.route or self._failed:
                 self._receipts.append((presentation.ticket, 1, 0))
                 self._wake()
                 return True
-            _, identity, outcome, proposal, unconfirmed = projection
+            _, identity, outcome, proposal, unconfirmed = result_projection
             handle = deepcopy(presentation.route.handle)
             frames = (("cache_hot_result", identity, outcome, proposal or "", "1" if unconfirmed else "0"),)
             ticket = presentation.ticket

@@ -2055,9 +2055,7 @@ class ChannelRuntime(ChannelRuntimePort):
             adapter.send(item.response_handle, item.text)
         except Exception as exc:
             reason = exception_report(exc)
-            permanent = isinstance(exc, ChannelDeliveryError) and bool(
-                getattr(exc, "permanent", False)
-            )
+            permanent = isinstance(exc, ChannelDeliveryError) and exc.permanent
             return FallbackReplyOutcome(
                 FallbackReplyKind.PERMANENT_FAILURE if permanent else FallbackReplyKind.RETRY,
                 reason,
