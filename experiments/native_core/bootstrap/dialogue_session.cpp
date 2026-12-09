@@ -247,7 +247,7 @@ public:
     return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
   }
 };
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model, log };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model, log, memory_review };
 struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
@@ -271,7 +271,13 @@ constexpr std::array human_commands{
     CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
     CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
-    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit}};
+    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit},
+    CommandDeclaration{Command::memory_review,
+                       "memory_review",
+                       "/memory_review [batch_id]",
+                       "Open a saved memory proposal for human review.",
+                       {},
+                       HumanControlRoute::review_open}};
 
 std::optional<HumanLogRequest> log_request(std::vector<std::string> args) {
   if(args.empty()) return HumanLogRequest{};
@@ -297,6 +303,10 @@ HumanControlPlan command_plan(control::CommandLexeme command, std::optional<Comm
     auto question = side_question_body(std::move(command.raw));
     if(!question) return {HumanControlRoute::invalid_side_question, {}};
     return {route, std::move(*question)};
+  }
+  if(route == HumanControlRoute::review_open) {
+    if(command.arguments.size() > 1) return {HumanControlRoute::invalid_review, {}};
+    return {route, command.arguments.empty() ? std::string{} : std::move(command.arguments.front())};
   }
   if(!command.arguments.empty()) route = HumanControlRoute::catalogue;
   return {route, std::move(command.raw)};
@@ -713,6 +723,7 @@ public:
     control::Contribution contribution{"native.human.dialogue", {}};
     contribution.routes.reserve(human_commands.size());
     for(auto declaration : human_commands) {
+      if(declaration.command == Command::memory_review && !options_.review) continue;
       auto slot = static_cast<std::uint64_t>(declaration.command);
       contribution.routes.push_back({K::command, std::string(declaration.name), slot});
       for(auto alias : declaration.aliases)
@@ -855,7 +866,8 @@ public:
   }
   HumanReply command_catalogue() {
     auto snapshot = routes_.command_catalogue();
-    if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size()) return HumanFailed{HumanError::not_ready};
+    if(snapshot.code != execution::GateCode::ok || snapshot.rows.size() != human_commands.size() - (options_.review ? 0 : 1))
+      return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
     catalog.commands.reserve(snapshot.rows.size());
     for(std::size_t i = 0; i < snapshot.rows.size(); ++i) {

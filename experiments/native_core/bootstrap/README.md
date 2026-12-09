@@ -2336,3 +2336,22 @@ channel retirement receipt; unresolved physical/language cleanup
 retains the image through failed-process exit rather than unloading
 live code. This is the actual independent configured-human entry,
 not admission of the still-incomplete public `run` graph.
+
+### Human Memory Review opening
+
+The common native dialogue mounts `/memory_review [batch_id]` as a
+human control, not a model tool. The current physical route is resolved
+by the channel owner and supplied to the existing review coordinator.
+The FF work receipt owns an existing-only archive store on its worker
+thread, checks the durable legacy-compatible owner, resumes the draft
+transaction and projects its panel to human text. Missing storage is
+not provisioned by this control. A foreign owner or unconfirmed
+storage transaction is refused. Authorized drafts that require
+reconciliation report the unavailable provider receipt rather than
+submitting or producing a fabricated receipt. Interactive editing,
+submission and provider binding are separate unmounted capabilities.
+
+The common owner retains the runtime/root lease until the exact FF
+receipt, even if a shutdown interrupts the human reply. Such a shutdown
+reports an unresolved control rather than a successful drain. The
+private physical route and stored proposal data are not model input.

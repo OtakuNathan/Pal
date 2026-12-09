@@ -37,7 +37,7 @@ struct HumanCommandCatalog {
 enum class HumanImmediateControl { interrupt, status, side_question };
 // Owning result of the committed human command registry's classification.
 // Only a human ingress may request this; model output has no such port.
-enum class HumanControlRoute { ordinary, catalogue, interrupt, status, quit, side_question, invalid_side_question, unavailable };
+enum class HumanControlRoute { ordinary, catalogue, interrupt, status, quit, side_question, invalid_side_question, review_open, invalid_review, unavailable };
 struct HumanControlPlan {
   HumanControlRoute route;
   std::string text;
@@ -178,7 +178,7 @@ using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;
   std::uint32_t request_ms, compact_ms;
-  bool stream = false;
+  bool stream = false, review = false;
 };
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape

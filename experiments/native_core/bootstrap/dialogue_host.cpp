@@ -451,7 +451,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
                                          channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
-                                         channel::ExternalProviderSource source) {
+                                         channel::ExternalProviderSource source, bool review) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -500,7 +500,8 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   std::unique_ptr<HumanModelRefreshSource> refresh;
   if(manifest) refresh = std::make_unique<ManifestModelRefreshSource>(std::move(*manifest), spec->system, spec->modules, cfg->recovery_attempts);
   else refresh = std::make_unique<BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
-  impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream});
+  impl.human =
+      std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream, review});
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);

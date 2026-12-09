@@ -1724,10 +1724,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         if(TARGET pal_native_resident_owner)
             # The common Resident composition does not link the old CLI
             # consumer or instantiate a second turn loop during cold startup.
-            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp)
+            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp bootstrap/memory_review_control.cpp)
             target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_local_channel pal_native_dialogue_presentation
                 PRIVATE pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
-            target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence)
             if(PAL_NATIVE_BUILD_CHANNEL_LANGUAGE_EDGE)
                 find_package(Python3 3.11 COMPONENTS Interpreter Development.Embed REQUIRED)
                 add_library(pal_native_python_human_queue STATIC bootstrap/python_human_queue.cpp)

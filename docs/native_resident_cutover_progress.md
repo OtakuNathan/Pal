@@ -12822,3 +12822,41 @@ The remaining independent production plugin/service composition,
 provider-specific attachment/projection, general execution/control
 and Bunshin ownership gates are still open. No production activation,
 push or remote CI.
+
+### Actual Native human Memory Review opening
+
+The actual common configured-socket Resident now mounts
+`/memory_review [batch_id]` in its human control registry. Native
+physical route resolution and the existing Review coordinator own
+authorization, lookup and resume; the archive is opened existing-only
+on the FF worker, and absent storage is not provisioned. The same
+coordinator as the previous Native domain driver projects the draft to
+human text. No Python business effect handles this operation and no
+review source data enters the LLM wire. The native scoped archive
+worker retains the root lease until exact receipt even on owner
+shutdown; an interrupted delivery reports unsuccessful drain.
+
+Interactive editing/submission, provider reconciliation and full
+Memory Review presentation remain open; authorized drafts that need an
+unbound provider receipt are refused without a submission or durable
+mutation. This does not authorize complete Memory Owner or production
+cutover.
+
+Focused validation: five actual native review cases (independent
+pinned legacy full-state differential, wrong-owner scope, absent
+storage, transactional refusal, unbound receipt and held root lease
+during shutdown); affected native dialogue and configuration tests;
+five native review/socket/restore CTests. Actual Memcheck for the
+normal, authorized-refusal and blocked-storage shutdown lifetimes
+reported zero definite/indirect/possible losses and zero access
+errors, without suppressions. Logs:
+`build/native-resident-cutover-direct/memory-review-*`.
+
+Generated local transport and review relations conform to their
+Jacquard definitions. Actual TLC passed 11 positive models and 42
+expected mutant counterexamples across the review state, review
+storage and local socket group suites, including the new root-lease,
+human ingress and durable owner guards. This is a bounded guard model,
+not a claim of verified arbitrary filesystem or provider behavior.
+The source gate still lists 18 legacy construction/effect sites;
+public `run` admission remains unchanged.

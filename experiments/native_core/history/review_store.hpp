@@ -26,7 +26,7 @@ struct Status {
 };
 struct Open {
   std::string path;
-  bool ephemeral = false, read_only = false;
+  bool ephemeral = false, read_only = false, existing_only = false;
 };
 struct Row {
   std::string batch, source_hash, state, updated_at;
@@ -118,7 +118,8 @@ class Store final {
   static std::variant<sqlite::Database, Status> open(Open value) {
     sqlite3* raw = nullptr;
     auto path = value.ephemeral ? ":memory:" : value.path.c_str();
-    auto code = sqlite3_open_v2(path, &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+    auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | (value.existing_only ? SQLITE_OPEN_NOFOLLOW : SQLITE_OPEN_CREATE);
+    auto code = sqlite3_open_v2(path, &raw, flags, nullptr);
     sqlite::Database candidate(raw);
     if(code != SQLITE_OK) return failure(code);
     if((code = sqlite3_extended_result_codes(candidate.get(), 1)) != SQLITE_OK) return failure(code);
@@ -198,9 +199,21 @@ public:
     auto opened = open(value);
     if(auto* error = std::get_if<Status>(&opened)) return *error;
     auto candidate = std::get<sqlite::Database>(std::move(opened));
-    if(auto status = sql(candidate.get(), "BEGIN IMMEDIATE"); !status.ok()) return status;
-    if(auto status = sql(candidate.get(), schema); !status.ok()) return rollback(candidate.get(), status);
-    if(auto status = sql(candidate.get(), "COMMIT"); !status.ok()) return rollback(candidate.get(), status, true);
+    if(value.existing_only) {
+      auto query = prepare(candidate.get(), "SELECT type FROM sqlite_schema WHERE name='memory_reviews'");
+      if(auto* error = std::get_if<Status>(&query)) return *error;
+      auto statement = std::get<sqlite::Statement>(std::move(query));
+      auto code = sqlite3_step(statement.get());
+      if(code == SQLITE_DONE) return {Code::missing};
+      if(code != SQLITE_ROW) return failure(code);
+      auto type = sqlite::column_text(statement.get(), 0);
+      if(!type.valid || type.value != "table") return {Code::invalid};
+      if((code = sqlite3_step(statement.get())) != SQLITE_DONE) return failure(code);
+    } else {
+      if(auto status = sql(candidate.get(), "BEGIN IMMEDIATE"); !status.ok()) return status;
+      if(auto status = sql(candidate.get(), schema); !status.ok()) return rollback(candidate.get(), status);
+      if(auto status = sql(candidate.get(), "COMMIT"); !status.ok()) return rollback(candidate.get(), status, true);
+    }
     if(value.ephemeral) db_ = std::move(candidate);
     configuration_ = std::move(value);
     return {};

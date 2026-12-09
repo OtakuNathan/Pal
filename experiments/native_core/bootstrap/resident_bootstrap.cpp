@@ -1,5 +1,6 @@
 #include "resident_bootstrap.hpp"
 #include "local_resident_text.hpp"
+#include "memory_review_control.hpp"
 #include "receipt_watch.hpp"
 #include <atomic>
 #include <csignal>
@@ -72,6 +73,9 @@ class CommonTextService final : public LoopService {
   LocalConfigurationDone configuration_done_;
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
+  bool review_active_ = false;
+  std::optional<LocalResidentChannelReport> review_close_deferred_;
+
   std::function<void()> stop_;
   std::array<uv_signal_t, 2> signals_{};
   std::array<bool, 2> signal_initialized_{};
@@ -287,7 +291,7 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     ColdDialogueJoiner cold;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source);
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true);
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;
@@ -352,6 +356,9 @@ public:
     if(!socket->start(
            loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
+           [this](std::string batch, channel::UserRoute route, LocalCatalogueFrames done) {
+             return review(std::move(batch), std::move(route), std::move(done));
+           },
            [this](std::string text) {
              return host_ && ticket_ ? host_->classify_text_control(*ticket_, std::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
            },
@@ -378,7 +385,28 @@ public:
                    {"passive_channel_endpoints", std::move(sink_ids)},
                    {"unmounted_channels", unmounted}});
   }
+  Enqueue review(std::string batch, channel::UserRoute route, LocalCatalogueFrames done) noexcept {
+    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || !done) return Enqueue::full;
+    review_active_ = true;
+    auto accepted = open_memory_review(*configuration_loop_, root_, std::move(batch), std::move(route),
+                                       [this, done = std::move(done)](channel::HumanFrames frames) mutable {
+                                         review_active_ = false;
+                                         done(std::move(frames));
+                                         if(review_close_deferred_) {
+                                           auto receipt = std::exchange(review_close_deferred_, {});
+                                           join_host(std::move(*receipt));
+                                         }
+                                       });
+    if(accepted != Enqueue::queued) review_active_ = false;
+    return accepted;
+  }
   void join_host(LocalResidentChannelReport receipt) noexcept {
+    // The scoped review storage effect may still own the runtime root.
+    // Do not release the host/package lease until its exact FF receipt.
+    if(review_active_) {
+      review_close_deferred_ = std::move(receipt);
+      return;
+    }
     channel_close = std::move(receipt);
     // The adapter has joined its handles and destroyed its bare writer.
     // Re-observe the stable owner; an unresolved generation is not a

@@ -75,12 +75,12 @@ inline r::Status checked(r::Reply const& reply, std::uint64_t ticket, r::Extent 
 // One synchronous owner-local operation. I/O remains on the existing FF
 // lane. No foreign callback runs under a SQLite mutation transaction
 // except the existing receipt lookup (which refuses a busy generation).
-class Operation {
-  r::Lane* lane_; // scoped implementation borrow; never escapes this call
+template <class StorePort> class Operation {
+  StorePort* lane_; // scoped implementation borrow; never escapes this call
   std::uint64_t operation_, sequence_ = 0, ticket_ = 0;
 
 public:
-  Operation(r::Lane& lane, std::uint64_t operation) : lane_(&lane), operation_(operation) {}
+  Operation(StorePort& lane, std::uint64_t operation) : lane_(&lane), operation_(operation) {}
   r::Status begin() {
     auto reply = lane_->apply(r::Begin{operation_, ++sequence_});
     if(!reply.status.ok() || !reply.ticket || !reply.rows.empty() || reply.status.extent != r::Extent::not_applied)
@@ -134,7 +134,7 @@ template <class Facet> Receipt reconcile(s::State state, std::string raw, Facet&
   if(requests.code != s::Code::ok) return semantic({requests.code, std::move(requests.diagnostic)});
   return semantic(s::reconcile(std::move(raw), std::move(requests.digest), std::move(reply.digest), std::move(reply.refs)));
 }
-template <class Facet> Receipt work(Operation& op, Command input, Facet& facet) {
+template <class StorePort, class Facet> Receipt work(Operation<StorePort>& op, Command input, Facet& facet) {
   if(auto status = op.begin(); !status.ok()) return storage(status);
   if(input.kind == Kind::stage) {
     auto route = s::parsed(input.route);
@@ -242,7 +242,7 @@ template <class Facet> Receipt work(Operation& op, Command input, Facet& facet) 
   if(!status.ok()) return storage(status);
   return {s::Reply{s::Code::ok, {}, std::move(raw)}, {}, {}, input.kind == Kind::commit ? "ok" : ""};
 }
-template <class Facet> Receipt run(r::Lane& lane, Command input, Facet facet) {
+template <class StorePort, class Facet> Receipt run(StorePort& lane, Command input, Facet facet) {
   auto entered = lane.apply(r::Enter{input.correlation});
   if(!entered.status.ok() || !entered.ticket || !entered.rows.empty()) return storage(entered.status.ok() ? r::Status{r::Code::invalid} : entered.status);
   Operation operation(lane, entered.ticket);

@@ -46,12 +46,12 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-def assert_native_control_panel(panel):
+def assert_native_control_panel(panel, *, common=False):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
     assert [item["name"] for item in commands] == [
         "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit",
-    ]
+    ] + (["memory_review"] if common else [])
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
@@ -475,7 +475,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 assert not seen
                 panel = invoke("/model mirror-offline low\n/CONTROL@Pal\n/confirm\n/control unexpected\n/status\n/model\n/model mirror-offline\n/model non-existing-endpoint\n/quit\n")
                 assert [item["event"] for item in panel] == ["ready", "advice", "control_panel", "refused", "refused", "status", "models", "effort_view", "refused", "closed"], panel
-                assert_native_control_panel(panel[2])
+                assert_native_control_panel(panel[2], common=mode.startswith("cli-common"))
                 assert panel[3]["reason"] == "no_confirmation" and panel[4]["reason"] == "unknown_command"
                 assert panel[5]["endpoint"] == "fixture-offline" and panel[5]["effort"] == "off"
                 assert panel[5]["usage"]["total"]["request_count"] == 0 and not seen
@@ -797,7 +797,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                 return target["session_id"]
                             panel = await send(second, "/CONTROL@Pal")
                             assert panel[-1]["type"] == "done"
-                            assert_native_control_panel(json.loads(panel[0]["text"]))
+                            assert_native_control_panel(json.loads(panel[0]["text"]), common=mode.startswith("cli-common"))
                             second_session = observed_route(panel[-1]["request_id"], alternate=True)
                             bad = await send(first, "/control extra")
                             assert bad[-1]["type"] == "error"
@@ -879,7 +879,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
                             assert json.loads(advice[0]["text"].splitlines()[0])["confirmable"]
                             panel = await send(second, "/control")
-                            assert_native_control_panel(json.loads(panel[0]["text"]))
+                            assert_native_control_panel(json.loads(panel[0]["text"]), common=mode.startswith("cli-common"))
                             assert (await send(second, "/confirm"))[-1]["type"] == "error"
                             advice = await send(second, "/model mirror-offline low")
                             assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
@@ -1004,7 +1004,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             side_peer = await connect(secondary_path) if configured_channel else await connect()
                             observer = await connect(secondary_path) if configured_channel else await connect()
-                            assert_native_control_panel(json.loads((await send(observer, "/control"))[0]["text"]))
+                            assert_native_control_panel(json.loads((await send(observer, "/control"))[0]["text"]), common=mode.startswith("cli-common"))
                             assert (await send(observer, "/btw  "))[-1]["type"] == "error"
                             assert (await send(observer, "/log start"))[-1]["type"] == "done"
 
@@ -1269,7 +1269,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             panel_token = reset_token(await send(first, "/reset"))
                             panel = await send(first, "/control")
                             assert panel[-1]["type"] == "done"
-                            assert_native_control_panel(json.loads(panel[0]["text"]))
+                            assert_native_control_panel(json.loads(panel[0]["text"]), common=mode.startswith("cli-common"))
                             assert (await send(first, "/reset confirm " + panel_token))[-1]["type"] == "error"
                             assert reset_token(await send(first, "/reset")) != panel_token
                             assert not seen
@@ -1430,7 +1430,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit"])
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit", "memory_review"])
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 2,
                                 "commands": expected_commands, "source": "resident_control_registry"}}
@@ -1793,7 +1793,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         panel_peer = await connect()
                         control_panel = await send(panel_peer, "/control")
                         assert control_panel[-1]["type"] == "done"
-                        assert_native_control_panel(json.loads(control_panel[0]["text"]))
+                        assert_native_control_panel(json.loads(control_panel[0]["text"]), common=mode.startswith("cli-common"))
                         assert not seen
                         r1 = await first.send("first question")
                         assert await asyncio.to_thread(mailbox_entered.wait, 10)

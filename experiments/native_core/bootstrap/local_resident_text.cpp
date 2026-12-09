@@ -171,6 +171,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<ControlRoute> control_route_, configuration_route_;
   LocalConfigurationPort configuration_port_;
   LocalCataloguePort catalogue_;
+  LocalReviewPort review_;
   LocalControlResolver classify_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
@@ -391,6 +392,19 @@ class LocalResidentTextChannel::Impl {
           frames = control_reply("Closing native dialogue.");
           quit = true;
         }
+      } else if(command.route == HumanControlRoute::invalid_review) {
+        (void)retire_advice_(route.scope);
+        frames = error_reply("Usage: /memory_review [batch_id]");
+      } else if(command.route == HumanControlRoute::review_open) {
+        auto authority = socket_->user_route(route, value.request_id, session_);
+        if(!retire_advice_(route.scope) || !authority) frames = error_reply("Native memory review route unavailable.");
+        else {
+          control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+          auto admitted = review_(std::move(command.text), std::move(*authority),
+                                  [this, route](channel::HumanFrames result) { catalogue_reply(route, std::move(result)); });
+          if(admitted != Enqueue::queued) catalogue_reply(route, error_reply("Native memory review admission refused."));
+          return;
+        }
       } else if(command.route == HumanControlRoute::catalogue) {
         // One exact local route owns the control until its terminal
         // receipt. Ordinary generation cannot overtake it.
@@ -489,6 +503,7 @@ class LocalResidentTextChannel::Impl {
     configuration_.reset();
     ingress_.reset();
     catalogue_ = {};
+    review_ = {};
     classify_ = {};
     retire_advice_ = {};
     status_ = {};
@@ -587,10 +602,11 @@ class LocalResidentTextChannel::Impl {
 
 public:
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
-             LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
-             LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory) noexcept {
+             LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
+             LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render,
+             ExternalChannelFactory factory) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
-       !catalogue || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
+       !catalogue || !review || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
       return false;
     }
@@ -604,6 +620,7 @@ public:
     root_ = root;
     ingress_.emplace(std::move(ingress));
     catalogue_ = std::move(catalogue);
+    review_ = std::move(review);
     classify_ = std::move(classify);
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
@@ -743,12 +760,13 @@ public:
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
-                                     HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice,
-                                     LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port,
-                                     LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory) noexcept {
-  return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(classify),
-                      std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port), std::move(terminal_render),
-                      std::move(factory));
+                                     HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
+                                     LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
+                                     LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render,
+                                     ExternalChannelFactory factory) noexcept {
+  return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
+                      std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
+                      std::move(terminal_render), std::move(factory));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

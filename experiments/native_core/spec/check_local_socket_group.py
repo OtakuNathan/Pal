@@ -111,6 +111,24 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION ImageSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        review = SPEC / "ReviewHumanIngressSafety.tla"
+        check(review, "review_human_ingress", True)
+        source = review.read_text()
+        for name, before, after, invariant in (
+            ("review_forged_ingress", r"active'=(current' /\ human')", "active'=TRUE", "HumanAuthority"),
+            ("review_wrong_owner", r'active /\ owner /\ ~authorized', r'active /\ ~authorized', "ResumeOwner"),
+            ("review_unbound_authorization", r'active /\ owner /\ ~authorized', r'active /\ owner', "ResumeOwner"),
+            ("review_premature_root_release", r'state="Closed" /\ ~active /\ ~joined', r'state="Closed" /\ ~joined', "JoinAfterReceipt"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / review.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION ReviewSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 
