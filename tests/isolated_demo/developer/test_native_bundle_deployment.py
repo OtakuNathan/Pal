@@ -1873,7 +1873,7 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         assert [item["request"] for item in replies] == ["fixture-private-0", "fixture-private-1", "fixture-private-2"]
         assert replies[0]["generation"] and not replies[0]["failed"]
         assert all(not item["generation"] and not item["failed"] for item in replies[1:])
-        assert "activity" in json.loads(replies[1]["text"])
+        assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
         assert closed["route_writes"] == closed["route_committed"] == 3

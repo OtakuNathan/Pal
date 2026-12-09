@@ -15,6 +15,7 @@ using EventSink = std::function<bool(DisplayKind, Json)>;
 enum class DisplayResult { more, quit, failed };
 [[nodiscard]] Json fault_json(std::optional<DialogueFault> const& fault);
 [[nodiscard]] Json status_json(DialogueStatus value);
+[[nodiscard]] channel::HumanFrame control_text(Json event);
 [[nodiscard]] Json configuration_response(ConfigurationReply reply);
 [[nodiscard]] DisplayResult present(EventSink const& output, HumanReply value);
 [[nodiscard]] channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix);

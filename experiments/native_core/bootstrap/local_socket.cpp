@@ -935,6 +935,7 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
         [](auto value) -> Json {
           using T = std::decay_t<decltype(value)>;
           if constexpr(std::is_same_v<T, channel::TextDelta>) return {{"type", "text_delta"}, {"text", std::move(value.text)}};
+          else if constexpr(std::is_same_v<T, channel::ControlText>) return {{"type", "text_delta"}, {"text", std::move(value.diagnostic)}};
           else if constexpr(std::is_same_v<T, channel::Completed>)
             return {{"type", value.kind == channel::CompletionKind::generation ? "llm_done" : "done"},
                     {"finish_reason", value.reason == channel::FinishReason::interrupted ? "interrupted" : "stop"}};

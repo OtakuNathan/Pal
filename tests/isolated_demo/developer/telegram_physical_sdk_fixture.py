@@ -75,6 +75,8 @@ class Bot:
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "send-failure" and "answer 1" in kwargs["text"]:
             raise OSError("offline delivery unknown")
         await asyncio.sleep(.02)
+        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "model-controls":
+            self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
     async def edit_message_reply_markup(self, *, chat_id, message_id, reply_markup):
@@ -137,6 +139,30 @@ class App:
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         if mode in ("review-reject", "review-edit"):
             await self._review(mode, message)
+            return
+        if mode == "model-controls":
+            sequence = (
+                ("/control", "Pal controls:"),
+                ("/model", "Available models:"),
+                ("/think", "Thinking levels:"),
+                ("/model mirror-offline", "Thinking levels:"),
+                ("/model mirror-offline low", "Model switch is ready for confirmation."),
+                ("/confirm", "Active model: mirror-offline"),
+                ("/think high", "Thinking level: high"),
+                ("/status", "Pal status"),
+                ("ordinary after changing settings", "answer 1"),
+                ("/status", "Reported tokens"),
+                ("/quit", "Closing native dialogue."),
+            )
+            for identity, (command, expected) in enumerate(sequence, 20):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(command, identity)), None)
+                kind, _, text = await asyncio.wait_for(self.cards.get(), 10)
+                # The physical SDK sees MarkdownV2-escaped text.
+                if kind != "text" or expected not in text.replace("\\", ""):
+                    _event("telegram_fixture_mismatch", command=command, text=text)
+                    await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 99)), None)
+                    return
+                await asyncio.sleep(.05)
             return
         first = message("Native Telegram ordinary fixture", 11)
         if mode in ("image", "image-no-vision"):

@@ -144,7 +144,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
             assert "Native human route identity refused" in replies[0]["text"]
             assert "private-fixture-peer" not in replies[0]["text"]
-            assert "activity" in json.loads(replies[1]["text"])
+            assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
             assert replies[2]["text"] == "Closing native dialogue."
             from pal.channel.user_route import load_user_route
             route = load_user_route(root / "channel" / "last_user_route.json")
@@ -167,7 +167,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
         assert ready["channel_endpoints"] == ["fixture-external"]
         assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)], json.dumps(messages)
-        assert "activity" in json.loads(replies[1]["text"])
+        assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
         wire = json.dumps(seen[-1])
@@ -480,7 +480,7 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
         ready, *replies, closed = records
         assert ready["event"] == "ready" and ready["restored"] == restored
         assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
-        assert "activity" in json.loads(replies[1]["text"])
+        assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
         return replies[0]["text"]

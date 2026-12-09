@@ -115,6 +115,40 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
 
 
+def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    original = _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-controls", derived=True)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (messages, result.stderr)
+    assert not [item for item in messages if item["event"] == "telegram_fixture_mismatch"], messages
+    sends = [item["text"].replace("\\", "") for item in messages if item["event"] == "telegram_send"]
+    assert len(sends) == 11, sends
+    assert "/model" in sends[0] and "/think [<level>]" in sends[0] and "/btw <question>" in sends[0]
+    assert "fixture-offline" in sends[1] and "mirror-offline" in sends[1] and "[active]" in sends[1]
+    assert "/model <endpoint> <effort>" in sends[1]
+    assert "off, low, high" in sends[2]
+    assert "mirror-offline" in sends[3] and "off, low, high" in sends[3]
+    assert "/confirm" in sends[4]
+    assert "mirror-offline" in sends[5] and "low" in sends[5]
+    assert "high" in sends[6]
+    assert "mirror-offline" in sends[7] and "high" in sends[7] and "Usage" in sends[7]
+    assert "Token usage: not reported" in sends[7] or "Usage: unavailable" in sends[7]
+    assert "1 requests" in sends[9] and "20 input" in sends[9]
+    assert len(seen) == 1
+    wire = json.dumps(seen[0])
+    assert "ordinary after changing settings" in wire
+    assert "Model switch is ready" not in wire and "Pal controls:" not in wire
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
 def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     root = tmp_path / "runtime"
     db = _seed(root, "http://127.0.0.1:1")

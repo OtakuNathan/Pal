@@ -27,7 +27,12 @@ std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
         [](auto const& part) -> std::size_t {
           using T = std::decay_t<decltype(part)>;
           if constexpr(std::is_same_v<T, channel::TextDelta>) return part.text.size();
-          else if constexpr(std::is_same_v<T, channel::PresentationFailure>) return part.diagnostic.size();
+          else if constexpr(std::is_same_v<T, channel::ControlText>) {
+            // Only the human projection is transferred to the physical
+            // queue. Bound the detached diagnostic independently.
+            if(part.diagnostic.size() >= extent_limit) return extent_limit;
+            return part.human.size();
+          } else if constexpr(std::is_same_v<T, channel::PresentationFailure>) return part.diagnostic.size();
           else if constexpr(std::is_same_v<T, channel::InteractiveCard>) return part.projection.size();
           else return 0;
         },

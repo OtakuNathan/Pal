@@ -2661,3 +2661,21 @@ mounts can still be detached if their declaration was subsequently
 removed. This is not online package installation or reload of existing
 Python code: changed module lineage requires a separately retired image.
 The explicit fixture registry mode retains its original fixed roster.
+
+### Native human control presentation
+
+The resident publishes a detached `ControlText` frame for the model
+catalogue, thinking levels, model-switch advice and settlement, control
+catalogue, prompt logging and activity/usage status. The only producer
+is the existing native control presentation owner; model-generated
+text always remains `TextDelta`. The owning frame includes the original
+local socket diagnostic representation and the human text. The socket
+converter preserves its existing JSON text (including the existing
+confirmation suffix); physical language transport transfers only the
+human projection and accounts for its actual extent. Human model
+switch advice offers `/confirm` only for an admitted pending selection,
+and distinguishes direct from compact-and-switch confirmation. The
+physical provider never reparses the diagnostic or resolves control
+commands. The usage projection distinguishes reported token totals from
+unavailable usage. The changed frame layout requires physical language
+image ABI 16; the Python physical frame tuple contract is unchanged.

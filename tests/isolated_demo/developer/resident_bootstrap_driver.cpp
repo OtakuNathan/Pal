@@ -74,6 +74,7 @@ public:
     bool generated = false, complete = false, failed = false;
     for(auto& frame : frames) {
       if(auto* part = std::get_if<c::TextDelta>(&frame)) text_ += part->text;
+      else if(auto* part = std::get_if<c::ControlText>(&frame)) text_ += part->human;
       else if(auto* done = std::get_if<c::Completed>(&frame)) {
         generated = done->kind == c::CompletionKind::generation;
         complete = true;
@@ -176,6 +177,7 @@ public:
     bool generated = false, failed = false;
     for(auto& frame : value.frames) {
       if(auto* part = std::get_if<c::TextDelta>(&frame)) partial_ += part->text;
+      else if(auto* part = std::get_if<c::ControlText>(&frame)) partial_ += part->human;
       else if(auto* done = std::get_if<c::Completed>(&frame)) generated = done->kind == c::CompletionKind::generation;
       else if(auto* error = std::get_if<c::PresentationFailure>(&frame)) {
         partial_ += error->diagnostic;

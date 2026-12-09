@@ -9,6 +9,12 @@ namespace pal::native_v1::channel {
 struct TextDelta {
   std::string text;
 };
+// Owner-authored human control presentation and the exact existing diagnostic
+// projection. The physical adapter selects text, never parses the diagnostic
+// or reconstructs a control action. Ordinary model text is always TextDelta.
+struct ControlText {
+  std::string human, diagnostic;
+};
 enum class CompletionKind { control, generation };
 enum class FinishReason { stop, interrupted };
 struct Completed {
@@ -29,6 +35,6 @@ struct InteractiveCard {
   InteractionMode mode;
   std::string projection;
 };
-using HumanFrame = std::variant<TextDelta, Completed, PresentationFailure, MessageEnd, InteractiveCard>;
+using HumanFrame = std::variant<TextDelta, Completed, PresentationFailure, MessageEnd, InteractiveCard, ControlText>;
 using HumanFrames = std::vector<HumanFrame>;
 }

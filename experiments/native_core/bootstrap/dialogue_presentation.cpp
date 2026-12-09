@@ -134,6 +134,89 @@ Json status_json(DialogueStatus value) {
           {"usage", usage_json(std::move(value.usage))},
           {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
 }
+// The projection consumes only events constructed by this owner, never
+// model text or provider data. Keep human text alongside the original
+// local diagnostic protocol; no channel-specific command grammar.
+namespace {
+std::string display_scalar(Json const& value) {
+  if(value.is_null()) return "unavailable";
+  if(value.is_string()) {
+    auto const& raw = value.get_ref<std::string const&>();
+    if(raw.find_first_of("\r\n\t") == std::string::npos) return raw.empty() ? "unavailable" : raw;
+  }
+  return value.dump();
+}
+std::string display_field(Json const& source, char const* name) {
+  auto found = source.find(name);
+  return found == source.end() ? "unavailable" : display_scalar(*found);
+}
+}
+channel::HumanFrame control_text(Json event) {
+  std::string human;
+  auto name = event.value("event", std::string{});
+  auto diagnostic = event.dump();
+  if(name == "models") {
+    human = "Available models:";
+    for(auto const& entry : event["entries"]) {
+      auto endpoint = display_field(entry, "endpoint");
+      human += "\n- " + endpoint + " — " + display_field(entry, "model") + " (" + display_field(entry, "shape") + ")";
+      if(entry["endpoint"] == event["selected"]) human += " [active]";
+    }
+    if(event["entries"].empty()) human += "\nNo model is available.";
+    else human += "\nUse `/model <endpoint>` to inspect a target model, or `/model <endpoint> <effort>` to assess switching.";
+  } else if(name == "effort_view") {
+    human = "Thinking levels:";
+    for(auto const& entry : event["entries"]) {
+      human += "\n- " + display_field(entry, "endpoint") + ": current " + display_field(entry, "level");
+      human += "\n  Available: ";
+      bool first = true;
+      for(auto const& level : entry["levels"]) {
+        if(!first) human += ", ";
+        human += display_scalar(level);
+        first = false;
+      }
+      if(first) human += "none";
+      if(!entry.value("updates", false)) human += " (no live effort update)";
+    }
+    if(event["entries"].empty()) human += "\nNo thinking levels are available.";
+    else human += "\nUse `/think <level>` for the active model, or `/model <endpoint> <effort>` to assess switching to another.";
+  } else if(name == "advice") {
+    if(event.value("confirmable", false)) human = "Model switch is ready for confirmation. Send /confirm to switch.";
+    else if(event.value("compact_confirmable", false)) human = "Model switch requires conversation compaction. Send /confirm to compact and switch.";
+    else if(!event.value("fixed_fits", false)) human = "Model switch unavailable: the fixed prompt does not fit the target model.";
+    else if(event.value("compact_required", false)) human = "Model switch requires compaction, but cannot be confirmed for this target.";
+    else human = "Model switch is not available for confirmation.";
+    if(event.value("confirmable", false) || event.value("compact_confirmable", false)) diagnostic += "\nConfirm with /confirm.";
+  } else if(name == "selected") {
+    human = "Active model: " + display_field(event, "endpoint") + "\nThinking level: " + display_field(event, "effort");
+    if(event.contains("compact_checkpoint")) human += "\nConversation compacted before switching.";
+  } else if(name == "effort") {
+    human = "Thinking level: " + display_field(event, "level");
+  } else if(name == "control_panel") {
+    human = "Pal controls:";
+    for(auto const& entry : event["commands"]) human += "\n`" + display_field(entry, "usage") + "` — " + display_field(entry, "description");
+  } else if(name == "log_state") {
+    human = event.value("enabled", false) ? "Prompt debug logging is enabled." : "Prompt debug logging is disabled.";
+  } else if(name == "status") {
+    human = "Pal status\nActivity: " + display_field(event, "activity") + "\nActive turns: " + display_field(event, "active_turns") +
+            "\nQueued messages: " + display_field(event, "queued_messages") + "\nActive model: " + display_field(event, "endpoint") +
+            "\nThinking level: " + display_field(event, "effort");
+    if(!event["usage"].is_object()) human += "\nUsage: unavailable";
+    else {
+      auto const& total = event["usage"]["total"];
+      human += "\nUsage (joined human model submissions): " + display_field(total, "request_count") + " requests (" +
+               display_field(total, "successful_request_count") + " successful, " + display_field(total, "failed_request_count") + " failed).";
+      if(!total.value("reported", false)) human += "\nToken usage: not reported.";
+      else {
+        human += "\nReported tokens (" + display_field(total, "usage_reported_request_count") + " requests): " + display_field(total, "input_tokens") +
+                 " input, " + display_field(total, "output_tokens") + " output.";
+        if(total.value("cache_partition_reported", false)) human += "\nReported cached input: " + display_field(total, "cached_input_tokens") + " tokens.";
+        if(total.value("reasoning_tokens_reported", false)) human += "\nReported reasoning: " + display_field(total, "reasoning_tokens") + " tokens.";
+      }
+    }
+  } else return channel::TextDelta{std::move(diagnostic)};
+  return channel::ControlText{std::move(human), std::move(diagnostic)};
+}
 // This consumer registers only the exact outstanding native receipt fd.
 // Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
 Json identity_response(identity::ServiceReply value) {
@@ -813,9 +896,7 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
     } else if(kind == DisplayKind::reset_offer) {
       frames.emplace_back(channel::TextDelta{event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()});
     } else if(kind == DisplayKind::model_advice) {
-      auto text = event.dump();
-      if(event.value("confirmable", false) || event.value("compact_confirmable", false)) text += "\nConfirm with /confirm.";
-      frames.emplace_back(channel::TextDelta{std::move(text)});
+      frames.emplace_back(control_text(std::move(event)));
     } else if(kind == DisplayKind::interrupted) {
       // The historical TTY protocol ends a clean interruption with
       // llm_error + llm_done(interrupted), never with a successful stop.
@@ -826,7 +907,7 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
       failed = true;
       diagnostics.push_back(std::move(event));
     } else {
-      frames.emplace_back(channel::TextDelta{event.dump()});
+      frames.emplace_back(control_text(std::move(event)));
     }
   }
   if(!prefix.empty() && !failed) {

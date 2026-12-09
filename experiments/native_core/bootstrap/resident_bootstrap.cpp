@@ -175,7 +175,7 @@ class CommonTextService final : public LoopService {
     }
     if(facts.running || facts.finalizing) value.active_turns = std::max<std::uint64_t>(value.active_turns, 1);
     value.queued_messages = facts.queued;
-    return {channel::TextDelta{status_json(std::move(value)).dump()}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}};
+    return {control_text(status_json(std::move(value))), channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}};
   }
   Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
     if(!done || side_active_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::invalid;

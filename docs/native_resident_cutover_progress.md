@@ -14626,3 +14626,33 @@ configuration/mount lifecycle topology is unchanged; new payload guards
 are exercised by actual integration tests, not claimed as TLC proofs.
 Production source admission remains refused at 18 legacy sites.
 No deployment, remote CI or production change.
+
+### Native human-control text on actual physical channels
+
+The actual resident now publishes an owning `ControlText` frame for
+model list/effort/advice/selection, control catalogue, log state and
+activity/usage status. The local socket converter retains its existing
+JSON diagnostic text, while the physical language converter transfers
+only the human projection with the exact physical extent. Ordinary
+model output is not classified or parsed as control text. No business
+routing or persistence is moved into the provider. The physical image
+ABI advances to 16 for the changed native frame layout; the Python
+physical tuple contract is unchanged. Confirmation is only advertised
+for an admitted pending selection, distinguishing direct and compact
+selection. Unreported usage is not presented as measured zero tokens.
+
+Actual installed Telegram offline SDK dogfood executes the native
+control panel, model list and target effort, model advice/confirmation,
+think update, status before and after an ordinary request, and clean
+exit. The provider receives actual human-readable text with exact
+command placeholders preserved through its Markdown renderer. The
+model wire contains the ordinary input and the chosen effort, not
+human control presentation. The persisted selected endpoint and
+channel declaration are checked independently. A first SDK fixture
+attempt exposed Markdown escaping in assertions; the updated fixture
+observes the actual render and logs mismatches before orderly exit.
+Coherent build and 61 related actual socket, physical image, native
+adapter, installed Telegram and model switch/recovery tests passed;
+strict mypy (132), formal inventory and diff checks passed. No new
+state-machine topology. Source admission still reports 18 legacy
+composition/effect sites. No deployment or actual Telegram messages.

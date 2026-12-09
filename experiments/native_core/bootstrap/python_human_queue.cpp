@@ -36,6 +36,8 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       [&ctx](auto value) -> PyObject* {
         using T = decltype(value);
         if constexpr(std::is_same_v<T, c::TextDelta>) return Py_BuildValue("(sN)", "text", Backend::converter<std::string>::to(ctx, std::move(value.text)));
+        else if constexpr(std::is_same_v<T, c::ControlText>)
+          return Py_BuildValue("(sN)", "text", Backend::converter<std::string>::to(ctx, std::move(value.human)));
         else if constexpr(std::is_same_v<T, c::Completed>)
           return Py_BuildValue("(sss)", "complete", value.kind == c::CompletionKind::generation ? "generation" : "control",
                                value.reason == c::FinishReason::stop ? "stop" : "interrupted");
