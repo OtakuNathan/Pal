@@ -57,6 +57,8 @@ class CommonTextService final : public LoopService {
   std::optional<std::string> deployment_;
   channel::LocalMountMode mount_mode_;
   ExternalChannelFactory external_factory_;
+  std::optional<LanguageComposition> language_;
+  std::unique_ptr<ReviewProviderFactory> review_provider_;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -276,12 +278,16 @@ public:
   LocalResidentChannelReport channel_close;
   bool joined = false;
   bool channel_directory_closed = true;
+  bool language_retired = true;
   std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
   CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                    ExternalChannelFactory factory)
-      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)) {}
+                    ExternalChannelFactory factory, std::optional<LanguageComposition> language)
+      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)),
+        language_(std::move(language)) {
+    if(language_) external_factory_.kinds = std::move(language_->kinds);
+  }
   // The Resident ABI borrows this exact stable port until stop_and_join.
   EffectPort& effect_port() noexcept { return effects_; }
   bool report(Json value) { return output_ && output_(std::move(value)); }
@@ -301,6 +307,24 @@ public:
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
     root_ = ready.root;
+    if(language_ && language_->review) {
+      // The only admitted review plugin is the exact committed SQLite
+      // generation, observed under the already retained runtime root.
+      auto selected = host_->review_provider_selection();
+      if(!selected || selected->provider != language_->review->provider) {
+        report({{"event", "error"}, {"stage", "review_provider_binding"}});
+        return false;
+      }
+      review_provider_ = language_->ports->create_review(std::move(language_->review->module), std::move(*selected));
+      if(!review_provider_) {
+        report({{"event", "error"}, {"stage", "review_provider_open"}});
+        return false;
+      }
+    }
+    if(language_ && !language_->registrations.empty()) {
+      external_factory_.port = make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports));
+      if(!external_factory_.port) return false;
+    }
     channel::ConfiguredChannelPlan declarations;
     if(mount_mode_ == channel::LocalMountMode::configured) {
       if(!ready.configured_channel) return false;
@@ -379,6 +403,7 @@ public:
                    {"endpoint", ready.selection.setting.view->active.value_or("")},
                    {"effort", ready.selection.setting.view->effort},
                    {"common_resident", true},
+                   {"review_provider_bound", bool(review_provider_)},
                    {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
                    {"channel_endpoint", std::move(channel_id)},
                    {"channel_endpoints", std::move(channel_ids)},
@@ -387,16 +412,18 @@ public:
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || !done) return Enqueue::full;
+    auto provider = review_provider_ ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    if(review_provider_ && !provider) return Enqueue::full;
     review_active_ = true;
-    auto accepted =
-        run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), [this, done = std::move(done)](ReviewResponse response) mutable {
-          review_active_ = false;
-          done(std::move(response));
-          if(review_close_deferred_) {
-            auto receipt = std::exchange(review_close_deferred_, {});
-            join_host(std::move(*receipt));
-          }
-        });
+    auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider),
+                                      [this, done = std::move(done)](ReviewResponse response) mutable {
+                                        review_active_ = false;
+                                        done(std::move(response));
+                                        if(review_close_deferred_) {
+                                          auto receipt = std::exchange(review_close_deferred_, {});
+                                          join_host(std::move(*receipt));
+                                        }
+                                      });
     if(accepted != Enqueue::queued) review_active_ = false;
     return accepted;
   }
@@ -427,6 +454,14 @@ public:
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
     configuration_loop_ = nullptr;
+    review_provider_.reset();
+    // The channel factory no longer owns or finalizes the language
+    // image. Only this common owner observes both exact joins.
+    external_factory_.port.reset();
+    if(language_ && language_->ports) {
+      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed);
+      if(language_retired) language_->ports.reset();
+    }
     if(host_) {
       if(ticket_ && !host_->join_text_graph(*ticket_, std::move(dialogue_))) {
         host_close = {false, {false, DialogueFault{DialogueCode::stale}}};
@@ -470,12 +505,14 @@ public:
 };
 }
 ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                                          ExternalChannelFactory factory) {
+                                          ExternalChannelFactory factory, std::optional<LanguageComposition> language) {
   if(!output) return ResidentBootstrapCode::output_failed;
+  if(language && (mode != channel::LocalMountMode::configured || !language->ports || factory.port || !factory.kinds.empty()))
+    return ResidentBootstrapCode::startup_failed;
   if(!factory.kinds.empty() && (!factory.port || mode != channel::LocalMountMode::configured))
     return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
   CommonTextTrace trace;
-  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory));
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language));
   auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});
@@ -484,14 +521,15 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   auto resident = std::get<std::unique_ptr<Resident>>(std::move(created));
   trace.wait();
   auto drained = resident->stop_and_join();
-  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.channel_directory_closed || !service.host_close.controls_closed ||
-     !service.host_close.dialogue.closed || service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() ||
-     service.host_close.configuration_directory || service.unresolved_control) {
+  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.channel_directory_closed || !service.language_retired ||
+     !service.host_close.controls_closed || !service.host_close.dialogue.closed || service.signal_cleanup || !service.host_close.lease.ok() ||
+     !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory || service.unresolved_control) {
     service.report({{"event", "error"},
                     {"stage", "common_resident_close"},
                     {"drain_clean", drained.clean},
                     {"channel_closed", service.channel_close.closed},
                     {"channel_directory_closed", service.channel_directory_closed},
+                    {"language_retired", service.language_retired},
                     {"remaining_hubs", service.remaining_hubs},
                     {"configuration_closed", service.channel_close.configuration_closed},
                     {"configuration_failure", service.channel_close.configuration_failure},

@@ -43,6 +43,7 @@ struct OpenJob {
   std::string root, timestamp;
   ReviewRequest request;
   channel::UserRoute route;
+  std::unique_ptr<ReviewProviderOperation> provider;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
 bool absent_path(std::filesystem::file_status status, std::error_code error) noexcept {
@@ -85,6 +86,7 @@ OpenResult open_review(OpenJob job) {
                     {"correlation_id", job.route.correlation ? Json(*job.route.correlation) : Json(nullptr)}};
   const bool opening = !job.request.action;
   std::string view = "overview", candidate, field;
+  bool submit = false;
   c::Command command{opening ? c::Kind::get : c::Kind::apply,
                      std::move(job.request.batch),
                      {},
@@ -96,6 +98,7 @@ OpenResult open_review(OpenJob job) {
                      opening};
   if(job.request.action) {
     auto action = std::move(*job.request.action);
+    submit = action.decision == "submit" || action.decision == "retry";
     view = action.decision == "save"                                                              ? "view"
            : action.decision == "edit" || action.decision == "field" || action.decision == "view" ? action.decision
                                                                                                   : "overview";
@@ -103,19 +106,52 @@ OpenResult open_review(OpenJob job) {
     field = action.field;
     command.action = {std::move(action.revision), std::move(action.decision), std::move(action.candidate), std::move(action.field), std::move(action.input)};
   }
-  bool unavailable = false;
-  auto receipt = c::run(store, std::move(command), [&](c::FacetRequest) {
-    unavailable = true;
-    return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
-  });
+  const auto timestamp = command.timestamp;
+  const auto correlation = command.correlation;
+  bool unavailable = false, commit_invoked = false, commit_refused = false;
+  auto facet = [&](c::FacetRequest request) {
+    if(!job.provider) {
+      unavailable = true;
+      return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
+    }
+    const bool commit = request.kind == c::FacetKind::commit;
+    if(commit) commit_invoked = true;
+    auto result = job.provider->invoke(std::move(request));
+    if(commit) commit_refused = result.code == c::FacetCode::refused;
+    return result;
+  };
+  auto receipt = c::run(store, std::move(command), facet);
+  bool approval_saved = false;
+  if(c::ok(receipt) && submit && job.provider) {
+    auto state = s::decode(receipt.domain.state);
+    if(state && state->phase == s::S::Authorized) {
+      // The exact human action first durably authorized this batch.
+      // The coordinator now owns receipt reconciliation, verified
+      // authorization and the single provider submission transaction.
+      approval_saved = true;
+      c::Command commit{c::Kind::commit, state->value.at("batch_id").get<std::string>(), {}, {}, {}, {}, timestamp, correlation + ":submit"};
+      receipt = c::run(store, std::move(commit), facet);
+    }
+  }
   auto closed = store.apply(r::Close{});
-  if(!closed.status.ok() || !receipt.cleanup.ok()) return {OpenCode::storage, "Native memory review cleanup or settlement unconfirmed."};
+  if(!closed.status.ok() || !receipt.cleanup.ok())
+    return {OpenCode::storage, commit_invoked ? "Memory review provider outcome or settlement unconfirmed; reopen before retrying."
+                                              : "Native memory review cleanup or settlement unconfirmed."};
   if(unavailable) return {OpenCode::unavailable, "Memory review provider receipt unavailable; no proposal submission was attempted."};
   if(!receipt.storage.ok()) {
-    if(receipt.storage.code == r::Code::missing) return absent("specified");
-    return {OpenCode::storage, "Native memory review transaction refused."};
+    if(receipt.storage.code == r::Code::missing && !approval_saved) return absent("specified");
+    return {OpenCode::storage, approval_saved ? "Final review approval was saved; submission settlement unconfirmed. Reopen before retrying."
+                                              : "Native memory review transaction refused."};
   }
-  if(receipt.domain.code != s::Code::ok) return {OpenCode::refused, std::move(receipt.domain.diagnostic)};
+  if(receipt.domain.code != s::Code::ok) {
+    auto diagnostic = std::move(receipt.domain.diagnostic);
+    if(approval_saved)
+      diagnostic = "Final review approval was saved. " + diagnostic +
+                   (commit_refused   ? " Provider refused submission."
+                    : commit_invoked ? " Provider submission outcome is unconfirmed; reopen before retrying."
+                                     : " No proposal submission was attempted.");
+    return {OpenCode::refused, std::move(diagnostic)};
+  }
   auto state = s::decode(receipt.domain.state);
   if(!state) return {OpenCode::malformed, "Invalid durable memory review state."};
   auto const& source = state->value.at("source");
@@ -133,11 +169,17 @@ OpenResult open_review(OpenJob job) {
   } else label.reset();
   auto task = c::string_fact(source.value("task_id", Json(nullptr)));
   if(!label || !task) return {OpenCode::malformed, "Invalid durable memory review source."};
-  bool authorized = state->phase == s::S::Authorized;
-  auto panel = s::project_panel(std::move(receipt.domain.state),
-                                {std::move(view), std::move(candidate), std::move(field), std::move(*label), std::move(*task),
-                                 authorized ? "Final review approval was saved. Provider submission is unavailable; no proposal submission was attempted." : "",
-                                 authorized, opening});
+  bool authorized = state->phase == s::S::Authorized && !job.provider;
+  std::string notice = authorized ? "Final review approval was saved. Provider submission is unavailable; no proposal submission was attempted." : "";
+  if(state->phase == s::S::Failed) {
+    // The provider owns the sanitized diagnostic, not its raw result.
+    notice = "Submission did not complete. Your review decisions are saved; inspect the provider result before retrying.";
+    if(!receipt.result.empty() && state->value.at("error").is_string() && !state->value.at("error").get_ref<std::string const&>().empty())
+      notice = state->value.at("error").get<std::string>();
+  }
+  bool append_notice = !notice.empty();
+  auto panel = s::project_panel(std::move(receipt.domain.state), {std::move(view), std::move(candidate), std::move(field), std::move(*label), std::move(*task),
+                                                                  std::move(notice), append_notice, opening});
   if(panel.code != s::Code::ok) return {OpenCode::malformed, "Native memory review presentation refused."};
   auto body = ir::parse_json(panel.state);
   auto* value = std::get_if<Json>(&body);
@@ -256,7 +298,8 @@ struct ReviewReceiver {
   }
 };
 }
-Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
+Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, std::unique_ptr<ReviewProviderOperation> provider,
+                          LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos || (request.action && request.batch.empty()))
     return Enqueue::invalid;
@@ -268,7 +311,7 @@ Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest reque
   // The FF receiver is nothrow-copyable, but one accepted terminal owns
   // this unique completion cell. A non-admitted runner returns it here.
   auto* transferred = completion.release();
-  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route)})) {
+  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route), std::move(provider)})) {
     delete transferred;
     return Enqueue::full;
   }

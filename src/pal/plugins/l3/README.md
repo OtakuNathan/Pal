@@ -31,3 +31,16 @@ publishing its repository and embedding state under the backend lock. Retired
 repositories remain owned across close failures and are retried at binding and
 shutdown. Construction failure releases the unpublished repository's connections
 and reader lease before returning the error.
+
+The independent Native Resident may bind the existing SQLite provider's
+review facet through `native_review_facade`. Native selects the exact
+committed generation and owns the nine-value embedding configuration.
+One scoped provider operation opens that existing repository on the FF
+worker, checks its binding and delegates to the existing provider
+receipt or atomic batch method. A read-only receipt lookup cannot
+provision missing storage; a generation change or forgotten source
+refuses the operation. The provider receives only already authorized
+batch requests; Native Review owns approval and settlement. The
+provider's projection dependency is now an explicit
+`L3ProjectionPort`, not a concrete MemoryService. The review-only
+facade has no L2 owner and does not implement recall or removal effects.

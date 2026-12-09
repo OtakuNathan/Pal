@@ -1,6 +1,7 @@
 #pragma once
 #include "review_store_lane.hpp"
 #include "review_request_batch.hpp"
+#include "review_facet.hpp"
 
 namespace pal::native_v1::memory::review_coordinator {
 namespace r = review;
@@ -12,17 +13,6 @@ struct Command {
   std::string batch, provider, source, route, candidates, timestamp, correlation;
   bool flag = false; // stage: legacy; get: resume
   s::Action action{};
-};
-enum class FacetKind : unsigned { receipt, validate_source, commit };
-struct FacetRequest {
-  FacetKind kind;
-  std::string provider, batch, source, requests;
-  std::vector<std::string> refs;
-};
-enum class FacetCode : unsigned { ok, absent, refused, unavailable };
-struct FacetReply {
-  FacetCode code;
-  std::string digest, refs, result, status, diagnostic;
 };
 struct Receipt {
   s::Reply domain{};

@@ -21,6 +21,7 @@ constexpr std::size_t max_descriptor = 1024 * 1024, max_count = 64;
 struct Registry {
   LanguageRuntimeOptions runtime;
   std::vector<PythonProviderRegistration> providers;
+  std::optional<ReviewProviderRegistration> review;
 };
 std::optional<std::string> read_descriptor(std::string path) noexcept {
   persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
@@ -77,13 +78,16 @@ std::optional<Registry> parse_registry(std::string text) {
   if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(text))) return {};
   auto parsed = ir::parse_json(text);
   auto* value = std::get_if<Json>(&parsed);
-  if(!value || !value->is_object() || value->size() != 4) return {};
+  if(!value || !value->is_object()) return {};
   auto schema = value->find("schema");
-  if(schema == value->end() || !schema->is_number_integer() || *schema != 1) return {};
+  if(schema == value->end() || !schema->is_number_integer() || (*schema != 1 && *schema != 2)) return {};
+  bool review_registry = *schema == 2;
+  if(value->size() != (review_registry ? 5 : 4)) return {};
   auto executable = field(*value, "python_executable");
   auto paths = strings(*value, "search_paths", true);
   auto providers = value->find("providers");
-  if(!executable || !paths || providers == value->end() || !providers->is_array() || providers->empty() || providers->size() > max_count) return {};
+  if(!executable || !paths || providers == value->end() || !providers->is_array() || (!review_registry && providers->empty()) || providers->size() > max_count)
+    return {};
   std::error_code error;
   // Preserve the explicit venv launcher spelling, rather than canonicalizing
   // its symlink to the system interpreter and losing the venv identity.
@@ -101,6 +105,13 @@ std::optional<Registry> parse_registry(std::string text) {
     auto kinds = strings(provider, "kinds", false);
     if(!id || !version || !module || !kinds || !module_name(*module)) return {};
     result.providers.push_back({std::move(*id), std::move(*version), std::move(*module), std::move(*kinds)});
+  }
+  if(review_registry) {
+    auto review = value->find("review_provider");
+    if(review == value->end() || !review->is_object() || review->size() != 2) return {};
+    auto id = field(*review, "provider"), module = field(*review, "module");
+    if(!id || *id != "sqlite_vec_l3" || !module || !module_name(*module)) return {};
+    result.review.emplace(ReviewProviderRegistration{std::move(*id), std::move(*module)});
   }
   return result;
 }
@@ -160,6 +171,10 @@ public:
     if(!initialize()) return {};
     return ports_->create(std::move(module), std::move(ticket));
   }
+  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection) noexcept override {
+    if(!initialize()) return {};
+    return ports_->create_review(std::move(module), std::move(selection));
+  }
   bool retire(bool all_joined) noexcept override {
     if(!ports_) return all_joined && !failed_;
     if(!ports_->retire(all_joined)) {
@@ -187,8 +202,8 @@ LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
   auto path = fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
   auto ports = std::unique_ptr<LanguagePortFactory>(new(std::nothrow) DynamicLanguagePorts(path.string(), std::move(registry->runtime)));
   if(!ports) return LanguageLoadCode::allocation;
-  auto factory = make_registered_language_factory(std::move(registry->providers), std::move(ports));
-  if(auto* result = std::get_if<ExternalChannelFactory>(&factory)) return std::move(*result);
+  auto factory = make_registered_language_factory(std::move(registry->providers), std::move(ports), std::move(registry->review));
+  if(auto* result = std::get_if<LanguageComposition>(&factory)) return std::move(*result);
   return LanguageLoadCode::invalid_registry;
 }
 }

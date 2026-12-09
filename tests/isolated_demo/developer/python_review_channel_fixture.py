@@ -58,18 +58,18 @@ class Provider(NativeEndpointAdapter):
             interaction = next(frame for frame in frames if frame[0] == "interaction")
             assert interaction[1] == "open"
             card = json.loads(interaction[2])
-            token = self._token(card, "Reject")
+            token = self._token(card, "Accept" if self.mode == "commit" else "Reject")
             body = ("interaction", card["interaction_id"], token, None)
             self._emit("wrong-actor", body, actor="another-user", user="another-user", selection=True)
             # Even a mistakenly reused physical actor scope cannot bypass
             # the independently checked durable conversation identity.
             self._emit("wrong-owner", body, user="another-user", selection=True)
-            self._emit("reject", body, selection=True)
-        elif request == "reject":
+            self._emit("accept" if self.mode == "commit" else "reject", body, selection=True)
+        elif request in ("reject", "accept"):
             interaction = next(frame for frame in frames if frame[0] == "interaction")
             assert interaction[1] == "update"
             card = json.loads(interaction[2])
-            self._emit("finish", ("interaction", card["interaction_id"], self._token(card, "Finish without saving"), None), selection=True)
+            self._emit("finish", ("interaction", card["interaction_id"], self._token(card, "Submit accepted items" if self.mode == "commit" else "Finish without saving"), None), selection=True)
         elif request == "finish":
             interaction = next(frame for frame in frames if frame[0] == "interaction")
             assert interaction[1] == "resolve"

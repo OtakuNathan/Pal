@@ -166,6 +166,27 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        provider = SPEC / "ReviewProviderBindingSafety.tla"
+        check(provider, "review_provider_binding", True)
+        source = provider.read_text()
+        for name, before, after, invariant in (
+            ('review_provider_unapproved', '/\\ approved /\\ generationOK', '/\\ generationOK', 'ExactApproval'),
+            ('review_provider_wrong_generation', '/\\ generationOK /\\ sourceOK', '/\\ sourceOK', 'ExactGeneration'),
+            ('review_provider_unverified_source', '/\\ sourceOK /\\ ~receipt', '/\\ ~receipt', 'ExactSource'),
+            ('review_provider_duplicate_commit', '/\\ ~receipt /\\ calls<2', '/\\ calls<2', 'NoRepeatedCommittedBatch'),
+            ('review_provider_settle_missing_receipt', '/\\ active /\\ receipt\n', '/\\ active\n', 'SettlementReceipt'),
+            ('review_provider_finalize_live_review', 'state="Closed" /\\ ~active /\\ ~finalized', 'state="Closed" /\\ ~finalized', 'FinalizeAfterBoth'),
+            ('review_provider_finalize_live_physical', 'state="Closed" /\\ ~active /\\ ~finalized', '~active /\\ ~finalized', 'FinalizeAfterBoth'),
+):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / provider.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION ReviewSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

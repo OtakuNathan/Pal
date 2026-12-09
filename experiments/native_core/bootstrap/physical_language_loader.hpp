@@ -3,7 +3,7 @@
 
 namespace pal::native_v1::bootstrap {
 enum class LanguageLoadCode { descriptor, invalid_registry, bundle, allocation };
-using LanguageLoad = std::variant<ExternalChannelFactory, LanguageLoadCode>;
+using LanguageLoad = std::variant<LanguageComposition, LanguageLoadCode>;
 // Explicit operator-supplied local physical provider registry. The image
 // path is fixed by the actual Native bundle; the registry cannot supply it.
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept;

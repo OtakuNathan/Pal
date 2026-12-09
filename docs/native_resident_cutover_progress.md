@@ -12970,3 +12970,89 @@ whole-process result is not certified clean. Logs:
 
 The L3 provider submission binding and formal production
 composition remain open. No production activation or remote CI.
+
+### Actual L3 review submission, receipt recovery and common language ownership
+
+The independent Native configured Resident can now bind the existing
+production SQLite L3 plugin's review operations through an explicit
+schema-2 language registry. It observes the exact committed provider/
+generation under the Native runtime root lease, and takes the detached
+nine-value embedding configuration from the actual immutable
+HumanDialogueHost startup owner. The plugin does not reread the
+portable RuntimeConfig; a changed config file after startup cannot
+silently change this bound generation's embedding identity.
+
+The optional language image is now a common Resident-owned resource,
+not owned by a Channel mount group. Registered physical channel
+construction holds a same-lane exclusive Lease to that stable host.
+The review factory creates an owning, scoped effect object, transferred
+into the existing FF storage worker; no Python object, repository or
+escaping borrow crosses the worker boundary. The host retires the
+interpreter/image only after both the physical channel cleanup and
+the exact in-flight review receipt have joined. ABI 4 prevents
+incompatible image loading. Schema-1 channel-only configurations keep
+their previous lazy behavior and do not initialize Python for an
+unselected provider.
+
+The provider facade invokes the existing SQLite provider's atomically
+committed batch operation and durable receipt lookup; it does not
+construct a Python MemoryService. The provider's projection dependency
+is now an explicit narrow protocol. This review-only instance has no
+L2 owner and refuses unrelated recall/removal projection operations.
+Receipt lookup uses an existing read-only repository; the facade
+does not provision missing committed storage, does not silently
+rebind a changed generation, and retains the provider's forgotten
+source guard. An unbound original producer verifier refuses
+source-dependent proposals. Native Review remains the sole human
+approval and settlement authority.
+
+The real Native human submit/retry path durably authorizes the exact
+draft, invokes the existing coordinator's commit operation, and
+settles the matching provider receipt. Provider refusal and
+unconfirmed settlement are reported distinctly. A deliberately failed
+Review catalogue update after a real provider commit leaves one
+durable L3 receipt; reopening reconciles it without another mutation.
+The actual SQLite fact, FTS, pending embedding, mutation identity and
+batch digest match the independent pinned legacy provider process.
+No LLM sees private proposal source or card actions. Both socket-only
+and combined physical-language/SQLite-provider configurations
+completed the real manual review. A shutdown while the provider
+worker was held retained the runtime lease until exact receipt
+and correctly reported unresolved presentation, not a successful
+drain. Missing storage, changed binding, forgotten source, unavailable
+source validation and frozen embedding configuration are exercised
+by the real runtime fixtures.
+
+Final focused build and validation: 28 actual Review and physical
+provider cases, 40 selected dialogue/physical language cases, and six
+CTests passed. All 37 physical image cases passed after the common
+language lifetime integration before the final native config DTO
+refinement. Portable Python review/memory/provider regressions:
+130 passed, 34 skipped (the direct standalone build has no opt-in
+Python live bridge; an initial invocation lacked the shared fixture,
+corrected by explicitly loading the fixture plugin). Contract mypy
+passed 128 files, and the new provider facade passes targeted mypy;
+a separate broad direct check of the existing SQLite plugin reports
+its untyped/decorator/type diagnostics, not certified clean.
+Generated-relation conformance and actual TLC: 14 positive models,
+58 expected counterexamples across the local composition, review
+state and review-store checkers, including provider approval,
+generation/source binding, receipt recovery and both-sided image
+retirement guards.
+
+The final pure Native manual control lifetimes passed unsuppressed
+Memcheck (zero definite, indirect or possible loss, zero access
+errors). The real optional Python SQLite provider test did not pass
+whole-process Memcheck: 240 bytes definite, 1,584 possible, zero
+indirect, with known Python extension allocation traces and no
+reported invalid access. Independent import-only of the same
+provider facade reproduced 240 definite/1,696 possible bytes.
+No suppression or whole-process leak-free claim. Logs:
+`build/native-resident-cutover-direct/review-provider-*`.
+
+This closes the actual explicit human L3 review submission path for
+the selected SQLite generation, not the entire Memory service.
+Compact candidate publication, recall, broader plugin/producer
+composition and the legacy production entry remain open. The
+public run gate still lists 18 legacy construction/effect sites.
+No production activation or remote CI.

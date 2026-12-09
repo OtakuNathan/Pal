@@ -14,3 +14,10 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(close_queue)
     DECL_CALLABLE(int, std::string)
 END_CALLABLE_GROUP
+
+// Separate memory provider physical effect. Authorization and review
+// coordination remain with the native Memory owner.
+BEGIN_CALLABLE_GROUP(review_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::review_coordinator::FacetReply, std::string, std::string,
+                  ::pal::native_v1::memory::review_coordinator::FacetRequest, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
+END_CALLABLE_GROUP

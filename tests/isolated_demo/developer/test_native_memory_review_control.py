@@ -484,3 +484,275 @@ def test_actual_external_review_card_delivery(tmp_path, provider, mode):
         assert prior["state"]["status"] == "completed"
         assert _rows(root)[batch] == prior["state"]
     assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+LEGACY_PROVIDER_COMMIT = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from pal.control.contracts import ControlRoute
+from pal.core.runtime_config import RuntimeConfig
+from pal.memory.embedding import build_ollama_embedding_provider_from_config
+from pal.memory.review import MemoryReviewService
+from pal.memory.storage import MemoryStorage
+from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+root = Path(sys.argv[1])
+storage = MemoryStorage(root)
+memory = SimpleNamespace(l3_selector=SimpleNamespace(active_provider_id='sqlite_vec_l3'), project_mutation=lambda result:None)
+provider = SQLiteVecL3Plugin(service=memory, repository=storage.open(), embedding_provider=build_ollama_embedding_provider_from_config(RuntimeConfig.load(root)))
+memory._resolve_l3_provider = lambda:provider
+review = MemoryReviewService(memory, storage)
+value = json.load(sys.stdin)
+route = ControlRoute(**value['route'])
+batch = value['batch']
+state = review.get(batch, route, resume=True)
+state = review.apply(batch, {'decision':'accept','candidate_id':'c1','revision':state['revision']}, route)
+state = review.apply(batch, {'decision':'submit','revision':state['revision']}, route)
+result = review.commit(batch)
+state = review.get(batch, route)
+provider.close()
+print(json.dumps({'state':state,'result':result},ensure_ascii=False))
+"""
+
+
+def _provider_rows(root, generation="initial"):
+    with sqlite3.connect(root / "memory/generations" / generation / "memory.sqlite3") as connection:
+        return {
+            "receipts": connection.execute("SELECT batch_id,request_hash,results_json FROM memory_batch_receipts ORDER BY batch_id").fetchall(),
+            "facts": connection.execute("SELECT title,summary,search_text,scope,task_id,canonical_key,dedupe_fingerprint,payload_blob,lifecycle,content_revision FROM memory_facts ORDER BY title").fetchall(),
+            "index": connection.execute("SELECT index_status,model_name,provider_id FROM memory_embeddings ORDER BY embedding_id").fetchall(),
+            "fts": connection.execute("SELECT title,summary,search_text FROM memories_fts ORDER BY title").fetchall(),
+            "mutations": connection.execute("SELECT mutation_id,request_hash FROM memory_mutations ORDER BY mutation_id").fetchall(),
+        }
+
+
+@pytest.mark.parametrize("mode", ["normal", "lost-settlement", "source-guard", "changed-binding", "missing-generation", "forgotten-source", "config-frozen", "shutdown"])
+def test_actual_native_review_provider_commit(tmp_path, provider, mode):
+    from shutil import copytree
+    from tests.isolated_demo.developer.test_native_python_channel import _language_registry, _edge_environment
+
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                            0, '{}', '{}', "created", "original", None))
+    seed = SEED.replace("storage.initialize()", "storage.create_initial()").replace("'fixture-memory'", "'sqlite_vec_l3'")
+    seeded = _legacy(root, seed, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    if mode == "normal":
+        copytree(root, oracle)
+    if mode in ("source-guard", "forgotten-source"):
+        with sqlite3.connect(root / "memory/archive.sqlite3") as connection:
+            state = _rows(root)[batch]
+            if mode == "source-guard":
+                state["source"]["source_dependencies"] = {"private-fixture": True}
+            else:
+                state["source"]["memory_refs"] = ["fact:forgotten-fixture"]
+                connection.execute("INSERT INTO deleted_memories VALUES (?,?)", ("fact:forgotten-fixture", "fixture"))
+            connection.execute("UPDATE memory_reviews SET state_json=? WHERE batch_id=?", (json.dumps(state), batch))
+    registry = _language_registry(tmp_path / "language.json")
+    registration = json.loads(registry.read_text())
+    registration.update(schema=2, providers=[], review_provider={
+        "provider": "sqlite_vec_l3",
+        "module": "tests.isolated_demo.developer.python_review_provider_fixture" if mode == "shutdown" else "pal.plugins.l3.native_review_facade",
+    })
+    registry.write_text(json.dumps(registration))
+    args = [*_command(_build() / "pal-native", root, entry="dialogue-configured-socket"), "--language-adapters", str(registry)]
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                   env=_edge_environment())
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        writer = None
+        serial = 0
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
+            assert ready["event"] == "ready" and ready["review_provider_bound"] is True, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+
+            async def send(body):
+                nonlocal serial
+                serial += 1
+                identity = f"provider-review-{serial}"
+                writer.write(pack_socket_message({**body, "request_id": identity}))
+                await writer.drain()
+                frames = []
+                while True:
+                    frame = await asyncio.wait_for(read_socket_message(reader), 40)
+                    assert frame["request_id"] == identity
+                    frames.append(frame)
+                    if frame["type"] in ("done", "llm_done", "error"):
+                        return frames
+
+            async def choose(card, label):
+                rows = [*card["buttons"], *(row for entry in card["items"] for row in entry["buttons"])]
+                button = next(button for row in rows for button in row if button["label"] == label)
+                return await send({"type": "interaction_result", "interaction_id": batch, "button_token": button["token"]})
+
+            opened = await send({"type": "slash_command", "text": "/memory_review " + batch})
+            assert opened[0]["type"] == "interactive_open", opened
+            marked = await choose(opened[0]["interaction"], "Accept")
+            assert marked[0]["type"] == "interactive_update", marked
+            assert not _provider_rows(root)["receipts"]
+            if mode == "lost-settlement":
+                with sqlite3.connect(root / "memory/archive.sqlite3") as connection:
+                    connection.execute("""CREATE TRIGGER fail_native_settlement BEFORE UPDATE ON memory_reviews
+                        WHEN json_extract(NEW.state_json,'$.status')='completed' BEGIN SELECT RAISE(ABORT,'private failure'); END""")
+            elif mode == "changed-binding":
+                with sqlite3.connect(root / "memory/archive.sqlite3") as connection:
+                    connection.execute("UPDATE generation_bindings SET provider_id='other-provider' WHERE generation_id='initial'")
+            if mode == "config-frozen":
+                # The existing resident boot owner, not the Python plugin,
+                # selected the embedding configuration for this generation.
+                with (root / "config.toml").open("a") as config:
+                    config.write('\n[memory]\nembedding_ollama_model_name="must-not-reload"\n')
+            if mode == "missing-generation":
+                generation = root / "memory/generations/initial/memory.sqlite3"
+                held = generation.with_suffix(".fixture")
+                generation.rename(held)
+            if mode == "shutdown":
+                submission = asyncio.create_task(choose(marked[0]["interaction"], "Submit accepted items"))
+                for _ in range(200):
+                    if (root / "private-review-worker-started").is_file():
+                        break
+                    await asyncio.sleep(.025)
+                else:
+                    pytest.fail("review provider effect not entered")
+                proc.send_signal(signal.SIGTERM)
+                await asyncio.sleep(.2)
+                with open(root / "packages/.runtime.lock", "a") as root_lock:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(root_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                (root / "private-review-worker-release").write_text("release")
+                await asyncio.wait_for(submission, 30)
+                closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 40))
+                assert closed["event"] == "error" and closed["stage"] == "common_resident_close", closed
+                assert await asyncio.wait_for(proc.wait(), 30) > 0
+                with open(root / "packages/.runtime.lock", "a") as root_lock:
+                    fcntl.flock(root_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert _rows(root)[batch]["status"] == "completed"
+                assert len(_provider_rows(root)["receipts"]) == 1
+                return
+            submitted = await choose(marked[0]["interaction"], "Submit accepted items")
+            if mode in ("normal", "config-frozen"):
+                assert submitted[0]["type"] == "interactive_resolve", submitted
+            else:
+                assert submitted[-1]["type"] == "error", submitted
+            if mode == "missing-generation":
+                assert not generation.exists()
+                held.rename(generation)
+            records = _provider_rows(root)
+            if mode == "lost-settlement":
+                assert _rows(root)[batch]["status"] == "authorized"
+                assert len(records["receipts"]) == len(records["facts"]) == 1
+                with sqlite3.connect(root / "memory/archive.sqlite3") as connection:
+                    connection.execute("DROP TRIGGER fail_native_settlement")
+                recovery = await send({"type": "slash_command", "text": "/memory_review " + batch})
+                assert recovery[-1]["type"] == "done" and "Memory review complete" in json.dumps(recovery)
+                assert _provider_rows(root) == records
+            if mode in ("normal", "lost-settlement", "config-frozen"):
+                state = _rows(root)[batch]
+                assert state["status"] == "completed" and state["authorization"] == ""
+                assert len(records["receipts"]) == len(records["facts"]) == len(records["mutations"]) == 1
+                assert records["facts"][0][0] == "private owned candidate"
+                assert records["index"][0][0] == "pending"
+                if mode == "config-frozen":
+                    assert records["index"][0][1] == "bge-m3"
+                assert json.loads(records["receipts"][0][2]) == state["result"]["references"]
+                before = _provider_rows(root)
+                reopened = await send({"type": "slash_command", "text": "/memory_review " + batch})
+                assert reopened[-1]["type"] == "done" and "Memory review complete" in json.dumps(reopened)
+                assert _provider_rows(root) == before
+            else:
+                assert _rows(root)[batch]["status"] == "authorized"
+                assert not records["receipts"] and not records["facts"]
+                if mode == "source-guard":
+                    assert "source is invalid" in json.dumps(submitted)
+                elif mode == "changed-binding":
+                    assert "generation changed" in json.dumps(submitted)
+                elif mode == "missing-generation":
+                    assert "committed storage unavailable" in json.dumps(submitted)
+                else:
+                    assert "forgotten content" in json.dumps(submitted) and "Provider refused submission" in json.dumps(submitted)
+            assert (await send({"type": "user_message", "text": "ordinary question after local memory proposal"}))[-1]["type"] == "llm_done"
+            assert (await send({"type": "slash_command", "text": "/quit"}))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if writer:
+                writer.close()
+                await writer.wait_closed()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await stderr_task).decode(errors="replace")
+            if proc.returncode:
+                print(stderr)
+
+    asyncio.run(run())
+    if mode == "shutdown":
+        assert not seen
+    else:
+        assert len(seen) == 1 and "private owned candidate" not in json.dumps(seen[0])
+    if mode == "normal":
+        native_state = _rows(root)[batch]
+        expected = _legacy(oracle, LEGACY_PROVIDER_COMMIT, {"batch": batch, "route": native_state["route"]})
+        assert expected["state"]["status"] == native_state["status"] == "completed"
+        assert expected["state"]["result"]["accepted"] == native_state["result"]["accepted"]
+        native_rows, legacy_rows = _provider_rows(root), _provider_rows(oracle)
+        assert native_rows["receipts"][0][:2] == legacy_rows["receipts"][0][:2]
+        for key in ("facts", "index", "fts", "mutations"):
+            assert native_rows[key] == legacy_rows[key]
+    assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+def test_actual_external_and_l3_provider_share_one_language_image(tmp_path, provider):
+    from shutil import copytree
+    from tests.isolated_demo.developer.test_native_python_channel import (
+        _edge_environment, _external_row, _language_registry, _manifest, _native_image_args,
+    )
+
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    seed = SEED.replace("storage.initialize()", "storage.create_initial()").replace("'fixture-memory'", "'sqlite_vec_l3'")
+    seed = seed.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
+                        "ControlRoute(endpoint, 'fixture_provider', {'chat_id':'fixture-chat','user_id':'fixture-user'})")
+    seed = seed.replace("'fixture-socket'", "'fixture-external'")
+    seeded = _legacy(root, seed, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    copytree(root, oracle)
+    registry = _language_registry(tmp_path / "language.json", module="tests.isolated_demo.developer.python_review_channel_fixture")
+    registration = json.loads(registry.read_text())
+    registration.update(schema=2, review_provider={"provider": "sqlite_vec_l3", "module": "pal.plugins.l3.native_review_facade"})
+    registry.write_text(json.dumps(registration))
+    args = _native_image_args(_build(), root, registry)
+    result = subprocess.run(args, capture_output=True, text=True, env=_edge_environment("commit"), timeout=40)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    replies = {event["request"]: event["frames"] for event in events if event["event"] == "external_review_reply"}
+    assert events[-1]["event"] == "closed"
+    ready = next(event for event in events if event["event"] == "ready")
+    assert ready["review_provider_bound"] is True
+    assert set(replies) == {"review-open", "wrong-actor", "wrong-owner", "accept", "finish", "ordinary", "quit"}
+    assert replies["wrong-actor"][0][0] == replies["wrong-owner"][0][0] == "failure"
+    assert replies["finish"][0][:2] == ["interaction", "resolve"]
+    assert "Memory review complete" in json.loads(replies["finish"][0][2])["text"]
+    assert len(seen) == 1 and "private owned candidate" not in json.dumps(seen[0])
+    state = _rows(root)[batch]
+    assert state["status"] == "completed"
+    expected = _legacy(oracle, LEGACY_PROVIDER_COMMIT, {"batch": batch, "route": state["route"]})
+    assert expected["state"]["status"] == state["status"]
+    actual_rows, expected_rows = _provider_rows(root), _provider_rows(oracle)
+    assert len(actual_rows["receipts"]) == 1
+    assert actual_rows["receipts"][0][:2] == expected_rows["receipts"][0][:2]
+    for key in ("facts", "index", "fts", "mutations"):
+        assert actual_rows[key] == expected_rows[key]

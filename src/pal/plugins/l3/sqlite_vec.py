@@ -17,7 +17,7 @@ import threading
 from functools import wraps
 from pathlib import Path
 from dataclasses import InitVar, dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 from pal.memory.backend_contracts import (BackendBindingFacts, GenerationBindingFacts,
                                           GenerationRegistrationFacts, SqliteGenerationPort)
 from pal.memory.storage import MemoryStorage
@@ -188,9 +188,20 @@ def _extract_entry_topics(entry: L2Entry) -> list[str]:
     target_id_resolver="resolve_provider_id",
     target_label_resolver="resolve_provider_label",
 )
+class ForgottenReviewSource(ValueError):
+    """The provider observed a tombstone before the batch transaction."""
+
+
+class L3ProjectionPort(Protocol):
+    def project_mutation(self, result: L3MutationResult) -> None: ...
+    def remove_projected_entries(self, entry_ids: list[str]) -> None: ...
+    def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None: ...
+    def record_l3_recall(self, entries: list[L2Entry], hits: list[dict[str, Any]]) -> None: ...
+
+
 @dataclass
 class SQLiteVecL3Plugin:
-    service: MemoryService
+    service: L3ProjectionPort
     repository: MemoryDurableRepository = field(default_factory=MemoryDurableRepository)
     embedding_provider: EmbeddingProviderPort | None = None
     embedder: InitVar[EmbeddingProviderPort | None] = None
@@ -697,7 +708,7 @@ class SQLiteVecL3Plugin:
         with self.repository.write_lock:
             catalog = self.repository.catalog
             if catalog and any(catalog.is_deleted(ref) for ref in source_refs):
-                raise ValueError("The proposal references forgotten content; review its source again.")
+                raise ForgottenReviewSource("The proposal references forgotten content; review its source again.")
             return self.commit_batch(request)
 
     @_generation_operation

@@ -21,11 +21,10 @@ std::optional<std::string> allocate_ticket() noexcept {
 }
 class RegisteredFactory final : public ExternalChannelFactoryPort {
   std::vector<PythonProviderRegistration> registrations_;
-  std::unique_ptr<LanguagePortFactory> ports_;
+  std::optional<LanguageHostAccess> ports_;
 
 public:
-  RegisteredFactory(std::vector<PythonProviderRegistration> value, std::unique_ptr<LanguagePortFactory> ports)
-      : registrations_(std::move(value)), ports_(std::move(ports)) {}
+  RegisteredFactory(std::vector<PythonProviderRegistration> value, LanguageHostAccess ports) : registrations_(std::move(value)), ports_(std::move(ports)) {}
   std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
     auto found = std::ranges::find_if(registrations_, [&](auto const& value) {
       return value.provider == declaration.provider && value.version == declaration.version &&
@@ -34,16 +33,21 @@ public:
     if(found == registrations_.end()) return {};
     auto ticket = allocate_ticket();
     if(!ticket) return {};
-    auto port = ports_->create(found->module, std::move(*ticket));
+    if(!ports_) return {};
+    auto port = (*ports_)->create(found->module, std::move(*ticket));
     return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
   }
-  bool retire(bool all_joined) noexcept override { return ports_->retire(all_joined); }
+  bool retire(bool all_joined) noexcept override {
+    ports_.reset();
+    return all_joined;
+  }
 };
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }
 }
-LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> registrations, std::unique_ptr<LanguagePortFactory> ports) noexcept {
+LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> registrations, std::unique_ptr<LanguagePortFactory> ports,
+                                                 std::optional<ReviewProviderRegistration> review) noexcept {
   std::set<std::string> kinds, providers;
-  ExternalChannelFactory result;
+  LanguageComposition result;
   for(auto& entry : registrations) {
     if(!field(entry.provider) || !field(entry.version) || !field(entry.module) || entry.kinds.empty()) return LanguageRegistryCode::invalid;
     if(!providers.insert(entry.provider).second) return LanguageRegistryCode::conflicting;
@@ -53,11 +57,15 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
       result.kinds.push_back({kind, entry.provider, entry.version});
     }
   }
-  if(!registrations.empty()) {
-    if(!ports) return LanguageRegistryCode::invalid;
-    result.port = std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) RegisteredFactory(std::move(registrations), std::move(ports)));
-    if(!result.port) return LanguageRegistryCode::allocation;
-  }
+  if(!ports || (registrations.empty() && !review)) return LanguageRegistryCode::invalid;
+  if(review && (review->provider != "sqlite_vec_l3" || !field(review->module))) return LanguageRegistryCode::invalid;
+  result.registrations = std::move(registrations);
+  result.review = std::move(review);
+  result.ports = std::move(ports);
   return result;
+}
+std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration> registrations,
+                                                                            LanguageHostAccess ports) noexcept {
+  return std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) RegisteredFactory(std::move(registrations), std::move(ports)));
 }
 }

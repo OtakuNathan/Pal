@@ -1,0 +1,28 @@
+#pragma once
+#include "../history/review_facet.hpp"
+#include <memory>
+
+namespace pal::native_v1::bootstrap {
+// The provider plugin owns these physical repository effects. The
+// Resident transfers an operation object into its FF storage worker;
+// no interpreter object, repository or mutable borrow crosses threads.
+struct ReviewEmbeddingConfiguration {
+  std::string model, revision, processing, keep_alive, local_url;
+  std::vector<std::string> remote_urls;
+  double local_timeout, remote_timeout, cooldown;
+};
+struct ReviewProviderSelection {
+  std::string root, provider, generation;
+  ReviewEmbeddingConfiguration embedding;
+};
+class ReviewProviderOperation {
+public:
+  virtual memory::review_coordinator::FacetReply invoke(memory::review_coordinator::FacetRequest) noexcept = 0;
+  virtual ~ReviewProviderOperation() = default;
+};
+class ReviewProviderFactory {
+public:
+  virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
+  virtual ~ReviewProviderFactory() = default;
+};
+}

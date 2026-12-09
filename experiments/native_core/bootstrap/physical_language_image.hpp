@@ -1,5 +1,7 @@
 #pragma once
 #include "queued_human_transport.hpp"
+#include "review_provider.hpp"
+#include <lease/lease.hpp>
 
 namespace pal::native_v1::bootstrap {
 // Host owns the physical queue transport, the image owns only the language
@@ -8,6 +10,7 @@ namespace pal::native_v1::bootstrap {
 class LanguagePortFactory {
 public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept = 0;
+  virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -15,7 +18,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 3;
+inline constexpr std::uint32_t physical_language_abi = 4;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;
@@ -27,7 +30,21 @@ struct PythonProviderRegistration {
   std::string provider, version, module;
   std::vector<std::string> kinds;
 };
+struct ReviewProviderRegistration {
+  std::string provider, module;
+};
+// One stable language image owner, independent of its individual
+// physical channel and storage plugin facades.
+struct LanguageComposition {
+  std::vector<PythonProviderRegistration> registrations;
+  std::vector<channel::ExternalChannelKind> kinds;
+  std::optional<ReviewProviderRegistration> review;
+  std::unique_ptr<LanguagePortFactory> ports;
+};
 enum class LanguageRegistryCode { invalid, conflicting, allocation };
-using LanguageFactory = std::variant<ExternalChannelFactory, LanguageRegistryCode>;
-LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration>, std::unique_ptr<LanguagePortFactory>) noexcept;
+using LanguageFactory = std::variant<LanguageComposition, LanguageRegistryCode>;
+LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration>, std::unique_ptr<LanguagePortFactory>,
+                                                 std::optional<ReviewProviderRegistration> = {}) noexcept;
+using LanguageHostAccess = lease::access::exclusive_access<LanguagePortFactory>;
+std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess) noexcept;
 }

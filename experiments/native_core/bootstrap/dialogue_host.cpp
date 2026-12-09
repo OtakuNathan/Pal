@@ -383,6 +383,21 @@ ConfigurationReply HumanDialogueHost::finish_text_cache(std::uint64_t ticket, Ca
   return impl_->settle_configuration(receipt());
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
+std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_selection() const noexcept {
+  if(!impl_->on_owner()) return {};
+  namespace l3 = memory::l3_inventory;
+  auto observed = l3::providers(impl_->root, impl_->guard.directory());
+  auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
+  if(!selected) return {};
+  auto const& config = impl_->storage_configuration;
+  return ReviewProviderSelection{impl_->root,
+                                 "sqlite_vec_l3",
+                                 std::move(selected->generation),
+                                 {config.embedding_ollama_model_name, config.embedding_model_revision, config.embedding_text_processing_version,
+                                  config.embedding_ollama_keep_alive, config.embedding_ollama_local_base_url, config.embedding_ollama_remote_base_urls,
+                                  config.embedding_ollama_local_timeout_seconds, config.embedding_ollama_remote_timeout_seconds,
+                                  config.embedding_ollama_fallback_cooldown_seconds}};
+}
 ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) {
   if(!impl_->admitted()) return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(query);

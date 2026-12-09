@@ -1,6 +1,7 @@
 #include "python_human_queue.hpp"
 #include "portal/backends/python_api.h"
 #include <limits>
+#include <array>
 #include <cstdio>
 #include <thread>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
@@ -10,6 +11,7 @@
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
 namespace h = pal::native_v1::history;
+namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
 namespace {
 using Backend = py_backend;
@@ -47,6 +49,50 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<b::ReviewEmbeddingConfiguration> {
+  static PyObject* to(context_t& ctx, b::ReviewEmbeddingConfiguration value) {
+    Ref urls(PyTuple_New(static_cast<Py_ssize_t>(value.remote_urls.size())), Backend::ref_policy::owned);
+    if(!urls) return nullptr;
+    for(std::size_t i = 0; i < value.remote_urls.size(); ++i) {
+      auto* url = Backend::converter<std::string>::to(ctx, std::move(value.remote_urls[i]));
+      if(!url) return nullptr;
+      PyTuple_SET_ITEM(urls.get(), static_cast<Py_ssize_t>(i), url);
+    }
+    return Py_BuildValue(
+        "(NNNNNNddd)", Backend::converter<std::string>::to(ctx, std::move(value.model)), Backend::converter<std::string>::to(ctx, std::move(value.revision)),
+        Backend::converter<std::string>::to(ctx, std::move(value.processing)), Backend::converter<std::string>::to(ctx, std::move(value.keep_alive)),
+        Backend::converter<std::string>::to(ctx, std::move(value.local_url)), urls.release(), value.local_timeout, value.remote_timeout, value.cooldown);
+  }
+};
+template <> struct py_backend::converter<review::FacetRequest> {
+  static PyObject* to(context_t& ctx, review::FacetRequest value) {
+    Ref refs(PyTuple_New(static_cast<Py_ssize_t>(value.refs.size())), Backend::ref_policy::owned);
+    if(!refs) return nullptr;
+    for(std::size_t i = 0; i < value.refs.size(); ++i) {
+      auto* ref = Backend::converter<std::string>::to(ctx, std::move(value.refs[i]));
+      if(!ref) return nullptr;
+      PyTuple_SET_ITEM(refs.get(), static_cast<Py_ssize_t>(i), ref);
+    }
+    return Py_BuildValue("(INNNNN)", static_cast<unsigned>(value.kind), Backend::converter<std::string>::to(ctx, std::move(value.provider)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.batch)), Backend::converter<std::string>::to(ctx, std::move(value.source)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.requests)), refs.release());
+  }
+};
+template <> struct py_backend::converter<review::FacetReply> {
+  static optional<review::FacetReply> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    if(!code || *code > static_cast<unsigned>(review::FacetCode::unavailable)) return {};
+    std::array<std::string, 5> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto value = string_value(ctx, PyTuple_GET_ITEM(row, static_cast<Py_ssize_t>(i + 1)));
+      if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
+      fields[i] = std::move(*value);
+    }
+    return review::FacetReply{
+        static_cast<review::FacetCode>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), std::move(fields[4])};
+  }
+};
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false;
@@ -219,6 +265,32 @@ public:
     return clean;
   }
 };
+class PythonReviewOperation final : public ReviewProviderOperation {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonReviewOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  review::FacetReply invoke(review::FacetRequest request) noexcept override {
+    review::FacetReply unavailable{review::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider operation unavailable or unconfirmed."};
+    if(request.provider != selection_.provider) return unavailable;
+    return checked(std::move(unavailable), [&] {
+      auto module = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(module);
+      return portal::call_review_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
+    });
+  }
+};
+class PythonReviewFactory final : public ReviewProviderFactory {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonReviewFactory(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  std::unique_ptr<ReviewProviderOperation> make() noexcept override {
+    return std::unique_ptr<ReviewProviderOperation>(new(std::nothrow) PythonReviewOperation(module_, selection_));
+  }
+};
 // Lazy image-owned interpreter. The native physical owner lane invokes
 // both creation and retirement. The injected test host may instead borrow
 // its explicitly initialized interpreter.
@@ -268,6 +340,16 @@ public:
   std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept override {
     if(!initialize()) return {};
     return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket)));
+  }
+  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection) noexcept override {
+    if(!initialize()) return {};
+    if(!checked(false, [&] {
+         auto name = module.c_str();
+         auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
+         return true;
+       }))
+      return {};
+    return std::unique_ptr<ReviewProviderFactory>(new(std::nothrow) PythonReviewFactory(std::move(module), std::move(selection)));
   }
   bool retire(bool all_joined) noexcept override {
     if(!options_) return all_joined;

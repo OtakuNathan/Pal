@@ -1,4 +1,5 @@
 #pragma once
+#include "review_provider.hpp"
 #include "dialogue_session.hpp"
 #include "../channel/local_endpoint.hpp"
 #include "bundle_deployment.hpp"
@@ -113,6 +114,7 @@ public:
   [[nodiscard]] ConfigurationStep resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake);
   [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();
+  [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
   [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;
 };

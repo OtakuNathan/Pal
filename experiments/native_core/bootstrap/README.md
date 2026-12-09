@@ -2356,18 +2356,49 @@ cross the wire. A selection with a wrong scope, stale revision, unknown
 token or wrong input set cannot mutate the draft. Reopening replaces
 the old binding; a retired or evicted card must be reopened. The
 existing Review coordinator handles manual editing, accept/reject,
-final human approval and empty-batch completion. Final approval of a
-nonempty batch is durable, but does not imply provider submission.
-Authorized drafts requiring reconciliation report the unavailable
-provider receipt rather than submitting or fabricating a receipt.
+final human approval and empty-batch completion. With an exact bound
+L3 provider, the same human submit/retry transaction invokes the
+provider-owned batch operation through Portal and settles its durable
+receipt. Without it, approval is durable but does not imply submission.
+An unconfirmed receipt is not automatically resent; reopen reconciles
+the matching durable batch receipt. Source dependencies require the
+original producer verifier and cannot be guessed by the SQLite
+provider.
 A queued external physical adapter may explicitly opt into the
 same detached interactive presentation. Its typed open-queue receipt
 declares the capability; the legacy integer receipt means unsupported.
 Only normalized authenticated interaction selections cross Portal,
 not action arguments. Non-opted-in adapters receive read-only review
 text with an explicit unsupported-interaction notice. The optional
-language image ABI is 3. Production provider mounting and the actual
-L3 review provider port remain separate open gates.
+language image ABI is 4. The common Resident, rather than the
+Channel group, owns the image lifetime. All physical channels and any
+in-flight FF review operation must join before interpreter retirement.
+
+The optional descriptor schema 2 adds one explicit review registration
+to the existing `providers` array (which may now be empty):
+
+~~~json
+{
+  "schema": 2,
+  "python_executable": "/absolute/path/to/venv/bin/python",
+  "search_paths": ["/absolute/path/to/pal/src"],
+  "providers": [],
+  "review_provider": {
+    "provider": "sqlite_vec_l3",
+    "module": "pal.plugins.l3.native_review_facade"
+  }
+}
+~~~
+
+Native startup observes the committed SQLite generation with the actual
+runtime-root lease and copies its own immutable embedding config into
+the provider factory. The scoped plugin operation opens the existing
+repository generation on the FF worker and reuses its ordinary atomic
+mutation/receipt implementation. Receipt lookup is read-only and does
+not provision storage; final approval is not inferred from a provider
+receipt. The extension never constructs Python MemoryService or L2.
+Production plugin composition, broader Memory service operations and
+the producer-specific source verifier remain open.
 
 The common owner retains the runtime/root lease until the exact FF
 receipt, even if a shutdown interrupts the human reply. Such a shutdown

@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto* thread = PyEval_SaveThread();
-  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, std::get<b::ExternalChannelFactory>(std::move(factory)));
+  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, {}, std::get<b::LanguageComposition>(std::move(factory)));
   PyEval_RestoreThread(thread);
   auto final = Py_FinalizeEx();
   return code == b::ResidentBootstrapCode::clean && final == 0 ? 0 : 1;
