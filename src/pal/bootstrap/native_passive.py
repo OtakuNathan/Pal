@@ -34,6 +34,7 @@ from pal.memory.native_review_store import NativeReviewStoreFactory
 from pal.memory.native_review_state import NativeReviewStatePolicy
 from pal.shared.native_ports import NativePortRegistry
 from pal.plugins.native_data import NativePluginDataFactory
+from pal.channel.native_data import NativeChannelDataFactory
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,7 @@ class NativePassiveOwners:
     memory_review_policy: NativeReviewStatePolicy
     checklist_factory: Callable[[], NativeChecklistService]
     plugin_data_factory: NativePluginDataFactory
+    channel_data_factory: NativeChannelDataFactory
 
     @classmethod
     def bind(cls, module: object, root: Path) -> NativePassiveOwners:
@@ -88,9 +90,10 @@ class NativePassiveOwners:
         memory_review_policy = NativeReviewStatePolicy(module)
         checklist_factory = native_checklist_factory(module)
         plugin_data_factory = NativePluginDataFactory(module)
+        channel_data_factory = NativeChannelDataFactory(module)
         configuration = NativeRuntimeConfiguration(module, str(root / "config.toml"))
         user_route = NativeUserRoute(module, str(root))
         identity_factory = native_identity_service_factory(module)
         return cls(configuration, identity_factory, ports, configuration_operations, control_lexer, control_routes, modules, publications, lifecycles,
                    prompt_fragments, hubs, buffer_factory, user_route, memory_metadata, memory_fence, memory_catalogue, memory_generation,
-                   memory_candidates, memory_providers, memory_review_store_factory, memory_review_policy, checklist_factory, plugin_data_factory)
+                   memory_candidates, memory_providers, memory_review_store_factory, memory_review_policy, checklist_factory, plugin_data_factory, channel_data_factory)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pal.artifact import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
 from pal.channel import ChannelEndpointRepository
+from pal.channel.native_data import NativeChannelEndpointRepository, EndpointRecord
 from pal.channel.endpoints import DEFAULT_SOCKET_FILENAME
 from pal.foundation import PalV2Database
 from pal.identity import IdentityRepository
@@ -59,7 +60,7 @@ def default_channel_endpoints(runtime_root: Path) -> tuple[dict[str, object], ..
     )
 
 
-def ensure_recovery_socket_channel(repository: ChannelEndpointRepository, runtime_root: Path) -> ChannelEndpointModel:
+def ensure_recovery_socket_channel(repository: ChannelEndpointRepository | NativeChannelEndpointRepository, runtime_root: Path) -> ChannelEndpointModel | EndpointRecord:
     payload = dict(default_channel_endpoints(runtime_root)[0])
     existing_binding = repository.find_by_binding(
         channel_kind=str(payload["channel_kind"]),
@@ -181,12 +182,13 @@ class WizardService(WizardServicePort):
         database.initialize(ALL_MODELS)
         return database
 
-    def seed_defaults(self, registration: PalRegistration) -> None:
+    def seed_defaults(self, registration: PalRegistration, *,
+                      channel_repository: ChannelEndpointRepository | NativeChannelEndpointRepository | None = None) -> None:
         # Wizard owns first-run provisioning. Initial persona and endpoint
         # truth are written before Pal composes its in-process runtime.
         _ = registration
         IdentityRepository().ensure_defaults()
-        channel_repository = ChannelEndpointRepository()
+        channel_repository = channel_repository if channel_repository is not None else ChannelEndpointRepository()
         ensure_recovery_socket_channel(channel_repository, registration.runtime.runtime_root)
         LLMEndpointRepository().ensure_defaults(DEFAULT_LLM_ENDPOINTS)
         WebSearchProviderRepository().ensure_defaults(DEFAULT_WEB_SEARCH_PROVIDERS)

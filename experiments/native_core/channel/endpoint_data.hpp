@@ -1,0 +1,317 @@
+#pragma once
+#include "pal_native/sqlite_helpers.hpp"
+#include "../persistence/legacy_display.hpp"
+#include <nlohmann/json.hpp>
+#include <array>
+#include <variant>
+#include <vector>
+#include <algorithm>
+
+namespace pal::native_v1::channel::endpoint_data {
+// Fixed channel record operations: metadata only, no transport or reply authority.
+enum class Code { ok, invalid, unavailable, busy, storage };
+enum class Extent { not_applied, committed, rolled_back, unknown };
+struct Status {
+  Code code = Code::ok;
+  int system{}, cleanup{};
+  Extent extent = Extent::not_applied;
+  bool ok() const noexcept { return code == Code::ok; }
+};
+struct Row {
+  std::string id, kind, binding;
+  bool enabled = true;
+  std::optional<std::int64_t> max_chars;
+  std::optional<std::string> parse_mode;
+  bool segment = false, preserve = true, typing = false, receipt = false, edit = false;
+  std::string metadata = "{}", policy = "{}", created, updated;
+  std::optional<std::string> detached;
+};
+struct Get {
+  std::string id;
+};
+struct List {
+  std::optional<std::string> kind;
+  bool enabled_only;
+};
+struct Find {
+  std::string kind, binding;
+};
+struct Patch {
+  std::string id, timestamp;
+  std::optional<std::string> kind, binding;
+  std::optional<bool> enabled;
+  std::optional<std::optional<std::int64_t>> max_chars;
+  std::optional<std::optional<std::string>> parse_mode;
+  std::optional<bool> segment, preserve, typing, receipt, edit;
+  std::optional<std::string> metadata, policy;
+  std::optional<std::optional<std::string>> detached;
+};
+struct Enabled {
+  std::string id, timestamp;
+  bool value;
+};
+struct Attached {
+  std::string id, timestamp;
+  std::optional<std::string> detached;
+};
+struct Merge {
+  std::string id, timestamp, metadata;
+};
+using Command = std::variant<Get, List, Find, Patch, Enabled, Attached, Merge>;
+struct Reply {
+  Status status{};
+  std::vector<Row> rows;
+};
+namespace json = persistence::legacy_display;
+inline bool text(std::string_view value, bool required = true) { return (!required || !value.empty()) && value.find('\0') == value.npos; }
+inline std::optional<json::Node> object(std::string_view value) {
+  auto result = json::parse(value);
+  if(!result || result->kind != json::Kind::object || result->children.size() != result->keys.size()) return {};
+  for(std::size_t i = 0; i < result->keys.size(); ++i)
+    if(std::find(result->keys.begin(), result->keys.begin() + i, result->keys[i]) != result->keys.begin() + i) return {};
+  return result;
+}
+inline std::optional<std::string> merge(std::string base, std::string incoming) {
+  auto before = object(base), patch = object(incoming);
+  if(!before || !patch) return {};
+  std::string out = "{";
+  bool first = true;
+  auto add = [&](std::string key, std::string_view raw, json::Node const& node) {
+    if(!first) out += ',';
+    first = false;
+    out += nlohmann::ordered_json(key).dump();
+    out += ':';
+    out += raw.substr(node.first, node.last - node.first);
+  };
+  for(std::size_t i = 0; i < before->keys.size(); ++i) {
+    auto const& key = before->keys[i];
+    auto found = std::find(patch->keys.begin(), patch->keys.end(), key);
+    if(found == patch->keys.end()) add(key, base, before->children[i]);
+    else add(key, incoming, patch->children[found - patch->keys.begin()]);
+  }
+  for(std::size_t i = 0; i < patch->keys.size(); ++i)
+    if(std::find(before->keys.begin(), before->keys.end(), patch->keys[i]) == before->keys.end()) add(patch->keys[i], incoming, patch->children[i]);
+  out += '}';
+  return out;
+}
+inline Status failure(int code) {
+  int primary = code & 0xff;
+  return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, code};
+}
+inline constexpr char columns[] =
+    "endpoint_id,channel_kind,binding_key,enabled,max_message_chars,preferred_parse_mode,"
+    "segment_by_default,preserve_code_blocks,supports_typing,supports_receipt_marker,supports_message_edit,binding_metadata,send_policy_blob,created_at,updated_at,detached_at";
+inline std::optional<Row> read(sqlite3_stmt* stmt) {
+  std::array<sqlite::Column, 9> values;
+  constexpr int indices[]{0, 1, 2, 5, 11, 12, 13, 14, 15};
+  for(std::size_t i = 0; i < values.size(); ++i) {
+    values[i] = sqlite::column_text(stmt, indices[i]);
+    if(!values[i].valid || (!values[i].value && i != 3 && i != 8)) return {};
+  }
+  std::array<bool, 6> flags;
+  constexpr int flag_indices[]{3, 6, 7, 8, 9, 10};
+  for(std::size_t i = 0; i < flags.size(); ++i) {
+    if(sqlite3_column_type(stmt, flag_indices[i]) != SQLITE_INTEGER) return {};
+    auto n = sqlite3_column_int64(stmt, flag_indices[i]);
+    if(n != 0 && n != 1) return {};
+    flags[i] = n != 0;
+  }
+  std::optional<std::int64_t> limit;
+  if(sqlite3_column_type(stmt, 4) == SQLITE_INTEGER) limit = sqlite3_column_int64(stmt, 4);
+  else if(sqlite3_column_type(stmt, 4) != SQLITE_NULL) return {};
+  if(!text(*values[0].value) || !text(*values[1].value) || !text(*values[2].value, false) || !object(*values[4].value) || !object(*values[5].value)) return {};
+  return Row{std::move(*values[0].value),
+             std::move(*values[1].value),
+             std::move(*values[2].value),
+             flags[0],
+             limit,
+             std::move(values[3].value),
+             flags[1],
+             flags[2],
+             flags[3],
+             flags[4],
+             flags[5],
+             std::move(*values[4].value),
+             std::move(*values[5].value),
+             std::move(*values[6].value),
+             std::move(*values[7].value),
+             std::move(values[8].value)};
+}
+class Owner final {
+  using Param = std::variant<std::string, std::int64_t, std::nullptr_t>;
+  using Params = std::vector<Param>;
+  std::string path_;
+  static Param optional(std::optional<std::string> value) { return value ? Param(std::move(*value)) : Param(nullptr); }
+  static Param optional(std::optional<std::int64_t> value) { return value ? Param(*value) : Param(nullptr); }
+  static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, std::string sql, Params values = {}) {
+    sqlite3_stmt* raw = nullptr;
+    auto code = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
+    sqlite::Statement stmt(raw);
+    if(code != SQLITE_OK) return failure(code);
+    for(std::size_t i = 0; i < values.size(); ++i) {
+      code = std::visit(
+          [&](auto value) {
+            using T = decltype(value);
+            if constexpr(std::is_same_v<T, std::string>) return sqlite::bind_text(raw, int(i + 1), value);
+            else if constexpr(std::is_same_v<T, std::int64_t>) return sqlite3_bind_int64(raw, int(i + 1), value);
+            else return sqlite3_bind_null(raw, int(i + 1));
+          },
+          std::move(values[i]));
+      if(code != SQLITE_OK) return failure(code);
+    }
+    return stmt;
+  }
+  std::variant<sqlite::Database, Status> open() const {
+    sqlite3* raw = nullptr;
+    auto code = sqlite3_open_v2(path_.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
+    sqlite::Database db(raw);
+    if(code != SQLITE_OK) return failure(code);
+    if((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK) return failure(code);
+    return db;
+  }
+  static Reply query(sqlite3* db, std::string where, Params params = {}) {
+    auto prepared =
+        prepare(db, std::string("SELECT ") + columns + " FROM channel_endpoints " + where + " ORDER BY channel_kind COLLATE BINARY,endpoint_id COLLATE BINARY",
+                std::move(params));
+    if(auto* error = std::get_if<Status>(&prepared)) return {*error};
+    auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+    Reply result;
+    int code;
+    while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+      auto row = read(stmt.get());
+      if(!row) return {{Code::invalid}};
+      result.rows.push_back(std::move(*row));
+    }
+    return code == SQLITE_DONE ? std::move(result) : Reply{failure(code)};
+  }
+  static Reply lookup(sqlite3* db, std::string id) {
+    auto got = query(db, "WHERE endpoint_id=?1", {std::move(id)});
+    if(got.rows.size() > 1) return {{Code::invalid}};
+    return got;
+  }
+  static Reply rollback(sqlite3* db, Reply result, bool commit = false) {
+    if(sqlite3_get_autocommit(db)) {
+      result.status.extent = commit ? Extent::unknown : Extent::rolled_back;
+      return result;
+    }
+    auto code = sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    if(code == SQLITE_OK) result.status.extent = Extent::rolled_back;
+    else {
+      result.status.cleanup = code;
+      result.status.extent = Extent::unknown;
+    }
+    return result;
+  }
+  template <class Work> static Reply transaction(sqlite3* db, Work work) {
+    auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    if(code != SQLITE_OK) return {failure(code)};
+    auto result = work();
+    if(!result.status.ok()) return rollback(db, std::move(result));
+    code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+    if(code != SQLITE_OK) return rollback(db, {failure(code)}, true);
+    result.status.extent = Extent::committed;
+    return result;
+  }
+  static Reply save(sqlite3* db, Row value) {
+    auto id = value.id;
+    auto prepared = prepare(
+        db,
+        std::string("INSERT INTO channel_endpoints(") + columns +
+            ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) "
+            "ON CONFLICT(endpoint_id) DO UPDATE SET channel_kind=excluded.channel_kind,binding_key=excluded.binding_key,enabled=excluded.enabled,"
+            "max_message_chars=excluded.max_message_chars,preferred_parse_mode=excluded.preferred_parse_mode,segment_by_default=excluded.segment_by_default,"
+            "preserve_code_blocks=excluded.preserve_code_blocks,supports_typing=excluded.supports_typing,supports_receipt_marker=excluded.supports_receipt_marker,"
+            "supports_message_edit=excluded.supports_message_edit,binding_metadata=excluded.binding_metadata,send_policy_blob=excluded.send_policy_blob,"
+            "updated_at=excluded.updated_at,detached_at=excluded.detached_at",
+        {std::move(value.id), std::move(value.kind), std::move(value.binding), std::int64_t(value.enabled), optional(value.max_chars),
+         optional(std::move(value.parse_mode)), std::int64_t(value.segment), std::int64_t(value.preserve), std::int64_t(value.typing),
+         std::int64_t(value.receipt), std::int64_t(value.edit), std::move(value.metadata), std::move(value.policy), std::move(value.created),
+         std::move(value.updated), optional(std::move(value.detached))});
+    if(auto* error = std::get_if<Status>(&prepared)) return {*error};
+    auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+    auto code = sqlite3_step(stmt.get());
+    if(code != SQLITE_DONE) return {failure(code)};
+    stmt.reset();
+    auto result = lookup(db, std::move(id));
+    if(result.status.ok() && result.rows.size() != 1) return {{Code::invalid}};
+    return result;
+  }
+  static void patch(Row& row, Patch value) {
+    if(value.kind) row.kind = std::move(*value.kind);
+    if(value.binding) row.binding = std::move(*value.binding);
+    if(value.enabled) row.enabled = *value.enabled;
+    if(value.max_chars) row.max_chars = *value.max_chars;
+    if(value.parse_mode) row.parse_mode = std::move(*value.parse_mode);
+    if(value.segment) row.segment = *value.segment;
+    if(value.preserve) row.preserve = *value.preserve;
+    if(value.typing) row.typing = *value.typing;
+    if(value.receipt) row.receipt = *value.receipt;
+    if(value.edit) row.edit = *value.edit;
+    if(value.metadata) row.metadata = std::move(*value.metadata);
+    if(value.policy) row.policy = std::move(*value.policy);
+    if(value.detached) row.detached = std::move(*value.detached);
+  }
+
+public:
+  Status configure(std::string path) {
+    if(!text(path)) return {Code::invalid};
+    path_ = std::move(path);
+    auto candidate = open();
+    if(auto* error = std::get_if<Status>(&candidate)) return *error;
+    auto db = std::get<sqlite::Database>(std::move(candidate));
+    auto prepared = prepare(db.get(), std::string("SELECT ") + columns + " FROM channel_endpoints LIMIT 0");
+    if(auto* error = std::get_if<Status>(&prepared)) return *error;
+    return {};
+  }
+  Reply apply(Command command) {
+    auto candidate = open();
+    if(auto* error = std::get_if<Status>(&candidate)) return {*error};
+    auto db = std::get<sqlite::Database>(std::move(candidate));
+    auto* raw = db.get();
+    return std::visit(
+        [&](auto value) -> Reply {
+          using T = decltype(value);
+          if constexpr(std::is_same_v<T, List>) {
+            if(value.kind && !value.kind->empty())
+              return query(raw, value.enabled_only ? "WHERE enabled=1 AND channel_kind=?1" : "WHERE channel_kind=?1", {std::move(*value.kind)});
+            return query(raw, value.enabled_only ? "WHERE enabled=1" : "");
+          } else if constexpr(std::is_same_v<T, Find>) {
+            if(!text(value.kind) || !text(value.binding, false)) return {{Code::invalid}};
+            auto result = query(raw, "WHERE channel_kind=?1 AND binding_key=?2", {std::move(value.kind), std::move(value.binding)});
+            if(result.status.ok() && result.rows.size() > 1) return {{Code::invalid}};
+            return result;
+          } else {
+            if(!text(value.id)) return {{Code::invalid}};
+            if constexpr(std::is_same_v<T, Get>) return lookup(raw, std::move(value.id));
+            else {
+              if(!text(value.timestamp)) return {{Code::invalid}};
+              return transaction(raw, [&]() -> Reply {
+                auto got = lookup(raw, value.id);
+                if(!got.status.ok()) return got;
+                if(got.rows.empty() && !std::is_same_v<T, Patch>) return {};
+                Row row = got.rows.empty() ? Row{} : std::move(got.rows.front());
+                if(got.rows.empty()) {
+                  row.id = value.id;
+                  row.created = value.timestamp;
+                }
+                row.updated = value.timestamp;
+                if constexpr(std::is_same_v<T, Patch>) {
+                  if(got.rows.empty() && (!value.kind || !value.binding)) return {{Code::invalid}};
+                  patch(row, std::move(value));
+                } else if constexpr(std::is_same_v<T, Enabled>) row.enabled = value.value;
+                else if constexpr(std::is_same_v<T, Attached>) row.detached = std::move(value.detached);
+                else {
+                  auto combined = merge(row.metadata, std::move(value.metadata));
+                  if(!combined) return {{Code::invalid}};
+                  row.metadata = std::move(*combined);
+                }
+                if(!text(row.kind) || !text(row.binding, false) || !object(row.metadata) || !object(row.policy)) return {{Code::invalid}};
+                return save(raw, std::move(row));
+              });
+            }
+          }
+        },
+        std::move(command));
+  }
+};
+}

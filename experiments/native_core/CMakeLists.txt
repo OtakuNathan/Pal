@@ -614,6 +614,15 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_options(native_plugin_data_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_plugin_data_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
             add_test(NAME native_plugin_data_test COMMAND native_plugin_data_driver)
+            add_executable(native_channel_data_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/channel_data_driver.cpp)
+            target_include_directories(native_channel_data_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/channel ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_channel_data_driver PRIVATE pal_native_legacy_display nlohmann_json::nlohmann_json SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_compile_options(native_channel_data_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_channel_data_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+            add_test(NAME native_channel_data_test COMMAND native_channel_data_driver)
         endif()
     endif()
     if(PAL_NATIVE_BUILD_LIVE)

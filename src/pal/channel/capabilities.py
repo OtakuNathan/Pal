@@ -35,6 +35,7 @@ from pal.channel.provider_manager import (
     recovery_socket_path,
 )
 from pal.channel.repository import ChannelEndpointRepository
+from pal.channel.native_data import NativeChannelEndpointRepository, EndpointRecord
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.source import ChannelEventSource
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerResult, lifecycle_owner_not_found
@@ -70,7 +71,7 @@ class ChannelEndpointTarget:
     binding_key: str
     enabled: bool
     attached: bool
-    model: ChannelEndpointModel | None = None
+    model: ChannelEndpointModel | EndpointRecord | None = None
     runtime_endpoint: ChannelEndpointBase | None = None
     state_error: str = ""
 
@@ -128,7 +129,7 @@ class ChannelIntrospectionProvider:
     # keeps the tree aligned with the "parent manages direct children only"
     # rule from the Capability Forest constitution.
     runtime: ChannelRuntime
-    repository: ChannelEndpointRepository
+    repository: ChannelEndpointRepository | NativeChannelEndpointRepository
     runtime_root: Path | None = None
     provider_manager: ChannelEndpointProviderManager | None = None
     main_context: MainContext | None = None
@@ -865,13 +866,14 @@ def register_with_core(
     *,
     runtime_root: Path | None = None,
     endpoint_factories: Any = None,
+    endpoint_repository: ChannelEndpointRepository | NativeChannelEndpointRepository | None = None,
 ) -> ModuleHandle:
     from pal.channel.ingress import ChannelIngressCompiler
 
     runtime.ingress_compiler = ChannelIngressCompiler(
         artifact_manager_provider=lambda: context.port_registry.get("artifact:artifact"),
     )
-    repository = ChannelEndpointRepository()
+    repository = endpoint_repository if endpoint_repository is not None else ChannelEndpointRepository()
     provider_manager = build_default_channel_provider_manager(
         runtime=runtime,
         repository=repository,

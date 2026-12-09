@@ -11269,3 +11269,57 @@ The independent complete production graph, plugin lifecycle business
 owner and extension composition are still open; the production source
 gate still detects 18 old construction/effect sites. No activation,
 push or remote CI.
+
+### Actual native endpoint configuration and startup data-owner transfer
+
+The selected Native bootstrap now binds ChannelData ABI 1 before
+provisioning. One typed FF owner consumes the established channel
+endpoint table and its unique binding constraint. Its fixed operations
+own partial upsert/defaults, lookup/list, persisted enabled/detached
+facts, and atomic shallow binding metadata merge. Omitted versus
+explicitly null nullable fields have distinct typed representations.
+Provider-private JSON content remains opaque and preserves arbitrary
+width values; the merge retains member lexemes rather than routing
+numbers through binary64. Duplicate binding and malformed post-write
+row failures roll back the full SQLite transaction, retaining explicit
+storage extent. The port contains no transport invocation, reply
+authority, new channel authorization or model operation.
+
+Actual cold native open_runtime transfers the exact selected repository
+to the actual ChannelEndpointProviderManager and channel introspection
+facade. Both existing and fresh private roots use that owner for the
+recovery endpoint/default record; an already configured recovery binding
+retains its original endpoint identity. Direct composition also creates
+one Native endpoint owner. The data owner stays alive until complete
+resident shutdown; no portable row owner is created or called in
+the selected Native startup. Explicit portable setup remains separate.
+The prior PluginData FF storage lane is now a shared typed fixed-storage
+lane, not an additional business owner; the PluginData ABI and
+behavior are unchanged.
+
+The actual rich Release Portal edge and the two independent
+exception-disabled Lease-checked data drivers rebuilt. 96 focused
+actual channel/plugin data, native bootstrap, provider fixture, local
+runtime, and architecture tests passed. Both CTests passed, including
+the transactional unique-binding failure, malformed post-update rollback,
+concurrent disjoint metadata merges and portable/native value handoff.
+Two actual public-style private open_runtime fixtures (fresh and
+preexisting) forbid all portable endpoint repository construction/
+operations, assert a single exact owner in the real manager and
+verify its shutdown. The new owner is not merely a diagnostic helper.
+Mypy passed 127 source files. The existing generated Hub and Delivery
+relations and actual TLC passed seven positive models and eighteen
+expected mutant counterexamples; no new lifecycle topology.
+
+Both independent data drivers passed unsuppressed Valgrind, as did
+one and 32 complete actual CPython/Portal endpoint-owner lifetimes,
+with zero definite/indirect/possible loss and zero reported access
+errors. These are data-owner checks, not full provider-runtime leak
+certification. Logs under
+`build/native-resident-cutover-direct/*-data-shared-lane-memcheck.log`
+and `build/native-resident-cutover-full/channel-data-portal-*-memcheck.log`.
+
+Channel transport and provider lifecycle logic remain at their existing
+boundaries. The independent complete production graph/source gate
+remains unadmitted with 18 legacy construction/effect sites. No
+production activation, push or remote CI.

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pal.bootstrap import StubRuntimeHandle, compose_runtime
 from pal.channel import ChannelEndpointRepository
+from pal.channel.native_data import NativeChannelEndpointRepository
 from pal.core.debug_dump import write_runtime_debug_dump
 from pal.core.native_host import NativeCoreHost
 from pal.core.native_backend import NativeDrainError
@@ -54,6 +55,7 @@ def _ensure_plugin_layout(runtime_root: Path, wizard: WizardService, registratio
 
 def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntimeHandle:
     startup = None
+    native_channel_data: NativeChannelEndpointRepository | None = None
     if native_core:
         from pal.bootstrap.native_startup import NativeStartupSelection
         startup = NativeStartupSelection.select(runtime_root)
@@ -68,11 +70,24 @@ def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntim
         )
         database = wizard.create_database(registration)
         _ensure_plugin_layout(runtime_root, wizard, registration)
-        channel_repository = ChannelEndpointRepository()
+        if startup is not None:
+            native_channel_data = startup.passive.channel_data_factory(registration.runtime.db_path)
+        channel_repository = native_channel_data if native_channel_data is not None else ChannelEndpointRepository()
         had_channel_endpoints = bool(channel_repository.list_all())
         ensure_recovery_socket_channel(channel_repository, runtime_root)
         if not had_channel_endpoints:
-            wizard.seed_defaults(registration)
+            if native_channel_data is None:
+                wizard.seed_defaults(registration)
+            else:
+                wizard.seed_defaults(registration, channel_repository=native_channel_data)
+    elif startup is not None:
+        registration = wizard.provision_runtime(
+            display_name="PalV2 Stub", runtime_root=runtime_root,
+            db_filename=DEFAULT_DB_FILENAME, pal_entrypoint=DEFAULT_PAL_ENTRYPOINT,
+        )
+        database = wizard.create_database(registration)
+        native_channel_data = startup.passive.channel_data_factory(registration.runtime.db_path)
+        wizard.seed_defaults(registration, channel_repository=native_channel_data)
     else:
         provisioned = wizard.provision_stub_runtime(runtime_root)
         registration = provisioned.registration
@@ -83,6 +98,7 @@ def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntim
         database=database,
         native_core=native_core,
         _native_startup=startup,
+        _native_channel_data=native_channel_data,
     )
 
 

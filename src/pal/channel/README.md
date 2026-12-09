@@ -34,6 +34,17 @@ Exposes:
 - `ChannelEventSource`
 - `QueuedReply`
 
+The selected Native bootstrap binds the fixed endpoint data contract
+(ABI 1). The one FF data owner is transferred from cold startup/recovery
+configuration into the actual channel provider manager and its existing
+repository facade. It owns endpoint upsert/lookup, enabled and detached
+persistence, and transactional shallow binding-metadata merges. Records
+are detached values, not ORM entities, provider handles or delivery
+authority. Opaque provider fields remain local, including wide JSON
+integers. Missing/invalid storage and conflicts refuse with explicit
+storage extent; no additional provider access or authorization is
+introduced. The portable setup/repository remains a separate path.
+
 Interaction rule:
 - channel normalizes external ingress before it reaches `PalCore`
 - every endpoint receives the same provider-neutral stream events. TTY and the

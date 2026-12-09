@@ -1141,6 +1141,17 @@ BEGIN_CLASS(pal_live, PluginData)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Fixed endpoint persistence; no provider delivery interface.
+BEGIN_CLASS(pal_live, ChannelData)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::endpoint_data::Status)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::endpoint_data::Reply, ::pal::native_v1::channel::endpoint_data::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Existing durable identity tables, owned by a cold FF storage lane.
 BEGIN_CLASS(pal_live, IdentityRepository)
     DECL_CONSTRUCTOR(std::string)

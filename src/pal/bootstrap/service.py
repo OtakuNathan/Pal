@@ -42,6 +42,7 @@ from pal.llm.secret_store import EncryptedFileSecretStore
 from pal.memory import L3ProviderSelector, MemoryService, register_with_core as register_memory_with_core
 from pal.plugins.host import PluginHost
 from pal.plugins.repository import PluginBundleRepository
+from pal.channel.native_data import NativeChannelEndpointRepository
 from pal.shared.text_search import warmup_jieba
 from pal.wizard import PalRegistration, WizardService
 
@@ -126,6 +127,8 @@ class StubRuntimeHandle:
         self.core.context.execution_runtime.lifecycle_gate.close()
         if self.plugin_host.native_data is not None:
             self.plugin_host.native_data.close()
+        if isinstance(self.channel_provider_manager.repository, NativeChannelEndpointRepository):
+            self.channel_provider_manager.repository.close()
         self.database.close()
         if drain_error is not None:
             raise drain_error
@@ -138,6 +141,7 @@ def compose_runtime(
     database: PalV2Database,
     native_core: bool = False,
     _native_startup: NativeStartupSelection | None = None,
+    _native_channel_data: NativeChannelEndpointRepository | None = None,
 ) -> StubRuntimeHandle:
     # Bootstrap only wires the in-process runtime graph. Any first-run
     # provisioning and database-file ownership live in wizard.
@@ -158,6 +162,11 @@ def compose_runtime(
     history_bindings = _native_startup.history if _native_startup is not None else None
     model_data_contract = _native_startup.model_data if _native_startup is not None else None
     passive = _native_startup.passive if _native_startup is not None else None
+    if _native_channel_data is not None and (passive is None or _native_channel_data.closed
+            or _native_channel_data.database_path != registration.runtime.db_path.resolve()):
+        raise RuntimeError("native channel data owner does not match the selected runtime")
+    channel_data = (_native_channel_data if _native_channel_data is not None else
+                    passive.channel_data_factory(registration.runtime.db_path) if passive is not None else None)
     native_identity = passive.identity_factory(registration.runtime.db_path) if passive is not None else None
     native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
@@ -378,6 +387,7 @@ def compose_runtime(
         core.context,
         channel_runtime,
         runtime_root=registration.runtime.runtime_root,
+        endpoint_repository=channel_data,
     )
     register_identity_with_core(core.context, identity_service)
     register_llm_with_core(core.context, llm_runtime)

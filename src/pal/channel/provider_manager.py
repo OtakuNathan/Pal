@@ -21,6 +21,7 @@ from pal.channel.channel_endpoint_queue_base import ChannelEndpointBase
 from pal.channel.factory import ChannelEndpointFactory, SocketChannelEndpointFactory
 from pal.channel.models import ChannelEndpointModel
 from pal.channel.repository import ChannelEndpointRepository
+from pal.channel.native_data import NativeChannelEndpointRepository, EndpointRecord
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.cleanup import OwnedLifecycleStep
 from pal.channel.lifecycle import EndpointHubState
@@ -48,7 +49,7 @@ class RuntimeChannelProviderManifest:
 @dataclass(frozen=True)
 class ChannelProviderContext:
     runtime: ChannelRuntime
-    repository: ChannelEndpointRepository
+    repository: ChannelEndpointRepository | NativeChannelEndpointRepository
     runtime_root: Path
 
     def endpoint_data_root(self, endpoint_id: str) -> Path:
@@ -105,7 +106,7 @@ class ChannelProvider(Protocol):
 
     def create_endpoint(
         self,
-        record: ChannelEndpointModel,
+        record: ChannelEndpointModel | EndpointRecord,
         context: ChannelProviderContext,
     ) -> ChannelEndpointBase | None:
         ...
@@ -149,7 +150,7 @@ class FactoryChannelProvider:
 
     def create_endpoint(
         self,
-        record: ChannelEndpointModel,
+        record: ChannelEndpointModel | EndpointRecord,
         context: ChannelProviderContext,
     ) -> ChannelEndpointBase | None:
         return self.factory.create(record, runtime_root=context.runtime_root)
@@ -333,7 +334,7 @@ class FactoryChannelProvider:
 @dataclass
 class ChannelEndpointProviderManager:
     runtime: ChannelRuntime
-    repository: ChannelEndpointRepository
+    repository: ChannelEndpointRepository | NativeChannelEndpointRepository
     runtime_root: Path
     providers: dict[str, ChannelProvider] = field(default_factory=dict)
     endpoint_type_to_provider: dict[str, str] = field(default_factory=dict)
@@ -457,7 +458,7 @@ class ChannelEndpointProviderManager:
             return ""
         return str(self.endpoint_type_to_provider.get(record.channel_kind) or "")
 
-    def _ensure_hub(self, record: ChannelEndpointModel, provider_id: str) -> None:
+    def _ensure_hub(self, record: ChannelEndpointModel | EndpointRecord, provider_id: str) -> None:
         self.runtime.ensure_endpoint_hub(
             record.endpoint_id,
             provider_id=provider_id,
@@ -1239,7 +1240,7 @@ class ChannelEndpointProviderManager:
 def build_default_channel_provider_manager(
     *,
     runtime: ChannelRuntime,
-    repository: ChannelEndpointRepository,
+    repository: ChannelEndpointRepository | NativeChannelEndpointRepository,
     runtime_root: Path,
 ) -> ChannelEndpointProviderManager:
     manager = ChannelEndpointProviderManager(
@@ -1574,7 +1575,7 @@ def _module_loaded_from(module_name: str, root: Path) -> bool:
 
 def _endpoint_snapshot(
     endpoint_id: str,
-    record: ChannelEndpointModel | None,
+    record: ChannelEndpointModel | EndpointRecord | None,
     endpoint: ChannelEndpointBase | None,
 ) -> dict[str, Any]:
     endpoint_type = record.channel_kind if record is not None else endpoint.endpoint.channel_kind if endpoint is not None else ""
@@ -1607,7 +1608,7 @@ def _normalized_path(value: str | Path) -> Path:
 
 
 def is_recovery_socket_endpoint(
-    record: ChannelEndpointModel | None,
+    record: ChannelEndpointModel | EndpointRecord | None,
     endpoint: ChannelEndpointBase | None,
     runtime_root: Path,
 ) -> bool:
