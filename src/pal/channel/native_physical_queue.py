@@ -19,7 +19,7 @@ from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
 
-NativeInteraction = tuple[Literal["interaction", "model_confirmation", "cache_notice", "reset_confirmation"], str, str, str | None]
+NativeInteraction = tuple[Literal["interaction", "model_confirmation", "cache_notice", "reset_confirmation", "model_menu"], str, str, str | None]
 NativeTextPart = tuple[Literal["text"], str]
 NativeInlineImagePart = tuple[Literal["image"], str, str]  # data URI, media type
 NativeHumanPart = NativeTextPart | NativeInlineImagePart
@@ -115,7 +115,7 @@ class NativePhysicalQueue:
     CAPACITY = 64
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
@@ -123,6 +123,7 @@ class NativePhysicalQueue:
         self._cache_notice = cache_notice
         self._cache_hot_result = cache_hot_result
         self._reset_confirmation = reset_confirmation
+        self._model_menu = model_menu
         self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
         self._hot_result_admitted = False
@@ -174,9 +175,10 @@ class NativePhysicalQueue:
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
         event = envelope.event
-        selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation", "cache_notice", "reset_confirmation")
+        selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation", "cache_notice", "reset_confirmation", "model_menu")
         if selection:
             if (not self.interactive or event.event_kind != EventKind.INTERACTION_RESULT
+                    or (body[0] == "model_menu" and (not self._model_menu or body[3] is not None))
                     or (body[0] == "reset_confirmation" and (not self._reset_confirmation or body[3] is not None))
                     or (body[0] == "model_confirmation" and (not self._model_confirmation or body[3] is not None))
                     or (body[0] == "cache_notice" and (not self._cache_notice or body[3] is not None))

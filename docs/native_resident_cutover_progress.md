@@ -15913,3 +15913,54 @@ execution, Artifact ingestion/protection, Bunshin and release gates are
 not claimed complete. Source gate remains at 18 old construction/effect
 sites, and production run is unadvertised. No activation, real provider
 submission, or push.
+
+### Actual Native Model/Think menus on the human physical graph
+
+The actual Model catalogue and target/current effort receipt now admit
+an optional human menu on the selected physical route. A menu owns one
+generic PendingControl with exact scope, catalogue generation, a real
+60-second steady-clock deadline, and a closed set of typed native
+Model/Think choices. Endpoint and effort values originate exclusively
+from the native catalogue response, not provider arguments or model
+text. A selected opaque token consumes the pending control and passes
+the exact typed command to the existing native model/effort route,
+including the existing independent switch confirmation/Compact guard.
+Invalid/stale selections cannot retire a different current menu.
+Intervening legitimate human input, model refresh, host close and
+automatic hot Compact retire the old menu. HumanLine now uses a single
+choice variant for model advice, reset and menu selections.
+
+Physical-language image ABI 21 and Telegram 0.3.12 explicitly advertise
+model_menu. The complete existing text views remain on older provider
+capabilities. The first real installed dogfood exposed that "no live
+effort update" is not the same as an unavailable future-turn effort
+setting; corrected menu admission to use the declared Model levels and
+leave policy/setting validation to Model. The direct actual queue and
+installed Telegram both passed menu navigation, switch confirmation,
+effort update, stale scope/revision/token, replay, and next-generation
+wire assertions. No menu text or token enters model history.
+
+Checked Release/no-exceptions native resident, Dialogue and physical
+driver rebuilt. Five focused installed Telegram controls/parser, three
+direct physical selection cases, thirty physical queue/Dialogue
+regressions and three actual installed Memory/cache compatibility
+cases passed (41 focused tests). Mypy 132 files clean and formal
+inventory passed. Existing generated resident relation conformance and
+TLC 7 positive checks plus 28 expected mutants passed, including new
+HumanModelMenuSafety exact scope/revision/generation/deadline guards.
+No handwritten runtime lifecycle was added.
+
+Actual installed model-menu Memcheck passed functional assertions.
+Unsuppressed: 240 definite and 1,664 possible bytes, zero indirect
+loss, nine loss contexts solely in pydantic_core/rpds extension stacks,
+no memory-access errors, exactly three standard descriptors at exit.
+Independent import-only run of the rebuilt embedded driver returned
+240 definite and 1,696 possible bytes in eight contexts in the same
+third-party stack families. Do not claim whole-process zero loss.
+Evidence: build/native-resident-cutover-direct/model-menu-evidence/.
+
+Generic extensible human control registry and the remaining agent
+effect graph, live non-image Artifact owner, Bunshin, legacy retirement
+and production release verification remain open. The actual source gate
+still refuses 18 old construction/effect sites and production run is
+unadvertised. No activation, real provider submission or push.

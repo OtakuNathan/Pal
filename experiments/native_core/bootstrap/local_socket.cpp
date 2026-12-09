@@ -1351,6 +1351,10 @@ bool LocalHumanSocket::reset_confirmation_capable(HumanReplyRoute route) const n
   auto* slot = impl_->select(route);
   return slot && slot->transport->reset_confirmation_capable();
 }
+bool LocalHumanSocket::model_menu_capable(HumanReplyRoute route) const noexcept {
+  auto* slot = impl_->select(route);
+  return slot && slot->transport->model_menu_capable();
+}
 bool LocalHumanSocket::cache_notice_capable(HumanReplyRoute route) const noexcept {
   auto* slot = impl_->select(route);
   return slot && slot->transport->cache_notice_capable();

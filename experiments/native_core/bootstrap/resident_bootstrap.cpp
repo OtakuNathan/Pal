@@ -156,6 +156,7 @@ class CommonTextService final : public LoopService {
     }
   }
   static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool reset_interactive, bool cache_mounted = false) {
+    auto menu = std::move(value.menu);
     std::optional<HumanModelChoice> card;
     bool compact = false;
     std::optional<HumanResetOffered> reset;
@@ -206,6 +207,21 @@ class CommonTextService final : public LoopService {
                         {"expires_at", nullptr},
                         {"buttons", Json::array({Json::array({Json{{"label", "Confirm Reset"}, {"token", std::move(reset->confirm_token)}}}),
                                                  Json::array({Json{{"label", "Cancel"}, {"token", std::move(reset->cancel_token)}}})})},
+                        {"items", Json::array()},
+                        {"inputs", Json::array()}};
+        frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
+      }
+    }
+    if(menu && frames.size() == 2 && std::holds_alternative<channel::Completed>(frames.back())) {
+      if(auto* text = std::get_if<channel::ControlText>(&frames.front())) {
+        auto buttons = Json::array();
+        for(auto& row : menu->buttons) buttons.push_back(Json::array({Json{{"label", std::move(row.label)}, {"token", std::move(row.token)}}}));
+        Json projection{{"interaction_id", menu->identity},
+                        {"interaction_kind", "model_menu"},
+                        {"text", std::move(text->human)},
+                        {"revision", menu->identity},
+                        {"expires_at", nullptr},
+                        {"buttons", std::move(buttons)},
                         {"items", Json::array()},
                         {"inputs", Json::array()}};
         frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
@@ -776,8 +792,8 @@ class CommonTextService final : public LoopService {
     if(continuation_ || configuration_done_ || (cache_owner_ && cache_owner_->observing()) ||
        (resident_view_ && resident_view_().barriers.contains("memory_maintenance")))
       return Enqueue::full;
-    auto interactive = line.interactive;
-    auto reset_interactive = line.reset_interactive;
+    auto interactive = line.capabilities.model_confirmation;
+    auto reset_interactive = line.capabilities.reset_confirmation;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
       // A command panel consumes any pending human draft just as the
@@ -960,7 +976,7 @@ class CommonTextService final : public LoopService {
     auto claim = cache_owner_->claim(std::move(route), std::move(selection.id), std::move(selection.token));
     if(!claim) return Enqueue::invalid;
     if(!host_ || !ticket_ || !host_->retire_text_advice(*ticket_, scope) || !effects_.retire_reset_offer()) return Enqueue::invalid;
-    if(*claim == cache_notice::Action::compact) return catalogue(HumanLine{"/compact", scope, {}, false}, std::move(done));
+    if(*claim == cache_notice::Action::compact) return catalogue(HumanLine{"/compact", scope}, std::move(done));
     if(*claim == cache_notice::Action::dismiss) {
       done({{channel::TextDelta{"Cache reminder dismissed."}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}, {}});
       return Enqueue::queued;

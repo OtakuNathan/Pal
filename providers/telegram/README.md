@@ -179,3 +179,15 @@ is not confirmation of a successful reset. A renewal replaces the old card;
 a stale, cross-scope or replayed selection cannot reset history. Providers
 without this capability continue to render the existing textual confirmation.
 Neither the card nor callback transport grants model or tool authority.
+
+### Native model and thinking menus (0.3.12)
+
+The installed physical provider explicitly advertises `model_menu`.
+The Native Model/Control owners issue the model directory and allowed
+thinking-level choices with exact opaque tokens. Selection uses the same
+native model assessment, confirmation and effort-setting transactions as
+the existing text commands. The provider renders labels and returns only
+the selected token; it never constructs an endpoint request or slash
+command. Menus are scoped, one-use, generation-bound and expire after
+60 seconds. A stale, wrong-scope or replayed choice is refused. A provider
+without this capability retains the complete existing text view.

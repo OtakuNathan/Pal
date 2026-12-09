@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.11"
+VERSION = "0.3.12"
 
 
 def _endpoint_row(db):
@@ -191,6 +191,35 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
     assert "ordinary after exact card confirmation" in json.dumps(seen[0])
     assert "model_switch_" not in json.dumps(seen[0])
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-menu-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_menu_callback"]
+    assert len(callbacks) == 12, callbacks
+    assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 9, 10)), callbacks
+    messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert any("no_confirmation" in item for item in messages)
+    assert sum("Active model: mirror-offline" in item for item in messages) == 1
+    assert sum("Thinking level: low" in item for item in messages) == 1
+    assert len(seen) == 1 and seen[0]["reasoning_effort"] == "low"
+    assert "ordinary after native model menus" in json.dumps(seen[0])
+    assert "model_menu_" not in json.dumps(seen[0])
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
@@ -381,6 +410,19 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, deriv
         prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route, "action": action})
     assert _rows(root)[batch] == prior["state"]
     assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+def test_model_menu_projection_requires_opaque_single_choice_rows():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "model_menu_fixture", "interaction_kind": "model_menu", "text": "Available models",
+             "revision": "model_menu_fixture", "expires_at": None, "buttons": [[{"label": "Model", "token": "opaque"}]],
+             "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "model_menu"
+    for invalid in ({**value, "revision": "other"},
+                    {**value, "buttons": [[]]},
+                    {**value, "buttons": [[{"label": "Model", "token": "opaque", "command": "/model"}]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
 
 
 def test_reset_card_requires_two_exact_opaque_choices():

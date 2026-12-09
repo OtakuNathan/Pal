@@ -19,14 +19,26 @@ struct HumanModelChoice {
 struct HumanResetChoice {
   std::string identity, token;
 };
+struct HumanMenuChoice {
+  std::string identity, token;
+};
+using HumanChoice = std::variant<std::monostate, HumanModelChoice, HumanResetChoice, HumanMenuChoice>;
+struct HumanControlCapabilities {
+  bool model_confirmation = false, reset_confirmation = false, model_menu = false;
+};
 struct HumanLine {
   std::string text;
   // Opaque adapter-assigned authority scope, not model metadata.
   std::uint64_t scope = 0;
-  std::optional<HumanModelChoice> choice{};
-  bool interactive = false;
-  std::optional<HumanResetChoice> reset_choice{};
-  bool reset_interactive = false;
+  HumanChoice choice{};
+  HumanControlCapabilities capabilities{};
+};
+struct HumanMenuButton {
+  std::string label, token;
+};
+struct HumanMenuCard {
+  std::string identity;
+  std::vector<HumanMenuButton> buttons;
 };
 struct HumanEmpty {};
 struct HumanQuit {};
@@ -146,6 +158,7 @@ struct HumanCatalogueExpectation {
   HumanCatalogueCommand command;
   std::string endpoint;
   std::optional<model::cache_configuration::Mode> cache_mode{};
+  bool model_menu = false;
 };
 struct HumanCatalogueOperation {
   CatalogueControlInput input;
@@ -205,6 +218,7 @@ struct HumanResidentReply {
   std::optional<HumanReply> followup;
   std::optional<Fault> transport;
   std::optional<std::uint64_t> catalogue_generation;
+  std::optional<HumanMenuCard> menu{};
 };
 using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
 

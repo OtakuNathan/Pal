@@ -84,7 +84,7 @@ class Bot:
             raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
-        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card") or mode.startswith("cache-owner-")):
+        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -141,7 +141,7 @@ class App:
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         unpaired = message("unpaired", 9, 999)
-        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card"):
+        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card"):
             unpaired.chat.id = 999
         await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
@@ -300,6 +300,69 @@ class App:
             closing = await next_event()
             assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
             return
+        if mode == "model-menu-card":
+            async def emit(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            async def receive(expected):
+                kind, _, text = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "text" and expected in text.replace("\\", ""), (kind, text)
+                await asyncio.sleep(.05)
+                return text
+
+            async def card(expected, labels):
+                await receive(expected)
+                kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and set(buttons) == set(labels), (kind, buttons)
+                await asyncio.sleep(.05)
+                return identity, buttons
+
+            serial = 0
+            async def click(identity, token, *, thread=7, user=200):
+                nonlocal serial
+                serial += 1
+                async def answer(text):
+                    _event("telegram_menu_callback", serial=serial, text=text)
+                msg = message("", identity, user)
+                msg.message_thread_id = thread
+                query = SimpleNamespace(id=f"menu-fixture-{serial}", from_user=SimpleNamespace(id=user),
+                                        message=msg, answer=answer, data=token)
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+
+            model_labels = ["[active] fixture-offline", "mirror-offline"]
+            level_labels = ["off", "low", "high", "Back to models"]
+            await emit("/model", 20)
+            stale_id, stale = await card("Available models:", model_labels)
+            await emit("/control", 21)
+            await receive("Pal controls:")
+            await click(stale_id, stale["mirror-offline"])
+            await receive("no_confirmation")
+            await emit("/model", 22)
+            model_id, models = await card("Available models:", model_labels)
+            await click(model_id, models["mirror-offline"], user=201)
+            await click(model_id, models["mirror-offline"], thread=99)
+            await click(model_id, models["mirror-offline"])
+            levels_id, levels = await card("Thinking levels:", level_labels)
+            await click(model_id, models["mirror-offline"])
+            await click(levels_id, levels["Back to models"])
+            model_id, models = await card("Available models:", model_labels)
+            await click(model_id, models["mirror-offline"])
+            levels_id, levels = await card("Thinking levels:", level_labels)
+            await click(levels_id, levels["high"])
+            confirm_id, confirm = await card("Model switch is ready for confirmation.", ["Confirm switch"])
+            await click(levels_id, levels["low"])
+            await click(confirm_id, confirm["Confirm switch"])
+            await receive("Active model: mirror-offline")
+            await emit("/think", 23)
+            think_id, think = await card("Thinking levels:", level_labels)
+            await click(think_id, think["low"])
+            await receive("Thinking level: low")
+            await click(think_id, think["high"])
+            await emit("ordinary after native model menus", 24)
+            await receive("answer 1")
+            await emit("/quit", 25)
+            await receive("Closing native dialogue.")
+            return
         if mode == "reset-confirmation-card":
             async def emit(text, identity):
                 await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
@@ -431,6 +494,9 @@ class App:
                     _event("telegram_fixture_mismatch", command=command, text=text)
                     await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 99)), None)
                     return
+                if command in ("/model", "/think", "/model mirror-offline"):
+                    kind, _, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                    assert kind == "keyboard" and buttons
                 if command == "/model mirror-offline low":
                     kind, _, buttons = await asyncio.wait_for(self.cards.get(), 10)
                     assert kind == "keyboard" and "Confirm switch" in buttons

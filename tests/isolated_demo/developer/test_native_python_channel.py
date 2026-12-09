@@ -106,6 +106,30 @@ def test_native_model_choice_requires_exact_scope_and_token(tmp_path, provider):
         assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
 
 
+def test_native_model_menu_rejects_wrong_scope_revision_and_replay(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        _insert_endpoint(connection, url, "mirror")
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment("model-menu-native"), timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
+    assert len(replies) == 16, replies
+    assert all("no_confirmation" in replies[f"python-private-{i}"] for i in (2, 3, 4, 6, 8, 10, 13)), replies
+    assert "Active model: mirror-offline" in replies["python-private-9"]
+    assert "Thinking level: high" in replies["python-private-12"]
+    assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
+    assert "ordinary after model menu choices" in json.dumps(seen[0])
+    assert "model_menu_" not in json.dumps(seen[0])
+
+
 def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, provider):
     url, seen = provider
     root = tmp_path / "r"

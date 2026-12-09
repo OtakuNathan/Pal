@@ -2928,3 +2928,23 @@ Physical-language image ABI 20 declares the new reset capability; an older
 provider returning its original shorter capability receipt remains a
 text-only Reset route. The adapter does not interpret arbitrary commands
 or model output as a card selection.
+
+### Native model and thinking selection menus
+
+The actual native model catalogue and effort reads now produce optional
+one-use human menus. The authoritative pending control owns the exact
+scope, catalogue generation, deadline and a closed variant of Model
+target, target effort, current effort or return-to-models actions.
+The adapter never supplies endpoint, effort, command name or action
+arguments. A valid opaque choice consumes the existing generated generic
+PendingControl before dispatching the corresponding native command path.
+A menu is retired on intervening human demand, refresh, shutdown or
+automatic hot Compact admission; invalid selections cannot replace or
+consume a current menu. Menus use the actual steady-clock deadline.
+
+HumanLine carries a single typed selection variant rather than separate
+potentially simultaneous choice optionals. The physical-language image
+ABI is 21 with an independent model_menu capability; older declarations
+remain text-only. The actual model SO still decides supported effort
+settings and switch/compact requirements. This is the native Model/Think
+menu, not a general plugin control or execution interface.

@@ -23,7 +23,7 @@ struct QueueOpenReceipt {
   bool interactive = false;
   bool sleep_notice = false;
   bool model_confirmation = false;
-  bool cache_notice = false, cache_hot_result = false, reset_confirmation = false;
+  bool cache_notice = false, cache_hot_result = false, reset_confirmation = false, model_menu = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -59,6 +59,7 @@ public:
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }
   virtual bool reset_confirmation_capable() const noexcept { return false; }
+  virtual bool model_menu_capable() const noexcept { return false; }
   virtual bool sleep_notice_capable() const noexcept { return false; }
   virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool cache_hot_result_capable() const noexcept { return false; }

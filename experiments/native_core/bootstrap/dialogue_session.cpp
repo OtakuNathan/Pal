@@ -7,6 +7,7 @@
 #include "pal_native/archive_calendar.hpp"
 #include <openssl/rand.h>
 #include <array>
+#include <chrono>
 #include <string_view>
 #include <thread>
 #define SM_DEF "human_session_phase.inc"
@@ -481,6 +482,115 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   };
   control::PendingControls pending_;
   std::optional<Draft> draft_;
+  // Only native, catalogued human Model/Think operations are selectable.
+  // The physical layer cannot provide command text or an endpoint/level.
+  struct MenuEndpoint {
+    std::string endpoint;
+  };
+  struct MenuTargetEffort {
+    std::string endpoint, level;
+  };
+  struct MenuCurrentEffort {
+    std::string endpoint, level;
+  };
+  struct MenuBack {};
+  using MenuAction = std::variant<MenuEndpoint, MenuTargetEffort, MenuCurrentEffort, MenuBack>;
+  struct MenuBinding {
+    std::string token;
+    MenuAction action;
+  };
+  struct MenuDraft {
+    std::string identity;
+    std::uint64_t token, generation;
+    std::vector<MenuBinding> bindings;
+  };
+  std::optional<MenuDraft> menu_;
+  static control::PendingKey menu_key(std::uint64_t scope) { return {std::to_string(scope), "model_menu"}; }
+  static std::uint64_t menu_clock() noexcept {
+    auto ticks = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return ticks > 0 ? static_cast<std::uint64_t>(ticks) : 0;
+  }
+  [[nodiscard]] control::PendingCode discard_menu() {
+    if(!menu_) return control::PendingCode::ok;
+    auto retired = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::remove, 0});
+    if(retired.code != control::PendingCode::ok) return retired.code;
+    if(retired.retired != menu_->token || retired.stage != control::PendingStage::absent) return control::PendingCode::invalid;
+    menu_.reset();
+    return control::PendingCode::ok;
+  }
+  using MenuSelection = std::variant<MenuAction, HumanRefused, HumanFailed>;
+  MenuSelection select_menu(HumanMenuChoice input, std::uint64_t scope) {
+    if(scope != scope_ || !menu_ || menu_->generation != generation_ || input.identity != menu_->identity || input.token.empty())
+      return HumanRefused{HumanRefusal::no_confirmation};
+    auto found = std::ranges::find(menu_->bindings, input.token, &MenuBinding::token);
+    if(found == menu_->bindings.end()) return HumanRefused{HumanRefusal::no_confirmation};
+    auto now = menu_clock();
+    if(!now) return HumanFailed{HumanError::timestamp};
+    auto begun = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::begin, now});
+    if(begun.code == control::PendingCode::expired) {
+      auto retired = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::expire, now});
+      if(retired.code != control::PendingCode::ok || retired.retired != menu_->token || retired.stage != control::PendingStage::absent)
+        return pending_failure(retired.code == control::PendingCode::ok ? control::PendingCode::invalid : retired.code);
+      menu_.reset();
+      return HumanRefused{HumanRefusal::no_confirmation};
+    }
+    if(begun.code != control::PendingCode::ok || begun.stage != control::PendingStage::executing)
+      return pending_failure(begun.code == control::PendingCode::ok ? control::PendingCode::invalid : begun.code);
+    auto action = std::move(found->action);
+    if(auto code = discard_menu(); code != control::PendingCode::ok) return pending_failure(code);
+    return action;
+  }
+  static control::CommandLexeme menu_command(MenuAction action) {
+    return std::visit(
+        [](auto value) -> control::CommandLexeme {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr(std::is_same_v<T, MenuEndpoint>) return {true, "model", {std::move(value.endpoint)}, {}};
+          else if constexpr(std::is_same_v<T, MenuTargetEffort>) return {true, "model", {std::move(value.endpoint), std::move(value.level)}, {}};
+          else if constexpr(std::is_same_v<T, MenuCurrentEffort>) return {true, "think", {std::move(value.level)}, {}};
+          else return {true, "model", {}, {}};
+        },
+        std::move(action));
+  }
+  using MenuProjection = std::variant<std::optional<HumanMenuCard>, HumanFailed>;
+  MenuProjection publish_menu(HumanCatalogueCommand command, HumanReply const& reply) {
+    if(draft_ || menu_) return pending_failure(control::PendingCode::busy);
+    std::vector<std::pair<std::string, MenuAction>> choices;
+    if(auto* view = std::get_if<m::HostCatalogueViewReceipt>(&reply); view && command == HumanCatalogueCommand::list_models) {
+      if(view->generation != generation_) return HumanFailed{HumanError::catalogue_view};
+      for(auto const& entry : view->entries)
+        choices.emplace_back((view->selected == entry.endpoint ? "[active] " : "") + entry.endpoint, MenuEndpoint{entry.endpoint});
+    } else if(auto* view = std::get_if<m::HostCatalogueEffortReadReceipt>(&reply);
+              view && (command == HumanCatalogueCommand::target_effort || command == HumanCatalogueCommand::current_effort)) {
+      if(view->entries.size() != 1) return std::optional<HumanMenuCard>{};
+      auto const& entry = view->entries.front();
+      for(auto const& level : entry.levels) {
+        if(command == HumanCatalogueCommand::target_effort) choices.emplace_back(level, MenuTargetEffort{entry.endpoint, level});
+        else choices.emplace_back(level, MenuCurrentEffort{entry.endpoint, level});
+      }
+      choices.emplace_back("Back to models", MenuBack{});
+    }
+    // Presentation is optional for empty or exceptionally large catalogs.
+    // The full text view remains authoritative, never truncated.
+    if(choices.empty() || choices.size() > 128 || std::ranges::any_of(choices, [](auto const& row) { return row.first.empty() || row.first.size() > 256; }))
+      return std::optional<HumanMenuCard>{};
+    auto id = identifier();
+    auto now = menu_clock();
+    if(!id || !now || now > std::numeric_limits<std::uint64_t>::max() - 60000) return HumanFailed{HumanError::pending_control};
+    HumanMenuCard card{"model_menu_" + *id, {}};
+    MenuDraft pending{card.identity, 0, generation_, {}};
+    for(auto& [label, action] : choices) {
+      auto token = identifier();
+      if(!token || std::ranges::find(pending.bindings, *token, &MenuBinding::token) != pending.bindings.end()) return HumanFailed{HumanError::pending_control};
+      card.buttons.push_back({std::move(label), *token});
+      pending.bindings.push_back({std::move(*token), std::move(action)});
+    }
+    auto opened = pending_.publish({menu_key(scope_), card.identity, now + 60000, true, control::PendingStage::waiting});
+    if(opened.code != control::PendingCode::ok) return pending_failure(opened.code);
+    if(!opened.token || opened.retired || opened.stage != control::PendingStage::waiting) return pending_failure(control::PendingCode::invalid);
+    pending.token = opened.token;
+    menu_ = std::move(pending);
+    return std::optional<HumanMenuCard>{std::move(card)};
+  }
   static control::PendingKey key(std::uint64_t scope, DraftKind kind) {
     return {std::to_string(scope), kind == DraftKind::selection ? "model_switch" : "reset"};
   }
@@ -493,10 +603,13 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     draft_.reset();
     return control::PendingCode::ok;
   }
-  [[nodiscard]] control::PendingCode discard_all() { return draft_ ? discard(draft_->kind) : control::PendingCode::ok; }
+  [[nodiscard]] control::PendingCode discard_all() {
+    if(draft_) return discard(draft_->kind);
+    return discard_menu();
+  }
   [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage,
                                              std::string choice_token = {}) {
-    if(draft_) return control::PendingCode::busy;
+    if(draft_ || menu_) return control::PendingCode::busy;
     // Domain tickets own real deadlines (notably the reset offer's 60 s).
     // Here admission is scoped to a human exchange, not a second clock.
     auto receipt = pending_.publish({key(scope_, kind), request, std::numeric_limits<std::uint64_t>::max(), true, stage});
@@ -806,8 +919,12 @@ public:
     if(identity_ && !identity_->close()) return false;
     if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
     auto retired = pending_.invalidate(true);
-    if(retired.code != control::PendingCode::ok || (draft_ ? retired.tokens != std::vector{draft_->token} : !retired.tokens.empty())) return false;
+    if(retired.code != control::PendingCode::ok || (draft_  ? retired.tokens != std::vector{draft_->token}
+                                                    : menu_ ? retired.tokens != std::vector{menu_->token}
+                                                            : !retired.tokens.empty()))
+      return false;
     draft_.reset();
+    menu_.reset();
     mount_ = generation_ = scope_ = 0;
     identity_.reset();
     refresh_source_.reset();
@@ -972,7 +1089,7 @@ public:
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || draft_ || options_.cache_control != CacheControlMount::configured ||
        permit.key.anchor.catalogue != generation_ || permit.key.anchor.scope != "pal:resident")
       return HumanResidentReply{HumanFailed{HumanError::not_ready}};
-    if(!phase_.dispatch<E::Consume>()) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
+    if(discard_menu() != control::PendingCode::ok || !phase_.dispatch<E::Consume>()) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
     auto id = identifier();
     auto now = dialogue_timestamp();
     if(!id || !now) return resident_finish(HumanFailed{HumanError::compact_prepare});
@@ -989,21 +1106,29 @@ public:
     // A card selection has no authority to change the current human
     // scope or replace an existing draft. Match the issued card and its
     // one pending permit before entering the ordinary confirm route.
-    if(line.reset_choice) {
-      if(!line.text.empty() || line.choice || !line.reset_interactive || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::reset ||
-         draft_->request != line.reset_choice->identity || line.reset_choice->token.empty())
+    std::optional<MenuAction> selected_menu;
+    if(auto* choice = std::get_if<HumanMenuChoice>(&line.choice)) {
+      if(!line.text.empty() || !line.capabilities.model_menu) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      auto selected = select_menu(std::move(*choice), line.scope);
+      if(auto* refused = std::get_if<HumanRefused>(&selected)) return resident_finish(std::move(*refused));
+      if(auto* failed = std::get_if<HumanFailed>(&selected)) return resident_finish(std::move(*failed));
+      selected_menu = std::get<MenuAction>(std::move(selected));
+    }
+    if(auto* choice = std::get_if<HumanResetChoice>(&line.choice)) {
+      if(!line.text.empty() || !line.capabilities.reset_confirmation || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::reset ||
+         draft_->request != choice->identity || choice->token.empty())
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
-      if(draft_->cancel_token == line.reset_choice->token) {
+      if(draft_->cancel_token == choice->token) {
         if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
         if(!resident_phase_.dispatch<RE::DiscardReset>()) return resident_finish(HumanFailed{HumanError::not_ready});
         return HumanResidentQuery{ResetDiscardRequest{}, HumanResetCleanup{HumanResetCancelled{}}};
       }
-      if(draft_->choice_token != line.reset_choice->token) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      if(draft_->choice_token != choice->token) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       line.text = "/reset confirm " + draft_->request;
     }
-    if(line.choice) {
-      if(!line.text.empty() || !line.interactive || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
-         draft_->request != line.choice->identity || draft_->choice_token.empty() || draft_->choice_token != line.choice->token)
+    if(auto* choice = std::get_if<HumanModelChoice>(&line.choice)) {
+      if(!line.text.empty() || !line.capabilities.model_confirmation || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
+         draft_->request != choice->identity || draft_->choice_token.empty() || draft_->choice_token != choice->token)
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       line.text = "/confirm";
     }
@@ -1013,7 +1138,11 @@ public:
     }
     auto now = dialogue_timestamp();
     if(!now) return resident_finish(HumanFailed{HumanError::timestamp});
-    auto command = control::lex_command(std::move(line.text));
+    if(auto code = discard_menu(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+    std::optional<std::string> menu_effort_endpoint;
+    if(selected_menu)
+      if(auto* effort = std::get_if<MenuCurrentEffort>(&*selected_menu)) menu_effort_endpoint = effort->endpoint;
+    auto command = selected_menu ? menu_command(std::move(*selected_menu)) : control::lex_command(std::move(line.text));
     auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
     auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
     if(kind == Command::reset) {
@@ -1086,6 +1215,9 @@ public:
       return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false}, HumanSwitchRoute{std::move(endpoint), std::move(args[1])}};
     }
     if(work) {
+      work->expected.model_menu = line.capabilities.model_menu;
+      if(menu_effort_endpoint)
+        if(auto* effort = std::get_if<m::HostCatalogueEffortCommit>(&work->input)) effort->endpoint = std::move(menu_effort_endpoint);
       if(!resident_phase_.dispatch<RE::CatalogueQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       return HumanResidentQuery{std::move(work->input), std::move(work->expected)};
     }
@@ -1250,8 +1382,19 @@ public:
       }
       return resident_finish(std::move(outcome), DropDialogueRecipe{});
     }
-    if(auto* expectation = std::get_if<HumanCatalogueExpectation>(&continuation))
-      return resident_finish(human_catalogue_reply(std::move(*expectation), std::move(step)));
+    if(auto* expectation = std::get_if<HumanCatalogueExpectation>(&continuation)) {
+      auto command = expectation->command;
+      bool interactive = expectation->model_menu;
+      auto reply = human_catalogue_reply(std::move(*expectation), std::move(step));
+      if(interactive) {
+        auto card = publish_menu(command, reply);
+        if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
+        auto result = resident_finish(std::move(reply));
+        result.menu = std::get<std::optional<HumanMenuCard>>(std::move(card));
+        return result;
+      }
+      return resident_finish(std::move(reply));
+    }
     if(auto* target = std::get_if<HumanSwitchRoute>(&continuation)) {
       auto prepared = switch_payload(std::move(target->endpoint), std::move(target->level), evidence(std::move(step)), std::move(observed));
       if(auto* failed = std::get_if<HumanFailed>(&prepared)) return resident_finish(std::move(*failed));
@@ -1343,7 +1486,7 @@ public:
 
 private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
-    if(!input.scope || input.choice || input.reset_choice) return HumanFailed{HumanError::invalid_input};
+    if(!input.scope || !std::holds_alternative<std::monostate>(input.choice)) return HumanFailed{HumanError::invalid_input};
     // A pending confirmation belongs to one admitted human scope.
     // Changing scope retires it before any command is classified.
     // Do not forward scope to the History or Model owner.

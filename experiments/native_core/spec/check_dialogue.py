@@ -348,6 +348,23 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        menu = SPEC / "HumanModelMenuSafety.tla"
+        check(menu, "resident_model_menu", phase)
+        for name, before, after, invariant in (
+            ("resident_menu_old_revision", r"/\ requested'=card /\ expected'=card", r"/\ expected'=card", "ExactMenuRevision"),
+            ("resident_menu_wrong_scope", r"/\ caller'=scope /\ expectedScope'=scope", r"/\ expectedScope'=scope", "ExactMenuScope"),
+            ("resident_menu_old_generation", r"/\ cardGeneration=generation", "", "ExactMenuGeneration"),
+            ("resident_menu_expired", r"/\ ~expired /\ cardGeneration=generation", r"/\ cardGeneration=generation", "NotExpired"),
+        ):
+            source = menu.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / menu.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION MenuSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
         card = SPEC / "HumanResetCardSafety.tla"
         check(card, "resident_reset_card", phase)
         for name, before, after, invariant in (

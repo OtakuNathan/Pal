@@ -468,7 +468,10 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native model confirmation selection is invalid.")));
         return;
       }
-      return begin_catalogue(std::move(value), HumanLine{"", route.scope, HumanModelChoice{std::move(selection.id), std::move(selection.token)}, true});
+      return begin_catalogue(std::move(value), HumanLine{"",
+                                                         route.scope,
+                                                         HumanModelChoice{std::move(selection.id), std::move(selection.token)},
+                                                         {true, socket_->reset_confirmation_capable(route), socket_->model_menu_capable(route)}});
     }
     if(value.interaction->kind == HumanInteractionKind::reset_confirmation) {
       auto selection = std::move(*value.interaction);
@@ -476,8 +479,21 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native reset confirmation selection is invalid.")));
         return;
       }
-      return begin_catalogue(std::move(value),
-                             HumanLine{"", route.scope, {}, false, HumanResetChoice{std::move(selection.id), std::move(selection.token)}, true});
+      return begin_catalogue(std::move(value), HumanLine{"",
+                                                         route.scope,
+                                                         HumanResetChoice{std::move(selection.id), std::move(selection.token)},
+                                                         {socket_->model_confirmation_capable(route), true, socket_->model_menu_capable(route)}});
+    }
+    if(value.interaction->kind == HumanInteractionKind::model_menu) {
+      auto selection = std::move(*value.interaction);
+      if(!socket_->model_menu_capable(route) || selection.input) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native model menu selection is invalid.")));
+        return;
+      }
+      return begin_catalogue(std::move(value), HumanLine{"",
+                                                         route.scope,
+                                                         HumanMenuChoice{std::move(selection.id), std::move(selection.token)},
+                                                         {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route), true}});
     }
     if(value.interaction->kind == HumanInteractionKind::cache_notice) {
       auto authority = socket_->user_route(route, value.request_id, session_);
@@ -572,9 +588,11 @@ class LocalResidentTextChannel::Impl {
       } else if(command.route == HumanControlRoute::review_open) {
         return begin_review(std::move(value), {std::move(command.text), {}});
       } else if(command.route == HumanControlRoute::catalogue) {
-        return begin_catalogue(
-            std::move(value),
-            HumanLine{std::move(command.text), route.scope, {}, socket_->model_confirmation_capable(route), {}, socket_->reset_confirmation_capable(route)});
+        return begin_catalogue(std::move(value), HumanLine{std::move(command.text),
+                                                           route.scope,
+                                                           {},
+                                                           {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route),
+                                                            socket_->model_menu_capable(route)}});
       } else frames = error_reply("Native human control boundary refused.");
       admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
       if(quit) {
