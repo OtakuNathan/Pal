@@ -24,5 +24,12 @@ int main(int argc, char** argv) {
   auto r = run(argv[1], op, argv[3], argv[4], event, flags);
   std::printf("%d %d %d %d %d\n", static_cast<int>(r.stage), r.system, r.sqlite, r.cleanup, static_cast<int>(r.extent));
   for(auto const& row : r.jobs) std::puts(row.c_str());
+  if(r.recovery) {
+    auto& plan = *r.recovery;
+    Json chosen = nullptr, deferred = Json::array();
+    if(plan.selected) chosen = Json{{"id", plan.selected->id}, {"head", plan.selected->head}, {"row", plan.selected->row}};
+    for(auto& entry : plan.deferred) deferred.push_back({{"id", entry.id}, {"reason", static_cast<int>(entry.reason)}});
+    std::puts(Json{{"selected", std::move(chosen)}, {"superseded", std::move(plan.superseded)}, {"deferred", std::move(deferred)}}.dump().c_str());
+  }
   return r.stage == Stage::complete ? 0 : 1;
 }

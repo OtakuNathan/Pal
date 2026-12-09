@@ -31,6 +31,18 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
     return watch.take();
   }
+  std::optional<swap_work::Receipt> scan_recovery(std::string root) noexcept {
+    if(!ready_) return {};
+    std::optional<swap_work::Receipt> joined;
+    // A cold synchronous join scope, not a second resident consumer.
+    // The FF result callback runs on this loop before the cell retires.
+    if(swap_work::submit(loop_, swap_work::Scan{std::move(root)}, [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) !=
+       Enqueue::queued)
+      return {};
+    while(!joined)
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !joined) std::terminate();
+    return joined;
+  }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
@@ -325,6 +337,76 @@ class CommonTextService final : public LoopService {
     return admitted;
   }
 
+  void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet) {
+    if(!facet) return;
+    namespace swap = memory::swap;
+    namespace runner = memory::swap_runner;
+    if(!observed) {
+      report({{"event", "memory_swap_recovery_refused"}, {"diagnostic", "Native cold recovery work admission unavailable"}});
+      return;
+    }
+    auto& storage = observed->result.storage;
+    if(observed->work_error || storage.stage != swap::Stage::complete || storage.system || storage.sqlite || storage.cleanup ||
+       storage.extent == swap::Extent::unknown || !storage.recovery) {
+      report({{"event", "memory_swap_recovery_refused"},
+              {"stage", static_cast<int>(storage.stage)},
+              {"system", storage.system},
+              {"sqlite", storage.sqlite},
+              {"cleanup", storage.cleanup},
+              {"extent", static_cast<int>(storage.extent)},
+              {"work_error", observed->work_error}});
+      return;
+    }
+    auto plan = std::move(*storage.recovery);
+    if(!plan.superseded.empty() || !plan.deferred.empty() || plan.selected) {
+      Json deferred = Json::array();
+      for(auto& entry : plan.deferred) {
+        auto reason = entry.reason == swap::RecoveryReason::prepublication  ? "prepublication_not_mounted"
+                      : entry.reason == swap::RecoveryReason::foreign_owner ? "foreign_prepublication_owner"
+                                                                            : "target_binding_changed";
+        deferred.push_back({{"job_id", std::move(entry.id)}, {"reason", reason}});
+      }
+      report({{"event", "memory_swap_recovery"},
+              {"selected", plan.selected ? Json(plan.selected->id) : Json(nullptr)},
+              {"superseded", std::move(plan.superseded)},
+              {"deferred", std::move(deferred)},
+              {"extent", static_cast<int>(storage.extent)}});
+    }
+    if(!plan.selected) return;
+    auto id = plan.selected->id;
+    auto admitted = swap_background_->start(
+        id, std::move(facet),
+        [this, id](swap_work::Receipt receipt) {
+          auto const& result = receipt.result;
+          if(receipt.work_error || (result.code != runner::Code::batch && result.code != runner::Code::terminal) ||
+             result.physical == memory::index_refresh::Code::unconfirmed) {
+            Json diagnostic{{"event", "memory_swap_recovery_launch_refused"},
+                            {"job_id", id},
+                            {"diagnostic", result.diagnostic},
+                            {"stage", static_cast<int>(result.storage.stage)},
+                            {"system", result.storage.system},
+                            {"sqlite", result.storage.sqlite},
+                            {"cleanup", result.storage.cleanup},
+                            {"extent", static_cast<int>(result.storage.extent)},
+                            {"launch_extent", static_cast<int>(result.launch)},
+                            {"physical", static_cast<int>(result.physical)},
+                            {"work_error", receipt.work_error}};
+            if(result.recovery_error) {
+              auto const& record = *result.recovery_error;
+              diagnostic["error_record"] = {{"stage", static_cast<int>(record.stage)},
+                                            {"system", record.system},
+                                            {"sqlite", record.sqlite},
+                                            {"cleanup", record.cleanup},
+                                            {"extent", static_cast<int>(record.extent)}};
+            }
+            report(std::move(diagnostic));
+          }
+        },
+        std::move(plan.selected));
+    if(admitted != Enqueue::queued)
+      report({{"event", "memory_swap_recovery_launch_refused"}, {"job_id", std::move(id)}, {"diagnostic", "Native background slot admission unavailable"}});
+  }
+
 public:
   HumanHostClose host_close;
   LocalResidentChannelReport channel_close;
@@ -373,6 +455,8 @@ public:
         return false;
       }
     }
+    auto recovery_facet = review_provider_ ? review_provider_->make_swap_index() : nullptr;
+    auto recovery_scan = recovery_facet ? cold.scan_recovery(root_) : std::optional<swap_work::Receipt>{};
     if(language_ && !language_->registrations.empty()) {
       external_factory_.port = make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports));
       if(!external_factory_.port) return false;
@@ -463,18 +547,21 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
-    return report({{"event", "ready"},
-                   {"restored", ready.restored.restored},
-                   {"checkpoint", ready.restored.sequence},
-                   {"endpoint", ready.selection.setting.view->active.value_or("")},
-                   {"effort", ready.selection.setting.view->effort},
-                   {"common_resident", true},
-                   {"review_provider_bound", bool(review_provider_)},
-                   {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
-                   {"channel_endpoint", std::move(channel_id)},
-                   {"channel_endpoints", std::move(channel_ids)},
-                   {"passive_channel_endpoints", std::move(sink_ids)},
-                   {"unmounted_channels", unmounted}});
+    if(!report({{"event", "ready"},
+                {"restored", ready.restored.restored},
+                {"checkpoint", ready.restored.sequence},
+                {"endpoint", ready.selection.setting.view->active.value_or("")},
+                {"effort", ready.selection.setting.view->effort},
+                {"common_resident", true},
+                {"review_provider_bound", bool(review_provider_)},
+                {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
+                {"channel_endpoint", std::move(channel_id)},
+                {"channel_endpoints", std::move(channel_ids)},
+                {"passive_channel_endpoints", std::move(sink_ids)},
+                {"unmounted_channels", unmounted}}))
+      return false;
+    start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet));
+    return true;
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;

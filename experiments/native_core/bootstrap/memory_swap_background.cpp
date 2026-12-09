@@ -143,14 +143,15 @@ Background::~Background() {
 }
 bool Background::busy() const noexcept { return impl_->busy(); }
 bool Background::running(std::string_view id) const noexcept { return impl_->busy() && impl_->id == id; }
-Enqueue Background::start(std::string id, std::unique_ptr<memory::index_refresh::Operation> facet, Done done) noexcept {
+Enqueue Background::start(std::string id, std::unique_ptr<memory::index_refresh::Operation> facet, Done done,
+                          std::optional<memory::swap::RecoverySelection> recovery) noexcept {
   if(impl_->stopping) return Enqueue::closed;
   if(impl_->busy()) return Enqueue::full;
-  if(id.empty() || !done) return Enqueue::invalid;
+  if(id.empty() || !done || (recovery && recovery->id != id)) return Enqueue::invalid;
   impl_->id = std::move(id);
   impl_->reply = std::move(done);
   impl_->move<Impl::E::Begin>();
-  impl_->dispatch(Start{impl_->root, impl_->id, std::move(facet)});
+  impl_->dispatch(Start{impl_->root, impl_->id, std::move(facet), std::move(recovery)});
   return Enqueue::queued;
 }
 Enqueue Background::pause(std::string id, Done done) noexcept {

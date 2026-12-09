@@ -45,11 +45,24 @@ Receipt execute(Command command) noexcept {
       [&](auto value) -> Receipt {
         using T = decltype(value);
         if constexpr(std::is_same_v<T, Start>) {
-          auto before = status(value.root, value.id);
-          if(!std::holds_alternative<l3::SwapStatusSnapshot>(before)) return {{}, std::move(before), 0};
-          auto result = runner::start(value.root, value.id, *now, std::move(value.facet));
+          const bool automatic = bool(value.recovery);
+          if(!automatic) {
+            auto before = status(value.root, value.id);
+            if(!std::holds_alternative<l3::SwapStatusSnapshot>(before)) return {{}, std::move(before), 0};
+          }
+          auto result = runner::start(value.root, value.id, *now, std::move(value.facet), !automatic, std::move(value.recovery));
+          // Automatic recovery has no human presentation contract. Do
+          // not reject an otherwise valid opaque/wide report just because
+          // the human socket cannot represent its number lexemes.
+          if(automatic) return {std::move(result), {}};
           auto after = status(value.root, value.id);
           return {std::move(result), std::move(after)};
+        } else if constexpr(std::is_same_v<T, Scan>) {
+          auto stored = memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), {}, std::move(*now), 0, 0);
+          runner::Result result;
+          result.code = stored.stage == memory::swap::Stage::complete && stored.recovery ? runner::Code::terminal : runner::Code::refused;
+          result.storage = std::move(stored);
+          return {std::move(result), {}};
         } else if constexpr(std::is_same_v<T, Pause>) {
           auto observed = status(std::move(value.root), std::move(value.id), l3::SwapControl::pause, std::move(*now));
           return {{}, std::move(observed)};

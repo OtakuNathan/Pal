@@ -860,5 +860,17 @@ status without relaunching. A competing resume or manual refresh is
 refused while the slot is owned; ordinary turns and inventory reads
 remain live. `swap-cancel` joins the active batch before persisting pause.
 Shutdown joins the in-flight batch and records interruption before
-retiring the physical provider image and root lease. Automatic cold
-recovery and prepublication copy/fence/provider lifecycle remain separate.
+retiring the physical provider image and root lease. On cold attach of
+the actual physical provider, a single native catalogue transaction
+validates the whole pending set and reconciles only stale local jobs. It
+never provisions a migration table on ordinary startup. A unique
+unpaused job for the committed provider/head produces a detached exact
+row/head observation; the normal FF background slot revalidates that
+observation and the actual provider identity before auto-launching. A
+known launch refusal records only its error at the same still-current
+row, with separate effect evidence. Ambiguous runnable rows abort the
+entire scan, foreign unpublished and unsupported prepublication work
+remain unchanged, and a paused current job is not auto-resumed. Restart
+after a joined interruption continues remaining physical batches. General
+prepublication copy/fence/provider lifecycle and hot provider generation
+registration remain separate.

@@ -18,15 +18,33 @@ enum class Operation : unsigned {
   launch_prepare,
   launch_claim,
   index_step,
-  failure_record
+  failure_record,
+  recovery_prepare,
+  recovery_failure
 };
 enum class Stage { complete, input, open, begin, schema, read, stale, guard, candidate, write, archive, commit, cleanup };
 enum class Extent { not_applied, committed, unknown };
+// Detached cold observation, never a reservation. The subsequent
+// automatic claim must re-observe this exact job and committed head.
+struct RecoverySelection {
+  std::string id, head, row;
+};
+enum class RecoveryReason { prepublication, foreign_owner, target_binding };
+struct RecoveryDeferral {
+  std::string id;
+  RecoveryReason reason;
+};
+struct RecoveryPlan {
+  std::optional<RecoverySelection> selected;
+  std::vector<std::string> superseded;
+  std::vector<RecoveryDeferral> deferred;
+};
 struct Receipt {
   Stage stage = Stage::complete;
   int system = 0, sqlite = 0, cleanup = 0;
   Extent extent = Extent::not_applied;
   std::vector<std::string> jobs;
+  std::optional<RecoveryPlan> recovery{};
 };
 using Json = nlohmann::json;
 using Profile = metadata::Profile;
@@ -216,7 +234,8 @@ inline std::variant<Job, int> update_launch(sqlite3* db, Job job, State phase, s
   if(!row || row->value != job.value || row->phase != phase) return SQLITE_CORRUPT;
   return std::move(*row);
 }
-inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id, bool resume, std::string stamp) {
+inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id, bool resume, std::string stamp,
+                                                    std::optional<RecoverySelection> selection = {}) {
   auto row = read_job(db, std::move(id), true);
   if(auto* error = std::get_if<int>(&row)) return *error;
   auto job = std::get<std::optional<Job>>(std::move(row));
@@ -225,6 +244,7 @@ inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id,
   auto current = head(db);
   if(auto* error = std::get_if<int>(&current)) return *error;
   auto generation = std::get<std::string>(std::move(current));
+  if(selection && (resume || selection->id != job->id || selection->head != generation || selection->row != job->original)) return SQLITE_CONSTRAINT;
   Facts facts{generation == job->source, false, false, generation == job->candidate};
   auto action = launch(job->phase, facts, job->value["paused"].get<bool>() && !resume);
   bool needs_source = precommit(job->phase) && !facts.published;
@@ -358,6 +378,17 @@ inline std::string index_receipt(IndexStep step) {
               {"error", std::move(step.error)}}
       .dump();
 }
+inline std::variant<PausedJob, int> update_error(sqlite3* db, Job job, std::string diagnostic, std::string stamp) {
+  auto code =
+      execute(db, "UPDATE memory_swap_jobs SET state_json=json_set(state_json,'$.error',?1),updated_at=?2 WHERE job_id=?3", {diagnostic, stamp, job.id});
+  if(code != SQLITE_OK) return code;
+  job.value["error"] = diagnostic;
+  auto observed = read_job(db, job.id, true);
+  if(auto* error = std::get_if<int>(&observed)) return *error;
+  auto row = std::get<std::optional<Job>>(std::move(observed));
+  if(!row || row->value != job.value) return SQLITE_CORRUPT;
+  return PausedJob{std::move(*row), true};
+}
 // The worker owns this failure diagnostic, not a reconstructed mutable
 // job. Reconcile current publication before modifying the durable row.
 inline std::variant<PausedJob, int> record_failure(sqlite3* db, std::string id, std::string expected, std::string diagnostic, std::string stamp) {
@@ -378,15 +409,104 @@ inline std::variant<PausedJob, int> record_failure(sqlite3* db, std::string id, 
     return PausedJob{std::get<Job>(std::move(updated)), true};
   }
   if(job->value["paused"].get<bool>()) return SQLITE_AUTH;
-  auto code =
-      execute(db, "UPDATE memory_swap_jobs SET state_json=json_set(state_json,'$.error',?1),updated_at=?2 WHERE job_id=?3", {diagnostic, stamp, job->id});
-  if(code != SQLITE_OK) return code;
-  job->value["error"] = diagnostic;
-  auto observed = read_job(db, job->id, true);
-  if(auto* error = std::get_if<int>(&observed)) return *error;
-  auto row = std::get<std::optional<Job>>(std::move(observed));
-  if(!row || row->value != job->value) return SQLITE_CORRUPT;
-  return PausedJob{std::move(*row), true};
+  return update_error(db, std::move(*job), std::move(diagnostic), std::move(stamp));
+}
+struct RecoveryFault {
+  Stage stage;
+  int sqlite;
+};
+// A known cold provider refusal must not look like a successful idle
+// job. Preserve the exact unpaused, still-published journal and record
+// only its owned diagnostic. No retry, pause clear or generation effect.
+inline std::variant<PausedJob, RecoveryFault> record_recovery_failure(sqlite3* db, RecoverySelection expected, std::string diagnostic, std::string stamp) {
+  auto loaded = read_job(db, std::move(expected.id), true);
+  if(auto* error = std::get_if<int>(&loaded)) return RecoveryFault{Stage::read, *error};
+  auto job = std::get<std::optional<Job>>(std::move(loaded));
+  if(!job || job->original != expected.row) return RecoveryFault{Stage::stale, SQLITE_CONSTRAINT};
+  if(auto code = canonical_job(db, *job); code != SQLITE_OK) return RecoveryFault{Stage::read, code};
+  auto current = head(db);
+  if(auto* error = std::get_if<int>(&current)) return RecoveryFault{Stage::read, *error};
+  auto generation = std::get<std::string>(std::move(current));
+  if(generation != expected.head || generation != job->candidate || job->value["paused"].get<bool>()) return RecoveryFault{Stage::stale, SQLITE_CONSTRAINT};
+  if(launch(job->phase, {generation == job->source, false, false, true}, false) != Launch::run) return RecoveryFault{Stage::stale, SQLITE_CONSTRAINT};
+  auto binding = metadata::detail::read_binding(db, generation);
+  if(auto* error = std::get_if<int>(&binding)) return RecoveryFault{Stage::read, *error};
+  auto target = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+  if(!target || target->provider != "sqlite_vec_l3" || target->provider != job->target_provider ||
+     Json::parse(target->json, nullptr, false) != job->value["profile"])
+    return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
+  auto updated = update_error(db, std::move(*job), std::move(diagnostic), std::move(stamp));
+  if(auto* error = std::get_if<int>(&updated)) return RecoveryFault{Stage::write, *error};
+  return std::get<PausedJob>(std::move(updated));
+}
+// Scan under the actual catalogue transaction. Do not provision a
+// migration table on an ordinary cold start, nor enter a foreign owner's
+// unpublished candidate. Validate the complete pending set before writes.
+
+inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, std::string stamp) {
+  RecoveryPlan plan;
+  bool present = false;
+  auto code = exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", "memory_swap_jobs", present);
+  if(code != SQLITE_OK) return RecoveryFault{Stage::schema, code};
+  if(!present) return plan;
+  auto observed = head(db);
+  if(auto* error = std::get_if<int>(&observed)) return RecoveryFault{Stage::read, *error};
+  auto generation = std::get<std::string>(std::move(observed));
+  auto binding = metadata::detail::read_binding(db, generation);
+  if(auto* error = std::get_if<int>(&binding)) return RecoveryFault{Stage::read, *error};
+  auto target = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+  if(!target) return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
+  auto profile = Json::parse(target->json, nullptr, false);
+  if(!valid_profile(profile)) return RecoveryFault{Stage::read, SQLITE_CORRUPT};
+  auto prepared = statement(db, "SELECT job_id FROM memory_swap_jobs WHERE phase NOT IN ('complete','superseded') ORDER BY updated_at,job_id");
+  if(auto* error = std::get_if<int>(&prepared)) return RecoveryFault{Stage::read, *error};
+  auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+  std::vector<Job> stale;
+  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    auto id = sqlite::column_text(stmt.get(), 0);
+    if(!id.valid || !id.value) return RecoveryFault{Stage::read, SQLITE_CORRUPT};
+    auto loaded = read_job(db, std::move(*id.value), true);
+    if(auto* error = std::get_if<int>(&loaded)) return RecoveryFault{Stage::read, *error};
+    auto job = std::get<std::optional<Job>>(std::move(loaded));
+    if(!job) return RecoveryFault{Stage::read, SQLITE_CORRUPT};
+    if(auto error = canonical_job(db, *job); error != SQLITE_OK) return RecoveryFault{Stage::read, error};
+    Facts facts{generation == job->source, false, false, generation == job->candidate};
+    auto action = launch(job->phase, facts, job->value["paused"].get<bool>());
+    if(action == Launch::ignore) continue;
+    bool needs_source = precommit(job->phase) && !facts.published;
+    if(needs_source && !job->dreaming.empty()) {
+      plan.deferred.push_back({std::move(job->id), RecoveryReason::foreign_owner});
+      continue;
+    }
+    if(action == Launch::supersede) {
+      stale.push_back(std::move(*job));
+      continue;
+    }
+    if(needs_source) {
+      plan.deferred.push_back({std::move(job->id), RecoveryReason::prepublication});
+      continue;
+    }
+    if(!facts.published || target->provider != "sqlite_vec_l3" || target->provider != job->target_provider || profile != job->value["profile"]) {
+      plan.deferred.push_back({std::move(job->id), RecoveryReason::target_binding});
+      continue;
+    }
+    // Two runnable journals for one committed generation cannot both
+    // own the same physical slot. Refuse atomically before supersession.
+    if(plan.selected) return RecoveryFault{Stage::guard, SQLITE_CONSTRAINT};
+    plan.selected = RecoverySelection{std::move(job->id), generation, std::move(job->original)};
+  }
+  if(code != SQLITE_DONE) return RecoveryFault{Stage::read, code};
+  stmt.reset();
+  for(auto& job : stale) {
+    Facts facts{generation == job.source, false, false, generation == job.candidate};
+    auto next = transition(job.phase, Event::Supersede, facts);
+    if(!next) return RecoveryFault{Stage::guard, SQLITE_CONSTRAINT};
+    auto id = job.id;
+    auto updated = update_launch(db, std::move(job), *next, stamp);
+    if(auto* error = std::get_if<int>(&updated)) return RecoveryFault{Stage::write, *error};
+    plan.superseded.push_back(std::move(id));
+  }
+  return plan;
 }
 // The lexical adapter contributes text only. Independently verify each
 // unarchived revision under the candidate's actual exclusive lease.
@@ -522,11 +642,12 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(receipt.cleanup && stage == Stage::complete) receipt.stage = Stage::cleanup;
     return std::move(receipt);
   };
-  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::failure_record) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
+  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::recovery_failure) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
   auto op = static_cast<Operation>(action);
   bool writable = op != Operation::load && op != Operation::pending;
   if(writable && (stamp.empty() || !text(stamp))) return finish(Stage::input, SQLITE_MISUSE);
   std::optional<Job> job;
+  std::optional<RecoverySelection> recovery_selection;
   Json envelope;
   if(op == Operation::publish) {
     envelope = Json::parse(payload, nullptr, false);
@@ -559,8 +680,13 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(!envelope.is_object()) return finish(Stage::input, SQLITE_MISUSE);
     auto id = string(envelope, "job_id");
     if(!id || !identifier(*id) || !envelope.contains("resume") || !envelope["resume"].is_boolean() ||
-       envelope.size() != (op == Operation::launch_prepare ? 2 : 6))
+       (op == Operation::launch_prepare ? envelope.size() != 2 && envelope.size() != 4 : envelope.size() != 6))
       return finish(Stage::input, SQLITE_MISUSE);
+    if(op == Operation::launch_prepare && envelope.size() == 4) {
+      auto current = string(envelope, "head"), token = string(envelope, "job_json");
+      if(envelope["resume"].get<bool>() || !current || !identifier(*current) || !token || token->empty()) return finish(Stage::input, SQLITE_MISUSE);
+      recovery_selection = RecoverySelection{*id, std::move(*current), std::move(*token)};
+    }
     if(op == Operation::launch_claim) {
       auto current = string(envelope, "head"), token = string(envelope, "job_json"), target = string(envelope, "target_provider");
       if(!current || !identifier(*current) || !token || token->empty() || !target || target->empty() || !text(*target) || !envelope.contains("profile") ||
@@ -581,13 +707,19 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
         return finish(Stage::input, SQLITE_MISUSE);
     }
   }
-  if(op == Operation::failure_record) {
+  if(op == Operation::failure_record || op == Operation::recovery_failure) {
     envelope = Json::parse(payload, nullptr, false);
-    if(!envelope.is_object() || envelope.size() != 3) return finish(Stage::input, SQLITE_MISUSE);
+    if(!envelope.is_object() || envelope.size() != (op == Operation::recovery_failure ? 4 : 3)) return finish(Stage::input, SQLITE_MISUSE);
     auto id = string(envelope, "job_id"), expected = string(envelope, "job_json"), diagnostic = string(envelope, "error");
     if(!id || !identifier(*id) || !expected || expected->empty() || !diagnostic || diagnostic->empty() || !text(*diagnostic))
       return finish(Stage::input, SQLITE_MISUSE);
+    if(op == Operation::recovery_failure) {
+      auto current = string(envelope, "head");
+      if(!current || !identifier(*current)) return finish(Stage::input, SQLITE_MISUSE);
+      recovery_selection = RecoverySelection{std::move(*id), std::move(*current), std::move(*expected)};
+    }
   }
+  if(op == Operation::recovery_prepare && !payload.empty()) return finish(Stage::input, SQLITE_MISUSE);
   if(!connection.open(root, writable)) return finish(Stage::open, connection.code);
   auto db = connection.db.get();
   if(op == Operation::initialize) {
@@ -625,7 +757,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     auto id = envelope["job_id"].get<std::string>();
     auto resume = envelope["resume"].get<bool>();
     auto value = op == Operation::launch_prepare
-                     ? prepare_launch(db, std::move(id), resume, std::move(stamp))
+                     ? prepare_launch(db, std::move(id), resume, std::move(stamp), std::move(recovery_selection))
                      : claim_launch(db, std::move(id), resume, envelope["head"].get<std::string>(), envelope["job_json"].get<std::string>(),
                                     envelope["target_provider"].get<std::string>(), std::move(envelope["profile"]), std::move(stamp));
     if(auto* error = std::get_if<int>(&value))
@@ -654,15 +786,29 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     receipt.jobs.push_back(index_receipt(std::move(step)));
     return changed ? commit() : finish(Stage::complete);
   }
+  if(op == Operation::recovery_prepare) {
+    mutation = true;
+    auto result = prepare_recovery(db, std::move(stamp));
+    if(auto* error = std::get_if<RecoveryFault>(&result)) return finish(error->stage, error->sqlite);
+    receipt.recovery = std::get<RecoveryPlan>(std::move(result));
+    return receipt.recovery->superseded.empty() ? finish(Stage::complete) : commit();
+  }
+  if(op == Operation::recovery_failure) {
+    mutation = true;
+    auto result = record_recovery_failure(db, std::move(*recovery_selection), envelope["error"].get<std::string>(), std::move(stamp));
+    if(auto* error = std::get_if<RecoveryFault>(&result)) return finish(error->stage, error->sqlite);
+    receipt.jobs.push_back(std::move(std::get<PausedJob>(result).job.original));
+    return commit();
+  }
   if(op == Operation::failure_record) {
     mutation = true;
     auto result = record_failure(db, envelope["job_id"].get<std::string>(), envelope["job_json"].get<std::string>(), envelope["error"].get<std::string>(),
                                  std::move(stamp));
     if(auto* error = std::get_if<int>(&result))
-      return finish(*error == SQLITE_NOTFOUND || *error == SQLITE_CORRUPT ? Stage::read
-                    : *error == SQLITE_CONSTRAINT                         ? Stage::stale
-                    : *error == SQLITE_AUTH                               ? Stage::guard
-                                                                          : Stage::write,
+      return finish(*error == SQLITE_NOTFOUND || *error == SQLITE_CORRUPT  ? Stage::read
+                    : *error == SQLITE_CONSTRAINT                          ? Stage::stale
+                    : (*error == SQLITE_AUTH || *error == SQLITE_MISMATCH) ? Stage::guard
+                                                                           : Stage::write,
                     *error);
     receipt.jobs.push_back(std::move(std::get<PausedJob>(result).job.original));
     return commit();

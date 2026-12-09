@@ -473,3 +473,115 @@ def test_noexcept_postpublication_claim_checks_actual_catalogue_binding(tmp_path
         db.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id='initial'", (json.dumps(job.profile),))
     code, (admitted,) = invoke(SwapOperation.LAUNCH_CLAIM, claim)
     assert code == (0, 0, 0, 0, 1) and not json.loads(admitted["job_json"])["paused"]
+
+
+def test_noexcept_cold_recovery_selects_exact_current_job_and_reconciles_only_local_stale(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+
+    def invoke(operation=13, payload=""):
+        command = [str(driver), str(tmp_path), str(int(operation)), payload, "fixture-recovery", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode != 99, result.stderr
+        header, *data = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    def rows():
+        with storage.connection() as db:
+            return db.execute("SELECT * FROM memory_swap_jobs ORDER BY job_id").fetchall()
+
+    receipt, (empty,) = invoke()
+    assert receipt == (0, 0, 0, 0, 0) and empty == {"selected": None, "superseded": [], "deferred": []}
+    with storage.connection() as db:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_swap_jobs'").fetchone() is None
+    store = SwapStore(storage)
+    chosen = SwapJob("chosen", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial", phase=SwapPhase.INDEXING,
+                     error="interrupted", report={"wide": 2**100})
+    paused = SwapJob("paused", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial", phase=SwapPhase.COMMITTED, paused=True, error="paused")
+    stale_a = SwapJob("stale-a", "sqlite_vec_l3", "replacement", "prior", "older", phase=SwapPhase.COMMITTED,
+                     paused=True, error="old pause", report={"wide": 2**100})
+    stale_b = SwapJob("stale-b", "sqlite_vec_l3", "replacement", "prior", "oldest", phase=SwapPhase.INDEXING)
+    unpublished = SwapJob("unpublished", "sqlite_vec_l3", "replacement", "initial", "future", phase=SwapPhase.COPYING)
+    foreign = SwapJob("foreign", "sqlite_vec_l3", "replacement", "prior", "foreign-candidate", phase=SwapPhase.READY, dreaming_run_id="foreign-run")
+    mismatch = SwapJob("mismatch", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial", phase=SwapPhase.COMMITTED, profile={"model_name": "wrong"})
+    duplicate = SwapJob("duplicate", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial", phase=SwapPhase.COMMITTED)
+    for job in (chosen, paused, stale_a, stale_b, unpublished, foreign, mismatch, duplicate):
+        store.save(job)
+    before = rows()
+    receipt, no_plan = invoke()
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_CONSTRAINT and receipt[4] == 0
+    assert not no_plan and rows() == before
+    duplicate.paused = True
+    store.save(duplicate)
+    with storage.connection(write=True) as db:
+        raw = db.execute("SELECT state_json FROM memory_swap_jobs WHERE job_id='stale-b'").fetchone()[0]
+        db.execute("UPDATE memory_swap_jobs SET state_json=? WHERE job_id='stale-b'", (raw[:-1] + ',"paused":false}',))
+    corrupt = rows()
+    receipt, _ = invoke()
+    assert receipt[0] == SwapStage.READ and receipt[2] == sqlite3.SQLITE_CORRUPT and receipt[4] == 0 and rows() == corrupt
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE memory_swap_jobs SET state_json=? WHERE job_id='stale-b'", (raw,))
+    before = rows()
+    with storage.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_recovery BEFORE UPDATE ON memory_swap_jobs WHEN OLD.job_id='stale-b' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    receipt, _ = invoke()
+    assert receipt[0] == SwapStage.WRITE and receipt[4] == 0 and rows() == before
+    with storage.connection(write=True) as db:
+        db.execute("DROP TRIGGER refuse_recovery")
+    receipt, (plan,) = invoke()
+    assert receipt == (0, 0, 0, 0, 1)
+    selected = plan["selected"]
+    assert selected["id"] == chosen.job_id and selected["head"] == "initial" and json.loads(selected["row"]) == asdict(chosen)
+    assert set(plan["superseded"]) == {stale_a.job_id, stale_b.job_id}
+    assert {item["id"]: item["reason"] for item in plan["deferred"]} == {"unpublished": 0, "foreign": 1, "mismatch": 2}
+    for job in (chosen, paused, unpublished, foreign, mismatch, duplicate):
+        assert store.load(job.job_id) == job
+    for job in (stale_a, stale_b):
+        superseded = store.load(job.job_id)
+        assert superseded.phase is SwapPhase.SUPERSEDED and not superseded.paused and not superseded.error and superseded.report == job.report
+    exact = {"job_id": chosen.job_id, "resume": False, "head": selected["head"], "job_json": selected["row"]}
+    receipt, (prepared,) = invoke(SwapOperation.LAUNCH_PREPARE, json.dumps(exact))
+    assert receipt == (0, 0, 0, 0, 0) and prepared["action"] == "run"
+    refusal = {"job_id": chosen.job_id, "head": selected["head"], "job_json": selected["row"], "error": "provider identity unavailable"}
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id='initial'", (json.dumps({"model_name": "changed"}),))
+    receipt, _ = invoke(14, json.dumps(refusal))
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_MISMATCH and receipt[4] == 0
+    assert store.load(chosen.job_id) == chosen
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET profile_json='{}' WHERE generation_id='initial'")
+    with storage.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_recovery_error BEFORE UPDATE ON memory_swap_jobs WHEN OLD.job_id='chosen' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    receipt, _ = invoke(14, json.dumps(refusal))
+    assert receipt[0] == SwapStage.WRITE and receipt[4] == 0 and store.load(chosen.job_id) == chosen
+    with storage.connection(write=True) as db:
+        db.execute("DROP TRIGGER refuse_recovery_error")
+    receipt, (recorded,) = invoke(14, json.dumps(refusal))
+    assert receipt == (0, 0, 0, 0, 1) and recorded == {**asdict(chosen), "error": "provider identity unavailable"}
+    receipt, _ = invoke(14, json.dumps(refusal))
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    assert store.load(chosen.job_id).report == chosen.report
+    store.save(chosen)
+    chosen.paused = True
+    store.save(chosen)
+    receipt, _ = invoke(SwapOperation.LAUNCH_PREPARE, json.dumps(exact))
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0 and store.load(chosen.job_id) == chosen
+    receipt, _ = invoke(14, json.dumps(refusal))
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0 and store.load(chosen.job_id) == chosen
+    chosen.paused = False
+    store.save(chosen)
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO generations VALUES('successor','fixture','fixture',NULL,0)")
+        db.execute("INSERT INTO generation_bindings VALUES('successor','sqlite_vec_l3','{}')")
+        db.execute("UPDATE generations SET retired_at='fixture' WHERE generation_id='initial'")
+        db.execute("UPDATE memory_head SET generation_id='successor'")
+    receipt, _ = invoke(SwapOperation.LAUNCH_PREPARE, json.dumps(exact))
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0 and store.load(chosen.job_id) == chosen

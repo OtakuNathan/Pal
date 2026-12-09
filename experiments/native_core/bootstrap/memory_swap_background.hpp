@@ -17,7 +17,8 @@ public:
   Background& operator=(Background const&) = delete;
   [[nodiscard]] bool busy() const noexcept;
   [[nodiscard]] bool running(std::string_view id) const noexcept;
-  [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation>, Done) noexcept;
+  [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation>, Done,
+                              std::optional<memory::swap::RecoverySelection> = {}) noexcept;
   [[nodiscard]] Enqueue pause(std::string id, Done) noexcept;
   void stop() noexcept;
 };

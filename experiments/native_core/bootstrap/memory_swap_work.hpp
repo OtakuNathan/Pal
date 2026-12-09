@@ -11,6 +11,10 @@ namespace swap_work {
 struct Start {
   std::string root, id;
   std::unique_ptr<memory::index_refresh::Operation> facet;
+  std::optional<memory::swap::RecoverySelection> recovery{};
+};
+struct Scan {
+  std::string root;
 };
 struct Next {
   memory::swap_runner::Batch batch;
@@ -21,7 +25,7 @@ struct Interrupt {
 struct Pause {
   std::string root, id;
 };
-using Command = std::variant<Start, Next, Interrupt, Pause>;
+using Command = std::variant<Start, Next, Interrupt, Pause, Scan>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;

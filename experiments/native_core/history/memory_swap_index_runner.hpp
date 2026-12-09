@@ -19,6 +19,7 @@ struct Result {
   swap::Receipt storage{};
   index_refresh::Code physical = index_refresh::Code::refused;
   swap::Extent launch = swap::Extent::not_applied;
+  std::optional<swap::Receipt> recovery_error{};
 };
 namespace detail {
 using swap::Json;
@@ -80,9 +81,16 @@ inline Result accept(Batch batch, Json report, std::string stamp) {
 // The currently mounted physical factory can only index its already
 // committed generation. Prepublication migration requires a separate
 // scoped source/target facet and cannot silently enter this runner.
-inline Result start(std::string root, std::string id, std::string stamp, std::unique_ptr<index_refresh::Operation> facet, bool resume = true) {
+inline Result start(std::string root, std::string id, std::string stamp, std::unique_ptr<index_refresh::Operation> facet, bool resume = true,
+                    std::optional<swap::RecoverySelection> recovery = {}) {
   using namespace detail;
-  auto stored = transact(root, Operation::launch_prepare, {{"job_id", id}, {"resume", resume}}, stamp);
+  Json preparation{{"job_id", id}, {"resume", resume}};
+  if(recovery) {
+    if(resume || recovery->id != id) return refused({}, "Native cold recovery selection identity invalid");
+    preparation["head"] = std::move(recovery->head);
+    preparation["job_json"] = std::move(recovery->row);
+  }
+  auto stored = transact(root, Operation::launch_prepare, std::move(preparation), stamp);
   auto plan = one(stored);
   if(!plan) return refused(std::move(stored), "Native migration launch preparation refused");
   auto row = swap::detail::string(*plan, "job_json"), action = swap::detail::string(*plan, "action"), head = swap::detail::string(*plan, "head");
@@ -94,17 +102,27 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   auto job = swap::detail::decode_job(*row);
   if(!job || job->candidate != *head || job->target_provider != "sqlite_vec_l3")
     return refused(std::move(stored), "Native committed migration provider binding unavailable");
+  auto settle_refusal = [&](Result result) -> Result {
+    if(recovery && result.storage.extent == swap::Extent::not_applied) {
+      // The describe effect is read-only. Record its refusal against
+      // the exact still-current recovery observation, without turning
+      // the original launch/physical refusal into a success.
+      result.recovery_error =
+          transact(root, Operation::recovery_failure, {{"job_id", id}, {"head", *head}, {"job_json", *row}, {"error", result.diagnostic}}, stamp);
+    }
+    return result;
+  };
   auto observed = facet->invoke({job->target_provider, 0, true});
   auto identity = profile(observed, job->target_provider, true);
   if(!identity)
-    return refused(std::move(stored), observed.diagnostic.empty() ? "Memory index provider identity receipt malformed" : std::move(observed.diagnostic),
-                   observed.code);
+    return settle_refusal(refused(
+        std::move(stored), observed.diagnostic.empty() ? "Memory index provider identity receipt malformed" : std::move(observed.diagnostic), observed.code));
   auto claimed = transact(
       root, Operation::launch_claim,
       {{"job_id", id}, {"resume", resume}, {"job_json", *row}, {"head", *head}, {"target_provider", job->target_provider}, {"profile", (*identity)["profile"]}},
       stamp);
   auto receipt = one(claimed);
-  if(!receipt) return refused(std::move(claimed), "Native migration launch claim refused", observed.code);
+  if(!receipt) return settle_refusal(refused(std::move(claimed), "Native migration launch claim refused", observed.code));
   auto launch_extent = claimed.extent;
   auto claimed_row = swap::detail::string(*receipt, "job_json");
   if(!claimed_row || (*receipt)["head"] != *head || (*receipt)["action"] != "run" || (*receipt)["needs_source"] != false)

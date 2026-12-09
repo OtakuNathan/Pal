@@ -2562,5 +2562,12 @@ retains one exact job and operation; successful launch returns running
 status before its next FF physical batch. A cancelled job joins that
 batch before pause, and shutdown joins before recording interruption and
 retiring the provider image and root. Status and ordinary dialogue remain
-live while the batch is held. Automatic cold recovery and general
-prepublication migration remain open; this is not a full release certificate.
+live while the batch is held. Cold startup of the actual physical provider
+joins a native catalogue recovery scan on its cold FF scope before
+publishing readiness, then transfers the unique exact eligible job into
+the same resident-affine background slot. No Python migration manager or
+second runtime loop is constructed. Stale local reconciliation and any
+known launch failure retain explicit durable receipts; paused/foreign
+unpublished rows are not silently resumed or abandoned. General
+prepublication migration and hot provider-generation registration remain
+open; this is not a full release certificate.

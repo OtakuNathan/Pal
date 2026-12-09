@@ -13741,3 +13741,54 @@ Source admission still refuses at 18 legacy construction/effect sites.
 Rebuilt the selected full extension; 86 focused selected bridge/legacy/
 native store and binding tests passed (19 deselected). Configuration
 directory payload TLC and its three expected mutants passed as well.
+
+### Actual cold recovery of committed migration work
+
+The common Resident's actual physical provider startup now joins a cold
+FF catalogue scan before ready publication and transfers a unique
+selected job into its existing Native background slot after ready. The
+scan does not create a migration table or begin provider I/O; one
+catalogue transaction validates the complete pending set, uses the
+generated durable launch/Supersede relation for stale local jobs, refuses
+ambiguous runnable rows before any mutation, and records the exact
+head/raw-row observation for the unique unpaused published job. Foreign
+unpublished work, paused current jobs and unsupported prepublication
+work remain under their actual owner. The subsequent automatic launch
+rechecks that exact row/head, the catalogue profile and the actual
+provider identity, never clears pause, and does not scan human
+presentation metadata/number bounds. A known launch refusal records only
+its owned diagnostic at the exact still-current unpaused published row;
+that transaction's receipt is distinct from physical and launch extent.
+There is no retry of an unconfirmed generation publication or provider
+operation.
+
+Seven actual cold Native fixtures passed: automatic multi-batch, wide
+opaque report, paused no-op, atomic ambiguity refusal, identity refusal
+with actual durable error, shutdown/restart continuing remaining batches,
+and no-table no-provision startup. The direct no-exception recovery
+transaction test covers duplicate keys, exact raw row/head, profile
+mismatch, multi-row trigger rollback, stale local supersession and
+foreign deferral, with exact wide-number preservation. Final direct
+recovery/failure Memcheck passed (2) unsuppressed. TLC passed the cold
+selection payload model and five expected mutants; existing generated
+phase, background custody, launch/index/failure checks and root
+publication/recovery checks passed; 2816 generated transition/guard
+observations match the portable relation.
+Final real worker/background/manual-refresh/common dialogue regressions:
+25 passed. Contract mypy (128 files) and formal inventory passed. Actual
+cold automatic recovery under unsuppressed Memcheck completed its
+multi-batch business assertions and reported only the previously isolated
+Python extension import sites: 240 definite bytes in 3 blocks, zero
+indirect, 1504 possible in 11 blocks (pydantic-core/rpds), six contexts;
+standard FDs only, no invalid memory access. The whole-process check
+exits 99 on those reports, not a clean claim. Log:
+`build/native-resident-cutover-direct/swap-cold-recovery-memcheck.log`.
+Source admission remains at 18 legacy construction/effect sites.
+General prepublication migration, hot provider generation registration
+and final independent Memory/Bootstrap composition remain open. No
+production activation or remote CI.
+Rebuilt final standalone and selected extension after classifying storage
+trigger refusal separately from stale/guard in cold error recording; final
+seven real cold recovery cases, two direct Memcheck cases and 87 focused
+selected bridge/portable/native store and binding tests passed (19
+deselected on the selected suite).

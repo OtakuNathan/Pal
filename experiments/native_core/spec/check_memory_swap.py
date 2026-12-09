@@ -144,6 +144,24 @@ def main() -> int:
             module.write_text(source.replace(guard, replacement, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SlotSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=background)
+        cold = SPEC / "MemorySwapColdSelection.tla"
+        check(cold, "cold_selection")
+        source = cold.read_text()
+        for name, guard, replacement, invariant in (
+            ("cold_paused_selection", "candidates == Eligible", r'candidates == {j \in Jobs: head="current" /\ bound[j]}', "SelectionEligible"),
+            ("cold_ambiguity_write", "stale'=(IF Cardinality(candidates)>1 THEN stale ELSE TRUE)", "stale'=TRUE", "AmbiguityAtomic"),
+            ("cold_foreign_write", "foreign'=foreign", "foreign'=TRUE", "ForeignUntouched"),
+            ("cold_stale_head", r"/\ head=token.head", "", "ExactColdHead"),
+            ("cold_stale_row", r"/\ row[chosen]=token.row", "", "ExactColdRow"),
+        ):
+            if guard not in source:
+                raise RuntimeError(f"missing cold recovery mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / cold.name
+            module.write_text(source.replace(guard, replacement, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain
