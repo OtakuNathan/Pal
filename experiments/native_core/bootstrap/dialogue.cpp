@@ -385,6 +385,7 @@ class DialogueOwner::Impl {
     std::optional<m::compact::AttemptId> opaque_attempt;
     bool run_open = false, opaque_submission_credit = false, opaque_carrier_submit = false;
     bool prompt_debug = false;
+    std::optional<PassiveRetirementCandidate> retirement;
   };
   std::optional<CompactCurrent> compact_;
 
@@ -1263,22 +1264,33 @@ class DialogueOwner::Impl {
     if(!available_ticket()) return finish_compact(false, fault(DialogueCode::exhausted));
     auto modules = capture_modules();
     if(auto* failed = std::get_if<DialogueFault>(&modules)) return finish_compact(false, std::move(*failed));
+    std::optional<LogicalRetirementProof> proof;
+    if(current.retirement) {
+      if(!current.retirement->matches_source(std::get<PassiveContributions>(modules)))
+        return finish_compact(false, fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner}));
+      modules = std::move(current.retirement->contributions);
+      proof = std::move(current.retirement->proof);
+    }
     auto install = memory_->write([&](ColdMemory& state) -> MemoryCompactInstall {
       if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate))
         return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
                                                     text->value.identity, std::move(text->document), current.input.timestamp,
-                                                    std::get<PassiveContributions>(std::move(modules)));
+                                                    std::get<PassiveContributions>(std::move(modules)), std::move(proof));
       if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) {
         auto identity = opaque->identity;
         return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
                                                       std::move(identity), std::move(*opaque), current.input.timestamp,
-                                                      std::get<PassiveContributions>(std::move(modules)));
+                                                      std::get<PassiveContributions>(std::move(modules)), std::move(proof));
       }
       return {{MemoryCheckpointCode::unavailable}};
     });
     auto receipt = install.admission;
     current.report.installed = install.installed;
-    if(install.installed) current.run_open = false;
+    if(install.installed) {
+      current.run_open = false;
+      if(current.retirement) passive_modules_ = std::move(current.retirement->modules);
+    }
+
     current.report.install.emplace(std::move(install));
     if(!current.report.installed) return finish_compact(false, fault(DialogueCode::storage, receipt));
     auto operation = storage_operation<E::SaveCompact>(DialogueOperation::compact_save, receipt);
@@ -1606,14 +1618,30 @@ public:
       return DialogueResetReport{true, false, true, 0};
     }
     if(!available_ticket()) return fault(DialogueCode::exhausted);
-    if(!passive_plan_) return fault(DialogueCode::invariant);
-    auto prepared = passive_plan_->restore({}, false);
-    if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
-    auto fresh = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(prepared));
-    auto captured = fresh->capture();
-    if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
+    if(!passive_plan_ || !passive_modules_) return fault(DialogueCode::invariant);
+    auto plan = memory_->read([](ColdMemory const& state) { return state.records->logical_result_cut(); });
+    if(auto* failed = std::get_if<h::TableOutcome>(&plan)) return history_fault(std::move(*failed));
+    std::unique_ptr<PassiveCheckpointModules> fresh;
+    PassiveContributions contributions;
+    std::optional<LogicalRetirementProof> proof;
+    auto cut = std::get<h::LogicalResultCut>(std::move(plan));
+    if(!cut.before.empty()) {
+      auto prepared = passive_plan_->prepare_result_retirement(*passive_modules_, std::move(cut));
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+      auto result = std::get<PassiveRetirementCandidate>(std::move(prepared));
+      fresh = std::move(result.modules);
+      contributions = std::move(result.contributions);
+      proof = std::move(result.proof);
+    } else {
+      auto prepared = passive_plan_->restore({}, false);
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+      fresh = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(prepared));
+      auto captured = fresh->capture();
+      if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
+      contributions = std::get<PassiveContributions>(std::move(captured));
+    }
     auto offered = memory_->write([&](ColdMemory& state) {
-      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::get<PassiveContributions>(std::move(captured)));
+      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof));
     });
     auto submitted = storage_operation<E::Reset>(DialogueOperation::reset_commit, offered);
     if(auto* failed = std::get_if<DialogueFault>(&submitted)) return std::move(*failed);
@@ -1702,7 +1730,20 @@ public:
   DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
     // A strong ownership refusal is known locally. Do not spend a model
     // request and stage an archive which cannot legally retire its source.
-    auto references = memory_->read([](ColdMemory const& state) { return reference_retirement_admission(state); });
+    if(source.stamp.intra) return fault(DialogueCode::history);
+    auto plan = memory_->read([&](ColdMemory const& state) { return state.records->logical_result_cut(source.stamp.whole); });
+    if(auto* failed = std::get_if<h::TableOutcome>(&plan)) return history_fault(std::move(*failed));
+    std::optional<PassiveRetirementCandidate> retirement;
+    std::optional<LogicalRetirementProof> proof;
+    auto cut = std::get<h::LogicalResultCut>(std::move(plan));
+    if(!cut.before.empty()) {
+      if(!passive_plan_ || !passive_modules_) return fault(DialogueCode::invariant);
+      auto prepared = passive_plan_->prepare_result_retirement(*passive_modules_, std::move(cut));
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+      retirement = std::get<PassiveRetirementCandidate>(std::move(prepared));
+      proof = retirement->proof;
+    }
+    auto references = memory_->read([&](ColdMemory const& state) { return reference_retirement_admission(state, source.stamp.whole, proof); });
     if(references.code != MemoryCheckpointCode::ok) return fault(DialogueCode::storage, std::move(references));
     input.policy.level.reset();
     input.policy.selection = ir::ThinkingSelection::configured;
@@ -1715,6 +1756,7 @@ public:
     const bool debug = source.active_tail && turn_ ? turn_->prompt_debug : prompt_debug_;
     compact_.emplace(CompactCurrent{std::move(input), {std::move(id)}, std::move(source)});
     compact_->prompt_debug = debug;
+    compact_->retirement = std::move(retirement);
     return std::get<DialogueWait>(std::move(operation));
   }
   [[nodiscard]] bool side_available() const noexcept {

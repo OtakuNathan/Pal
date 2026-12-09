@@ -3,6 +3,7 @@
 #include "pal_native/replay_policy_values.hpp"
 #include <algorithm>
 #include <set>
+#include <map>
 
 namespace pal::native_v1::model::replay {
 // Only detached route/validation evidence is cached. No payload or borrowed
@@ -145,6 +146,39 @@ inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
         return false;
     }
   return true;
+}
+// Semantic Compact may summarize settled inline tool history as data only.
+// There is no tool surface or invocation grant. The paid carrier and opaque
+// window routes intentionally keep their narrower existing admission.
+inline bool closed_semantic_compact_source(ir::FrozenInput const& prefix) {
+  if(!prefix || !prefix->count) return false;
+  std::map<std::string, std::string, std::less<>> pending;
+  for(auto slice : prefix->slices())
+    for(auto message : slice.messages()) {
+      if(message.state != ir::State::complete) return false;
+      bool tool_message = message.role == ir::Role::tool;
+      bool has_call = false, has_result = false;
+      for(auto const& part : message.parts) {
+        if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+          if(message.role != ir::Role::assistant || call->call_id.empty() || call->name.empty() || !pending.emplace(call->call_id, call->name).second)
+            return false;
+          has_call = true;
+        } else if(auto* result = std::get_if<ir::ToolResult>(&part)) {
+          auto found = pending.find(result->call_id);
+          if(!tool_message || found == pending.end() || found->second != result->name || !result->snapshot_refs.empty() || !result->replay_result_ref.empty())
+            return false;
+          pending.erase(found);
+          has_result = true;
+        } else if(tool_message || (!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::Reasoning>(part))) return false;
+      }
+      if((tool_message && !has_result) || (!tool_message && !has_call && !pending.empty())) return false;
+      if(message.replay && !message.read_replay([](ir::Replay const& value) {
+           if(!value.payload.contains("_pal_compaction")) return true;
+           return window_schema(value) && ordinary_window_output(value.payload["output"]);
+         }))
+        return false;
+    }
+  return pending.empty();
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.

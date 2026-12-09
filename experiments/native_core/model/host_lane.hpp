@@ -4492,7 +4492,7 @@ private:
          !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" ||
          (input.hot_compact ? request.key.scope != "pal:resident" : !request.key.scope.starts_with("compact:")) ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() ||
-         !replay::ordinary_compact_source(request.frozen_input)) {
+         (input.hot_compact ? !replay::ordinary_compact_source(request.frozen_input) : !replay::closed_semantic_compact_source(request.frozen_input))) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }

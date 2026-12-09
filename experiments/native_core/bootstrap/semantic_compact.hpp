@@ -54,8 +54,8 @@ public:
        !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
        !source.source.raw || source.source.wire->count != source.source.ids.size())
       return h::TableOutcome{h::TableCode::invalid, "invalid semantic compact source or policy"};
-    if(!model::replay::ordinary_compact_source(source.source.raw))
-      return h::TableOutcome{h::TableCode::unsupported, "semantic compact requires ordinary text history"};
+    if(hot ? !model::replay::ordinary_compact_source(source.source.raw) : !model::replay::closed_semantic_compact_source(source.source.raw))
+      return h::TableOutcome{h::TableCode::unsupported, "semantic compact requires closed inline history"};
     std::string instruction =
         "Produce a bounded continuity checkpoint for the preceding closed conversation as JSON only. "
         "Do not call tools or continue any task. Frozen L is the only source; preserve the user's relevant intent, "

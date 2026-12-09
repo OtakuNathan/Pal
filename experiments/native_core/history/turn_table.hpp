@@ -1,4 +1,5 @@
 #pragma once
+#include "result_retirement.hpp"
 #include "visibility.hpp"
 #include "owner_stamp.hpp"
 #include "pal_native/batch_series.hpp"
@@ -1815,9 +1816,10 @@ public:
     if(epoch_ != expected.value) return {TableCode::stale, "history changed while binding snapshot references"};
     return {};
   }
-  template <class Part> [[nodiscard]] CompactReferences compact_references() const {
+  template <class Part> [[nodiscard]] CompactReferences compact_references(std::size_t first = 0) const {
     static_assert(std::is_same_v<Part, ir::ToolResult> || std::is_same_v<Part, ir::ArtifactRef>);
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(first > current_.records.size()) return {{TableCode::invalid, "logical reference range outside history"}};
     CompactReferences result;
     // Views live only during this synchronous read of the owned record nodes.
     std::set<std::string_view> seen;
@@ -1834,7 +1836,9 @@ public:
         }
       }
     };
+    std::size_t at = 0;
     for(auto const& record : current_.records) {
+      if(at++ < first) continue;
       if(record.turn.state == TurnState::active) {
         visit_visible(record, [&](ir::Message const& message, std::size_t) {
           for(auto const& part : message.parts) visit(part);
@@ -1854,6 +1858,25 @@ public:
         }
       }
     }
+    return result;
+  }
+  [[nodiscard]] std::variant<LogicalResultCut, TableOutcome> logical_result_cut(std::optional<std::uint64_t> whole = {}) const {
+    if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
+    if(whole && *whole > current_.records.size()) return TableOutcome{TableCode::invalid, "logical retirement cut outside history"};
+    auto before = compact_references<ir::ToolResult>();
+    auto remaining = compact_references<ir::ToolResult>(whole ? static_cast<std::size_t>(*whole) : current_.records.size());
+    if(!before.outcome) return before.outcome;
+    if(!remaining.outcome) return remaining.outcome;
+    if(!before.legacy.empty() || !remaining.legacy.empty()) return TableOutcome{TableCode::unsupported, "legacy result reference identity"};
+    for(auto const& id : before.ids) {
+      auto [start, count] = utf8::trim_extent(id);
+      if(id.empty() || start || count != id.size()) return TableOutcome{TableCode::schema, "ambiguous logical result identity"};
+    }
+    std::set<std::string_view> kept;
+    for(auto const& id : remaining.ids) kept.emplace(id);
+    LogicalResultCut result{table_id_, epoch_, whole, std::move(before.ids), {}};
+    for(auto const& id : result.before)
+      if(!kept.contains(id)) result.removed.push_back(id);
     return result;
   }
   [[nodiscard]] ConversationStampRead conversation_stamp(std::string id, std::string message, ir::ConversationAnnotation offered) {

@@ -50,6 +50,48 @@ def main() -> int:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
 
+    def check_reference_retirement(work):
+        model = SPEC / "DialogueReferenceRetirementSafety.tla"
+        check(model, "references", True)
+        source = model.read_text()
+        for name, old, new, invariant in (
+            ("submit_without_reference_preflight", r"/\ clear /\ Next /\ event" + "'=\"BindCompact\"",
+             r"/\ Next /\ event" + "'=\"BindCompact\"", "SubmissionRequiresPreflight"),
+            ("retire_without_reference_recheck", r"/\ clear /\ Next /\ event" + "'=\"SaveCompact\"",
+             r"/\ Next /\ event" + "'=\"SaveCompact\"", "RetirementRequiresRecheck"),
+        ):
+            if source.count(old) != 1:
+                raise ValueError(f"expected exact mutation target: {old!r}")
+            root = work / name
+            root.mkdir()
+            mutant = root / model.name
+            mutant.write_text(source.replace(old, new, 1))
+            mutant.with_suffix(".cfg").write_text(model.with_suffix(".cfg").read_text())
+            check(mutant, name, True, invariant)
+        logical = SPEC / "DialogueLogicalRetirementSafety.tla"
+        check(logical, "logical-retirement", True)
+        source = logical.read_text()
+        for name, old, new, invariant in (
+            ("logical_retire_without_source", r"/\ sourceExact /\ payloadExact /\ Next /\ event'" + '="SaveCompact"',
+             r"/\ payloadExact /\ Next /\ event'" + '="SaveCompact"', "PublicationNeedsProof"),
+            ("logical_retire_without_payload", r"/\ sourceExact /\ payloadExact /\ Next /\ event'" + '="SaveCompact"',
+             r"/\ sourceExact /\ Next /\ event'" + '="SaveCompact"', "PublicationNeedsProof"),
+            ("logical_retire_before_history", r"/\ historyPublished'=TRUE /\ logicalPublished'=TRUE" + "\n",
+             r"/\ historyPublished'=FALSE /\ logicalPublished'=TRUE" + "\n", "VisibleOwnershipAligned"),
+            ("logical_retire_unremoved", r"/\ UNCHANGED <<physicalClear,prepared,submitted,sourceExact,payloadExact,durableHistory,durableLogical,kept,resetting>>",
+             r"/\ kept'=FALSE /\ UNCHANGED <<physicalClear,prepared,submitted,sourceExact,payloadExact,durableHistory,durableLogical,resetting>>", "PreserveUnremoved"),
+            ("logical_retire_split_durable", r"/\ durableHistory'=TRUE /\ durableLogical'=TRUE" + "\n",
+             r"/\ durableHistory'=TRUE /\ durableLogical'=FALSE" + "\n", "DurableOwnershipAligned"),
+        ):
+            if source.count(old) != 1:
+                raise ValueError(f"expected exact mutation target: {old!r}")
+            root = work / name
+            root.mkdir()
+            mutant = root / logical.name
+            mutant.write_text(source.replace(old, new, 1))
+            mutant.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(mutant, name, True, invariant)
+
     if args.reference_retirement_only:
         with tempfile.TemporaryDirectory(prefix="pal-reference-retirement-") as directory:
             work = Path(directory)
@@ -59,23 +101,7 @@ def main() -> int:
             run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
                 "--check", "--terminals", '{"Closed"}')
             check(phase, "phase")
-            model = SPEC / "DialogueReferenceRetirementSafety.tla"
-            check(model, "references", True)
-            source = model.read_text()
-            for name, old, new, invariant in (
-                ("submit_without_reference_preflight", r"/\ clear /\ Next /\ event" + "'=\"BindCompact\"",
-                 r"/\ Next /\ event" + "'=\"BindCompact\"", "SubmissionRequiresPreflight"),
-                ("retire_without_reference_recheck", r"/\ clear /\ Next /\ event" + "'=\"SaveCompact\"",
-                 r"/\ Next /\ event" + "'=\"SaveCompact\"", "RetirementRequiresRecheck"),
-            ):
-                if source.count(old) != 1:
-                    raise ValueError(f"expected exact mutation target: {old!r}")
-                root = work / name
-                root.mkdir()
-                mutant = root / model.name
-                mutant.write_text(source.replace(old, new, 1))
-                mutant.with_suffix(".cfg").write_text(model.with_suffix(".cfg").read_text())
-                check(mutant, name, True, invariant)
+            check_reference_retirement(work)
         return 0
 
     if args.compact_proposal_only:
@@ -454,6 +480,7 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(phase, "phase")
         check(safety, "safety", True)
+        check_reference_retirement(work)
         effect_binding = SPEC / "DialogueEffectBindingSafety.tla"
         program_phase = SPEC / "TurnProgramPhase.tla"
         check(effect_binding, "effect_binding", [phase, program_phase])

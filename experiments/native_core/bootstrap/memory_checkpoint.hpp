@@ -1,5 +1,6 @@
 #pragma once
 #include "cold_restore.hpp"
+#include "logical_retirement_contract.hpp"
 #include "compact_opaque_candidate.hpp"
 #include "../persistence/reset_commit.hpp"
 #include "pal_native/archive_outbox.hpp"
@@ -43,7 +44,8 @@ struct MemoryCheckpointAdmission {
 };
 // Independent Memory composition has no reference-protection owner.
 // Read-only check used before a Compact request and again before install.
-[[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const&) noexcept;
+[[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const&, std::optional<std::uint64_t> cut = {},
+                                                                       std::optional<LogicalRetirementProof> const& proof = {}) noexcept;
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;
@@ -156,7 +158,8 @@ class MemoryCheckpoint final {
   [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory&, std::string stage, PreparedModules, bool rebase) noexcept;
   using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
   [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
-                                                           std::string timestamp, std::vector<persistence::ModuleContribution>) noexcept;
+                                                           std::string timestamp, std::vector<persistence::ModuleContribution>,
+                                                           std::optional<LogicalRetirementProof>) noexcept;
 
 public:
   // The key has already been resolved by the existing deployment-key owner.
@@ -181,7 +184,8 @@ public:
   // may use this operation. New module contributions must come from the
   // enclosing graph's prepared fresh owners. The old graph is not mutated.
   [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory& source, std::string operation, std::string timezone,
-                                                      std::vector<persistence::ModuleContribution> fresh) noexcept;
+                                                      std::vector<persistence::ModuleContribution> fresh,
+                                                      std::optional<LogicalRetirementProof> proof = {}) noexcept;
   [[nodiscard]] MemoryResetJoin take_reset(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,
@@ -193,11 +197,12 @@ public:
   // The candidate document is independently revalidated and identity-
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
-                                                                std::string timestamp,
-                                                                std::vector<persistence::ModuleContribution> contributions = {}) noexcept;
+                                                                std::string timestamp, std::vector<persistence::ModuleContribution> contributions = {},
+                                                                std::optional<LogicalRetirementProof> proof = {}) noexcept;
   [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate,
                                                                   CompactOpaqueCandidate, std::string timestamp,
-                                                                  std::vector<persistence::ModuleContribution> contributions = {}) noexcept;
+                                                                  std::vector<persistence::ModuleContribution> contributions = {},
+                                                                  std::optional<LogicalRetirementProof> proof = {}) noexcept;
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.

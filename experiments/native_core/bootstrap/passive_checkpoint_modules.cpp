@@ -31,6 +31,7 @@ struct Port {
   virtual PassiveOutcome<p::ModuleContribution> capture() = 0;
   virtual std::optional<PassiveModuleFault> finish_restore() = 0;
   virtual std::optional<PassiveModuleFault> record_user(std::string) { return {}; }
+  virtual std::optional<PassiveModuleFault> retire_results(std::vector<std::string>) { return failure("execution", PassiveStage::prepare, tx::Code::invalid); }
   virtual PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const { return std::optional<ChecklistFacts>{}; }
 };
 struct PreparedPort {
@@ -121,6 +122,11 @@ public:
     return {};
   }
   std::optional<PassiveModuleFault> finish_restore() override { return {}; }
+  std::optional<PassiveModuleFault> retire_results(std::vector<std::string> ids) override {
+    auto retired = owner_.write([ids = std::move(ids)](logical::Store& owner) mutable { return owner.retire_results({"pal:resident", std::move(ids)}); });
+    if(retired.code != logical::Code::ok) return clock_failure(PassiveStage::prepare, static_cast<int>(retired.code));
+    return {};
+  }
   std::optional<PassiveModuleFault> record_user(std::string turn) override {
     auto result = owner_.write([turn = std::move(turn)](logical::Store& owner) { return owner.begin_turn({turn, {"pal:resident", turn, 5}}).code; });
     if(result != logical::Code::ok) return clock_failure(PassiveStage::install, static_cast<int>(result));
@@ -252,6 +258,48 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
     }
     if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
   }
+}
+
+PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_result_retirement(PassiveCheckpointModules& current, history::LogicalResultCut cut) {
+  if(impl_->thread != std::this_thread::get_id() || current.impl_->thread != impl_->thread || current.impl_->identities != impl_->identities)
+    return failure("execution", PassiveStage::prepare, tx::Code::wrong_owner);
+  if(std::ranges::find(impl_->identities, "execution") == impl_->identities.end())
+    return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
+  p::Bytes shell;
+  PassiveContributions source;
+  if(cut.whole) {
+    // Compact is a cold transaction. Clone the passive contribution through
+    // its real generated restore path, preserving unrelated checklist and
+    // logical lifetime data. No new physical or tool route is constructed.
+    auto captured = current.capture();
+    if(auto* refused = std::get_if<PassiveModuleFault>(&captured)) return std::move(*refused);
+    source = std::get<PassiveContributions>(std::move(captured));
+    p::Json records = p::Json::object();
+    for(auto const& row : source) {
+      auto decoded = p::decode_value(row.payload.bytes);
+      if(!decoded.failure.ok()) return failure(row.module_id, PassiveStage::decode, decoded.failure);
+      records.emplace(row.module_id, p::Json{{"schema_version", row.schema_version}, {"payload", std::move(decoded.value)}});
+    }
+    auto encoded = p::encode_value(p::Json{{"modules", std::move(records)}});
+    if(!encoded.failure.ok()) return failure("execution", PassiveStage::prepare, encoded.failure);
+    shell = std::move(encoded.value);
+  }
+  auto restored = restore(std::move(shell), cut.whole.has_value());
+  if(auto* refused = std::get_if<PassiveModuleFault>(&restored)) return std::move(*refused);
+  auto candidate = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(restored));
+  auto found = std::ranges::find(candidate->impl_->slots, "execution", &Slot::id);
+  if(found == candidate->impl_->slots.end() || !found->owner) return failure("execution", PassiveStage::prepare, tx::Code::invalid);
+  if(cut.whole)
+    if(auto refused = found->owner->retire_results(cut.removed)) return std::move(*refused);
+  auto captured = candidate->capture();
+  if(auto* refused = std::get_if<PassiveModuleFault>(&captured)) return std::move(*refused);
+  auto contributions = std::get<PassiveContributions>(std::move(captured));
+  auto contribution = std::ranges::find(contributions, "execution", &p::ModuleContribution::module_id);
+  if(contribution == contributions.end() || contribution->schema_version != "2") return failure("execution", PassiveStage::prepare, tx::Code::invalid);
+  std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+  if(!SHA256(contribution->payload.bytes.data(), contribution->payload.bytes.size(), digest.data()))
+    return failure("execution", PassiveStage::prepare, tx::Code::invalid);
+  return PassiveRetirementCandidate{std::move(candidate), std::move(contributions), LogicalRetirementProof(std::move(cut), digest), std::move(source)};
 }
 
 PassiveOutcome<std::optional<ChecklistFacts>> PassiveCheckpointModules::checklist_facts() const {

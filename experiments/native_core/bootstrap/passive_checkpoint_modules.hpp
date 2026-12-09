@@ -1,5 +1,6 @@
 #pragma once
 #include "../persistence/journal.hpp"
+#include "logical_retirement_contract.hpp"
 #include "../persistence/snapshot_transaction.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include <memory>
@@ -27,7 +28,6 @@ struct ChecklistFacts {
   std::vector<std::string> remaining;
 };
 
-class PassiveCheckpointPlan;
 // Published only from a fully prepared, installed and finished detached
 // graph. The owner is resident-affine; callers receive owning values only.
 class PassiveCheckpointModules final {
@@ -45,6 +45,21 @@ public:
   [[nodiscard]] std::optional<PassiveModuleFault> record_user(std::string turn);
 };
 
+struct PassiveRetirementCandidate {
+  std::unique_ptr<PassiveCheckpointModules> modules;
+  PassiveContributions contributions;
+  LogicalRetirementProof proof;
+  PassiveContributions source;
+  // The candidate is cold and detached. Refuse publication if any live
+  // passive contribution changed during the asynchronous Compact.
+  [[nodiscard]] bool matches_source(PassiveContributions const& live) const noexcept {
+    if(source.size() != live.size()) return false;
+    for(std::size_t i = 0; i < source.size(); ++i)
+      if(source[i].module_id != live[i].module_id || source[i].schema_version != live[i].schema_version || source[i].payload.bytes != live[i].payload.bytes)
+        return false;
+    return true;
+  }
+};
 // Startup declares actual module factories once. Unknown declarations are
 // refused, rather than treating the recovered shell as a module owner.
 // Memory is independently prepared/captured by the Memory checkpoint port.
@@ -61,5 +76,9 @@ public:
   // Inputs come from the actual authenticated MemoryCheckpoint admission:
   // its normalized detached shell, or authenticated absence.
   [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed);
+  // Prepare an isolated successor via the generated module restore
+  // transaction; never mutate the live logical owner while a Compact is
+  // being assessed or submitted. Reset prepares a fresh graph.
+  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules&, history::LogicalResultCut);
 };
 }

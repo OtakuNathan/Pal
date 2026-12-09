@@ -1778,6 +1778,28 @@ void passive_execution_clock() {
   check(restored_session["snapshots"].size() == 1 && restored_session["snapshots"]["fixture:two"] == session["snapshots"]["fixture:two"]);
   check(restored_session["file_results"] == session["file_results"]);
 
+  h::LogicalResultCut cut{123, 9, 1, {"fixture-result", "retained"}, {"fixture-result"}};
+  auto retirement = take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(*restored, cut));
+  check(retirement.proof.matches(cut));
+  auto wrong = cut;
+  ++wrong.epoch;
+  check(!retirement.proof.matches(wrong));
+  check(retirement.proof.matches_contributions(retirement.contributions));
+  auto modified = retirement.contributions;
+  modified[1].payload.bytes.clear();
+  check(!retirement.proof.matches_contributions(modified));
+  auto live = take<b::PassiveContributions>(restored->capture());
+  check(retirement.matches_source(live));
+  auto live_state = p::decode_value(live[1].payload.bytes);
+  check(live_state.failure.ok() && live_state.value == next.value);
+  auto candidate_state = p::decode_value(retirement.contributions[1].payload.bytes);
+  check(candidate_state.failure.ok());
+  auto retired_expected = next.value;
+  retired_expected["logical_execution"]["sessions"]["pal:resident"]["file_results"].erase("fixture-result");
+  check(candidate_state.value == retired_expected);
+  check(!restored->record_user("turn-four"));
+  check(!retirement.matches_source(take<b::PassiveContributions>(restored->capture())));
+
   auto original = take<b::PassiveContributions>(candidate->capture());
   check(original[1].payload.bytes == captured[1].payload.bytes);
 }

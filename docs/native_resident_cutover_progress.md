@@ -15964,3 +15964,49 @@ effect graph, live non-image Artifact owner, Bunshin, legacy retirement
 and production release verification remain open. The actual source gate
 still refuses 18 old construction/effect sites and production run is
 unadvertised. No activation, real provider submission or push.
+
+### Closed inline historical logical result retirement
+
+Actual ordinary native history can replay settled inline historical
+ToolCall/ToolResult records, but manual semantic Compact previously refused
+all such history and both Compact and Reset refused any logical result ID.
+The passive state-only Execution owner now prepares a detached successor
+through its generated snapshot restore transaction, retiring only IDs removed
+by the selected whole-record cut in the resident lifetime. The retained
+suffix inventory prevents retirement of shared IDs. Other lifetimes and
+unrelated data survive Compact; Reset uses the existing fresh graph.
+The proof binds the exact table/epoch/cut and the candidate Execution
+contribution digest; Compact also rechecks all live passive contribution
+bytes before publishing the detached graph. Memory and the resulting module
+contributions persist together. Physical result snapshots, ambiguous legacy
+references and unretired Artifact owners still refuse admission. No tool
+route, physical file access or new operation authority was mounted.
+
+Manual semantic summarization accepts only closed, matched inline historical
+call/result data with no external snapshot or replay-result reference, and
+retains the existing no-tools model policy. Paid hot and provider-opaque
+Compact keep their narrower historical admission; those cases are not
+claimed migrated by this work. No new lifecycle topology was introduced.
+
+Checked Release/no-exceptions build: 31 incremental build tasks, eight
+focused Native CTest cases, 20 actual historic logical/artifact resident
+cases and 17 focused actual bundle cases passed. The four new actual cases
+use an independently pinned legacy process for history wire and logical
+retirement expectations, and assert Compact, Reset, failed candidate and
+physical reference refusal with no lost original state on failure. The
+passive owner driver additionally checks exact proof, tampered payload,
+unchanged live graph and refusal of a stale passive source. Generated
+DialoguePhase relation and TLC passed three positive cases and seven
+expected mutant counterexamples; the reference retirement checks now also
+run in the main Dialogue checker. Formal inventory and diff checks passed.
+Unsuppressed passive driver Memcheck: zero definite, indirect or possible
+loss and zero errors (200 bytes still reachable). The actual Compact and
+failed-candidate resident fixtures also passed with Memcheck configured to
+fail on access errors or definite/indirect/possible losses. Evidence:
+`build/native-resident-cutover-direct/logical-retirement-evidence/`.
+
+The complete model-facing execution graph, generic extension lifecycle,
+active Artifact owner, Bunshin composition, legacy retirement and the full
+release validation remain open. Source gate still refuses 18 old owner
+construction/effect sites; production run remains unadvertised. No live
+provider calls, deployment or push.

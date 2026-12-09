@@ -15,7 +15,8 @@ using namespace history;
 namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {MemoryCheckpointCode::storage, failure}; }
 }
-MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory) noexcept {
+MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory, std::optional<std::uint64_t> cut,
+                                                         std::optional<LogicalRetirementProof> const& proof) noexcept {
   if(!memory.records) return {MemoryCheckpointCode::unavailable};
   auto snapshots = memory.records->initial_snapshot_references();
   auto results = memory.records->compact_references<ir::ToolResult>();
@@ -23,9 +24,13 @@ MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memor
   if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
   if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
   if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
-  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.legacy.empty() || !memory.references.references.empty() ||
-     memory.references.legacy)
+  if(!snapshots.rows.empty() || !results.legacy.empty() || !artifacts.legacy.empty() || !memory.references.references.empty() || memory.references.legacy)
     return {MemoryCheckpointCode::reference_owner};
+  if(proof || !results.ids.empty()) {
+    auto plan = memory.records->logical_result_cut(cut);
+    if(auto* failure = std::get_if<TableOutcome>(&plan)) return {MemoryCheckpointCode::history, {}, std::move(*failure)};
+    if(!proof || !proof->matches(std::get<LogicalResultCut>(plan))) return {MemoryCheckpointCode::reference_owner};
+  }
   if(!memory.retired_artifacts.covers(artifacts.ids)) {
     auto const& evidence = memory.retired_artifacts;
     auto diagnostic = evidence.code == RetiredArtifactReadCode::storage || evidence.code == RetiredArtifactReadCode::schema
@@ -274,8 +279,8 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   }
   return {value.transport, true, std::move(value.reply)};
 }
-MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone,
-                                                        std::vector<ModuleContribution> fresh) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone, std::vector<ModuleContribution> fresh,
+                                                        std::optional<LogicalRetirementProof> proof) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(!*sequence_ || !bound_table_ || !durable_cut_) return {MemoryCheckpointCode::unobserved};
@@ -294,7 +299,8 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
   auto membership = source.records->archive_membership(observed);
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
   // No reference protection authority may be fabricated by reset.
-  if(auto references = reference_retirement_admission(source); references.code != MemoryCheckpointCode::ok) return references;
+  if(auto references = reference_retirement_admission(source, {}, proof); references.code != MemoryCheckpointCode::ok) return references;
+  if(proof && !proof->matches_contributions(fresh)) return {MemoryCheckpointCode::reference_owner};
   auto modules = prepare_modules(std::move(fresh), true);
   if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
   auto archive = source.records->checkpoint_reset_archive({operation, facts.stamp->incarnation, std::move(timezone)});
@@ -433,20 +439,21 @@ MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) n
   return {value.transport, true, *receipt, std::move(staged)};
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                                  std::string document, std::string timestamp,
-                                                                  std::vector<ModuleContribution> contributions) noexcept {
+                                                                  std::string document, std::string timestamp, std::vector<ModuleContribution> contributions,
+                                                                  std::optional<LogicalRetirementProof> proof) noexcept {
   return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
-                               std::move(contributions));
+                               std::move(contributions), std::move(proof));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_opaque(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                     CompactOpaqueCandidate document, std::string timestamp,
-                                                                    std::vector<ModuleContribution> contributions) noexcept {
+                                                                    std::vector<ModuleContribution> contributions,
+                                                                    std::optional<LogicalRetirementProof> proof) noexcept {
   return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
-                               std::move(contributions));
+                               std::move(contributions), std::move(proof));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
-                                                             CompactDocument document, std::string timestamp,
-                                                             std::vector<ModuleContribution> contributions) noexcept {
+                                                             CompactDocument document, std::string timestamp, std::vector<ModuleContribution> contributions,
+                                                             std::optional<LogicalRetirementProof> proof) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
   if(pending_) return {{MemoryCheckpointCode::busy}};
@@ -462,6 +469,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   // The enclosing graph must supply its complete snapshot before any
   // table/cut publication. Known malformed passive module objects are
   // refused here while the staged archive and original graph remain intact.
+  if(proof && !proof->matches_contributions(contributions)) return {{MemoryCheckpointCode::reference_owner}};
   auto modules = prepare_modules(std::move(contributions), true);
   if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&modules)) return {std::move(*failure)};
   auto facts = memory.cut->checkpoint_facts();
@@ -479,7 +487,8 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
     return {{MemoryCheckpointCode::history, {}, valid}};
   // Revalidate immediately before retirement, even when a preflight was
   // successful. History source and live references remain authoritative.
-  if(auto references = reference_retirement_admission(memory); references.code != MemoryCheckpointCode::ok) return {std::move(references)};
+  if(auto references = reference_retirement_admission(memory, source.stamp.whole, proof); references.code != MemoryCheckpointCode::ok)
+    return {std::move(references)};
   constexpr auto max = std::numeric_limits<std::uint64_t>::max();
   auto meta = memory.metadata->read();
   if(meta.code != memory_metadata::Code::ok) return {{MemoryCheckpointCode::metadata, {}, {}, {}, meta.code}};
