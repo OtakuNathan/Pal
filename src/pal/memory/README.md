@@ -753,3 +753,15 @@ resume acknowledges an already committed target without rewriting it.
 The original portable editor remains the legacy oracle. No configuration
 write occurs during the standalone advisory embedding plan. The enclosing
 offline migration still owns its journal and provider index verification.
+
+The Native offline storage capability also requires
+`MEMORY_EMBEDDING_JOURNAL_ENABLED=1`. The actual migration reads,
+recovers, starts and advances the durable journal through the
+`NativeEmbeddingJournal` Portal adapter. It retains the legacy head,
+per-run audit mirror and before-configuration backup paths. The provider
+facet still performs its own index refresh and self-retrieval, and the
+Python orchestration proposes declared events with their effect receipts.
+The C++ journal validates the generated phase relation, exact predecessor
+digest, immutable run/candidate fields and actual publication/configuration
+facts before committing. A mirror failure after head commit is explicit;
+resume repairs the mirror rather than resubmitting an uncertain write.

@@ -15,6 +15,7 @@ from pal.memory.native_generation_retention import NativeGenerationRetention
 from pal.memory.native_revision_archive import NativeRevisionArchive
 from pal.memory.native_generation_reindex import NativeGenerationReindex
 from pal.memory.native_embedding_configuration import NativeEmbeddingConfiguration
+from pal.memory.native_embedding_journal import NativeEmbeddingJournal
 from pal.memory.native_fence import NativeMemoryFenceRecovery
 
 
@@ -143,6 +144,7 @@ class NativeMemoryCatalogueInitialization:
         self.archive = NativeRevisionArchive(module)
         self.reindex = NativeGenerationReindex(module)
         self.embedding_configuration = NativeEmbeddingConfiguration(module)
+        self.embedding_journal = NativeEmbeddingJournal(module)
         self.recovery = NativeMemoryFenceRecovery(module)
 
     def initialize(self, root: Path) -> CatalogueReceipt:

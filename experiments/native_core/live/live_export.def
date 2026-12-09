@@ -1231,6 +1231,10 @@ BEGIN_CLASS(pal_live, L3Directory)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(embedding_journal)
+    DECL_CALLABLE(::pal::native_v1::memory::embedding_journal::Receipt, std::string, unsigned, std::string, std::string)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(embedding_configuration)
     DECL_CALLABLE(::pal::native_v1::memory::embedding_configuration::Receipt, std::string, std::string, std::string, std::string)
 END_CALLABLE_GROUP

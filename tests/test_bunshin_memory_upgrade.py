@@ -15,7 +15,7 @@ from pal.bunshin.memory_binding import (
     prepare_workflow_memory_references, reconcile_workflow_memory_references, workflow_memory_binding,
 )
 from pal.bunshin.repository import BunshinRepository
-from pal.bunshin.runner_components.memory_runtime import build_role_memory
+from pal.bunshin.runner_components import memory_runtime
 from pal.foundation import utc_now
 from pal.memory.contracts import L3CommitRequest, MemoryQuery
 from pal.memory.embedding import HashingEmbedder
@@ -88,8 +88,8 @@ def test_old_pinned_generation_keeps_basic_reads_without_any_embedding_transport
         raise AssertionError('Legacy memory must not guess an embedding constructor')
 
     monkeypatch.setattr('pal.plugins.l3.sqlite_vec.OllamaEmbeddingProvider', forbid_transport)
-    monkeypatch.setattr('pal.bunshin.runner_components.memory_runtime.embedding_from_configuration', forbid_transport)
-    role = build_role_memory(tmp_path, service=MemoryService(), workflow_id='old-workflow')
+    monkeypatch.setattr(memory_runtime, 'embedding_from_configuration', forbid_transport)
+    role = memory_runtime.build_role_memory(tmp_path, service=MemoryService(), workflow_id='old-workflow')
     try:
         provider = role.provider
         assert provider.repository.generation_id == pinned
@@ -133,7 +133,7 @@ def test_present_invalid_embedding_constructor_still_fails_and_releases_reader(
 
     monkeypatch.setattr(MemoryStorage, 'open', record_open)
     with pytest.raises(ValueError):
-        build_role_memory(tmp_path, service=MemoryService(), workflow_id='workflow')
+        memory_runtime.build_role_memory(tmp_path, service=MemoryService(), workflow_id='workflow')
     assert len(opened) == 1
     assert opened[0].database.is_closed()
     assert opened[0].connection_lease is None

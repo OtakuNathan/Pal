@@ -22,6 +22,7 @@
 #include "../history/generation_seal.hpp"
 #include "../history/generation_reindex.hpp"
 #include "../history/embedding_configuration.hpp"
+#include "../history/embedding_journal.hpp"
 #include "../history/revision_archive.hpp"
 #include "../history/generation_retention.hpp"
 #include "../history/generation_fence.hpp"
@@ -551,6 +552,11 @@ int memory_swap_policy(unsigned operation, unsigned phase, unsigned mask) { retu
   WithoutGil unlock;
   return ::pal::native_v1::memory::data::run(std::move(root), op, std::move(source), std::move(candidate), after.value, std::move(stamp));
 }
+::pal::native_v1::memory::embedding_journal::Receipt embedding_journal(std::string root, unsigned operation, std::string expected, std::string record) {
+  WithoutGil unlock;
+  using namespace ::pal::native_v1::memory::embedding_journal;
+  return run(std::move(root), static_cast<Operation>(operation), std::move(expected), std::move(record));
+}
 ::pal::native_v1::memory::embedding_configuration::Receipt embedding_configuration(std::string root, std::string patch, std::string before,
                                                                                    std::string target) {
   WithoutGil unlock;
@@ -997,6 +1003,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "generation_fence_converters.hpp"
 #include "generation_reindex_converters.hpp"
 #include "embedding_configuration_converters.hpp"
+#include "embedding_journal_converters.hpp"
 #include "archive_plan_converters.hpp"
 #include "archive_range_converters.hpp"
 #include "archive_outbox_converters.hpp"
@@ -1565,6 +1572,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_memory_generation_data(*state->context, module, portal::pal_live::memory_generation_data);
     portal::export_publish_reindexed_generation(*state->context, module, portal::pal_live::publish_reindexed_generation);
     portal::export_embedding_configuration(*state->context, module, portal::pal_live::embedding_configuration);
+    portal::export_embedding_journal(*state->context, module, portal::pal_live::embedding_journal);
     portal::export_memory_revision_archive(*state->context, module, portal::pal_live::memory_revision_archive);
     portal::export_memory_generation_pin(*state->context, module, portal::pal_live::memory_generation_pin);
     portal::export_collect_memory_generations(*state->context, module, portal::pal_live::collect_memory_generations);
@@ -1701,6 +1709,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_DATA_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_REINDEX_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_CONFIGURATION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_JOURNAL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVISION_ARCHIVE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_RETENTION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 1) != 0 ||

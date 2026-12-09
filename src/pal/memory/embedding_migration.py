@@ -25,6 +25,7 @@ from pal.memory.embedding import (
 from pal.memory.repository import deserialize_vector
 from pal.memory.embedding_space import read_space
 from pal.memory.storage import MemoryStorage
+from pal.memory.native_embedding_journal import NativeEmbeddingJournalError, Operation
 from pal.packages.process import atomic_json
 
 
@@ -103,12 +104,14 @@ def inspect_offline(root, name=None, *, storage=None):
         raise ValueError("Offline inspection supports sqlite_vec_l3; other providers require the resident owner")
     _config_text(root)
     storage = _storage(root, read_only=True, selected=storage)
+    journal = _journal(root, storage, recover=False)
+    state = journal.state if journal is not None else _read_journal(root)
     repo = storage.open(read_only=True)
     try:
         return {"status": "ok", "activation": "on_start", "state": {
             "provider_id": "sqlite_vec_l3", "mounted": False, "source": "offline_storage",
             "generation_id": repo.generation_id, "embedding_identity": _identity(RuntimeConfig.load(root)),
-            "inventory": repo.inventory(), "migration": _public_state(_read_journal(root))}}
+            "inventory": repo.inventory(), "migration": _public_state(state)}}
     finally:
         repo.close()
 
@@ -127,6 +130,18 @@ def _public_state(state):
 def _save(root, state):
     atomic_json(journal_path(root), state)
     atomic_json(Path(root) / "memory" / "embedding-migrations" / (state["run_id"] + ".json"), state)
+
+
+def _journal(root, storage, *, recover=True):
+    owner = storage.catalogue_initializer
+    return owner.embedding_journal.session(root, recover=recover) if owner is not None else None
+
+
+def _record(root, state, operation, journal):
+    if journal is not None:
+        journal.save(operation, state)
+    else:
+        _save(root, state)
 
 
 def _render_config(before, patch):
@@ -163,7 +178,9 @@ def run_embedding_command(root, args, *, storage=None):
         if type(batch_size) is not int or not 1 <= batch_size <= 10000:
             raise ValueError("batch-size must be between 1 and 10000")
     if command == "status":
-        return {"status": "ok", "activation": "on_start", "state": _public_state(_read_journal(root))}
+        journal = _journal(root, storage, recover=False) if storage is not None else None
+        state = journal.state if journal is not None else _read_journal(root)
+        return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
     if command in {"plan", "migrate"}:
         raw = json.loads(args.patch_file.read_text())
         patch = EmbeddingPatch.model_validate(raw, strict=True).model_dump(exclude_unset=True)
@@ -178,17 +195,26 @@ def run_embedding_command(root, args, *, storage=None):
                 "reembedding_required": source_identity != target_identity,
                 "dimension_alone_establishes_compatibility": False,
                 "strategy": "rebuild unpublished generation, verify, then publish and update configuration"}}
-        state = _start(root, patch, before, target_identity, storage=storage)
+        storage = _storage(root, selected=storage)
+        journal = _journal(root, storage)
+        state = _start(root, patch, before, target_identity, storage=storage, journal=journal)
     else:
-        state = _read_journal(root)
+        storage = _storage(root, selected=storage)
+        journal = _journal(root, storage)
+        state = journal.state if journal is not None else _read_journal(root)
         if not state:
             raise ValueError("No embedding migration to resume")
-    return _run(root, state, batch_size, storage=storage)
+    return _run(root, state, batch_size, storage=storage, journal=journal)
 
 
-def _start(root, patch, before, target_identity, *, remote_only=False, storage=None):
-    require_completed_migration(root)
+def _start(root, patch, before, target_identity, *, remote_only=False, storage=None, journal=None):
     storage = _storage(root, selected=storage)
+    if storage.catalogue_initializer is not None and journal is None:
+        raise RuntimeError("Native embedding migration requires its journal session")
+    if journal is None:
+        require_completed_migration(root)
+    elif journal.state is not None and journal.state["stage"] != "completed":
+        raise RuntimeError("Embedding migration is incomplete; keep Pal stopped and run pal memory embedding resume")
     before_digest = _digest(before)
     if patch and storage.catalogue_initializer is not None:
         target_digest = storage.catalogue_initializer.embedding_configuration.prepare(root, patch, before_digest)
@@ -199,6 +225,9 @@ def _start(root, patch, before, target_identity, *, remote_only=False, storage=N
              "target_identity": target_identity, "config_before_digest": before_digest,
              "config_target_digest": target_digest,
              "refreshed": 0, "remote_only": remote_only}
+    if journal is not None:
+        journal.save(Operation.START, state)
+        return state
     backup = Path(root) / "memory" / "embedding-migrations" / (state["run_id"] + ".config-before.toml")
     backup.parent.mkdir(parents=True, exist_ok=True)
     backup_fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -223,10 +252,11 @@ def _has_unidentified_embeddings(connection):
 def upgrade_legacy_embeddings(storage: MemoryStorage, legacy_path: Path, *, remote_only: bool = False):
     """Under the offline runtime lease, rebuild legacy indexes with the configured model."""
     root = storage.root.parent
-    state = _read_journal(root)
+    journal = _journal(root, storage)
+    state = journal.state if journal is not None else _read_journal(root)
     if state and state["stage"] != "completed":
         if state["patch"]:
-            require_completed_migration(root)
+            raise RuntimeError("Embedding migration is incomplete; keep Pal stopped and run pal memory embedding resume")
     else:
         generation = storage.current()
         with closing(sqlite3.connect(storage.path(generation).as_uri() + "?mode=ro", uri=True)) as connection:
@@ -242,30 +272,34 @@ def upgrade_legacy_embeddings(storage: MemoryStorage, legacy_path: Path, *, remo
         config = RuntimeConfig.load(root)
         if remote_only and not config.embedding_ollama_remote_base_urls:
             raise ValueError("Remote-only embedding requires a configured remote Ollama endpoint")
-        state = _start(root, {}, before, _identity(config), remote_only=remote_only, storage=storage)
+        state = _start(root, {}, before, _identity(config), remote_only=remote_only, storage=storage, journal=journal)
     if remote_only and not state.get("remote_only"):
         state["remote_only"] = True
-        _save(root, state)
+        _record(root, state, Operation.NOTE, journal)
     print("  Rebuilding legacy memory embeddings with the configured model...", flush=True)
     # Legacy search texts can be long. Small batches fit the configured request
     # timeout better and checkpoint progress more often during an offline upgrade.
-    return _run(root, state, batch_size=4, storage=storage)
+    return _run(root, state, batch_size=4, storage=storage, journal=journal)
 
 
-def _run(root, state, batch_size, *, storage=None):
+def _run(root, state, batch_size, *, storage=None, journal=None):
     if state["stage"] == "completed":
         return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
     try:
-        _resume(root, state, batch_size, storage=storage)
+        _resume(root, state, batch_size, storage=storage, journal=journal)
+    except NativeEmbeddingJournalError:
+        # Do not try to append an error to a possibly committed head.
+        # The next explicit resume reopens and reconciles that head.
+        raise
     except Exception as exc:
         state["error"] = str(exc)
-        _save(root, state)
+        _record(root, state, Operation.NOTE, journal)
         return {"status": "error", "activation": "not_completed", "state": _public_state(state),
                 "recovery": "Keep Pal stopped and run pal memory embedding resume; source data and configuration backup are retained"}
     return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
 
 
-def _pin_ollama_model(root, state, embedder):
+def _pin_ollama_model(root, state, embedder, journal=None):
     providers = embedder.providers if isinstance(embedder, OllamaFallbackEmbeddingProvider) else (embedder,)
     ollama = tuple(provider for provider in providers if isinstance(provider, OllamaEmbeddingProvider))
     if not ollama:
@@ -279,12 +313,12 @@ def _pin_ollama_model(root, state, embedder):
         state["stage"] = "preparing_indexes"
         state["refreshed"] = 0
         state.pop("inventory", None)
-        _save(root, state)
+        _record(root, state, Operation.PIN, journal)
     for provider in ollama:
         provider.expected_model_digest = digest
 
 
-def _resume(root, state, batch_size, *, storage=None):
+def _resume(root, state, batch_size, *, storage=None, journal=None):
     storage = _storage(root, selected=storage)
     storage.recover_abandoned_fence()
     source = state["source_generation"]
@@ -294,7 +328,8 @@ def _resume(root, state, batch_size, *, storage=None):
     config_digest = _digest(_config_text(root))
     if config_digest not in {state["config_before_digest"], state["config_target_digest"]}:
         raise RuntimeError("Runtime configuration changed since planning; reconcile before resuming")
-    if not candidate:
+    created = not candidate
+    if created:
         old = storage.open(read_only=True)
         try:
             repo = storage.candidate(old)
@@ -302,10 +337,11 @@ def _resume(root, state, batch_size, *, storage=None):
             old.close()
         candidate = state["candidate_generation"] = repo.generation_id
         state["stage"] = "preparing_indexes"
-        _save(root, state)
     else:
         repo = storage.open(candidate)
     try:
+        if created:
+            _record(root, state, Operation.CANDIDATE, journal)
         if storage.current() != candidate:
             from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
             from pal.memory.service import MemoryService
@@ -314,7 +350,7 @@ def _resume(root, state, batch_size, *, storage=None):
                 if not isinstance(embedder, OllamaFallbackEmbeddingProvider):
                     raise RuntimeError("Remote-only embedding requires a configured remote Ollama endpoint")
                 embedder.restrict_to_remote()
-            _pin_ollama_model(root, state, embedder)
+            _pin_ollama_model(root, state, embedder, journal)
             provider = SQLiteVecL3Plugin(service=MemoryService(), repository=repo, embedding_provider=embedder)
             if provider.migration_identity != state["target_identity"]:
                 raise RuntimeError("Target embedding identity changed since migration was planned")
@@ -322,7 +358,7 @@ def _resume(root, state, batch_size, *, storage=None):
             if state["stage"] == "preparing_indexes" or space is None or space.profile != provider.migration_identity:
                 provider.prepare_generation(repo)
                 state["stage"] = "reindexing"
-                _save(root, state)
+                _record(root, state, Operation.REBUILD, journal)
             missing = [ref for (ref,) in repo.database.execute_sql("SELECT document_id FROM memory_document_projection")
                        if repo.get_embedding(ref + ":primary") is None]
             if missing:
@@ -331,16 +367,16 @@ def _resume(root, state, batch_size, *, storage=None):
                 result = provider.refresh_indexes(limit=batch_size, retry_failed=True)
                 state["refreshed"] += result.get("refreshed", 0)
                 state["inventory"] = repo.inventory()
-                _save(root, state)
+                _record(root, state, Operation.PROGRESS, journal)
                 if result.get("last_embedding_error") or not result.get("refreshed"):
                     raise RuntimeError(result.get("last_embedding_error") or "Embedding rebuild made no progress")
             _verify(repo, storage, source, provider)
             state["stage"] = "publishing"
             state["verification"] = "documents_unchanged_vectors_complete_self_retrieval_checked"
-            _save(root, state)
+            _record(root, state, Operation.VERIFY, journal)
             storage.publish_reindexed(repo, source_generation=source, profile=provider.migration_identity)
         state["stage"] = "configuring"
-        _save(root, state)
+        _record(root, state, Operation.PUBLISHED, journal)
         if state["patch"] and storage.catalogue_initializer is not None:
             after_digest = storage.catalogue_initializer.embedding_configuration.settle(
                 root, state["patch"], state["config_before_digest"], state["config_target_digest"],
@@ -350,7 +386,7 @@ def _resume(root, state, batch_size, *, storage=None):
                 _write_config(root, state["patch"])
             after_digest = _digest(_config_text(root))
         state.update(stage="completed", config_after_digest=after_digest, error="")
-        _save(root, state)
+        _record(root, state, Operation.FINISH, journal)
     finally:
         repo.close()
 

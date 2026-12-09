@@ -10912,3 +10912,56 @@ loss and zero errors, with the existing 200-byte reachable IR parser cache.
 No provider network request, production activation or push. The embedding
 migration's journal orchestration and provider indexing/coverage facet
 remain in Python; this does not claim completion of the full Memory owner.
+
+### Actual Native offline embedding journal owner
+
+The actual embedding migration and legacy-storage upgrade now open one
+Native journal session through the admitted catalogue owner. C++ owns
+the initial before-config backup, active record creation, exact
+predecessor SHA-256 compare, phase transitions, record publication,
+per-run audit mirror and explicit recovery. The old Python read/write
+helpers remain only on the separate portable path; the admitted Native
+workflow no longer calls them. The existing head/archive filenames and
+JSON field representation remain readable across implementations.
+
+The Jacquard-generated per-run relation admits Candidate, Pin, Rebuild,
+Progress, Verify, Published, Finish and Note events. Each operation
+checks its exact allowed changed fields, preserves the immutable run
+identity, patch, profile, source and candidate, and enforces the real
+catalogue/source/candidate facts. Completion also checks the persisted
+target config digest. Runtime effects remain owned separately; e.g.,
+the Native generation publisher still proves the actual publication.
+The authority is the active head: backup is durable before head
+publication; a committed head plus failed mirror is explicitly reported
+as committed, and the next explicit resume validates backup, syncs the
+head directory and restores the mirror before making more progress.
+A lost Portal receipt never causes a second speculative error write
+through the stale predecessor token. Reserved but not attached
+generations remain visible to the existing catalogue retention owner;
+no new speculative cleanup was added.
+
+The actual independent no-exception driver and Release Portal edge
+rebuilt. 78 standalone journal, configuration and L3 fixtures passed
+including a separate pinned-legacy-read/write roundtrip. 10 actual
+standalone journal fixtures ran under Valgrind with the definite,
+indirect and possible loss and access-error gates, all passed. Actual
+Jacquard generation/conformance checked all 48 state/event pairs.
+TLC passed generated phase and bounded receipt safety models and all
+three expected mutation counterexamples (unbacked head, unproved
+publication and premature completion). As usual abstract topology does
+not prove arbitrary run-time guards.
+
+62 focused actual Memory maintenance, generation, catalogue and
+role-memory upgrade regressions passed with the rebuilt edge and
+standalone drivers. The role-memory test now patches its exact imported
+module instead of resolving a detached package attribute by string,
+fixing its combined-run fixture failure without a production change.
+The real CLI fixtures include an archive failure after head commit and
+resume with both portable journal helpers forbidden, interrupted
+configuration before/after commit, and a lost Portal acknowledgement.
+The strict mypy gate (122 files), 22 architecture tests and repository
+formal inventory passed. No production activation, remote push or live
+model/embedding request. The provider/index execution and high-level
+migration orchestration, and the full standalone resident composition
+remain open; this is the completed durable journal owner, not a claim
+that the entire Memory service is migrated.

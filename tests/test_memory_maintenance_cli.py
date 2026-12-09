@@ -407,3 +407,70 @@ def test_native_configuration_settle_requires_explicit_target_digest(tmp_path, n
     with pytest.raises(ValueError, match="invalid planned"):
         owner.settle(tmp_path, {"model_name": "new"}, migration._digest(""), "")
     assert not (tmp_path / "config.toml").exists()
+
+
+def test_native_migration_journal_recovers_committed_head_without_portable_io(stored_memory, native_module, monkeypatch, capsys):
+    from uuid import UUID
+    from pal.memory.cli import run_memory_cli_async
+
+    root, storage, patch = stored_memory
+    old = storage.current()
+    run_id = UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setattr(migration, "uuid4", lambda: run_id)
+    monkeypatch.setattr("pal.core.native_backend.select_native_module", lambda requested: native_module)
+    archive = root / "memory" / "embedding-migrations"
+    mirror = archive / (run_id.hex + ".json")
+    mirror.mkdir(parents=True)
+    original_read = migration._read_journal
+    monkeypatch.setattr(migration, "_save", lambda *args: pytest.fail("portable journal writer invoked"))
+    monkeypatch.setattr(migration, "_read_journal", lambda *args: pytest.fail("portable journal reader invoked"))
+    monkeypatch.setattr(migration, "_render_config", lambda *args: pytest.fail("portable config renderer invoked"))
+
+    args = _build_parser().parse_args(["memory", "embedding", "migrate", "--patch-file", str(patch),
+                                       "--batch-size", "1", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 2
+    failed = json.loads(capsys.readouterr().out)
+    assert "extent=1" in failed["error"]
+    creating = original_read(root)
+    assert creating["candidate_generation"] is None and creating["stage"] == "creating"
+    assert creating["run_id"] == run_id.hex and storage.current() == old
+    assert (archive / (run_id.hex + ".config-before.toml")).exists()
+    mirror.rmdir()
+
+    args = _build_parser().parse_args(["memory", "embedding", "resume", "--runtime-root", str(root), "--json"])
+    assert asyncio.run(run_memory_cli_async(args)) == 0
+    complete = original_read(root)
+    assert complete["stage"] == "completed" and complete["run_id"] == run_id.hex
+    assert storage.current() == complete["candidate_generation"] != old
+    assert mirror.read_bytes() == migration.journal_path(root).read_bytes()
+
+
+def test_native_journal_lost_portal_receipt_requires_fresh_session(stored_memory, native_module):
+    from uuid import uuid4
+    from pal.memory.native_embedding_journal import JournalSession, NativeEmbeddingJournalError, Operation
+
+    root, storage, patch_path = stored_memory
+    patch = json.loads(patch_path.read_text())
+    before = migration._config_text(root)
+    state = {"run_id": uuid4().hex, "stage": "creating", "patch": patch,
+             "source_generation": storage.current(), "candidate_generation": None,
+             "target_identity": migration._identity(migration._target_config(root, patch)),
+             "config_before_digest": migration._digest(before),
+             "config_target_digest": migration._digest(migration._render_config(before, patch)),
+             "refreshed": 0, "remote_only": False}
+
+    def lost(root, operation, token, record):
+        receipt = native_module.embedding_journal(root, operation, token, record)
+        if operation == Operation.START:
+            assert receipt[:4] == (0, 0, 0, 1)
+            raise RuntimeError("fixture lost converted receipt")
+        return receipt
+
+    journal = JournalSession(root, lost, recover=True)
+    with pytest.raises(NativeEmbeddingJournalError, match="reopen before retrying"):
+        journal.save(Operation.START, state)
+    assert migration._read_journal(root) == state
+    recovered = JournalSession(root, native_module.embedding_journal, recover=True)
+    assert recovered.state == state
+    recovered.save(Operation.NOTE, {**state, "error": "recovered"})
+    assert migration._read_journal(root)["error"] == "recovered"

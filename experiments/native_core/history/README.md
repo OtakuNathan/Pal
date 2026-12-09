@@ -673,3 +673,42 @@ keys; cold restoration creates a new table and does not create a
 Python tracking set. Explicit low-level timestamp APIs remain available
 for independent validation and the non-owned compatibility path.
 Native bootstrap requires the advertised owner contract.
+
+### Offline embedding migration journal
+
+`embedding_journal.hpp` owns the existing active
+`memory/embedding-migration.json` and per-run archive snapshots under the
+offline runtime lease. It reads exact predecessor records, compares a
+SHA-256 token, and admits only the event/target phase from the generated
+`embedding_migration_phase.inc` relation. Candidate transitions require
+the reserved unpublished generation and the expected current source;
+configuration and completion require the published candidate, and
+completion additionally checks the actual configuration's committed
+digest. The initial transaction durably retains the exact before-config
+before publishing the active record. The active record is authoritative;
+an archive failure after a head commit reports committed head extent,
+and only explicit resume synchronizes the directory and reconciles the
+per-run archive before any further effect. Read-only inspection does not
+repair. Normal callers must hold the existing offline runtime/package
+lease; arbitrary manual file writers are not governed by that lease.
+
+The storage API retains the historical JSON record format and archive
+names. The Python orchestration adapter only supplies proposed detached
+event payloads and consumes the exact committed receipt; the provider
+facet and remaining migration orchestration are not part of this journal
+owner. No generic Python journal read/write is used by the admitted
+migration path.
+
+Reproduce the generated relation and bounded receipt safety proof with:
+
+```sh
+python3 experiments/native_core/spec/check_embedding_migration.py \
+  --jacquard <pinned-jacquard-root> --jar <pinned-tla2tools.jar> \
+  --output <private-output-directory> \
+  --driver <build-directory>/native_embedding_journal_driver
+```
+
+The generated phase, dependent safety model, expected counterexamples
+and native relation grid are checked together; storage payload guards
+remain covered by the actual fixture and interruption tests rather
+than being assumed from the topology alone.
