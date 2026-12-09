@@ -1879,3 +1879,27 @@ logic is introduced outside the shape. The measured successor's exact
 request pin and joined count still determine the finalized bound. Legacy
 pending-R and detached replay comparison remain distinct. Image/IR ABI
 are unchanged.
+
+### Estimated reminder deadline (host SO 158)
+
+The Model lane's coherent cache configuration/observation receipt now
+contains a typed optional deadline outcome. The settings snapshot and
+the observer are read on the same lane; the actual monotonic sample
+used for that observer determines the absolute notice/expiry instants.
+A delayed consumer or a configuration read cannot renew the anchor.
+Only an exact, valid, eligible, sufficiently large observed context
+can produce a deadline plan. Arbitrary-width setting decimals are
+compared without narrowing; a very large lead schedules immediately,
+while a very large context minimum cannot cause integer wraparound.
+
+The detached key records the catalogue generation, scope, binding,
+epoch and endpoint. An expiry/notice consumer must compare a fresh
+observation against that exact key and the selected mode and must
+honor the original absolute expiry. Initial scheduling admits at
+least a whole second, as the legacy estimated scheduler does; a due
+callback can recheck a positive fractional second remaining. This
+outcome is evidence for an estimated human notice, not a cache hit or
+a keep-alive/Compact authorization. The separate economic keep-alive
+owner remains authoritative for paid actions. Scheduling, physical
+notice/card delivery and retirement are still separate from this
+Model lane projection.

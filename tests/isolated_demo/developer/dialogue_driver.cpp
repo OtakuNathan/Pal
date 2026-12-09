@@ -1493,6 +1493,7 @@ void composed_human_host(std::string root, std::string manifest) {
   auto observation = take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, joiner));
   auto cache = std::move(observation.configuration);
   check(observation.reminder && observation.reminder->code == m::HostCatalogCode::ok && !observation.reminder->observation.present);
+  check(observation.deadline && std::get<m::reminder::DeadlineRefusal>(*observation.deadline) == m::reminder::DeadlineRefusal::absent);
   joiner.probe_configuration = false;
   check(joiner.configuration_tested);
   check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied && cache.current && cache.current->enabled &&

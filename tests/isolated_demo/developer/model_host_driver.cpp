@@ -314,6 +314,11 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   check(usage.code == m::usage::Code::ok);
   auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
   check(!host.read_catalogue_reminder({1, now()}).observation.present);
+  auto configure_deadline = [&](m::cache_configuration::Command request) {
+    return std::get<m::HostCacheConfigurationObservation>(consumer.call<m::ModelControlResult>(m::ModelControlInput(std::move(request))));
+  };
+  auto initial = configure_deadline({});
+  check(initial.deadline && std::get<m::reminder::DeadlineRefusal>(*initial.deadline) == m::reminder::DeadlineRefusal::absent);
 
   auto run = [&](std::string id, m::HumanGenerateKind kind, bool success) {
     auto scope = kind == m::HumanGenerateKind::ordinary ? std::string("pal:resident") : std::string("pal:side:fixture");
@@ -382,6 +387,22 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   auto observed = host.read_catalogue_reminder({1, now()}).observation;
   check(observed.present && observed.eligible && observed.provider_tokens && observed.basis.epoch == "ordinary" && observed.basis.ttl == 600 &&
         observed.basis.source == "endpoint_policy" && observed.context_tokens == 50000);
+  const auto before_clock = now();
+  auto planned = configure_deadline({});
+  const auto after_clock = now();
+  check(planned.deadline && planned.reminder && planned.reminder->observation.basis.epoch == "ordinary");
+  auto schedule = std::get<m::reminder::DeadlinePlan>(*planned.deadline);
+  check(schedule.key.catalogue == 1 && schedule.key.epoch == "ordinary" && schedule.key.binding == std::string(64, 'c') && schedule.context_tokens == 50000 &&
+        schedule.expires_at > before_clock && schedule.expires_at <= after_clock + 600. && schedule.expires_at - schedule.notice_at == 300.);
+  m::cache_configuration::Patch disabling;
+  disabling.enabled = false;
+  auto disabled = configure_deadline({std::move(disabling), "fixture-time"});
+  check(disabled.deadline && std::get<m::reminder::DeadlineRefusal>(*disabled.deadline) == m::reminder::DeadlineRefusal::disabled);
+  m::cache_configuration::Patch enabling;
+  enabling.enabled = true;
+  auto enabled = configure_deadline({std::move(enabling), "fixture-time"});
+  check(enabled.deadline && std::get<m::reminder::DeadlinePlan>(*enabled.deadline).key == schedule.key);
+  check(std::abs(std::get<m::reminder::DeadlinePlan>(*enabled.deadline).expires_at - schedule.expires_at) < 0.001);
   run("side", m::HumanGenerateKind::side_question, true);
   check(host.read_catalogue_reminder({1, now()}).observation.basis.epoch == "ordinary");
   auto estimate = run("unreported", m::HumanGenerateKind::ordinary, true);
@@ -390,6 +411,9 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         estimate > 0);
   run("failed", m::HumanGenerateKind::ordinary, false);
   check(host.read_catalogue_reminder({1, now()}).observation.basis.epoch == "unreported");
+  auto insufficient = configure_deadline({});
+  check(insufficient.deadline && std::get<m::reminder::DeadlineRefusal>(*insufficient.deadline) == m::reminder::DeadlineRefusal::insufficient_context);
+
   check(bool(host.shutdown()));
   std::cout << "native joined cache reminder passed\n";
   return 0;

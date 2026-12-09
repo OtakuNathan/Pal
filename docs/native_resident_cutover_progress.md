@@ -14892,3 +14892,39 @@ reports (four positive, six expected mutant counterexamples) passed.
 Strict mypy (132), inventory and diff checks passed. No production
 activation, remote CI, real provider request, or change to the original
 full release acceptance boundary.
+
+### Actual Model owner computes immutable estimated reminder deadlines
+
+The coherent cache configuration ModelControl receipt now carries the
+typed deadline outcome of the same FF-owned settings and observer
+sample. The native deadline contains the exact catalogue generation,
+scope, binding, epoch and endpoint, and absolute monotonic notice and
+expiry instants; later receipt delivery cannot renew the anchor.
+Disabled/absent, expired, insufficient context and invalid evidence
+have typed refusals. The policy compares arbitrary-width validated
+decimal settings without truncation, and a due callback's revalidation
+requires the exact observed key and mode within the original expiry.
+The existing legacy estimated policy admits a minimum whole second
+at scheduling, while a due re-observation allows a positive fractional
+second. Keep-alive mode is recorded, never granted economic authority
+by this estimated observer. No new state-machine topology.
+
+Model host SONAME 158; the actual standalone native host, resident
+bootstrap, native executable and focused drivers were rebuilt
+coherently. The actual Native async control receipt was checked after
+a joined ordinary generation, on disable/enable without extending the
+absolute lifetime, after a side question, after a new context record
+below the minimum and on a failed generation. The direct independent
+deadline driver compiled without exceptions and passed. Fourteen
+estimated schedule cases were compared against the pinned legacy
+Python manager's real two timer offers; 26 Python oracle/domain tests
+passed. Actual Model host, installed graph, deadline and cache
+configuration regression 36/36; retained human host/socket config
+6/6; direct deadline CTest 1/1. Unsuppressed actual Model host
+Valgrind: zero definite/indirect/possible loss and zero access errors
+(build/native-resident-cutover-direct/cache-deadline-model-memcheck.log).
+Strict mypy (132), formal inventory and diff checks passed.
+No production activation or external provider request. The actual
+deadline scheduling, physical reminder card/receipt/withdrawal and
+keep-alive lifecycle remain open; the existing public activation
+still honestly reports timer_owner not_mounted.

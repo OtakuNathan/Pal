@@ -33,6 +33,7 @@
 #include "delay_book.hpp"
 #include "keepalive_account.hpp"
 #include "cache_reminder_book.hpp"
+#include "cache_deadline.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
 #include "recovery_transaction.hpp"
@@ -1089,8 +1090,15 @@ public:
   HostCacheConfigurationObservation configure_cache_observed(cache_configuration::Command value) noexcept {
     auto configured = configure_cache(std::move(value));
     std::optional<HostCatalogueReminderReceipt> observed;
-    if(configured.storage && configured.current) observed = read_catalogue_reminder({endpoint_configuration_.generation(), reminder::clock_now()});
-    return {std::move(configured), std::move(observed)};
+    std::optional<reminder::DeadlineResult> deadline;
+    if(configured.storage && configured.current) {
+      const auto sampled = reminder::clock_now();
+      const auto generation = endpoint_configuration_.generation();
+      observed = read_catalogue_reminder({generation, sampled});
+      if(observed->code == HostCatalogCode::ok && observed->generation == generation)
+        deadline = reminder::plan_deadline(*configured.current, observed->observation, generation, sampled, reminder::clock_now());
+    }
+    return {std::move(configured), std::move(observed), std::move(deadline)};
   }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
