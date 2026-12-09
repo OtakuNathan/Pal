@@ -2032,6 +2032,23 @@ configuration receipt is pending and drains both listeners and all their
 physical output credits before returning the host/root loan.
 Parser refusals also publish their actual physical admission credit.
 
+For the non-mutating cold channel startup contract, use
+`pal-native dialogue-configured-socket --runtime-root <private-directory>
+[--deployment <manifest.json>]`. The same common Resident graph selects
+the existing enabled, non-detached socket declaration under its retained
+root lease, before opening the dialogue/model/persistence owners. The
+physical adapter requires the exact canonical `<root>/pal.sock` binding.
+Empty inventory, any other active provider, multiple active sockets, an
+invalid roster, or an incompatible binding refuse explicitly. Disabled
+and detached other endpoints stay untouched and unmounted. Only the
+selected socket binding is read; unrelated provider-private settings
+never enter the common graph. The configuration database is opened
+read-only and startup/restart does not run the recovery wizard, change
+endpoint fields or create a replacement declaration. The actual hub and
+reply routes use the configured endpoint ID. No dynamic provider is
+loaded by this candidate. The original `dialogue-resident-socket`
+continues as the explicit recovery comparison path.
+
 The independent `dialogue-socket` remains a diagnostic comparison path.
 Missing production capabilities are explicitly refused, not silently
 redirected to Python. This is not a production `run` selection.

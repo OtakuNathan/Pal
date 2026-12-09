@@ -935,7 +935,7 @@ public:
     auto facts = lifecycle();
     return facts.code == C::ok && !facts.ticket && facts.value.state == S::Attached && facts.value.transport && facts.value.published;
   }
-  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::RecoveryEndpoint> configured) {
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
     if(!on_owner()) return LocalHubFailure{LocalHubStage::discover, C::foreign_owner};
     if(pin_ || !transport.fresh()) return LocalHubFailure{LocalHubStage::discover, C::busy};
     if(configured && (configured->root != root || configured->binding != root + "/pal.sock" || configured->endpoint.empty()))
@@ -966,7 +966,7 @@ public:
 LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop) : impl_(std::make_unique<Impl>(loop)) {}
 LocalHumanSocket::LocalHumanSocket(uv_loop_t* loop, channel::HubDirectoryAccess access) : impl_(std::make_unique<Impl>(loop, std::move(access))) {}
 LocalHumanSocket::~LocalHumanSocket() = default;
-std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root, std::optional<channel::RecoveryEndpoint> configured) {
+std::optional<LocalHubFailure> LocalHumanSocket::start(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
   return impl_->start(std::move(root), std::move(configured));
 }
 channel::HubReceipt LocalHumanSocket::lifecycle() const noexcept { return impl_->lifecycle(); }

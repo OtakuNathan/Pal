@@ -60,7 +60,7 @@ public:
   LocalHumanSocket(uv_loop_t*, channel::HubDirectoryAccess);
   ~LocalHumanSocket();
   LocalHumanSocket(LocalHumanSocket const&) = delete;
-  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::RecoveryEndpoint> configured = {});
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured = {});
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;

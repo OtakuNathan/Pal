@@ -1,4 +1,5 @@
 #include "dialogue_host.hpp"
+#include "../channel/configured_local_endpoint.hpp"
 #include "configuration_directory.hpp"
 #include "../history/l3_inventory_lane.hpp"
 #include "../persistence/runtime_key.hpp"
@@ -447,7 +448,8 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
   return result;
 }
 
-HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream) {
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
+                                         channel::LocalMountMode mode) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -463,6 +465,12 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
+  std::optional<channel::LocalSocketDeclaration> configured;
+  if(mode == channel::LocalMountMode::configured) {
+    auto selection = channel::configured_local_endpoint(root);
+    if(auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection)) return fail(Stage::configured_channel, *refusal);
+    configured.emplace(std::get<channel::LocalSocketDeclaration>(std::move(selection)));
+  }
   std::optional<Deployment> spec;
   if(manifest) {
     if(manifest->empty()) return fail(Stage::deployment);
@@ -551,6 +559,6 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                  {D::memory, {Q::memory_providers, Q::memory_inspect}}});
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
-  return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root)};
+  return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};
 }
 }

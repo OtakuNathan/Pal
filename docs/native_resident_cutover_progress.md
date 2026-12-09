@@ -11985,3 +11985,47 @@ and retirement of the old Python Owner construction/effect sites.
 This change is the actual selected attachment path, not a declaration
 that the remaining Python physical lifecycle orchestration is gone.
 No production activation, push or remote CI.
+
+### Separate configured channel admission from recovery configuration
+
+The actual standalone common Resident can now start and restart from a
+persisted channel declaration without invoking the recovery wizard. The
+new configured socket entry selects the exact enabled/non-detached
+socket identity and canonical binding in a read-only transaction under
+the already-retained runtime-root lease, before opening the dialogue
+owners. It consumes the existing validated generic endpoint inventory,
+reads only its own binding, and refuses missing, invalid, ambiguous,
+incompatible or unsupported active declarations rather than mounting
+only a subset or silently creating/updating a socket declaration.
+Disabled and detached other provider rows remain untouched. The socket
+hub and actual ingress reply route use the selected persisted endpoint ID.
+
+The original recovery configuration still exists only on the explicit
+recovery candidate path, with its existing write transaction and
+diagnostics. A common detached declaration type now joins both startup
+paths to the same physical adapter and Resident loop. No phase/topology
+change, new provider access, or new execution surface is introduced.
+
+The actual independent CLI and native bootstrap/dialogue drivers rebuilt.
+17 focused dialogue/socket regressions passed, including the configured
+mode's five cold refusal cases, actual two-client dialogue, interruption,
+model/think control, joined checkpoint/exit and restart. INSERT, UPDATE
+and DELETE triggers on the channel table reject attempted writes across
+the accepted configured lifetime and its restore; both successful
+lifetimes preserve every declared row. No Python environment is
+available to the tested executable. All 11 existing recovery cases
+passed with the pinned independent legacy checkout 27874658, including
+the three accepted repository comparisons. Both independent bootstrap
+library cases and four native hub/restore CTests passed.
+
+Actual Valgrind on the configured common Resident and its restored
+successor passed: zero definite, indirect or possible loss and zero
+access errors, no suppressions. Logs:
+`build/native-resident-cutover-direct/configured-channel-related.log`,
+`configured-channel-recovery-oracle.log`, `configured-channel-library.log`,
+`configured-channel-memcheck.log` in the same build directory.
+
+This advances cold production composition by removing the implicit
+recovery write from the native configured-local channel path. The
+complete independent extension/provider graph and production run
+admission remain open; no production activation, push or remote CI.

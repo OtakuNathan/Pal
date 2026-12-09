@@ -561,8 +561,8 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   return emit({{"event", "closed"}}) ? 0 : 1;
 }
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment) {
-  return run_common_resident(std::move(root), std::move(deployment), emit) == ResidentBootstrapCode::clean ? 0 : 1;
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode) {
+  return run_common_resident(std::move(root), std::move(deployment), emit, mode) == ResidentBootstrapCode::clean ? 0 : 1;
 }
 #endif
 

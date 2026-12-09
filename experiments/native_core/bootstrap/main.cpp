@@ -1,4 +1,5 @@
 #include "checkpoint.hpp"
+#include "../channel/local_endpoint.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cstdio>
 #include <cmath>
@@ -61,7 +62,7 @@ int inspect_plugin_roster(std::string root);
 namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment);
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode);
 #endif
 }
 #endif
@@ -100,6 +101,7 @@ constexpr char usage[] =
     "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #ifdef PAL_NATIVE_COMMON_TEXT
     "       pal-native dialogue-resident-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
+    "       pal-native dialogue-configured-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #endif
 #endif
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
@@ -186,9 +188,12 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
 #endif
 #ifdef PAL_NATIVE_COMMON_TEXT
-  if((argc == 4 || argc == 6) && std::string_view(argv[1]) == "dialogue-resident-socket" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
-    if(argc == 4) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::nullopt);
-    if(std::string_view(argv[4]) == "--deployment" && argv[5][0]) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::string(argv[5]));
+  if((argc == 4 || argc == 6) && (std::string_view(argv[1]) == "dialogue-resident-socket" || std::string_view(argv[1]) == "dialogue-configured-socket") &&
+     std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+    auto mode = std::string_view(argv[1]) == "dialogue-configured-socket" ? pal::native_v1::channel::LocalMountMode::configured
+                                                                          : pal::native_v1::channel::LocalMountMode::recovery;
+    if(argc == 4) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::nullopt, mode);
+    if(std::string_view(argv[4]) == "--deployment" && argv[5][0]) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::string(argv[5]), mode);
   }
 #endif
 #ifdef PAL_NATIVE_DIALOGUE

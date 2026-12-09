@@ -48,7 +48,7 @@ public:
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
-  [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::RecoveryEndpoint, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
+  [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::LocalSocketDeclaration, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;

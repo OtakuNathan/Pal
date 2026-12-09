@@ -227,3 +227,15 @@ unexpected trigger writes, invalid roster facts and failed settlement
 refuse rather than claiming a published channel. Unrelated rows and
 their private configuration remain untouched. Configured endpoints do
 not imply live transport mounts, which remain a distinct owner contract.
+
+## Cold configured local channel admission
+
+`configured_local_endpoint.hpp` reads the existing validated endpoint
+inventory and exact selected socket binding in one read-only SQLite
+transaction under the root lease. It is distinct from
+`ensure_recovery_endpoint`, which is an explicit wizard transaction.
+The common independent Resident uses the declaration directly, without
+an automatic configuration repair. Unsupported active providers or
+ambiguous/invalid declarations refuse before normal domain startup.
+This is the one currently mounted independent local adapter, not a
+claim of full provider graph composition.

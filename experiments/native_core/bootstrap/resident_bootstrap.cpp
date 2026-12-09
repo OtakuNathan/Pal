@@ -54,6 +54,7 @@ class CommonTextService final : public LoopService {
   DiagnosticSink output_;
   std::string root_;
   std::optional<std::string> deployment_;
+  channel::LocalMountMode mount_mode_;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -272,8 +273,8 @@ public:
   std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
-  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output)
-      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)) {}
+  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode)
+      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode) {}
   // The Resident ABI borrows this exact stable port until stop_and_join.
   EffectPort& effect_port() noexcept { return effects_; }
   bool report(Json value) { return output_ && output_(std::move(value)); }
@@ -283,26 +284,32 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     ColdDialogueJoiner cold;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true);
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_);
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;
     }
     auto ready = std::get<HumanHostReady>(std::move(startup));
     host_ = std::move(ready.host);
-    // The host retains the exclusive runtime lease during this cold
-    // configuration transaction. No provider is contacted here.
-    auto configured = channel::ensure_recovery_endpoint(std::move(ready.root));
-    if(auto* failure = std::get_if<channel::RecoveryConfigFailure>(&configured)) {
-      report({{"event", "error"},
-              {"stage", "common_channel_configuration"},
-              {"code", static_cast<int>(failure->stage)},
-              {"sqlite", failure->sqlite_code},
-              {"cleanup", failure->cleanup_code},
-              {"extent", static_cast<int>(failure->extent)}});
-      return false;
+    // Normal configured startup never writes the endpoint roster. The
+    // explicit recovery path keeps its existing wizard transaction.
+    channel::LocalSocketDeclaration recovery;
+    if(mount_mode_ == channel::LocalMountMode::configured) {
+      if(!ready.configured_channel) return false;
+      recovery = std::move(*ready.configured_channel);
+    } else {
+      auto configured = channel::ensure_recovery_endpoint(std::move(ready.root));
+      if(auto* failure = std::get_if<channel::RecoveryConfigFailure>(&configured)) {
+        report({{"event", "error"},
+                {"stage", "common_channel_configuration"},
+                {"code", static_cast<int>(failure->stage)},
+                {"sqlite", failure->sqlite_code},
+                {"cleanup", failure->cleanup_code},
+                {"extent", static_cast<int>(failure->extent)}});
+        return false;
+      }
+      recovery = std::get<channel::LocalSocketDeclaration>(std::move(configured));
     }
-    auto recovery = std::get<channel::RecoveryEndpoint>(std::move(configured));
     root_ = recovery.root;
     auto channel_id = recovery.endpoint;
     auto unmounted = recovery.unmounted;
@@ -354,6 +361,7 @@ public:
                    {"endpoint", ready.selection.setting.view->active.value_or("")},
                    {"effort", ready.selection.setting.view->effort},
                    {"common_resident", true},
+                   {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
                    {"channel_endpoint", std::move(channel_id)},
                    {"unmounted_channels", unmounted}});
   }
@@ -420,10 +428,10 @@ public:
   }
 };
 }
-ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output) {
+ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode) {
   if(!output) return ResidentBootstrapCode::output_failed;
   CommonTextTrace trace;
-  CommonTextService service(std::move(root), std::move(deployment), std::move(output));
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode);
   auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});

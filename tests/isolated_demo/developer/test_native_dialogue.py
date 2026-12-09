@@ -56,8 +56,13 @@ def assert_native_control_panel(panel):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
+    configured_channel = mode == "cli-common-configured"
+    if configured_channel:
+        # Exercise the same real turn/control/restart scenario through the
+        # non-mutating configured startup path.
+        mode = "cli-common-resident"
     side_interrupt = mode == "cli-socket-side-interrupt"
     if side_interrupt:
         mode = "cli-socket-interrupt"
@@ -526,6 +531,47 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
                        "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key",
                        "PAL_LOG_ROOT": str(tmp_path / "private-debug")}
+                if configured_channel:
+                    command[1] = "dialogue-configured-socket"
+                    assert command[1] in capability.stdout
+                    def channel_rows():
+                        with sqlite3.connect(db) as connection:
+                            return connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+
+                    def declare(rows):
+                        with sqlite3.connect(db) as connection:
+                            connection.execute("DELETE FROM channel_endpoints")
+                            for name, kind, binding, enabled, detached in rows:
+                                connection.execute(
+                                    "INSERT INTO channel_endpoints VALUES(?,?,?,?,NULL,NULL,0,1,0,0,0,?,?,?, ?,?)",
+                                    (name, kind, binding, enabled, '{"extension":true}', '{}', "created", "untouched", detached))
+
+                    exact = ("configured-fixture-endpoint", "socket", str(socket_path), 1, None)
+                    dormant = ("unrelated-disabled", "fixture-provider", "opaque-private-binding", 0, None)
+                    detached = ("unrelated-detached", "fixture-provider", "other-private-binding", 1, "detached")
+                    refusals = [
+                        ([dormant, detached], 1),
+                        ([exact, ("other", "fixture-provider", "different", 1, None)], 2),
+                        ([exact, ("second", "socket", "unmounted-socket", 1, None)], 3),
+                        ([("wrong", "socket", str(tmp_path / "other.sock"), 1, None)], 4),
+                        ([("invalid", "socket", str(socket_path), 2, None)], 0),
+                    ]
+                    # Exact cold refusal before any model owner opens, no
+                    # socket publication or endpoint mutation, no fallback.
+                    for rows, code in refusals:
+                        declare(rows)
+                        before = channel_rows()
+                        denied = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+                        assert denied.returncode != 0, denied.stdout
+                        failure = json.loads(denied.stdout.splitlines()[0])
+                        assert failure["stage"] == "configured_channel" and failure["channel_code"] == code, failure
+                        assert channel_rows() == before and not seen and not socket_path.exists()
+                    declare([exact, dormant, detached])
+                    configured_before = channel_rows()
+                    with sqlite3.connect(db) as connection:
+                        for operation in ("INSERT", "UPDATE", "DELETE"):
+                            connection.execute(f"CREATE TRIGGER deny_configured_{operation.lower()} BEFORE {operation} ON channel_endpoints "
+                                               "BEGIN SELECT RAISE(ABORT, 'configured startup must not write the endpoint roster'); END")
                 invocation = command
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
@@ -690,6 +736,10 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             return
                         if mode == "cli-common-resident":
                             assert ready["common_resident"] and ready["checkpoint"] == 0
+                            assert ready["configured_channel"] == configured_channel
+                            if configured_channel:
+                                assert ready["channel_endpoint"] == "configured-fixture-endpoint" and ready["unmounted_channels"] == 0
+                                assert channel_rows() == configured_before
                             second = await connect()
                             from pal.channel.user_route import load_user_route
                             route_path = tmp_path / "channel" / "last_user_route.json"
@@ -1851,6 +1901,9 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             print(stderr.decode(errors="replace"))
 
                 asyncio.run(exercise())
+                if configured_channel:
+                    assert channel_rows() == configured_before
+
                 from pal.packages.process import runtime_lease
                 with runtime_lease(tmp_path):
                     assert (tmp_path / "packages" / ".runtime.lock").is_file()

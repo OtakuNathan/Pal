@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_session.hpp"
+#include "../channel/local_endpoint.hpp"
 #include "bundle_deployment.hpp"
 #include "runtime_root_lease.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -28,11 +29,12 @@ enum class HumanStartupStage {
   control_routes,
   endpoint_migration,
   memory_inspection,
-  configuration_directory
+  configuration_directory,
+  configured_channel
 };
-using HumanStartupEvidence =
-    std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt, model::CloseResult,
-                 model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure, BundleFailure, configuration::Fault>;
+using HumanStartupEvidence = std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt,
+                                          model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure,
+                                          BundleFailure, configuration::Fault, channel::LocalSelectionFailure>;
 struct HumanHostClose {
   bool controls_closed = true;
   DialogueClose dialogue{true, {}};
@@ -66,6 +68,7 @@ struct HumanHostReady {
   DialogueStarted restored;
   model::HostCatalogueSettingsReceipt selection;
   std::string root; // canonical directory bound by the retained runtime lease
+  std::optional<channel::LocalSocketDeclaration> configured_channel;
 };
 using HumanHostStartup = std::variant<HumanHostReady, HumanStartupFailure>;
 // A unique native domain transfer for the common owner loop. The host
@@ -87,7 +90,8 @@ public:
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
-  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false);
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false,
+                                             channel::LocalMountMode mode = channel::LocalMountMode::recovery);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.

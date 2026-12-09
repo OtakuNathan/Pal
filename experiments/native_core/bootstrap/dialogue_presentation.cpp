@@ -731,9 +731,13 @@ int startup_error(HumanStartupFailure failure, DiagnosticSink const& output) {
                                                 "control_routes",
                                                 "endpoint_migration",
                                                 "memory_inspection",
-                                                "configuration_directory"};
+                                                "configuration_directory",
+                                                "configured_channel"};
   Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
-  if(auto* route = std::get_if<configuration::Fault>(&failure.evidence)) {
+  if(auto* channel = std::get_if<channel::LocalSelectionFailure>(&failure.evidence)) {
+    diagnostic["channel_code"] = static_cast<int>(channel->code);
+    diagnostic["sqlite"] = channel->sqlite_code;
+  } else if(auto* route = std::get_if<configuration::Fault>(&failure.evidence)) {
     diagnostic["configuration_stage"] = static_cast<int>(route->stage);
     diagnostic["module_code"] = static_cast<int>(route->module);
     diagnostic["port_code"] = static_cast<int>(route->port);

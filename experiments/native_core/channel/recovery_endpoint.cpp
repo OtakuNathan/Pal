@@ -26,7 +26,7 @@ public:
     } else if(stage == Stage::commit) result.extent = Extent::unknown;
     return result;
   }
-  Result ensure(RecoveryEndpoint value, std::string timestamp) {
+  Result ensure(LocalSocketDeclaration value, std::string timestamp) {
     if(auto code = sqlite3_exec(db_.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr); code != SQLITE_OK)
       return failure(Stage::begin, sqlite3_extended_errcode(db_.get()));
     auto before = configuration::read(db_.get());

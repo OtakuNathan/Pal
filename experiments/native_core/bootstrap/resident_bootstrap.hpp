@@ -6,5 +6,6 @@ namespace pal::native_v1::bootstrap {
 // native composition entry, not production admission of the extension graph.
 // The diagnostic sink belongs to the caller and never enters model context.
 enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_failed };
-[[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output);
+[[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
+                                                        channel::LocalMountMode mode = channel::LocalMountMode::recovery);
 }
