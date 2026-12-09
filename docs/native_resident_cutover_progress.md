@@ -15496,3 +15496,56 @@ scheduler composition remain open. No production activation.
 Additional checked-165 focused regression: actual Responses and
 Anthropic heartbeat renewals and installed Telegram failed-renewal
 reminder passed 3/3. Total focused evidence for this change 8/8.
+
+### Actual Model hot semantic Compact claim, proof and first pull
+
+The bound human-semantic Model operation now rechecks the measured
+paid deadline and the exact current catalogue before opening. Only
+that fixed tool-free semantic route can consume the paid capability;
+the raw retained, provider auxiliary/count and opaque program routes
+cannot use its measured hot seed. It reserves one generated host
+stream before claiming the existing generated economic Book, then
+transfers the exact retained physical carrier to the selected Shape's
+existing compact marker/prefix proof. No send is admitted from
+opening alone.
+
+The Model owns the one claimed stream until the actual first pull or
+physical retirement. First-pull authorization rechecks the exact
+current account/epoch/binding/catalogue, current persisted mode and
+minimum context, and original expiry, and consumes the Book exactly
+once before crossing the lower pull boundary. Cancellation intent
+before pull invalidates the Book but does not release stream custody.
+A missing/stale/expired/disabled claim produces a typed not-submitted
+failure; no cold Compact or retry. Shape proof failure joins the
+actual retained-carrier release before returning. Close joins the
+actual stream and retires any still-owned claim; unresolved cleanup
+cannot be reported as healthy shutdown. Successful hot compaction
+uses the separate existing human semantic accounting path, retires
+its exact Shape turn plan and does not capture a new paid carrier.
+
+Checked Release/no-exceptions ModelHost SONAME 165 rebuilt, no
+public ABI layout change since the preflight. Actual private
+loopback Responses and Anthropic fixtures both submit one hot
+semantic request only after ordinary generation and a confirmed
+heartbeat, and both reject a changed marked prefix without a third
+provider request. Five actual Responses guard fixtures prove changed
+prefix, expiry between prepare and pull, disable between prepare and
+pull, cancellation before pull and close before pull. Duplicate
+admission is refused while the stream is in custody. Those eight
+focused cases passed (including both positive Shapes). The final
+additional preflight, abandoned prepared-stream drain, ordinary
+semantic Compact and installed paid heartbeat regression passed
+4/4. Actual hot submission and abandoned prepared-stream drain
+Memcheck 2/2: zero definite/indirect/possible loss and zero
+memory-access errors; 528 still-reachable bytes per case.
+
+Generated Book and HostStream relation conformance and actual TLC
+3 positive models plus 4 expected mutants (now including cancelled
+claim submission) passed. The paid semantic Compact scheduler,
+fresh Identity/History capture and actual resident publication
+are still unmounted. Source gate remains refused (18 actual old
+construction/effect sites); no production activation.
+
+Final explicit nonsemantic route guards were rebuilt after the
+preceding suite; actual bound hot submit, read-only/opaque-bypass
+refusal and ordinary semantic compact 3/3 passed on that image.

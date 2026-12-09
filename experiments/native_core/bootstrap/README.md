@@ -2862,8 +2862,8 @@ present paid attempts separately from human request usage.
 
 Keep-alive configuration now reports `activation: partial`,
 `timer_owner: paid_heartbeat` on the actual selected Native graph.
-Automatic hot Compact and post-failed-renewal fallback remain
-unmounted obligations; no claim of full keep-alive equivalence.
+Automatic hot Compact remains an unmounted Resident obligation; no
+claim of full keep-alive equivalence.
 
 A joined stopped heartbeat now also admits the exact failed-renewal
 human reminder path. Its original paid expiry caps the still-current
@@ -2877,8 +2877,16 @@ Paid Hot Compact preparation is now a distinct read-only Model
 receipt. The exact economic deadline authorizes only the semantic
 measurement under the resident scope. Its identity is retained in the
 measured seed and checked at the projection boundary; no Book claim
-or physical submission occurs. The hot generation entry is still
-explicitly refused until the actual claim/shape proof/first-pull
-transaction lands. Its composed Book/HostStream safety contract is
-checked using `spec/check_paid_hot_compact_claim.py`; the currently
-verified model is not a claim of implemented hot submission.
+or physical submission occurs. The fixed bound semantic Model
+generation now rechecks that deadline, claims the economic Book
+only after reserving the exact host stream, and transfers the physical
+carrier to the selected Shape's existing prefix proof. Its first
+physical pull may consume that claim only while the exact anchor,
+persisted policy and original expiry are still valid. Cancellation
+or rejection before pull cannot submit; closing joins the actual
+stream and retires the exact claim. Ordinary raw generation cannot
+enter this route and no new carrier is captured from the Compact
+response. Its composed Book/HostStream safety contract is checked
+using `spec/check_paid_hot_compact_claim.py`. The actual Resident
+scheduler and memory publication are still separate unmounted
+obligations.

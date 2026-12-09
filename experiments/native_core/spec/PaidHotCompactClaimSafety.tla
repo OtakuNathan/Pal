@@ -38,12 +38,16 @@ JoinRefusedCarrier == /\ claimed /\ ~proof /\ h="Closed" /\ ~joined
                       /\ joined'=TRUE
                       /\ UNCHANGED <<a,ae,h,he,renewed,due,current,live,enabled,prepared,claimed,proof,bookLive,consumed,submissions,atSubmit,released>>
 
+CancelClaim == /\ claimed /\ proof /\ h="Open" /\ bookLive /\ ~consumed
+               /\ bookLive'=FALSE
+               /\ UNCHANGED <<a,ae,h,he,renewed,due,current,live,enabled,prepared,claimed,proof,consumed,submissions,atSubmit,joined,released>>
+
 Submit == /\ claimed /\ proof /\ bookLive /\ ~consumed
           /\ current /\ live /\ enabled
           /\ A!Next /\ ae'="Consume" /\ H!Next /\ he'="BeginPull"
           /\ bookLive'=FALSE /\ consumed'=TRUE
           /\ submissions'=submissions+1
-          /\ atSubmit'=(current /\ live /\ enabled)
+          /\ atSubmit'=(current /\ live /\ enabled /\ bookLive)
           /\ UNCHANGED <<renewed,due,current,live,enabled,prepared,claimed,proof,joined,released>>
 RefusePull == /\ claimed /\ proof /\ ~consumed
               /\ ~(current /\ live /\ enabled /\ bookLive)
@@ -59,7 +63,7 @@ Release == /\ ~released /\ joined /\ h="Closed" /\ released'=TRUE
            /\ UNCHANGED <<a,ae,h,he,renewed,due,current,live,enabled,prepared,claimed,proof,bookLive,consumed,submissions,atSubmit,joined>>
 
 Next == BeginRenew \/ ConfirmRenew \/ BecomeDue \/ Expire \/ Replace \/ Disable \/ Preflight \/ Claim
-        \/ ShapeProof \/ ShapeRefusal \/ JoinRefusedCarrier \/ Submit \/ RefusePull \/ JoinPull \/ Close \/ JoinClose \/ Release
+        \/ ShapeProof \/ ShapeRefusal \/ JoinRefusedCarrier \/ CancelClaim \/ Submit \/ RefusePull \/ JoinPull \/ Close \/ JoinClose \/ Release
 Spec == Init /\ [][Next]_vars
 TypeOK == /\ A!TypeOK /\ H!TypeOK /\ submissions \in Nat
           /\ \A v \in {renewed,due,current,live,enabled,prepared,claimed,proof,bookLive,consumed,atSubmit,joined,released}: v \in BOOLEAN

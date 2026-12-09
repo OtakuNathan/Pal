@@ -60,6 +60,8 @@ def main() -> int:
              "ClaimAfterRenewal"),
             ("submit_expired", '/\\ current /\\ live /\\ enabled\n          /\\ A!Next /\\ ae\'="Consume"',
              '/\\ A!Next /\\ ae\'="Consume"', "LiveAtSubmission"),
+            ("submit_cancelled", r"Submit == /\ claimed /\ proof /\ bookLive /\ ~consumed",
+             r"Submit == /\ claimed /\ proof /\ ~consumed", "LiveAtSubmission"),
             ("release_before_join", r'Release == /\ ~released /\ joined /\ h="Closed"', r"Release == /\ ~released",
              "ReleaseAfterJoin"),
         ):

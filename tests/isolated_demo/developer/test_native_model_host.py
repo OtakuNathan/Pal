@@ -1681,6 +1681,10 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, sha
 
 @pytest.mark.parametrize("shape,outcome", [
     ("openai_response", "success"), ("anthropic_messages", "success"), ("openai_response", "hot_preflight"),
+    ("openai_response", "hot_submit"), ("openai_response", "hot_mismatch"),
+    ("openai_response", "hot_expire"), ("openai_response", "hot_disable"),
+    ("openai_response", "hot_cancel"), ("openai_response", "hot_close"), ("openai_response", "hot_drain"),
+    ("anthropic_messages", "hot_submit"), ("anthropic_messages", "hot_mismatch"),
     ("openai_response", "missing_usage"), ("anthropic_messages", "provider_failure"),
     ("openai_response", "cancel"), ("anthropic_messages", "drain"),
 ])
@@ -1707,8 +1711,11 @@ def test_native_paid_heartbeat_transaction(tmp_path, shape, outcome):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
-            heartbeat = len(seen) > 1
+            heartbeat = len(seen) == 2
+            compact = len(seen) == 3
             assert not body.get("tools")
+            if compact:
+                assert outcome == "hot_submit" and "Produce a bounded continuity checkpoint" in json.dumps(body)
             if heartbeat and outcome in {"cancel", "drain"}:
                 time.sleep(.3)
             if shape == "anthropic_messages":
@@ -1764,7 +1771,7 @@ def test_native_paid_heartbeat_transaction(tmp_path, shape, outcome):
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             print(result.stderr)
         assert result.returncode == 0 and "native paid heartbeat transaction passed" in result.stdout, (result.stdout, result.stderr)
-        assert len(seen) in ({1, 2} if outcome in {"cancel", "drain"} else {2})
+        assert len(seen) in ({1, 2} if outcome in {"cancel", "drain"} else {3} if outcome == "hot_submit" else {2})
     finally:
         server.shutdown()
         server.server_close()

@@ -319,9 +319,9 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   const auto retired_path = assembly_path.string() + ".private-fixture";
   endpoint.cache_declaration = m::HostCacheDeclaration{anthropic ? "anthropic" : "openai",
                                                        url,
-                                                       {{"reminder_ttl_seconds", heartbeat_mode.empty()              ? 600
-                                                                                 : heartbeat_mode == "hot_preflight" ? 11
-                                                                                                                     : 10}},
+                                                       {{"reminder_ttl_seconds", heartbeat_mode.empty()               ? 600
+                                                                                 : heartbeat_mode.starts_with("hot_") ? 11
+                                                                                                                      : 10}},
                                                        m::HostCacheReminderDeclaration{scoped ? "explicit" : "implicit", std::string(64, 'c'), paid, scoped}};
   endpoint.access = m::HostAccessSelection{source.assembly_image,
                                            {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
@@ -483,7 +483,8 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       if(result.failure) std::cerr << "heartbeat failure: " << result.failure->diagnostic << "\n";
       check(result.accounting == m::usage::Code::ok && result.accounted && result.account.id == first.id && result.account.attempts == 1 &&
             !result.physical_cleanup && !result.carrier_cleanup);
-      if(heartbeat_mode == "success" || heartbeat_mode == "hot_preflight") {
+      std::uint64_t expected_human_requests = 1;
+      if(heartbeat_mode == "success" || heartbeat_mode.starts_with("hot_")) {
         check(result.code == m::PaidHeartbeatCode::renewed && result.account.accepted && result.account.renewals == 1 &&
               result.extent == m::Extent::submitted && result.account.expires > first.expires && !result.account.release_carrier);
         auto renewed = configure_deadline({});
@@ -491,11 +492,12 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         check(next.key == plan.key && next.expires_at == result.account.expires && next.renewals == 1 && next.attempts == 1);
         check(renewed.reminder->observation.remaining > 7.);
         check(result.account.last_cost == (anthropic ? 7125. : 7128.));
-        if(heartbeat_mode == "hot_preflight") {
+        if(heartbeat_mode.starts_with("hot_")) {
           using Check = m::budget::PaidHotCompactCheck;
           check(next.action == m::keepalive::Decision::compact);
           m::budget::PaidHotCompact hot{next.key, next.expires_at};
-          ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
+          ir::Message fixed{
+              ir::Role::system, {ir::Text{heartbeat_mode == "hot_mismatch" ? "changed fixed cache reminder fixture" : "fixed cache reminder fixture"}}, "s"};
           fixed.prompt_region = ir::Region::stable_system;
           ir::Message user{ir::Role::user, {ir::Text{"ordinary"}}, "u"};
           user.prompt_region = ir::Region::settled_history;
@@ -545,12 +547,71 @@ int human_reminder_generation(std::string image, std::string url, std::string db
           check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && prepared.hot_compact == Check::ok &&
                 prepared.prepared->input->hot_compact == hot && !account().claimed);
           m::CountProjection layout{0, "", {}, {}, prefix, {}};
-          auto opening = consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{
-              {{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, "hot", false}, m::HumanGenerateKind::semantic_compact});
-          auto* failure = std::get_if<m::Failure>(&opening);
-          check(failure && failure->extent == m::Extent::not_submitted && !account().claimed);
-          std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., hot.expires_at - now()) + .03));
-          check(consumer.call<m::HostCataloguePrepared>(std::move(expiry_probe)).hot_compact == Check::expired);
+          m::BoundRetainedGenerate bound{{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, "hot", false};
+          auto bypass = consumer.call<m::HostGenerateResult>(bound);
+          check(std::holds_alternative<m::Failure>(bypass) && std::get<m::Failure>(bypass).extent == m::Extent::not_submitted && !account().claimed);
+          auto opaque_bypass = host.begin_compact({bound.opening.seed, false, false, {}});
+          check(std::holds_alternative<m::Failure>(opaque_bypass) && std::get<m::Failure>(opaque_bypass).extent == m::Extent::not_submitted &&
+                !account().claimed);
+          if(heartbeat_mode == "hot_preflight") {
+            std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., hot.expires_at - now()) + .03));
+            check(consumer.call<m::HostCataloguePrepared>(std::move(expiry_probe)).hot_compact == Check::expired);
+          } else {
+            auto opening = consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{bound, m::HumanGenerateKind::semantic_compact});
+            if(auto* failure = std::get_if<m::Failure>(&opening)) std::cerr << "hot opening failure: " << failure->diagnostic << "\n";
+            if(heartbeat_mode == "hot_mismatch") {
+              auto* failed = std::get_if<m::Failure>(&opening);
+              check(failed && failed->extent == m::Extent::not_submitted && !account().accepted);
+            } else {
+              check(std::holds_alternative<m::HostOpened>(opening) && account().claimed);
+              auto stream = std::get<m::HostOpened>(std::move(opening)).id;
+              check(host.shutdown().status.code == m::RegistryCode::bound_with_work);
+              if(heartbeat_mode == "hot_drain") {
+                // The exact prepared, unsubmitted stream is still owned.
+                // Destructor drain must close it without consuming a pull.
+                std::cout << "native paid heartbeat transaction passed\n";
+                return 0;
+              }
+              auto duplicate = consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{std::move(bound), m::HumanGenerateKind::semantic_compact});
+              check(std::holds_alternative<m::Failure>(duplicate) && std::get<m::Failure>(duplicate).extent == m::Extent::not_submitted);
+              if(heartbeat_mode == "hot_expire") std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., hot.expires_at - now()) + .03));
+              if(heartbeat_mode == "hot_disable") {
+                m::cache_configuration::Patch disable;
+                disable.enabled = false;
+                configure_deadline({std::move(disable), "fixture-time"});
+              }
+              if(heartbeat_mode == "hot_cancel") {
+                auto signalled = consumer.call<m::CancelResult>(m::AsyncCancel{stream});
+                check(std::holds_alternative<m::CancelSignalled>(signalled));
+              }
+              const bool should_submit = heartbeat_mode == "hot_submit";
+              if(heartbeat_mode != "hot_close") {
+                bool terminal = false, completed = false;
+                for(unsigned i = 0; i < 32; ++i) {
+                  auto observed = consumer.call<m::Observed>(m::AsyncObserve{stream, false});
+                  check(std::holds_alternative<m::HostObservation>(observed));
+                  auto& event = std::get<m::HostObservation>(observed).value;
+                  if(std::holds_alternative<m::Completed>(event)) {
+                    terminal = completed = true;
+                    break;
+                  }
+                  if(auto* failed = std::get_if<m::Failure>(&event)) {
+                    std::cerr << "hot observation failure: " << failed->diagnostic << "\n";
+                    check(!should_submit && failed->extent == m::Extent::not_submitted);
+                    terminal = true;
+                    break;
+                  }
+                  check(std::holds_alternative<m::Activity>(event));
+                }
+                check(terminal && completed == should_submit);
+              }
+              auto closed = consumer.call<m::HumanCloseReceipt>(m::AsyncHumanClose{stream});
+              check(std::holds_alternative<m::Joined>(closed.physical) && closed.accounting.code == m::usage::Code::ok && closed.accounting.accepted &&
+                    closed.cache_retirement && std::holds_alternative<m::CacheTurnRetired>(*closed.cache_retirement));
+              check(!account().accepted && !std::get<m::Joined>(closed.physical).keepalive_token);
+              expected_human_requests = 2;
+            }
+          }
         }
       } else {
         check(result.code == m::PaidHeartbeatCode::stopped && !result.account.accepted && !result.account.renewals && result.account.release_carrier);
@@ -560,7 +621,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       auto duplicate = consumer.call<m::PaidHeartbeatReceipt>(std::move(action));
       check(duplicate.code == m::PaidHeartbeatCode::refused && duplicate.extent == m::Extent::not_submitted);
       auto ledger = host.apply_usage(m::usage::ReadSnapshot{});
-      check(ledger.snapshot && ledger.snapshot->total.request_count == 1 && ledger.snapshot->keepalive.request_count == 1);
+      check(ledger.snapshot && ledger.snapshot->total.request_count == expected_human_requests && ledger.snapshot->keepalive.request_count == 1);
       check(std::abs(ledger.snapshot->estimated_keepalive_cost - result.account.last_cost * result.account.terms.price / 1000000.) < 1e-12);
       if(heartbeat_mode == "missing_usage" || heartbeat_mode == "provider_failure") check(result.account.last_cost == 7201.);
       check(bool(host.shutdown()));

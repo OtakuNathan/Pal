@@ -619,6 +619,11 @@ class ModelHostState {
     std::optional<PaidSource> source;
   };
   std::optional<PaidCarrier> paid_carrier_;
+  struct HotCompactClaim {
+    budget::PaidHotCompact permit;
+    HostNumber stream;
+  };
+  std::optional<HotCompactClaim> hot_claim_;
   struct PaidWork {
     keepalive::DeadlineKey key;
     usage::Identity identity;
@@ -1136,7 +1141,7 @@ public:
   // carrier and committed catalogue. The actual submit edge rechecks it.
   budget::PaidHotCompactCheck check_hot_compact(budget::PaidHotCompact input, replay::CatalogBinding binding) {
     using Check = budget::PaidHotCompactCheck;
-    if(paid_work_ || !std::isfinite(input.expires_at)) return Check::unavailable;
+    if(paid_work_ || hot_claim_ || !std::isfinite(input.expires_at)) return Check::unavailable;
     if(!paid_carrier_ || !paid_carrier_->source || binding.generation != input.key.anchor.catalogue || binding.endpoint != input.key.anchor.endpoint)
       return Check::stale;
     auto const& current = paid_carrier_->source->catalog;
@@ -1159,6 +1164,51 @@ public:
     if(at >= plan->expires_at) return Check::expired;
     if(at < plan->notice_at) return Check::not_due;
     return Check::ok;
+  }
+  bool hot_claim_matches(keepalive::DeadlineKey key) const noexcept {
+    return paid_carrier_ && paid_carrier_->source && paid_carrier_->account == key.account && paid_carrier_->token == key.carrier &&
+           paid_carrier_->epoch == key.anchor.epoch && paid_carrier_->binding == key.anchor.binding && paid_carrier_->source->turn == key.turn &&
+           paid_carrier_->source->catalog.generation == key.anchor.catalogue && paid_carrier_->source->catalog.endpoint == key.anchor.endpoint;
+  }
+  bool invalidate_hot_book(HostNumber number) {
+    if(!hot_claim_ || hot_claim_->stream.value != number.value || !hot_claim_matches(hot_claim_->permit.key)) return true;
+    return keepalive_account({keepalive::Action::clear}).code == keepalive::Code::ok;
+  }
+  bool retire_hot_claim(HostNumber number) {
+    if(!hot_claim_ || hot_claim_->stream.value != number.value) return true;
+    if(!invalidate_hot_book(number)) return false;
+    hot_claim_.reset();
+    return true;
+  }
+  std::optional<Failure> authorize_hot_pull(HostNumber number) {
+    if(!hot_claim_ || hot_claim_->stream.value != number.value) return {};
+    auto refused = [] { return host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact claim no longer valid"); };
+    auto const& permit = hot_claim_->permit;
+    auto const& key = permit.key;
+    const auto now = reminder::clock_now();
+    if(now >= permit.expires_at || !hot_claim_matches(key) || pending_catalog_ || pending_selection_ ||
+       !endpoint_configuration_.matches(paid_carrier_->source->catalog))
+      return refused();
+    // The Shape has consumed the physical carrier during its successful
+    // opening. The Book claim remains ours until this exact first pull.
+    // Re-read committed settings without requiring a new live carrier.
+    auto configuration = configure_cache({});
+    if(!configuration.storage || !configuration.current || !configuration.current->enabled ||
+       configuration.current->mode != cache_configuration::Mode::keep_alive)
+      return refused();
+    auto observed = read_catalogue_reminder({key.anchor.catalogue, now});
+    if(observed.code != HostCatalogCode::ok) return refused();
+    auto estimate = reminder::plan_deadline(*configuration.current, observed.observation, observed.generation, now, reminder::clock_now());
+    auto* plan = std::get_if<reminder::DeadlinePlan>(&estimate);
+    if(!plan || plan->key != key.anchor) return refused();
+    auto current = keepalive_account_.apply({keepalive::Action::valid, key.account, key.anchor.epoch, key.anchor.binding, reminder::clock_now()});
+    if(!current.accepted || current.id != key.account || current.expires != permit.expires_at ||
+       !reminder::deadline_detail::at_least(std::to_string(current.target), configuration.current->min_prefix_tokens))
+      return refused();
+    auto taken = keepalive_account({keepalive::Action::consume, key.account, key.anchor.epoch, key.anchor.binding, reminder::clock_now()});
+    if(!taken.accepted || taken.id != key.account) return refused();
+    hot_claim_.reset();
+    return {};
   }
   HostCacheConfigurationObservation configure_cache_observed(cache_configuration::Command value) noexcept {
     auto configured = configure_cache(std::move(value));
@@ -1467,7 +1517,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
-    if(paid_work_ || !delays_.empty() || !retries_.empty() || !recovery_programs_.empty() || !compact_programs_.empty())
+    if(paid_work_ || hot_claim_ || !delays_.empty() || !retries_.empty() || !recovery_programs_.empty() || !compact_programs_.empty())
       return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
@@ -2001,7 +2051,7 @@ public:
   }
   template <class Done>
   void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate = {},
-                                   std::string human_turn = {}) {
+                                   std::string human_turn = {}, std::optional<budget::PaidHotCompact> hot = {}) {
     auto call = HostNumber{input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0};
     if(call.value && (!input.recovery.capture || !input.catalog ||
                       !claim_generation_call(call, input.input.endpoint, input.catalog->generation, input.recovery_budget->facts))) {
@@ -2014,10 +2064,11 @@ public:
           if(call.value) settle_generation_opening(call, result);
           done(std::move(result));
         },
-        std::move(right), reminder_estimate, std::move(human_turn));
+        std::move(right), reminder_estimate, std::move(human_turn), std::move(hot));
   }
   template <class Done>
-  void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}, std::string human_turn = {}) {
+  void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}, std::string human_turn = {},
+                std::optional<budget::PaidHotCompact> hot = {}) {
     std::optional<HumanUsageEvidence> human;
     if(input.accounting == GenerationAccounting::human) {
       auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
@@ -2037,6 +2088,17 @@ public:
           human->reminder = reminder::Capture{std::move(*source), input.response_id, *reminder_estimate, reminder::clock_now()};
         }
       }
+    }
+    if(hot) {
+      if(!human || !input.catalog || !retained || retained->logical_scope_id != "pal:resident" ||
+         input.context.purpose != GenerationPurpose::semantic_compaction || input.cache_scope || input.stream || input.poll ||
+         check_hot_compact(*hot, *input.catalog) != budget::PaidHotCompactCheck::ok) {
+        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact admission changed")));
+        return;
+      }
+      auto turn = "hot-compact:" + input.response_id;
+      human->cache_turn = turn;
+      input.cache_scope = HostCacheScope{turn, std::move(turn), true, HostNumber{hot->key.carrier}};
     }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
@@ -2137,7 +2199,7 @@ public:
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
                       input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left),
-                      std::move(anchor_candidate));
+                      std::move(anchor_candidate), std::move(human), std::move(hot));
       return;
     }
     if(capture || ordinary_human) {
@@ -2179,7 +2241,7 @@ public:
                        RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
                        std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
                        std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {},
-                       std::optional<HumanUsageEvidence> human = {}) {
+                       std::optional<HumanUsageEvidence> human = {}, std::optional<budget::PaidHotCompact> hot = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -2195,6 +2257,11 @@ public:
                          : std::nullopt;
     if(claim && (!claimed || !left_current(claimed->left))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
+      return;
+    }
+    if(hot && (!claim || claim->value != hot->key.carrier || !paid_carrier_ || !paid_carrier_->source ||
+               check_hot_compact(*hot, paid_carrier_->source->catalog) != budget::PaidHotCompactCheck::ok)) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact carrier changed before opening")));
       return;
     }
     if(claim && anchor_candidate) {
@@ -2226,6 +2293,16 @@ public:
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
+    }
+    if(hot) {
+      auto const& key = hot->key;
+      auto admitted = keepalive_account_.apply({keepalive::Action::claim, key.account, key.anchor.epoch, key.anchor.binding, reminder::clock_now()});
+      if(!admitted.accepted || admitted.id != key.account) {
+        streams_.write([number = *number](HostStreams& streams) { streams.refuse(number); });
+        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact claim refused")));
+        return;
+      }
+      hot_claim_.emplace(HotCompactClaim{std::move(*hot), *number});
     }
     if(continuation && !continuation->binding->begin(continuation->ticket, continuation->previous, command.request))
       host_invariant("native recovery opening lost its exact permit");
@@ -2265,10 +2342,18 @@ public:
                streams_.write([number](HostStreams& streams) { streams.refuse(number); });
                if(claimed) {
                  auto drop = claimed->service.drop_keepalive({std::move(claimed->ticket)});
-                 invoke(std::move(drop), Extent::not_submitted, [error = std::move(error), done = std::move(done)](CloseResult released) mutable noexcept {
-                   if(std::holds_alternative<Failure>(released)) std::fputs("native model host: refused compact carrier release refused\n", stderr);
-                   done(HostGenerateResult(std::move(error)));
-                 });
+                 invoke(std::move(drop), Extent::not_submitted,
+                        [this, number, error = std::move(error), done = std::move(done)](CloseResult released) mutable noexcept {
+                          if(hot_claim_ && hot_claim_->stream.value == number.value) {
+                            if(std::holds_alternative<Failure>(released) || !retire_hot_claim(number)) {
+                              done(HostGenerateResult(
+                                  host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid compact carrier retirement unconfirmed")));
+                              return;
+                            }
+                          } else if(std::holds_alternative<Failure>(released))
+                            std::fputs("native model host: refused compact carrier release refused\n", stderr);
+                          done(HostGenerateResult(std::move(error)));
+                        });
                  return;
                }
                done(HostGenerateResult(std::move(error)));
@@ -2276,6 +2361,7 @@ public:
            });
   }
   CompactStarted begin_compact(CompactStart input) {
+    if(input.seed.hot_compact) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "paid semantic compact cannot enter opaque program");
     if(!catalog_current(input.seed.catalog, input.seed.endpoint))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale compact catalogue generation");
     return streams_.write([input = std::move(input)](HostStreams& streams) mutable { return streams.compacts.begin(std::move(input)); });
@@ -2304,6 +2390,10 @@ public:
   template <class Done>
   void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage, budget::GenerateSeed seed, CountProjection projection,
                              Done done) {
+    if(seed.hot_compact) {
+      done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "paid semantic compact cannot enter provider compact count")));
+      return;
+    }
     std::optional<ir::RequestRef> successor;
     if(stage == compact::CountStage::successor) {
       auto wire = project_measured_input(seed.right, std::move(projection));
@@ -2451,7 +2541,7 @@ public:
   template <class Done>
   void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human = false,
                               std::string debug_id = {}) {
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
+    if(opening.seed.hot_compact || !opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
        !catalog_current(opening.seed.catalog, opening.seed.endpoint) || !valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained compact description binding"));
       return;
@@ -2972,6 +3062,10 @@ public:
       return;
     }
     auto entry = std::move(std::get<HostStreamAccess>(found));
+    if(auto refusal = authorize_hot_pull(number)) {
+      finish_observation(number, std::move(*refusal), std::move(done));
+      return;
+    }
     if(entry.heartbeat_token.value) {
       if(!heartbeat_current(entry.heartbeat_token)) {
         finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"), std::move(done));
@@ -3021,6 +3115,10 @@ public:
       return;
     }
     auto entry = std::move(std::get<HostStreamAccess>(found));
+    if(auto refusal = authorize_hot_pull(number)) {
+      finish_observation(number, std::move(*refusal), [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
+      return;
+    }
     if(entry.heartbeat_token.value) {
       if(!heartbeat_current(entry.heartbeat_token)) {
         finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"),
@@ -3039,6 +3137,10 @@ public:
     auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
     if(!entry) {
       done(CancelResult(host_failure(FailureKind::closed, Extent::unknown)));
+      return;
+    }
+    if(!invalidate_hot_book(number)) {
+      done(CancelResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid compact cancellation claim unconfirmed")));
       return;
     }
     if(auto* slot = retry_slot(number)) {
@@ -3102,6 +3204,10 @@ public:
                join_generation_effect(
                    streams_.write([number, disposition](HostStreams& streams) { return streams.join(number, disposition == GenerationDisposition::accept); }),
                    number);
+               if(!retire_hot_claim(number)) {
+                 done(CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid compact claim retirement unconfirmed")));
+                 return;
+               }
                if(joined->carrier) {
                  auto left = joined->carrier_requires_current_left ? std::move(capture_left) : std::nullopt;
                  bool current = authorize && registry_.bind(endpoint).same_generation(service) && left_current(left) &&
@@ -4947,8 +5053,9 @@ private:
   template <class Done>
   static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
                                         bool prompt_debug = false, std::string human_turn = {}) {
-    if(value.opening.seed.hot_compact) {
-      done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted")));
+    if(value.opening.seed.hot_compact &&
+       (accounting != GenerationAccounting::human || value.context.purpose != GenerationPurpose::semantic_compaction || !value.opening.seed.semantic_prefix)) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact requires bound semantic accounting")));
       return;
     }
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
@@ -4972,8 +5079,8 @@ private:
     }
     project_measured_on_lane<HostGenerateResult>(
         state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
-        [prompt_debug, reminder_estimate, human_turn = std::move(human_turn)](ModelHostState& state, HostGenerate request, auto complete,
-                                                                              ir::RequestRef right) mutable {
+        [prompt_debug, reminder_estimate, human_turn = std::move(human_turn),
+         hot = std::move(value.opening.seed.hot_compact)](ModelHostState& state, HostGenerate request, auto complete, ir::RequestRef right) mutable {
           auto error = prompt_debug ? human_debug::request(right, request.response_id) : PromptDebugCode::not_requested;
           state.generate_retained_with_call(
               std::move(request),
@@ -4981,7 +5088,7 @@ private:
                 if(auto* opened = std::get_if<HostOpened>(&result)) opened->debug_failure = error;
                 complete(std::move(result));
               },
-              std::move(right), reminder_estimate, std::move(human_turn));
+              std::move(right), reminder_estimate, std::move(human_turn), std::move(hot));
         },
         std::move(done));
   }
@@ -5018,8 +5125,10 @@ private:
                                      GenerationAccounting accounting = GenerationAccounting::none, GenerationPurpose purpose = GenerationPurpose::conversation,
                                      bool prompt_debug = false, std::string human_turn = {}) {
     auto& opening = value.opening;
-    if(opening.seed.hot_compact) {
-      done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted")));
+    if(opening.seed.hot_compact && (accounting != GenerationAccounting::human || purpose != GenerationPurpose::semantic_compaction ||
+                                    !opening.seed.semantic_prefix || !opening.seed.catalog || opening.seed.semantic_handoff || value.stream || opening.poll ||
+                                    state.check_hot_compact(*opening.seed.hot_compact, *opening.seed.catalog) != budget::PaidHotCompactCheck::ok)) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact measured deadline unavailable")));
       return;
     }
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
@@ -5034,10 +5143,10 @@ private:
       auto route = state.compact_route(*opening.seed.catalog);
       auto selected = state.select_catalogue_route({opening.seed.catalog->generation, {}, false});
       auto handoff = opening.seed.semantic_handoff && state.valid_handoff(*opening.seed.catalog, *opening.seed.semantic_handoff);
-      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff) || (opening.seed.semantic_handoff && !handoff) ||
-         selected.code != HostCatalogCode::ok || selected.endpoint != std::optional<std::string>(opening.seed.endpoint) ||
-         opening.projection.detached != opening.seed.semantic_prefix || !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() ||
-         opening.seed.right->policy.tool_choice != "none") {
+      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff && !opening.seed.hot_compact) ||
+         (opening.seed.semantic_handoff && !handoff) || selected.code != HostCatalogCode::ok ||
+         selected.endpoint != std::optional<std::string>(opening.seed.endpoint) || opening.projection.detached != opening.seed.semantic_prefix ||
+         !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() || opening.seed.right->policy.tool_choice != "none") {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "semantic compact binding changed")));
         return;
       }
@@ -5059,7 +5168,7 @@ private:
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.opening.seed.hot_compact)
-      return host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted");
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact requires bound semantic accounting");
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority");
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
@@ -5067,6 +5176,8 @@ public:
     return open_measured<HostGenerateResult>(std::move(value.opening), std::move(input), start_retained_generation);
   }
   HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
+    if(value.opening.seed.hot_compact)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "paid semantic compact cannot enter auxiliary route");
     if(value.kind == AuxKind::describe_compact) value.opening.poll = false;
     return open_measured<HostAuxResult>(std::move(value.opening), HostAux{{}, value.kind, value.mode, value.target, {}, false, {}},
                                         [](ModelHostState& state, HostAux input, auto done, ir::RequestRef right) {
@@ -5195,6 +5306,7 @@ public:
     });
   }
   HostBudgetOpening open_source_price(GenerateOpening input) noexcept {
+    if(input.seed.hot_compact) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "paid semantic compact cannot enter source count");
     auto price = input.seed.source_price;
     return open_measured_count(std::move(input), CountMode::compact_source, price);
   }
