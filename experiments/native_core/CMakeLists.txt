@@ -663,6 +663,12 @@ if(PAL_NATIVE_BUILD_TESTS)
                 ${CMAKE_CURRENT_SOURCE_DIR}/config ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
             target_compile_options(native_plugin_scope_cleanup_driver PRIVATE -UNDEBUG -fno-exceptions)
             add_test(NAME native_plugin_scope_cleanup_test COMMAND native_plugin_scope_cleanup_driver)
+            add_executable(native_plugin_publication_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/plugin_publication_driver.cpp)
+            target_include_directories(native_plugin_publication_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/config ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_compile_options(native_plugin_publication_driver PRIVATE -UNDEBUG -fno-exceptions)
+            add_test(NAME native_plugin_publication_test COMMAND native_plugin_publication_driver)
             add_executable(native_plugin_scope_rollback_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/plugin_scope_rollback_driver.cpp)
             target_include_directories(native_plugin_scope_rollback_driver PRIVATE

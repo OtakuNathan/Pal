@@ -12326,3 +12326,64 @@ access errors (566561 reachable, 36 suppressed bytes). Logs:
 Physical attachment/publication orchestration and complete
 independent extension graph remain open. No production activation,
 push or remote CI.
+
+### Actual Native staged plugin attachment and publication
+
+The selected Host now requires Native publication ABI 1. Its actual
+`_attach_plugin` path no longer uses the portable business sequence.
+Native owns the effect progression from factory load, scope creation,
+staged start and registration through exact generation claim, publication
+callbacks, observer/subscription publication, status and commit. Physical
+language callbacks and their existing authorization remain unchanged;
+the factory/start/extension callback implementations are shared with the
+portable path. Native decides failure rollback, retained cleanup debt,
+exact-generation release and final diagnostic publication. Publication
+effects after claim verify the same native membership ticket and opaque
+generation; cleanup never mutates a replacement generation. Unknown
+effect receipts pin the language payloads and refuse clean shutdown
+instead of repeating a callback.
+
+The generated Jacquard PluginPublicationPhase is the transition
+authority. Relation conformance and actual TLC passed two positive
+checks and seven expected mutants for exact receipt, ordered effects,
+binding before publication, rollback, cleanup debt/release and terminal
+closure. The finite safety model covers a bounded single staged
+publication, not arbitrary extension behavior. Native GCC
+exception-disabled CTest and Clang C++20 driver passed.
+
+Actual rebuilt rich Portal regression: 323 focused cases passed;
+159 targeted cases passed again after adding payload pins. Selected
+Native/portable publication and rollback fixtures cover cancellation,
+failed generation publication, import cleanup, extension cleanup debt,
+and retry; the real selected Bootstrap asserts the new owner. The
+actual Portal receipt-recovery test exercises lost claim settlement,
+stale continuation, and retained unknown effect. The initial focused
+run had one new fixture error (raw Portal expects int, not IntEnum);
+the corrected fixture passed. MyPy 128 contract files plus two direct
+adapters, 15 import/port checks and formal inventory passed. The separate
+dynamic-access gate still fails on the same 28 unrelated transitional
+sites, verified against the pre-change Host and baseline; only the
+three already-declared plugin loader reflection sites moved.
+
+Memcheck: independent driver freed every allocation; actual Portal
+adapter ran 32 owner lifetimes, 1024 failed publication transactions and
+1024 clean commits with opaque payload pin/release. Default CPython
+allocator produced zero definite/indirect/possible loss and zero access
+errors (566561 reachable, 36 suppressed bytes). An additional
+PYTHONMALLOC=malloc diagnostic cannot be counted as green: the
+import-only Python/Portal baseline already reports loss, and 2 versus
+2048 complete transactions yield the same combined definite/possible
+loss (480820 bytes), with no transaction-count growth. Logs:
+`build/native-resident-cutover-direct/plugin-publication-tlc.log`,
+`plugin-publication-memcheck.log` in the same build, and
+`build/native-resident-cutover-full/plugin-publication-final-pytest.log`,
+`plugin-publication-pins.log`, `plugin-publication-portal-memcheck.log`
+and `plugin-publication-pythonmalloc-*.log`.
+
+Generic attached plugin lifecycle decision ownership is now substantially
+collected; the independent extension/provider composition and physical
+language-host boundary are still open. Source gate still refuses 18
+legacy construction/effect sites. No production activation, push or
+remote CI. Prioritize the actual independent composition and remaining
+legacy Owner paths rather than further splitting individual lifecycle
+effects.

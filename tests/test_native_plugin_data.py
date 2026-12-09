@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_PUBLICATION_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="plugin publication contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_PUBLICATION_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_SCOPE_ROLLBACK_ENABLED", 0)
     with pytest.raises(RuntimeError, match="scope rollback contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -271,6 +275,7 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert host._management is not None and host._management.active() == 0
         assert host._retirement is not None and host._retirement.active() == 0
         assert host._scope_rollback is not None and host._scope_rollback.active() == 0
+        assert host._publication is not None and host._publication.active() == 0
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -1220,3 +1225,72 @@ def test_native_scope_rollback_exact_order_and_unknown_effect_receipt(native_mod
     pending = owner.observe(ticket)
     owner.settle((ticket, pending[2], pending[3], pending[4], phase_receipt(S.ERROR, P.PREPARING, "explicit failure")))
     assert owner.close(ticket) == 0
+
+
+def test_native_publication_receipts_and_rollback(native_module, caplog):
+    from pal.plugins.native_publication import NativePublicationCoordinator, PublicationAction as A, RecordState, Result, bound_receipt
+    from pal.plugins.native_batch import callback_receipt
+    from pal.shared import RuntimeStatus as S
+    owner = native_module.PluginPublication(1)
+
+    class LostReceipt:
+        missing = True
+        def active(self): return owner.active()
+        def lookup(self, value): return owner.lookup(value)
+        def observe(self, value): return owner.observe(value)
+        def begin(self, value): return owner.begin(value)
+        def close(self, value): return owner.close(value)
+        def settle(self, value):
+            result = owner.settle(value)
+            if value[2] == int(A.BIND_GENERATION) and self.missing:
+                self.missing = False
+                raise RuntimeError("fixture lost generation receipt")
+            return result
+
+    coordinator = NativePublicationCoordinator(LostReceipt())
+    ok = callback_receipt(S.OK)
+    with coordinator.attempt("fixture", "module", False, False, True, True, False) as step:
+        for i in range(1, int(A.OBSERVER)):
+            assert step.action == i
+            if step.action is A.BIND_GENERATION:
+                previous = step
+                step = coordinator.settle(step, bound_receipt(S.OK, 17))
+                assert step.membership == 17
+                assert owner.settle((previous.ticket, previous.sequence, int(previous.action),
+                                     previous.target, bound_receipt(S.OK, 17)))[0] == 2
+            else:
+                step = coordinator.settle(step, ok)
+        assert step.action is A.OBSERVER
+        step = coordinator.settle(step, callback_receipt(S.ERROR, "observer"))
+        assert step.action is A.ROLLBACK
+        step = coordinator.settle(step, (("cleanup",), 17))
+        assert step.action is A.RETAIN_GENERATION and step.errors == ("cleanup",)
+        step = coordinator.settle(step, ok)
+        assert step.action is A.PUBLISH_FAILURE and step.diagnostic == "observer\ncleanup"
+        assert step.record_state is RecordState.CLEANUP_FAILED
+        step = coordinator.settle(step, ok)
+        assert step.action is A.DONE and step.result is Result.COMPLETE and step.status == S.ERROR
+    assert coordinator.active() == 0 and "native plugin publication continuation receipt" in caplog.text
+    with coordinator.attempt("fixture", "module", False, False, True, True, False) as step:
+        for i in range(1, 23):
+            assert step.action == i
+            step = coordinator.settle(step, bound_receipt(S.OK, 18) if step.action is A.BIND_GENERATION else ok)
+        assert step.result is Result.COMPLETE and step.status == S.OK
+    assert coordinator.active() == 0
+    assert native_module.PluginPublication(0).begin((1, "fixture", "module", False, False, True, True, False))[0] == 4
+    with pytest.raises(RuntimeError, match="unconfirmed effect") as exc:
+        with coordinator.attempt("fixture", "module", False, False, True, True, False) as step:
+            ticket = step.ticket
+            callback_payload = object()
+            coordinator.pin_effect(step, callback_payload)
+            raise RuntimeError("unconfirmed effect")
+    assert coordinator.active() == 1 and "close refused" in str(exc.value.__notes__)
+    assert coordinator._pins[ticket] == [callback_payload]
+    with pytest.raises(RuntimeError, match="admission remains unconfirmed"):
+        with coordinator.attempt("other", "module", False, False, True, True, False):
+            pytest.fail("unconfirmed publication admitted another attempt")
+    pending = owner.observe(ticket)
+    pending = owner.settle((ticket, pending[2], pending[3], pending[4], callback_receipt(S.ERROR, "load")))
+    pending = owner.settle((ticket, pending[2], pending[3], pending[4], ((), 0)))
+    pending = owner.settle((ticket, pending[2], pending[3], pending[4], ok))
+    assert pending[3] == 0 and owner.close(ticket) == 0

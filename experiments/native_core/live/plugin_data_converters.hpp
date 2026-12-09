@@ -425,6 +425,71 @@ template <> struct py_backend::converter<scope_rollback::Step> {
         static_cast<int>(value.detail.result), errors.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
   }
 };
+namespace publication = ::pal::native_v1::config::plugin_publication;
+template <> struct py_backend::converter<publication::Begin> {
+  static optional<publication::Begin> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 8)) return {};
+    auto correlation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto module = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    if(!correlation || !id || !module) return {};
+    for(int i = 3; i < 8; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(raw, i))) return {};
+    return publication::Begin{*correlation,
+                              std::move(*id),
+                              std::move(*module),
+                              PyTuple_GET_ITEM(raw, 3) == Py_True,
+                              PyTuple_GET_ITEM(raw, 4) == Py_True,
+                              PyTuple_GET_ITEM(raw, 5) == Py_True,
+                              PyTuple_GET_ITEM(raw, 6) == Py_True,
+                              PyTuple_GET_ITEM(raw, 7) == Py_True};
+  }
+};
+template <> struct py_backend::converter<publication::Settle> {
+  static optional<publication::Settle> from(context_t& ctx, PyObject* raw) {
+    using namespace publication;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!ticket || !seq || !action || !*action || *action > 27 || !name) return {};
+    auto kind = static_cast<Action>(*action);
+    auto* facts = PyTuple_GET_ITEM(raw, 4);
+    Payload payload;
+    if(kind == Action::bind_generation) {
+      if(!catalog_py_detail::tuple(facts, 3)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0)), member = history_py_detail::integer(PyTuple_GET_ITEM(facts, 1));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 2));
+      if(!status || *status > 8 || !member || !detail) return {};
+      payload = Bound{static_cast<Status>(*status), *member, std::move(*detail)};
+    } else if(kind == Action::rollback && catalog_py_detail::tuple(facts, 2) && PyTuple_CheckExact(PyTuple_GET_ITEM(facts, 0))) {
+      auto errors = plugin_attach_names(ctx, PyTuple_GET_ITEM(facts, 0));
+      auto member = history_py_detail::integer(PyTuple_GET_ITEM(facts, 1));
+      if(!errors || !member) return {};
+      payload = RollbackReceipt{std::move(*errors), *member};
+    } else {
+      if(!catalog_py_detail::tuple(facts, 2)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!status || *status > 8 || !detail) return {};
+      payload = plugin_attach::CallbackReceipt{static_cast<Status>(*status), std::move(*detail)};
+    }
+    return Settle{*ticket, *seq, kind, std::move(*name), std::move(payload)};
+  }
+};
+template <> struct py_backend::converter<publication::Step> {
+  static PyObject* to(context_t& ctx, publication::Step value) {
+    py_backend::object_ref errors(history_py_detail::checked(PyTuple_New(value.detail.errors.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.detail.errors.size(); ++i)
+      PyTuple_SET_ITEM(errors.get(), i, converter<std::string>::to(ctx, std::move(value.detail.errors[i])));
+    return history_py_detail::checked(
+        Py_BuildValue("(iKKiNi(iKiN)N)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket),
+                      static_cast<unsigned long long>(value.sequence), static_cast<int>(value.action), converter<std::string>::to(ctx, std::move(value.target)),
+                      static_cast<int>(value.status), static_cast<int>(value.detail.result), static_cast<unsigned long long>(value.detail.membership),
+                      static_cast<int>(value.detail.record_state), errors.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
+
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
     if(!catalog_py_detail::tuple(raw, 6)) return {};

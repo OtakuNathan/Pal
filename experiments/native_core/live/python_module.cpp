@@ -1617,6 +1617,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::PluginManagement::register_all(*state->context, module);
     portal::exports::PluginRetirement::register_all(*state->context, module);
     portal::exports::PluginScopeCleanup::register_all(*state->context, module);
+    portal::exports::PluginPublication::register_all(*state->context, module);
     portal::exports::PluginScopeRollback::register_all(*state->context, module);
     portal::exports::PluginCleanup::register_all(*state->context, module);
     portal::exports::PluginMembership::register_all(*state->context, module);
@@ -1740,10 +1741,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PLUGIN_CLEANUP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PLUGIN_ATTACH_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PLUGIN_BATCH_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PLUGIN_MANAGEMENT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PLUGIN_RETIREMENT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PLUGIN_SCOPE_CLEANUP_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PLUGIN_SCOPE_ROLLBACK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_DATA_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CHECKLIST_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PLUGIN_PUBLICATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PLUGIN_SCOPE_ROLLBACK_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CHANNEL_DATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_CHECKLIST_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||

@@ -14,6 +14,7 @@ from pal.plugins.native_batch import BatchOwner, NativeBatchCoordinator, GraphNo
 from pal.plugins.native_management import ManagementOwner, NativeManagementCoordinator
 from pal.plugins.native_retirement import RetirementOwner, NativeRetirementCoordinator
 from pal.plugins.native_scope_cleanup import ScopeCleanupOwner, NativeScopeCleanup
+from pal.plugins.native_publication import PublicationOwner, NativePublicationCoordinator
 from pal.plugins.native_scope_rollback import ScopeRollbackOwner, NativeScopeRollbackCoordinator
 
 from pal.foundation import utc_now
@@ -93,6 +94,8 @@ class _Module(Protocol):
     PLUGIN_MANAGEMENT_ENABLED: int
     PLUGIN_RETIREMENT_ENABLED: int
     PLUGIN_SCOPE_CLEANUP_ENABLED: int
+    PLUGIN_PUBLICATION_ENABLED: int
+    def PluginPublication(self, version: int) -> PublicationOwner: ...
     PLUGIN_SCOPE_ROLLBACK_ENABLED: int
     def PluginScopeRollback(self, version: int) -> ScopeRollbackOwner: ...
     def PluginScopeCleanup(self, version: int) -> ScopeCleanupOwner: ...
@@ -140,7 +143,8 @@ class NativePluginData:
                  membership_factory: Callable[[int], MembershipOwner],
                  cleanup_factory: Callable[[int], CleanupOwner], attach_factory: Callable[[int], AttachOwner],
                  batch_factory: Callable[[int], BatchOwner], management_factory: Callable[[int], ManagementOwner], retirement_factory: Callable[[int], RetirementOwner],
-                 scope_cleanup_factory: Callable[[int], ScopeCleanupOwner], scope_rollback_factory: Callable[[int], ScopeRollbackOwner]) -> None:
+                 scope_cleanup_factory: Callable[[int], ScopeCleanupOwner], scope_rollback_factory: Callable[[int], ScopeRollbackOwner],
+                 publication_factory: Callable[[int], PublicationOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
         self._registration_factory = registration_factory
@@ -152,6 +156,12 @@ class NativePluginData:
         self._retirement_factory = retirement_factory
         self._scope_cleanup_factory = scope_cleanup_factory
         self._scope_rollback_factory = scope_rollback_factory
+        self._publication_factory = publication_factory
+
+    def publication_coordinator(self) -> NativePublicationCoordinator:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativePublicationCoordinator(self._publication_factory(1))
 
     def scope_rollback(self) -> NativeScopeRollbackCoordinator:
         if self.closed:
@@ -340,6 +350,10 @@ class NativePluginDataFactory:
             lambda: ((native.PLUGIN_SCOPE_ROLLBACK_ENABLED,), native.PluginScopeRollback),
             (1,), "native plugin scope rollback contract unavailable")
 
+        self._publication_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_PUBLICATION_ENABLED,), native.PluginPublication),
+            (1,), "native plugin publication contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
         return NativePluginData(self._factory(str(database.resolve())), self._registration_factory,
-                                self._membership_factory, self._cleanup_factory, self._attach_factory, self._batch_factory, self._management_factory, self._retirement_factory, self._scope_cleanup_factory, self._scope_rollback_factory)
+                                self._membership_factory, self._cleanup_factory, self._attach_factory, self._batch_factory, self._management_factory, self._retirement_factory, self._scope_cleanup_factory, self._scope_rollback_factory, self._publication_factory)

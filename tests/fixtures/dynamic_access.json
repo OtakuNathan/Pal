@@ -2107,15 +2107,15 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(instance, 'register_with_core', None)": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(instance, 'register_with_core', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(instance, 'start', None)": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(instance, 'start', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(module, 'build_plugin')": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(module, 'build_plugin')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },

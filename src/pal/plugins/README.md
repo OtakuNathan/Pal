@@ -153,6 +153,19 @@ failure boundaries; unknown receipts retain the exact attempt.
 `check_plugin_scope_rollback.py` checks the generated effect order
 and bounded receipt guards.
 
+Native plugin attachment/publication (ABI 1) uses one exact
+continuation for loading, constructing the scope, starting the extension,
+registering, publishing and committing the generation. Existing language
+factory and extension callbacks still perform their physical effects;
+the generated Native relation selects the next effect, checks each
+receipt and owns rollback and failure-publication decisions. After the
+generation claim, every publication effect is bound to the exact
+membership ticket. Rollback can retain an unpublished scope or an exact
+generation for cleanup retry, or release a clean generation. Unknown
+receipts pin the captured language payloads and fail closed rather than
+replaying the effect. `check_plugin_publication.py` verifies the generated
+relation and bounded publication/rollback receipt properties.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.
