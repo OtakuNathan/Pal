@@ -219,6 +219,10 @@ public:
     Unlock unlock;
     return lane_->read_catalogue_view(value);
   }
+  auto read_catalogue_reminder(::pal::native_v1::model::HostCatalogueReminderQuery value) noexcept {
+    Unlock unlock;
+    return lane_->read_catalogue_reminder(value);
+  }
   auto read_catalogue_cache_snapshot(::pal::native_v1::model::HostCatalogueViewQuery value) noexcept {
     Unlock unlock;
     return lane_->read_catalogue_cache_snapshot(value);

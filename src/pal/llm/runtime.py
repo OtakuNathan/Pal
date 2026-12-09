@@ -337,7 +337,7 @@ class LLMRuntime:
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
                     or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
                     or not host.owns_catalogue_effort_read or not host.owns_catalogue_view
-                    or not host.owns_catalogue_cache_snapshot or not host.owns_catalogue_metadata):
+                    or not host.owns_catalogue_cache_snapshot or not host.owns_catalogue_reminder or not host.owns_catalogue_metadata):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -363,6 +363,7 @@ class LLMRuntime:
         self.refresh_runtime_settings()
 
     def _native_catalog_facts(self, endpoints, adapters, models, responses) -> tuple[CatalogEndpointFacts, ...]:
+        from pal.llm.cache_reminder import reminder_binding
         from pal.shared.json_values import thaw_json
         invoker = self.endpoint_invoker
         assert isinstance(invoker, ShapeEndpointInvoker)
@@ -427,7 +428,9 @@ class LLMRuntime:
                     recovery_rules(endpoint, default_attempts=self._default_recovery_attempts()),
                     (str(endpoint.provider), str(endpoint.base_url or ""),
                      json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
-                                ensure_ascii=False, allow_nan=False, separators=(",", ":"))),
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+                     policy.mode, reminder_binding(endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id,
+                        provider_id=endpoint.provider, wire_shape=endpoint.wire_shape, base_url=endpoint.base_url or "")),
                     ((instructions["supports_request_instructions"], instructions["supports_response_instructions"],
                       instructions["supports_suffix_instructions"], instructions["supports_turn_scoped_instructions"],
                       instructions["supports_interaction_instructions"]), not stub, replay_policy[4],
@@ -3463,6 +3466,18 @@ class LLMRuntime:
                     and self.endpoint_invoker.keepalive_compact_valid(endpoint, epoch))
 
     def prompt_cache_reminder_snapshot(self) -> dict[str, Any]:
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed reminder owner unavailable")
+            try:
+                return host.read_catalogue_reminder(self.cache_profile_generation, now=time.monotonic())
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
         from pal.llm.cache_policy import resolve_mode
         from pal.llm.cache_reminder import reminder_binding
         from pal.llm.shapes.base import ShapeContext

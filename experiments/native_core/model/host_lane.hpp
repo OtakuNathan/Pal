@@ -961,6 +961,15 @@ public:
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.catalogue_view(value, selection_.active());
   }
+  HostCatalogueReminderReceipt read_catalogue_reminder(HostCatalogueReminderQuery value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    if(!std::isfinite(value.now) || value.now < 0.) return {HostCatalogCode::invalid};
+    auto target = endpoint_configuration_.reminder_target(value, selection_.active());
+    if(auto* refused = std::get_if<HostCatalogueReminderReceipt>(&target)) return std::move(*refused);
+    auto observed = reminders_.apply({reminder::Action::snapshot, {"pal:resident", std::get<std::string>(std::move(target))}, value.now});
+    if(observed.code != reminder::Code::ok) return {HostCatalogCode::invalid};
+    return {HostCatalogCode::ok, value.generation, HostCatalogueReminderReason::observed, std::move(observed)};
+  }
   HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
     // Cache declarations belong to the committed catalogue, not selection.
     // A pending model/effort transaction cannot alter this value.
@@ -4226,6 +4235,10 @@ public:
   HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
     return wait<HostCatalogueViewReceipt>([value](ModelHostState& state, auto done) { done(state.read_catalogue_view(value)); }, {HostCatalogCode::closed},
                                           {HostCatalogCode::busy});
+  }
+  HostCatalogueReminderReceipt read_catalogue_reminder(HostCatalogueReminderQuery value) noexcept {
+    return wait<HostCatalogueReminderReceipt>([value](ModelHostState& state, auto done) { done(state.read_catalogue_reminder(value)); },
+                                              {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
     return wait<HostCatalogueCacheReceipt>([value](ModelHostState& state, auto done) { done(state.read_catalogue_cache_snapshot(value)); },

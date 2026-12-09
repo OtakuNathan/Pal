@@ -103,7 +103,14 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
                                              std::min(cold.recovery_upper, ::pal::native_v1::model::policy::maximum_output_tokens), cold.recovery_attempts};
     auto cache = caps.value("prompt_cache", ir::Json::object());
     if(cache.is_null()) cache = ir::Json::object();
-    facts.cache_declaration = HostCacheDeclaration{row.provider, row.base_url, std::move(cache)};
+    auto provider_key = row.provider;
+    for(auto& ch : provider_key)
+      if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    auto reminder_binding =
+        endpoint_policy::sha256(ir::Json::array({row.endpoint_id, row.model_id, std::move(provider_key), row.wire_shape, row.base_url}).dump());
+    if(!reminder_binding) return endpoint_policy::refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native reminder binding unavailable");
+    facts.cache_declaration = HostCacheDeclaration{row.provider, row.base_url, std::move(cache),
+                                                   HostCacheReminderDeclaration{record.policy.value.mode, std::move(*reminder_binding)}};
     auto presentation = ir::Json{{"context_window", decimal(row.context_window)},
                                  {"max_output_tokens", decimal(row.max_output_tokens)},
                                  {"max_output_tokens_upper_limit", upper_decimal(cold.recovery_upper)},

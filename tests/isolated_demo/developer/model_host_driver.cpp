@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if(argc == 6 && std::string_view(argv[1]) == "--bound-opaque") return bound_opaque(argv[2], argv[3], argv[4], argv[5]);
-  if(argc == 5 && std::string_view(argv[1]) == "--endpoint-policies") {
+  if((argc == 5 || (argc == 6 && std::string_view(argv[4]) == "reminder-catalogue")) && std::string_view(argv[1]) == "--endpoint-policies") {
     m::ModelHostPort host(2);
     check(bool(host.status()));
     auto before = host.read_endpoint_policies({});
@@ -313,11 +313,35 @@ int main(int argc, char** argv) {
       if(mode != "declared-ambiguous") query.selections.clear();
       if(mode == "declared-wrong-image") query.assemblies[0].path = query.shapes[0].path;
     }
-    if(mode == "catalogue" || mode == "declared-catalogue") {
+    if(mode == "catalogue" || mode == "declared-catalogue" || mode == "reminder-catalogue") {
       auto published = host.configure_persisted_catalogue({0, query});
       check(std::holds_alternative<m::HostCatalogReceipt>(published));
       auto first = std::get<m::HostCatalogReceipt>(std::move(published));
       check(first.code == m::HostCatalogCode::ok && first.generation == 1);
+      auto initial_reminder = host.read_catalogue_reminder({1, 10.});
+      check(initial_reminder.code == m::HostCatalogCode::ok && initial_reminder.reason == m::HostCatalogueReminderReason::no_active_endpoint);
+      if(mode == "reminder-catalogue") {
+        auto selection = host.capture_catalogue_settings({1, false, "fixture-time"});
+        check(selection.code == m::HostCatalogCode::ok && selection.setting.view && selection.setting.view->active == "openai-gpt-6.2-sol");
+        auto absent = host.read_catalogue_reminder({1, 10.});
+        check(absent.code == m::HostCatalogCode::ok && absent.reason == m::HostCatalogueReminderReason::observed && !absent.observation.present);
+        auto saved =
+            host.cache_reminder({m::reminder::Action::success,
+                                 {"pal:resident", argv[5], "fixture-epoch", "openai-gpt-6.2-sol", "gpt-6.2-sol", "openai", "provider_policy", 1800, 100, 10.},
+                                 10.,
+                                 "fixture-time",
+                                 true,
+                                 50000,
+                                 8});
+        check(saved.code == m::reminder::Code::ok);
+        auto observed = host.read_catalogue_reminder({1, 40.});
+        check(observed.code == m::HostCatalogCode::ok && observed.observation.present && observed.observation.eligible &&
+              observed.observation.basis.epoch == "fixture-epoch" && observed.observation.remaining == 1770. && observed.observation.context_tokens == 50000);
+        check(host.read_catalogue_reminder({0, 40.}).code == m::HostCatalogCode::stale);
+        check(bool(host.shutdown()));
+        std::cout << "cold reminder observation passed\n";
+        return 0;
+      }
       auto view = host.read_catalogue_view({1});
       check(view.code == m::HostCatalogCode::ok && view.entries.size() == first.count);
       auto rows = ir::Json::array();

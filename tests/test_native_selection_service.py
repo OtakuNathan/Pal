@@ -833,3 +833,93 @@ finally:
     finally:
         runtime.close()
         host.close()
+
+
+def test_actual_native_reminder_observation_uses_one_committed_model_read(native_module, tmp_path, monkeypatch):
+    from pal.llm.cache_reminder import CacheReminderBasis, NativeCacheReminderTracker, reminder_binding
+    from pal.llm.ir import LLMUsageIR
+    from pal.llm.native_model_service import NativeBudgetError, BudgetCode
+    import pal.llm.cache_reminder as reminder
+    import pal.llm.cache_policy as cache_policy
+    from types import SimpleNamespace
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native reminder reentered Python policy, resolver, or provider")
+
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "observer.sqlite"))
+    settings.set_active_llm_endpoint_id("b")
+    a = endpoint("a")
+    b = endpoint("b", capabilities_blob={})
+    sources = (a, b)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, endpoint_invoker=invoker,
+                         config=RuntimeConfig(runtime_root=tmp_path))
+    try:
+        generation = runtime.cache_profile_generation
+        assert host.owns_catalogue_reminder
+        assert runtime.prompt_cache_reminder_snapshot() == {"eligible": False, "estimated": True, "reason": "no_successful_response"}
+        clock = [100.]
+        monkeypatch.setattr(reminder, "time", SimpleNamespace(monotonic=lambda:clock[0]))
+        import pal.llm.runtime as runtime_module
+        # Keep the native observer and old portable oracle at the same tick.
+        monkeypatch.setattr(runtime_module, "time", SimpleNamespace(monotonic=lambda:clock[0], time=__import__("time").time))
+        tracker = invoker.prompt_cache._reminders
+        assert isinstance(tracker, NativeCacheReminderTracker)
+        def basis(row, scope, epoch):
+            binding = reminder_binding(endpoint_id=row.endpoint_id, model_id=row.model_id,
+                provider_id=row.provider, wire_shape=row.wire_shape, base_url=row.base_url)
+            return CacheReminderBasis(scope, binding, row.endpoint_id, row.model_id,
+                row.provider, 1800, "provider_policy", 51, clock[0], epoch)
+        other = basis(b, "other-scope", "other-epoch")
+        tracker.record_success(other, LLMUsageIR(), maximum=8)
+        assert runtime.prompt_cache_reminder_snapshot()["reason"] == "no_successful_response"
+        resident = basis(b, "pal:resident", "resident-epoch")
+        tracker.record_success(resident, LLMUsageIR(input_tokens=50000, reported_fields=("input_tokens",)), maximum=8)
+        expected = tracker.snapshot(logical_scope_id=resident.logical_scope_id, binding=resident.binding)
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "active_endpoint", forbidden)
+            patch.setattr(runtime, "cache_policy_snapshot", forbidden)
+            patch.setattr(host, "read_catalogue_cache_snapshot", forbidden)
+            patch.setattr(invoker.prompt_cache, "reminder_snapshot", forbidden)
+            patch.setattr(cache_policy, "resolve_mode", forbidden)
+            assert runtime.prompt_cache_reminder_snapshot() == expected
+            clock[0] = 130.
+            assert runtime.prompt_cache_reminder_snapshot()["anchor_remaining_ttl_seconds"] == 1770.
+            clock[0] = 1900.
+            assert runtime.prompt_cache_reminder_snapshot()["reason"] == "estimated_lifetime_elapsed"
+            clock[0] = 2000.
+            tracker.renew("resident-epoch", started_at=clock[0])
+            assert runtime.prompt_cache_reminder_snapshot()["anchor_remaining_ttl_seconds"] == 1800.
+        # A committed switch selects only the new endpoint; a disabled
+        # declaration cannot accidentally expose the previous observation.
+        assert runtime.set_active_endpoint("a") == "a"
+        assert runtime.prompt_cache_reminder_snapshot() == {"eligible": False, "estimated": True, "reason": "cache_disabled"}
+        assert runtime.set_active_endpoint("b") == "b"
+        assert runtime.prompt_cache_reminder_snapshot()["anchor_epoch"] == "resident-epoch"
+        declared = runtime._native_catalog_facts(sources, runtime.model_adapters, runtime.model_hooks, runtime.provider_response_hooks)
+        invalid = tuple((*row[:14], (*row[14][:3], "bad-mode", row[14][4]), *row[15:]) if row[0] == "b" else row for row in declared)
+        assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
+        assert runtime.prompt_cache_reminder_snapshot()["anchor_epoch"] == "resident-epoch"
+        # A replay-affecting edit cannot publish through ordinary refresh.
+        # Neither mutable facade values nor a refused candidate may affect
+        # the committed observer, even when endpoint/model names match.
+        original_url = b.base_url
+        b.base_url = "https://replacement.invalid/v1"
+        with pytest.raises(ValueError, match="offline replacement"):
+            runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation == generation
+        assert runtime.prompt_cache_reminder_snapshot()["anchor_epoch"] == "resident-epoch"
+        b.base_url = original_url
+        b.capabilities_blob = {"prompt_cache": {"enabled": False}}
+        runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation > generation
+        assert runtime.prompt_cache_reminder_snapshot()["reason"] == "cache_disabled"
+        with pytest.raises(NativeBudgetError) as stale:
+            host.read_catalogue_reminder(generation, now=clock[0])
+        assert stale.value.code == BudgetCode.STALE_CATALOG
+    finally:
+        runtime.close()

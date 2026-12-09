@@ -185,6 +185,12 @@ class EndpointConfigurationService {
                                  !ir::valid_utf8(row.endpoint) || !ir::valid_utf8(row.replay_policy->target.model) ||
                                  !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(row.cache_declaration->options)))
       return false;
+    if(row.cache_declaration && row.cache_declaration->reminder) {
+      auto const& value = *row.cache_declaration->reminder;
+      if((value.mode != "disabled" && value.mode != "implicit" && value.mode != "explicit" && value.mode != "hybrid") || value.binding.size() != 64 ||
+         !std::ranges::all_of(value.binding, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
+        return false;
+    }
     if(row.generation_rules) row.generation_rules->declared = row.declared_levels;
     std::sort(row.declared_levels.begin(), row.declared_levels.end());
     row.declared_levels.erase(std::unique(row.declared_levels.begin(), row.declared_levels.end()), row.declared_levels.end());
@@ -343,6 +349,20 @@ public:
     auto const& row = entries_.find(*route.endpoint)->second;
     if(!row.public_metadata) return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, generation_, std::move(active), row.public_metadata};
+  }
+  // Select only the actual committed endpoint. No inventory materialization,
+  // image load, provider call or mutating selection is performed.
+  [[nodiscard]] std::variant<HostCatalogueReminderReceipt, std::string> reminder_target(HostCatalogueReminderQuery query,
+                                                                                        std::optional<std::string> active) const {
+    using Reason = HostCatalogueReminderReason;
+    auto route = select_route({query.generation, {}, false}, std::move(active));
+    if(route.code != HostCatalogCode::ok) return HostCatalogueReminderReceipt{route.code, generation_};
+    if(!route.endpoint) return HostCatalogueReminderReceipt{HostCatalogCode::ok, generation_, Reason::no_active_endpoint};
+    auto const& row = entries_.find(*route.endpoint)->second;
+    if(!row.cache_declaration || !row.cache_declaration->reminder) return HostCatalogueReminderReceipt{HostCatalogCode::invalid, generation_};
+    auto const& value = *row.cache_declaration->reminder;
+    if(value.mode == "disabled") return HostCatalogueReminderReceipt{HostCatalogCode::ok, generation_, Reason::cache_disabled};
+    return value.binding;
   }
   [[nodiscard]] HostCatalogueCacheReceipt cache_snapshot(HostCatalogueViewQuery query) const {
     if(query.generation != generation_) return {HostCatalogCode::stale};

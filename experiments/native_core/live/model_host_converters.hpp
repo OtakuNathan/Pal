@@ -169,6 +169,26 @@ template <> struct py_backend::converter<::pal::native_v1::model::reminder::Rece
                                                     value.utc.c_str()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueReminderQuery> {
+  using Input = ::pal::native_v1::model::HostCatalogueReminderQuery;
+  static optional<Input> from(context_t&, PyObject* raw) {
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 2) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto clock = PyTuple_GET_ITEM(raw, 1);
+    if(!generation || (!PyFloat_CheckExact(clock) && !PyLong_CheckExact(clock))) return {};
+    auto now = PyFloat_AsDouble(clock);
+    if(PyErr_Occurred() || !std::isfinite(now)) return {};
+    return Input{*generation, now};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueReminderReceipt> {
+  using Value = ::pal::native_v1::model::HostCatalogueReminderReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(Py_BuildValue("(iKiN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.generation),
+                                                    static_cast<int>(value.reason),
+                                                    converter<::pal::native_v1::model::reminder::Receipt>::to(ctx, std::move(value.observation))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Command> {
   using Command = ::pal::native_v1::model::keepalive::Command;
   static optional<Command> from(context_t& ctx, PyObject* value) {

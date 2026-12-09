@@ -17,6 +17,9 @@ int main() {
   a.cache_declaration = m::HostCacheDeclaration{"fixture", "", ir::Json::object()};
   b.cache_declaration = m::HostCacheDeclaration{
       "fixture", "https://fixture.invalid", {{"enabled", false}, {"origin", "old"}, {"generation", "old"}, {"opaque", {{"wide", std::uint64_t(1) << 63}}}}};
+  auto observer_binding = std::string(64, 'a');
+  a.cache_declaration->reminder = m::HostCacheReminderDeclaration{"implicit", observer_binding};
+  b.cache_declaration->reminder = m::HostCacheReminderDeclaration{"disabled", std::string(64, 'b')};
   a.replay_policy->accepted.insert(a.replay_policy->target);
   a.replay_policy->accepted.insert(b.replay_policy->target);
   a.public_declaration = m::HostPublicMetadataDeclaration{{true, false, true, false, false}, true, {b.replay_policy->target, a.replay_policy->target}};
@@ -45,6 +48,21 @@ int main() {
   if(empty.code != m::HostCatalogCode::ok || empty.selected != "a" || empty.effective || !empty.entries.empty()) return 1;
   auto committed = owner.commit(std::move(pending));
   if(committed.code != m::HostCatalogCode::ok || committed.generation != 1) return 2;
+  auto reminder = owner.reminder_target({1, 10.}, "a");
+  if(!std::holds_alternative<std::string>(reminder) || std::get<std::string>(reminder) != observer_binding) return 101;
+  auto disabled = std::get<m::HostCatalogueReminderReceipt>(owner.reminder_target({1, 10.}, "b"));
+  if(disabled.code != m::HostCatalogCode::ok || disabled.generation != 1 || disabled.reason != m::HostCatalogueReminderReason::cache_disabled) return 102;
+  auto absent_reminder = std::get<m::HostCatalogueReminderReceipt>(owner.reminder_target({1, 10.}, "missing"));
+  if(absent_reminder.code != m::HostCatalogCode::ok || absent_reminder.reason != m::HostCatalogueReminderReason::no_active_endpoint) return 103;
+  auto stale_reminder = std::get<m::HostCatalogueReminderReceipt>(owner.reminder_target({0, 10.}, "a"));
+  if(stale_reminder.code != m::HostCatalogCode::stale) return 104;
+  auto invalid_observer = a;
+  invalid_observer.cache_declaration->reminder->binding = "malformed";
+  if(owner.prepare({1, {invalid_observer}}).receipt.code != m::HostCatalogCode::invalid) return 105;
+  invalid_observer = a;
+  invalid_observer.cache_declaration->reminder->mode = "unknown";
+  if(owner.prepare({1, {invalid_observer}}).receipt.code != m::HostCatalogCode::invalid) return 106;
+  if(std::get<std::string>(owner.reminder_target({1, 10.}, "a")) != observer_binding) return 107;
   auto view = owner.catalogue_view({1}, "a");
   if(view.code != m::HostCatalogCode::ok || view.selected != "a" || view.effective != "a" || view.entries.size() != 2 || view.entries[0].endpoint != "b" ||
      view.entries[0].model != "second" || view.entries[0].shape != "other-shape" || view.entries[1].endpoint != "a" || view.entries[1].model != "first")

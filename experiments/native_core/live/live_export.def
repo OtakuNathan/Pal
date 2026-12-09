@@ -1838,6 +1838,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_view)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueViewReceipt, ::pal::native_v1::model::HostCatalogueViewQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_reminder)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueReminderReceipt, ::pal::native_v1::model::HostCatalogueReminderQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_cache_snapshot)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueCacheReceipt, ::pal::native_v1::model::HostCatalogueViewQuery)
     END_MEMBER_CALLABLE_GROUP

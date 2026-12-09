@@ -237,3 +237,11 @@ database.close()
         assert json.loads(native["metadata"]["capabilities_wire"]) == old["capabilities"]
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM pal_runtime_settings").fetchone()[0] == 0
+        connection.execute("INSERT INTO pal_runtime_settings(setting_key,setting_value,updated_at) VALUES(?,?,?)",
+                           ("active_llm_endpoint_id", "openai-gpt-6.2-sol", "fixture-time"))
+    from pal.llm.cache_reminder import reminder_binding
+    binding = reminder_binding(endpoint_id="openai-gpt-6.2-sol", model_id="gpt-6.2-sol",
+                               provider_id="openai", wire_shape="openai_response", base_url="https://api.openai.com/v1")
+    observed = subprocess.run([*command[:-1], "reminder-catalogue", binding], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+    assert observed.returncode == 0 and "cold reminder observation passed" in observed.stdout, (observed.stdout, observed.stderr)

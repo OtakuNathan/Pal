@@ -550,7 +550,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
       }
       if(PyTuple_GET_SIZE(row) >= 15) {
         auto* raw = PyTuple_GET_ITEM(row, 14);
-        if(!catalog_py_detail::tuple(raw, 3)) return {};
+        if(!catalog_py_detail::tuple(raw, 3) && !catalog_py_detail::tuple(raw, 5)) return {};
         auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
         auto url = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
         auto options = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
@@ -558,6 +558,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         auto parsed = ::pal::native_v1::ir::parse_json(*options);
         if(std::holds_alternative<::pal::native_v1::ir::Error>(parsed)) return {};
         facts.cache_declaration = HostCacheDeclaration{std::move(*provider), std::move(*url), std::get<::pal::native_v1::ir::Json>(std::move(parsed))};
+        if(PyTuple_GET_SIZE(raw) == 5) {
+          auto mode = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+          auto binding = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
+          if(!mode || !binding) return {};
+          facts.cache_declaration->reminder = HostCacheReminderDeclaration{std::move(*mode), std::move(*binding)};
+        }
       }
       if(PyTuple_GET_SIZE(row) == 16) {
         auto* meta = PyTuple_GET_ITEM(row, 15);

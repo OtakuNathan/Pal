@@ -130,6 +130,20 @@ catalogue. The portable model-hook precedence remains confined to the
 portable profile. Actual cache semantics and provider-specific strategy
 are unchanged and still belong to the selected model assembly/shape.
 
+Model-host SONAME 155 requires the committed reminder-read contract
+(`MODEL_CATALOGUE_REMINDER_ENABLED=1`). The actual Native LLM facade
+reads one Model FF-lane receipt combining the committed selected endpoint,
+the admitted assembly's resolved cache mode and its bounded observation
+book. It no longer asks Python to select the endpoint, materialize the
+catalogue inventory, or resolve cache mode on each reminder inspection.
+The transitional catalogue converter supplies the existing process-local
+observer binding identity at cold compilation; the independent C++ cold
+compiler derives its binding from the persisted endpoint declaration.
+No provider operation or paid cache authority can be produced by this
+read. Pending selection/catalogue publication and stale generations refuse
+explicitly. Observation capture at the existing invocation boundary and
+plugin-owned timer/card behavior remain separate.
+
 Model-host ABI 128 captures the bound model's public instruction,
 effort and complete endpoint presentation facts with the same committed
 catalogue generation (`MODEL_CATALOGUE_METADATA_ENABLED=3`). The frozen

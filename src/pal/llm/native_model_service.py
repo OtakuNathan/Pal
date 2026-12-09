@@ -414,13 +414,14 @@ class NativeCatalogCode(IntEnum):
 
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogBudgetRules = tuple[int, int, int, int, bool]
+CatalogueCacheDeclaration = tuple[str, str, str] | tuple[str, str, str, str, str]
 CatalogueMetadataDeclaration = (
     tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings, str]
     | tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings]
 )
 CatalogEndpointFacts = (
-    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str], CatalogueMetadataDeclaration]
-    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str]]
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, CatalogueCacheDeclaration, CatalogueMetadataDeclaration]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, CatalogueCacheDeclaration]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
@@ -1311,6 +1312,7 @@ CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...],
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
 CacheReminderCommand = tuple[int, str, str, str, str, str, str, str, int, int, float, float, str, bool, int, int]
 CacheReminderValue = tuple[int, bool, bool, bool, str, str, str, str, int, str, int, float, str]
+CatalogueReminderReceipt = tuple[int, int, int, CacheReminderValue]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1337,6 +1339,7 @@ class NativeModelBinding(Protocol):
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
     def read_catalogue_cache_snapshot(self, generation: int) -> CatalogueCacheReceipt: ...
+    def read_catalogue_reminder(self, value: tuple[int, float]) -> CatalogueReminderReceipt: ...
     def read_catalogue_metadata(self, value: CatalogueRouteQuery) -> CatalogueMetadataReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
@@ -1495,6 +1498,7 @@ class NativeModelModule(Protocol):
     MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_CATALOGUE_VIEW_ENABLED: int
     MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED: int
+    MODEL_CATALOGUE_REMINDER_ENABLED: int
     MODEL_CATALOGUE_METADATA_ENABLED: int
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
@@ -1645,6 +1649,7 @@ class NativeModelDataContract:
     usage_ledger: bool
     catalogue_view: bool
     catalogue_cache_snapshot: bool
+    catalogue_reminder: bool
     catalogue_metadata: bool
 
     @classmethod
@@ -1676,6 +1681,7 @@ class NativeModelDataContract:
                    usage_ledger=declared(lambda: native.MODEL_USAGE_LEDGER_ENABLED, 1, "usage_ledger"),
                    catalogue_view=declared(lambda: native.MODEL_CATALOGUE_VIEW_ENABLED, 2, "catalogue_view"),
                    catalogue_cache_snapshot=declared(lambda: native.MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED, 1, "catalogue_cache_snapshot"),
+                   catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
                    catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"))
 
     @staticmethod
@@ -1704,6 +1710,7 @@ class NativeModelDataContract:
             ("apply_usage", lambda: binding.apply_usage),
             ("read_catalogue_view", lambda: binding.read_catalogue_view),
             ("read_catalogue_cache_snapshot", lambda: binding.read_catalogue_cache_snapshot),
+            ("read_catalogue_reminder", lambda: binding.read_catalogue_reminder),
             ("read_catalogue_metadata", lambda: binding.read_catalogue_metadata),
             ("write_catalogue_effort", lambda: binding.write_catalogue_effort),
             ("read_catalogue_effort", lambda: binding.read_catalogue_effort),
@@ -1949,6 +1956,8 @@ class NativeModelHost:
         self.owns_catalogue_view = (contract.catalogue_view and contract.supports(lambda: native_binding.read_catalogue_view))
         self.owns_catalogue_cache_snapshot = (contract.catalogue_cache_snapshot
             and contract.supports(lambda: native_binding.read_catalogue_cache_snapshot))
+        self.owns_catalogue_reminder = (contract.catalogue_reminder
+            and contract.supports(lambda: native_binding.read_catalogue_reminder))
         self.owns_catalogue_metadata = (contract.catalogue_metadata
             and contract.supports(lambda: native_binding.read_catalogue_metadata))
         self.owns_catalogue_switch = self.owns_selection_settings and contract.supports(lambda: native_binding.assess_catalogue_switch)
@@ -3803,6 +3812,24 @@ class NativeModelHost:
         if observed != generation:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed cache receipt")
         return decode_catalogue_cache_snapshot(payload, generation)
+
+    def read_catalogue_reminder(self, generation: int, *, now: float) -> dict[str, Any]:
+        from pal.llm.cache_reminder import decode_native_reminder
+        if not self.owns_catalogue_reminder:
+            raise LLMTransportError("native committed cache reminder unavailable")
+        code, observed, reason, value = self._require().read_catalogue_reminder((generation, now))
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native cache reminder {status.name.lower()}")
+        if status is not NativeCatalogCode.OK or observed != generation:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native cache reminder {status.name.lower()}")
+        if reason == 1:
+            return {"eligible": False, "estimated": True, "reason": "no_active_endpoint"}
+        if reason == 2:
+            return {"eligible": False, "estimated": True, "reason": "cache_disabled"}
+        if reason != 0:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache reminder receipt")
+        return decode_native_reminder(value)
 
     def read_catalogue_metadata(self, generation: int, preferred: str | None) -> tuple[str | None, dict[str, Any] | None]:
         if not self.owns_catalogue_metadata:

@@ -11448,3 +11448,59 @@ both cases. Logs:
 
 The full independent production composition remains unadmitted.
 No production activation, push or remote CI.
+
+### Actual native committed model cache reminder observation
+
+Native Model host SONAME 155 binds the new catalogue reminder contract
+at cold startup. Both the actual transitional Native catalogue and the
+independent C++ persisted-catalogue compiler preserve the selected SO's
+already validated cache mode and detached observer binding identity.
+The transitional cold converter retains the established Python
+observer identity spelling; the independent cold compiler constructs
+its process-local identity from the persisted endpoint/model/provider/
+shape/URL (ASCII provider-ID case folding). Ordinary inspection no
+longer resolves a shape or model cache policy in Python, reconstructs
+a hash, or materializes all catalogue entries. The existing Model FF
+lane observes the committed selection and bounded reminder book in
+one read-only operation. Absence, disabled mode, missing observation,
+expiry, stale/busy generation and typed refusal remain distinct. No
+new provider request, paid-action admission, cache guarantee or
+lifecycle topology is introduced.
+
+The real Python Native LLM facade now uses that exact operation. Tests
+forbid active endpoint resolution, inventory reads, Python mode policy
+and the former tracker snapshot call. They exercise actual stored
+observations, unrelated scope isolation, expiry/renewal, selection of a
+disabled endpoint, return to the prior observation, malformed candidate
+refusal, rejected replay-affecting URL edit and committed policy refresh.
+The independent persisted-catalogue host fixture with the actual selected
+images and a private SQLite root matched the legacy binding codec for
+the declared ASCII provider and consumed an observation under the
+committed endpoint without a Python process or provider request.
+This is a read-side owner cutover, not a claim that independent
+generation already captures all reminder/paid keepalive observations.
+
+The rich Portal extension, independent exception-disabled Model host,
+catalogue driver and actual standalone Resident executable rebuilt.
+112 selection/cache/reminder tests passed (an old fixture image was
+rebuilt after its ABI mismatch), 140 broader model settings/endpoint/
+control/actual native runtime and architecture tests passed, one
+pre-existing skip, two independent persisted-policy tests passed, and
+17 actual CLI/cache/compact/refresh/socket regressions passed. Catalogue
+CTest passed; mypy passed 128 files. The native state topology is
+unchanged, so no new Jacquard/TLA relation is claimed.
+
+Valgrind for the standalone catalogue driver and actual cold Model host
+reported zero definite/indirect/possible loss and zero access errors,
+without suppressions (reachable loader allocations remain). The raw
+CPython/Portal owner query fixture separately checked one and 32 host
+lifetimes: identical reachable/default-suppressed allocation totals,
+zero reported definite/indirect/possible loss, and zero reported
+access errors. Default suppressions were 232444 bytes; these are
+not a full provider-runtime memory certificate. Logs:
+`build/native-resident-cutover-direct/catalogue-reminder-{host,driver}-memcheck.log`,
+`build/native-resident-cutover-full/catalogue-reminder-portal-*-memcheck.log`.
+
+The real standalone artifact was rebuilt and the source gate still
+refuses 18 transitional construction/effect sites. No production
+activation, push or remote CI.

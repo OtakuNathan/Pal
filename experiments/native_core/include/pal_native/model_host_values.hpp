@@ -80,11 +80,15 @@ struct HostRecoveryRules {
   bool enabled;
   std::uint64_t endpoint_default, upper, continuations;
 };
-// Cold declaration only. Native assembly/shape policy still interprets
-// the open cache options; the catalogue merely freezes their exact values.
+// Native assembly/shape policy interprets the open cache options once.
+// The committed observer identity is detached data, not cache evidence.
+struct HostCacheReminderDeclaration {
+  std::string mode, binding;
+};
 struct HostCacheDeclaration {
   std::string provider, base_url;
   ir::Json options;
+  std::optional<HostCacheReminderDeclaration> reminder{};
 };
 // Presentation of existing bound policy facts, not another replay guard.
 struct HostPublicMetadataDeclaration {
@@ -229,6 +233,17 @@ struct HostCatalogueCacheReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::uint64_t generation = 0;
   std::string snapshot;
+};
+enum class HostCatalogueReminderReason : unsigned { observed, no_active_endpoint, cache_disabled };
+struct HostCatalogueReminderQuery {
+  std::uint64_t generation;
+  double now;
+};
+struct HostCatalogueReminderReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::uint64_t generation = 0;
+  HostCatalogueReminderReason reason = HostCatalogueReminderReason::observed;
+  reminder::Receipt observation;
 };
 struct HostCatalogueSettingsQuery {
   std::uint64_t generation;
