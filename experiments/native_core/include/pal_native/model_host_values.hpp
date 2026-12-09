@@ -86,6 +86,7 @@ struct HostRecoveryRules {
 struct HostCacheReminderDeclaration {
   std::string mode, binding;
   bool paid_carrier_capture = false;
+  bool cache_turn_plan = false;
 };
 struct HostCacheDeclaration {
   std::string provider, base_url;
@@ -1194,6 +1195,7 @@ struct HumanCloseReceipt {
   CloseResult physical;
   usage::Reply accounting{usage::Code::unavailable};
   PromptDebugCode debug_failure = PromptDebugCode::not_requested;
+  std::optional<CacheRetireResult> cache_retirement;
 };
 struct AsyncCancel {
   HostNumber stream;

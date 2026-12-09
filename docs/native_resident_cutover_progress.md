@@ -15164,3 +15164,57 @@ The separate Anthropic ordinary paid-join behavior has not yet been
 verified. No automated paid Keep-alive scheduling or production
 activation; source gate still refuses the 18 original construction/
 effect sites. The full release gate remains open.
+
+### Distinct turn-plan settlement and paid-carrier retention
+
+The model SO now declares a separate typed `cache_turn_plan`
+capability. An explicit Anthropic economic plan requires its per-turn
+settlement even when the selected model has no supported paid price or
+the provider did not supply complete paid usage. Responses only
+declares this stateful plan when its actual retained-carrier strategy
+requires it. The cold descriptor and committed catalogue reject an
+implicit/disabled/hybrid stateful plan or a paid carrier declaration
+without the plan capability; the digest binds both declarations.
+Model image ABI 101 and ModelHost SONAME 161 identify the new contract.
+
+The common ordinary Human Model path supplies the actual turn ID to
+the selected plan. A successful ordinary physical response can accept
+the shape plan without granting paid carrier authority. After physical
+join the exact bound shape retires its own turn scope; the host's
+closed-turn guard refuses subsequent admission of that identity.
+This is distinct from retirement of the retained carrier: the latter
+can survive a successful turn-scope retirement. A typed retirement
+receipt precedes the usage ledger/paid account capture. A refused
+retirement cannot retain a paid account and emits an explicit
+diagnostic. Opening refusal before a physical stream is published
+still uses the shape's existing attempt rollback and bounded scope
+eviction; explicit join-time retirement is not a claim of a new
+opening-failure cleanup protocol.
+
+The actual independent Model Host fixture now exercises both
+Responses and Anthropic shape images with a dedicated local synthetic
+economic assembly, plus an unpriced Anthropic plan. Each case checks
+six explicit loopback human requests, retirement scope counts,
+reused-turn refusal without submission, isolation, replacement,
+missing usage, non-retaining join and a provider failure. The
+unpriced fixture accepts the shape plan without retaining any paid
+account. No production URL/price admission changed and no autonomous
+renewal is enabled.
+
+Checked Release/no-exceptions standalone resident and model images
+rebuilt. Actual model/legacy endpoint and ordinary join tests 7/7,
+installed Telegram reminder-owner regression 7/7, native catalogue
+CTest 1/1. Actual Anthropic projection/keepalive wire and economic
+tests 34 passed, four legacy mixed live-bridge cases skipped because
+PAL_NATIVE_LIVE_DIR was not supplied (not counted as passes). These
+exercise the actual shape with the existing Python codec oracle,
+including the carrier's survival of turn retirement; the paid Human
+fixture proves the independent Model owner's join and ledger path.
+Generated AnthropicCachePhase matches Jacquard and four actual
+Anthropic phase/ledger/retirement/carrier TLC checks passed.
+No state-machine topology changed. Unsuppressed Memcheck on all
+three actual human carrier fixtures: zero definite, indirect and
+possible loss, zero errors; 528 still-reachable bytes per fixture.
+Logs under build/native-resident-cutover-direct/cache-turn-plan-*.
+Source gate remains refused (18 construction/effect sites). No
+production activation.

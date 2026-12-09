@@ -109,9 +109,9 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
     auto reminder_binding =
         endpoint_policy::sha256(ir::Json::array({row.endpoint_id, row.model_id, std::move(provider_key), row.wire_shape, row.base_url}).dump());
     if(!reminder_binding) return endpoint_policy::refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native reminder binding unavailable");
-    facts.cache_declaration =
-        HostCacheDeclaration{row.provider, row.base_url, std::move(cache),
-                             HostCacheReminderDeclaration{record.policy.value.mode, std::move(*reminder_binding), cold.paid_carrier_capture}};
+    facts.cache_declaration = HostCacheDeclaration{
+        row.provider, row.base_url, std::move(cache),
+        HostCacheReminderDeclaration{record.policy.value.mode, std::move(*reminder_binding), cold.paid_carrier_capture, cold.cache_turn_plan}};
     auto presentation = ir::Json{{"context_window", decimal(row.context_window)},
                                  {"max_output_tokens", decimal(row.max_output_tokens)},
                                  {"max_output_tokens_upper_limit", upper_decimal(cold.recovery_upper)},

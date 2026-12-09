@@ -189,7 +189,7 @@ class EndpointConfigurationService {
     if(row.cache_declaration && row.cache_declaration->reminder) {
       auto const& value = *row.cache_declaration->reminder;
       if((value.mode != "disabled" && value.mode != "implicit" && value.mode != "explicit" && value.mode != "hybrid") ||
-         (value.paid_carrier_capture && value.mode != "explicit") || value.binding.size() != 64 ||
+         (value.cache_turn_plan && value.mode != "explicit") || (value.paid_carrier_capture && !value.cache_turn_plan) || value.binding.size() != 64 ||
          !std::ranges::all_of(value.binding, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
         return false;
     }
@@ -366,7 +366,8 @@ public:
       query.reminder_ttl = ttl->get<std::uint64_t>();
     }
     if(auto protocol = value.options.find("protocol"); protocol != value.options.end()) query.general = *protocol == "general";
-    return reminder::CaptureSource{std::move(binding), value.reminder->binding, std::move(query), value.reminder->paid_carrier_capture};
+    return reminder::CaptureSource{std::move(binding), value.reminder->binding, std::move(query), value.reminder->paid_carrier_capture,
+                                   value.reminder->cache_turn_plan};
   }
   // Select only the actual committed endpoint. No inventory materialization,
   // image load, provider call or mutating selection is performed.

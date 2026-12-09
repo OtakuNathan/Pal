@@ -222,13 +222,13 @@ int main() {
   if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 40;
   row.access = access;
   row.cache_declaration =
-      m::HostCacheDeclaration{"fixture", source.base_url, ir::Json::object(), m::HostCacheReminderDeclaration{"explicit", observer_binding, true}};
+      m::HostCacheDeclaration{"fixture", source.base_url, ir::Json::object(), m::HostCacheReminderDeclaration{"explicit", observer_binding, true, true}};
   auto prepared = bindings.prepare({0, {row}, true});
   m::replay::CatalogBinding first{9, 1, row.endpoint, row.digest};
   if(prepared.receipt.code != m::HostCatalogCode::ok || bindings.bound_mount(first)) return 30;
   if(bindings.commit(std::move(prepared)).code != m::HostCatalogCode::ok) return 31;
   auto capture_source = bindings.reminder_source(first);
-  if(!capture_source || !capture_source->paid_carrier_capture || capture_source->catalog.owner != first.owner ||
+  if(!capture_source || !capture_source->paid_carrier_capture || !capture_source->cache_turn_plan || capture_source->catalog.owner != first.owner ||
      capture_source->catalog.generation != first.generation || capture_source->catalog.endpoint != first.endpoint ||
      capture_source->catalog.digest != first.digest || capture_source->binding != observer_binding ||
      bindings.reminder_source({8, 1, row.endpoint, row.digest}))
@@ -250,7 +250,7 @@ int main() {
   auto next_binding = bindings.bound_mount({9, 2, row.endpoint, row.digest});
   auto next_access = bindings.bound_access({9, 2, row.endpoint, row.digest});
   auto next_capture = bindings.reminder_source({9, 2, row.endpoint, row.digest});
-  if(!next_capture || next_capture->paid_carrier_capture || bindings.reminder_source(first)) return 119;
+  if(!next_capture || next_capture->paid_carrier_capture || !next_capture->cache_turn_plan || bindings.reminder_source(first)) return 119;
   if(bindings.bound_access(first) || !next_access || !m::same_access_source(*next_access, *row.access) || m::same_access_source(*next_access, *bound_access))
     return 42;
   if(!next_binding || !m::MountRequest(replaced).matches(*next_binding) || m::MountRequest(source).matches(*next_binding)) return 35;

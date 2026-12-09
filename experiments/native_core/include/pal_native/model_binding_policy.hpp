@@ -48,6 +48,7 @@ struct BindingColdPolicy {
   // The selected assembly can offer a physical paid-cache carrier.
   // This is capability, not proof of a paid anchor or permission to renew.
   bool paid_carrier_capture = false;
+  bool cache_turn_plan = false;
   bool recovery_enabled = false;
   std::uint64_t recovery_upper = 0, recovery_attempts = 0;
 };

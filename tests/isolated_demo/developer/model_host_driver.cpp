@@ -275,14 +275,17 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   return 0;
 }
 
-int human_reminder_generation(std::string image, std::string url, std::string db, bool paid = false) {
+int human_reminder_generation(std::string image, std::string url, std::string db, bool paid = false, bool anthropic = false) {
   m::ModelHostPort host(4);
   check(bool(host.status()));
   NativeConsumer consumer(host);
   auto digest = std::string(64, 'a');
   auto origin = std::string(64, 'b');
   m::HostEndpointFacts endpoint{"endpoint", digest, origin};
-  endpoint.replay_policy = m::replay::Policy{{paid ? "openai_response" : "openai_completion", "endpoint", "offline"},
+  endpoint.replay_policy = m::replay::Policy{{anthropic ? "anthropic_messages"
+                                              : paid    ? "openai_response"
+                                                        : "openai_completion",
+                                              "endpoint", "offline"},
                                              origin,
                                              {},
                                              {},
@@ -298,16 +301,26 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
   endpoint.compact_route = m::HostCompactRoute{m::HostCompactMode::semantic_checkpoint, 2048};
   auto source = mount(std::move(image), url);
-  if(paid) {
-    source.shape = "openai_response";
+  const bool scoped = paid || anthropic;
+  if(scoped) {
+    source.shape = anthropic ? "anthropic_messages" : "openai_response";
     source.assembly_image = (std::filesystem::path(source.image).parent_path() / "pal_model_fixture_cache_assembly.so").string();
     source.options =
-        R"({"cache_affinity":{"kind":"key","profile":""},"cache_marker_policy":{"mode":"explicit","gateway":false,"lookup_limit":4},"response_keepalive":true})";
+        anthropic
+            ? R"({"instructions":true,"anthropic_cache_policy":{"gateway":false,"minimum":1,"threshold":0,"read":0.1,"anchor_write":2.0,"frontier_write":1.25},"anthropic_cache_binding":"fixture","anthropic_keepalive":true})"
+            : R"({"cache_affinity":{"kind":"key","profile":""},"cache_marker_policy":{"mode":"explicit","gateway":false,"lookup_limit":4},"response_keepalive":true})";
+    if(anthropic && !paid) {
+      auto options = std::get<ir::Json>(ir::parse_json(source.options));
+      options["anthropic_keepalive"] = false;
+      source.options = options.dump();
+    }
   }
   const auto assembly_path = std::filesystem::path(source.assembly_image);
   const auto retired_path = assembly_path.string() + ".private-fixture";
-  endpoint.cache_declaration = m::HostCacheDeclaration{
-      "openai", url, {{"reminder_ttl_seconds", 600}}, m::HostCacheReminderDeclaration{paid ? "explicit" : "implicit", std::string(64, 'c'), paid}};
+  endpoint.cache_declaration = m::HostCacheDeclaration{anthropic ? "anthropic" : "openai",
+                                                       url,
+                                                       {{"reminder_ttl_seconds", 600}},
+                                                       m::HostCacheReminderDeclaration{scoped ? "explicit" : "implicit", std::string(64, 'c'), paid, scoped}};
   endpoint.access = m::HostAccessSelection{source.assembly_image,
                                            {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
   endpoint.mount.emplace(std::move(source));
@@ -327,7 +340,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   check(initial.deadline && std::get<m::reminder::DeadlineRefusal>(*initial.deadline) == m::reminder::DeadlineRefusal::absent);
 
   std::uint64_t last_token = 0;
-  auto run = [&](std::string id, m::HumanGenerateKind kind, bool success) {
+  auto run = [&](std::string id, m::HumanGenerateKind kind, bool success, bool retired = false) {
     auto scope = kind == m::HumanGenerateKind::ordinary ? std::string("pal:resident") : std::string("pal:side:fixture");
     ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
     fixed.prompt_region = ir::Region::stable_system;
@@ -353,13 +366,22 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{{{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, id, false},
                                                                    kind,
                                                                    false,
-                                                                   paid && kind == m::HumanGenerateKind::ordinary ? id + ":turn" : std::string{}});
+                                                                   scoped && kind == m::HumanGenerateKind::ordinary ? id + ":turn" : std::string{}});
+    if(retired) {
+      auto* error = std::get_if<m::Failure>(&opening);
+      check(error && error->kind == m::FailureKind::closed && error->extent == m::Extent::not_submitted);
+      return estimate;
+    }
     if(auto* failed = std::get_if<m::Failure>(&opening)) std::cerr << "fixture opening: " << failed->diagnostic << "\n";
     if(auto* failed = std::get_if<m::MountReply>(&opening)) std::cerr << "fixture mount code: " << static_cast<int>(failed->status.code) << "\n";
     check(std::holds_alternative<m::HostOpened>(opening));
-    if(paid) {
+    if(scoped) {
       auto const& evidence = std::get<m::HostOpened>(opening).evidence;
-      std::cerr << "paid fixture " << id << " markers=" << (evidence.markers ? evidence.markers->points.size() : 0) << "\n";
+      std::cerr << "paid fixture " << id << " markers="
+                << (evidence.markers     ? evidence.markers->points.size()
+                    : evidence.anthropic ? evidence.anthropic->plan.points.size()
+                                         : 0)
+                << "\n";
     }
     auto stream = std::get<m::HostOpened>(std::move(opening)).id;
     // No observation before the terminal producer physically joins.
@@ -369,7 +391,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       check(std::holds_alternative<m::HostObservation>(observed));
       auto& event = std::get<m::HostObservation>(observed).value;
       if(auto* complete = std::get_if<m::Completed>(&event)) {
-        if(paid) std::cerr << "paid fixture usage " << ir::encode_usage_facts(complete->response->usage).dump() << "\n";
+        if(scoped) std::cerr << "paid fixture usage " << ir::encode_usage_facts(complete->response->usage).dump() << "\n";
         completed = terminal = true;
         break;
       }
@@ -391,28 +413,38 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       check(!file_error && !std::filesystem::exists(assembly_path));
     }
     m::AsyncHumanClose close{stream};
-    close.retain_cache = paid && id != "cancelled";
+    close.retain_cache = scoped && id != "cancelled";
     auto joined = consumer.call<m::HumanCloseReceipt>(std::move(close));
     if(id == "ordinary") {
       std::filesystem::rename(retired_path, assembly_path, file_error);
       check(!file_error);
     }
     check(std::holds_alternative<m::Joined>(joined.physical) && joined.accounting.code == m::usage::Code::ok);
-    last_token = std::get<m::Joined>(joined.physical).keepalive_token;
+    auto& physical = std::get<m::Joined>(joined.physical);
+    last_token = physical.keepalive_token;
+    if(scoped && kind == m::HumanGenerateKind::ordinary) {
+      check(joined.cache_retirement && std::holds_alternative<m::CacheTurnRetired>(*joined.cache_retirement));
+      check(std::get<m::CacheTurnRetired>(*joined.cache_retirement).scopes == (anthropic ? 1u : 0u));
+      if(anthropic && success && id != "cancelled") check(physical.anthropic.has_value());
+    } else check(!joined.cache_retirement);
     return estimate;
   };
-  if(paid) {
+  if(scoped) {
     auto account = [&] { return host.keepalive_account({m::keepalive::Action::snapshot, 0, {}, std::string(64, 'c'), now()}); };
     run("ordinary", m::HumanGenerateKind::ordinary, true);
     auto first = account();
     std::cerr << "paid fixture token=" << last_token << " account=" << first.id << " accepted=" << first.accepted << " target=" << first.target
               << " uncached=" << first.uncached << " ttl=" << first.terms.ttl << "\n";
-    check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == 77);
+    if(paid) check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == 77);
+    else check(!last_token && !first.accepted);
     auto first_token = last_token;
+    run("ordinary", m::HumanGenerateKind::ordinary, false, true);
+    check(account().id == first.id); // retired turn cannot displace an anchor
     run("side", m::HumanGenerateKind::side_question, true);
     check(!last_token && account().id == first.id);
     run("replacement", m::HumanGenerateKind::ordinary, true);
-    check(last_token && last_token != first_token && account().id != first.id);
+    if(paid) check(last_token && last_token != first_token && account().id != first.id);
+    else check(!last_token && !account().accepted);
     run("unreported", m::HumanGenerateKind::ordinary, true);
     check(!last_token && !account().accepted);
     run("cancelled", m::HumanGenerateKind::ordinary, true);
@@ -462,6 +494,8 @@ int human_reminder_generation(std::string image, std::string url, std::string db
 int main(int argc, char** argv) {
   if(argc == 5 && std::string_view(argv[1]) == "--human-reminder-generation") return human_reminder_generation(argv[2], argv[3], argv[4]);
   if(argc == 5 && std::string_view(argv[1]) == "--human-paid-generation") return human_reminder_generation(argv[2], argv[3], argv[4], true);
+  if(argc == 5 && std::string_view(argv[1]) == "--human-paid-anthropic") return human_reminder_generation(argv[2], argv[3], argv[4], true, true);
+  if(argc == 5 && std::string_view(argv[1]) == "--human-unpriced-anthropic") return human_reminder_generation(argv[2], argv[3], argv[4], false, true);
   if(argc == 2 && std::string_view(argv[1]) == "--compact-decimals") {
     std::cout << ir::Json(*m::compact::native_decimal_ranges()).dump();
     return 0;
@@ -587,6 +621,7 @@ int main(int argc, char** argv) {
                      {"wire_options", std::move(policy.wire_options)},
                      {"cold_options", policy.cold ? policy.cold->mount_options : ir::Json(nullptr)},
                      {"paid_carrier_capture", policy.cold && policy.cold->paid_carrier_capture},
+                     {"cache_turn_plan", policy.cold && policy.cold->cache_turn_plan},
                      {"effort_allowed", std::move(allowed)},
                      {"effort_append", std::move(row.policy.effort_append)},
                      {"route",
@@ -922,6 +957,7 @@ int main(int argc, char** argv) {
       check(bool(result) && result.value.valid && result.value.cold.has_value());
       auto const& cold = *result.value.cold;
       check(cold.paid_carrier_capture == expected);
+      check(cold.cache_turn_plan == (expected || option == "anthropic_keepalive"));
       check(cold.mount_options.value(option, false) == expected);
     };
     auto response = [&](ir::Json cache, bool secrets, bool expected, std::string url = "https://api.openai.com/v1") {

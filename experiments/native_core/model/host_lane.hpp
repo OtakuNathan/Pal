@@ -100,6 +100,7 @@ struct HumanUsageEvidence {
   bool success = false, invalid = false;
   std::optional<reminder::Capture> reminder;
   bool capture_requested = false;
+  std::string cache_turn;
   std::optional<keepalive::Usage> paid_usage;
   std::string actual_provider;
 };
@@ -1952,9 +1953,12 @@ public:
       human.emplace(HumanUsageEvidence{std::move(*identity)});
       if(reminder_estimate && input.context.purpose == GenerationPurpose::conversation && retained->logical_scope_id == "pal:resident" && input.catalog) {
         if(auto source = endpoint_configuration_.reminder_source(*input.catalog)) {
-          human->capture_requested = source->paid_carrier_capture && !human_turn.empty();
+          if(source->cache_turn_plan && !human_turn.empty()) {
+            human->capture_requested = source->paid_carrier_capture;
+            human->cache_turn = human_turn;
+            input.cache_scope = HostCacheScope{human_turn, std::move(human_turn), human->capture_requested};
+          }
           human->reminder = reminder::Capture{std::move(*source), input.response_id, *reminder_estimate, reminder::clock_now()};
-          if(human->capture_requested) input.cache_scope = HostCacheScope{human_turn, std::move(human_turn), true};
         }
       }
     }
@@ -2979,7 +2983,8 @@ public:
     }
     invoke(entry->service.cancel({entry->lower}), Extent::unknown, std::move(done));
   }
-  template <class Done> void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard) {
+  template <class Done>
+  void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard, bool retain_carrier = true) {
     auto entry = streams_.write([number](HostStreams& streams) { return streams.begin_close(number); });
     if(!entry) {
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
@@ -3001,7 +3006,7 @@ public:
     auto endpoint = disposition == GenerationDisposition::accept
                         ? streams_.read([number](HostStreams const& streams) { return streams.capture_endpoint(number); })
                         : std::string{};
-    bool authorize = !endpoint.empty() && registry_.bind(endpoint).same_generation(entry->service) &&
+    bool authorize = retain_carrier && !endpoint.empty() && registry_.bind(endpoint).same_generation(entry->service) &&
                      keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
     auto capture_left = authorize ? streams_.read([number](HostStreams const& streams) { return streams.capture_left(number); }) : std::nullopt;
     auto service = entry->service;
@@ -3086,48 +3091,63 @@ public:
       std::fputs("native inactive paid cache account retirement refused\n", stderr);
     return false;
   }
+  template <class Done> void settle_human_join(BoundService service, std::unique_ptr<HumanUsageEvidence> evidence, HumanCloseReceipt receipt, Done done) {
+    if(auto* joined = std::get_if<Joined>(&receipt.physical)) {
+      const bool reported = evidence->facts && reminder::input_reported(*evidence->facts);
+      const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
+      receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
+                                             : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
+                                                                          evidence->extent == Extent::submitted, evidence->success);
+      bool retained = false;
+      const bool retired = !receipt.cache_retirement || std::holds_alternative<CacheTurnRetired>(*receipt.cache_retirement);
+      if(receipt.accounting.code == usage::Code::ok && receipt.accounting.accepted && evidence->success && evidence->extent == Extent::submitted &&
+         evidence->reminder)
+        retained = record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input, retired ? joined->keepalive_token : 0,
+                                         std::move(evidence->paid_usage), std::move(evidence->actual_provider));
+      if(joined->keepalive_token && !retained) {
+        auto token = HostNumber{joined->keepalive_token};
+        joined->keepalive_token = 0;
+        joined->carrier.reset();
+        if(joined->anthropic) joined->anthropic->keepalive_available = false;
+        drop_keepalive({token}, [receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)), done = std::move(done)](CloseResult released) mutable {
+          if(std::holds_alternative<Failure>(released)) std::fputs("native rejected paid cache carrier release refused\n", stderr);
+          done(std::move(*receipt));
+        });
+        return;
+      }
+    }
+    done(std::move(receipt));
+  }
   template <class Done> void close_human(HostNumber number, bool retain_cache, Done done) {
     auto [evidence, entry] = streams_.read([number](HostStreams const& streams) { return std::pair{streams.human_evidence(number), streams.lookup(number)}; });
     if(!evidence || !entry) {
       done(HumanCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing human accounting stream"))});
       return;
     }
-    const auto disposition =
-        retain_cache && evidence->capture_requested && evidence->success && !evidence->invalid && evidence->extent == Extent::submitted && evidence->paid_usage
-            ? GenerationDisposition::accept
-            : GenerationDisposition::discard;
+    const bool accept_plan = retain_cache && !evidence->cache_turn.empty() && evidence->success && !evidence->invalid && evidence->extent == Extent::submitted;
+    const bool retain_carrier = accept_plan && evidence->capture_requested && evidence->paid_usage.has_value();
     close(
         number,
         [this, service = std::move(entry->service), evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)),
          done = std::move(done)](CloseResult physical) mutable {
           HumanCloseReceipt receipt{std::move(physical)};
-          if(auto* joined = std::get_if<Joined>(&receipt.physical)) {
-            const bool reported = evidence->facts && reminder::input_reported(*evidence->facts);
-            const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
-            receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
-                                                   : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
-                                                                                evidence->extent == Extent::submitted, evidence->success);
-            bool retained = false;
-            if(receipt.accounting.code == usage::Code::ok && receipt.accounting.accepted && evidence->success && evidence->extent == Extent::submitted &&
-               evidence->reminder)
-              retained = record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input, joined->keepalive_token,
-                                               std::move(evidence->paid_usage), std::move(evidence->actual_provider));
-            if(joined->keepalive_token && !retained) {
-              auto token = HostNumber{joined->keepalive_token};
-              joined->keepalive_token = 0;
-              joined->carrier.reset();
-              if(joined->anthropic) joined->anthropic->keepalive_available = false;
-              drop_keepalive({token},
-                             [receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)), done = std::move(done)](CloseResult released) mutable {
-                               if(std::holds_alternative<Failure>(released)) std::fputs("native rejected paid cache carrier release refused\n", stderr);
-                               done(std::move(*receipt));
-                             });
-              return;
-            }
+          if(!std::holds_alternative<Joined>(receipt.physical) || evidence->cache_turn.empty()) {
+            settle_human_join(std::move(service), std::move(evidence), std::move(receipt), std::move(done));
+            return;
           }
-          done(std::move(receipt));
+          // One ordinary human request per turn. The exact bound shape
+          // retires its turn plan; the independent retained carrier survives.
+          closed_cache_turns_.write([turn = evidence->cache_turn](auto& guard) { guard.insert(turn); });
+          auto operation = service.retire_cache_turn({std::move(evidence->cache_turn)});
+          invoke(std::move(operation), Extent::not_submitted,
+                 [this, service = std::move(service), evidence = std::move(evidence), receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)),
+                  done = std::move(done)](CacheRetireResult result) mutable {
+                   if(std::holds_alternative<Failure>(result)) std::fputs("native ordinary cache turn retirement refused\n", stderr);
+                   receipt->cache_retirement.emplace(std::move(result));
+                   settle_human_join(std::move(service), std::move(evidence), std::move(*receipt), std::move(done));
+                 });
         },
-        disposition);
+        accept_plan ? GenerationDisposition::accept : GenerationDisposition::discard, retain_carrier);
   }
   template <class Done> void accept_stream(HostNumber number, Done done) {
     auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });

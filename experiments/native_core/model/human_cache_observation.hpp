@@ -12,6 +12,7 @@ struct CaptureSource {
   std::string binding;
   CacheLifetimeQuery lifetime;
   bool paid_carrier_capture = false;
+  bool cache_turn_plan = false;
 };
 struct Capture {
   CaptureSource source;

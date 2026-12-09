@@ -1603,7 +1603,8 @@ def test_native_ordinary_join_owns_cache_reminder_observation(tmp_path):
         thread.join(2)
 
 
-def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path):
+@pytest.mark.parametrize("shape,paid", [("openai_response", True), ("anthropic_messages", True), ("anthropic_messages", False)])
+def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, shape, paid):
     """Retain an actual image carrier; do not send any background renewal."""
     import sqlite3
 
@@ -1625,10 +1626,17 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
-            assert self.path.endswith("/responses") and not body.get("tools")
+            assert self.path.endswith("/messages" if shape == "anthropic_messages" else "/responses") and not body.get("tools")
             n = len(seen)
             if n == 6:
                 status, response = 500, {"error": {"message": "private fixture failure"}}
+            elif shape == "anthropic_messages":
+                status, response = 200, {"id": f"msg_{n}", "type": "message", "model": "offline", "role": "assistant",
+                                         "content": [{"type": "text", "text": "fixture answer"}], "stop_reason": "end_turn",
+                                         "stop_sequence": None}
+                if n != 4:
+                    response["usage"] = {"input_tokens": 1000, "output_tokens": 3, "cache_read_input_tokens": 40000,
+                                         "cache_creation_input_tokens": 9000}
             else:
                 status, response = 200, {"id": f"resp_{n}", "object": "response", "model": "offline", "status": "completed",
                              "output": [{"type": "message", "id": f"msg_{n}", "role": "assistant", "status": "completed",
@@ -1649,11 +1657,12 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path):
     try:
         images = tmp_path / "images"
         images.mkdir()
-        for name in ("openai_response", "fixture_cache_assembly", "common_strategies"):
+        for name in (shape, "fixture_cache_assembly", "common_strategies"):
             artifact = root / f"pal_model_{name}.so"
             assert artifact.is_file()
             (images / artifact.name).symlink_to(artifact)
-        command = [str(driver), "--human-paid-generation", str(images / "pal_model_openai_response.so"),
+        mode = "--human-paid-generation" if shape == "openai_response" else "--human-paid-anthropic" if paid else "--human-unpriced-anthropic"
+        command = [str(driver), mode, str(images / f"pal_model_{shape}.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", str(db)]
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             command = ["valgrind", "--error-exitcode=99", "--leak-check=full",

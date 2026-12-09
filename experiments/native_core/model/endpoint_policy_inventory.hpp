@@ -83,7 +83,7 @@ inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord 
       {cold.base_url, cold.access_profile, cold.replay_family, cold.mount_options,
        ir::Json::array({h.vision, h.scoped, h.effort, h.unbound_reasoning, h.private_recovery, h.root_instructions, h.manual_budget, h.reasoning_context}),
        cold.instructions, cold.reasoning_context ? ir::Json(static_cast<unsigned>(*cold.reasoning_context)) : ir::Json(nullptr), cold.recovery_enabled,
-       cold.recovery_upper, cold.recovery_attempts, cold.paid_carrier_capture, value.ca, value.direct});
+       cold.recovery_upper, cold.recovery_attempts, cold.paid_carrier_capture, cold.cache_turn_plan, value.ca, value.direct});
   auto allowed = reply.effort_allowed ? ir::Json(*reply.effort_allowed) : ir::Json(nullptr);
   // Semantic policy stamp, separate from the exact raw declaration stamp.
   // Discovery and display changes do not mutate model binding identity.
