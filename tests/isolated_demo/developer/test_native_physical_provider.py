@@ -323,3 +323,121 @@ def test_physical_route_token_rejects_stale_duplicate_request():
                 queue.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_fixed_sleep_notice_uses_only_exact_observed_physical_handle(enabled):
+    from pal.channel.native_physical_queue import SLEEP_NOTICE_EXTENT, SLEEP_NOTICE_TEXT
+    from pal.memory.generation_maintenance import BACKEND_SLEEP_NOTICE
+
+    assert SLEEP_NOTICE_TEXT == BACKEND_SLEEP_NOTICE
+
+    async def run():
+        queue = NativePhysicalQueue("endpoint", lambda: None, sleep_notice=enabled)
+        received = []
+        async def render(handle, frames, kind):
+            received.append((handle.reply_target.copy(), frames, kind))
+            handle.reply_target["request"] = "provider mutated"
+        try:
+            assert queue.offer(_envelope("endpoint", "selected"), "actor", "text")
+            _, request, token, _ = queue.take_input()
+            assert queue.submit_sleep_notice(1, request, '{"request":"selected"}') == -1
+            target = queue.route_snapshot(request, token)
+            assert target is not None
+            assert queue.submit_sleep_notice(1, "unselected", target) == -1
+            assert queue.submit_sleep_notice(1, request, "{}") == -1
+            # Ordinary presentation may never pass arbitrary maintenance content.
+            assert queue.submit((1, request, token, (("text", "arbitrary"),), 9, "maintenance")) == -1
+            assert queue.submit((1, request, token, (("text", "answer"),), 6, "terminal")) == 0
+            assert await queue.render_one(render)
+            assert queue.take_receipt() == (1, 0, 6)
+            assert queue.route_snapshot(request, token) is None
+            # Buffered ingress does not select or revoke the persisted route.
+            assert queue.offer(_envelope("endpoint", "buffered"), "actor", "new text")
+            assert queue.submit_sleep_notice(2, request, target) == (0 if enabled else -1)
+            if enabled:
+                assert await queue.render_one(render)
+                assert queue.take_receipt() == (2, 0, SLEEP_NOTICE_EXTENT)
+                assert received[-1] == ({"request": "selected"}, (("text", SLEEP_NOTICE_TEXT),), "maintenance")
+                assert queue.submit_sleep_notice(3, request, target) == 0
+                _, next_request, next_token, _ = queue.take_input()
+                assert queue.route_snapshot(next_request, next_token) is not None
+                # A stale admitted ticket must not render to a newer snapshot.
+                assert await queue.render_one(render)
+                assert queue.take_receipt() == (3, 1, 0)
+                assert queue.submit_sleep_notice(4, request, target) == -1
+                assert len(received) == 2
+            assert queue.close()
+        finally:
+            if not queue.closed:
+                queue.close()
+
+    asyncio.run(run())
+
+
+def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
+    from pal.channel.native_physical_queue import SLEEP_NOTICE_EXTENT, SLEEP_NOTICE_TEXT
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    class Provider:
+        def __init__(self, binding, offer):
+            self.binding = binding
+            self.offer = offer
+
+        async def start(self):
+            assert self.offer(_envelope("endpoint", "selected"), "actor", "text")
+
+        async def render(self, handle, frames, kind):
+            calls.append((handle.reply_target, frames, kind))
+            if kind == "maintenance":
+                entered.set()
+                await asyncio.to_thread(release.wait, 2)
+                if len(calls) == 3:
+                    raise OSError("physical failure")
+
+        async def quiesce(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    registry = PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), Provider, sleep_notice=True),))
+    def open_ticket(ticket):
+        return registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket)
+
+    mount = "physical-1"
+    fd = open_ticket(mount)
+    assert fd >= 0
+    try:
+        _, request, token, _ = registry.take_input(mount)
+        target = registry.route_snapshot(mount, (request, token))
+        assert target is not None
+        os.read(fd, 1)
+        assert registry.submit(mount, (1, request, token, (("text", "answer"),), 6, "terminal")) == 0
+        assert select.select([fd], [], [], 2)[0] == [fd]
+        assert registry.take_receipt(mount) == (1, 0, 6)
+        os.read(fd, 1)
+        assert registry.submit_sleep_notice("physical-2", (2, request, target)) == -1
+        assert registry.submit_sleep_notice(mount, (2, request, target)) == 0
+        assert entered.wait(2)
+        assert registry.take_receipt(mount) is None
+        release.set()
+        assert select.select([fd], [], [], 2)[0] == [fd]
+        assert registry.take_receipt(mount) == (2, 0, SLEEP_NOTICE_EXTENT)
+        os.read(fd, 1)
+        assert registry.submit_sleep_notice(mount, (3, request, target)) == 0
+        assert select.select([fd], [], [], 2)[0] == [fd]
+        assert registry.take_receipt(mount) == (3, 1, 0)
+        assert calls[-1] == ({"request": "selected"}, (("text", SLEEP_NOTICE_TEXT),), "maintenance")
+    finally:
+        release.set()
+        assert registry.close_queue(mount) == 0
+
+    successor = "physical-2"
+    assert open_ticket(successor) >= 0
+    try:
+        assert registry.submit_sleep_notice(mount, (4, request, target)) == -1
+        assert registry.submit_sleep_notice(successor, (4, request, target)) == -1
+    finally:
+        assert registry.close_queue(successor) == 0

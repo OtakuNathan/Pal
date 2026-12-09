@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import logging
 import os
@@ -28,6 +29,27 @@ NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
 
+# The only detached presentation supported by this queue is the existing
+# Memory maintenance announcement. It contains no caller-provided content.
+SLEEP_NOTICE_TEXT = "切换记忆后端将触发 Pal 睡眠。睡眠期间暂不接收新对话，完成切换后会恢复。"
+SLEEP_NOTICE_EXTENT = len(SLEEP_NOTICE_TEXT.encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class _SleepNotice:
+    ticket: int
+    request: str
+    token: int
+    target: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservedRoute:
+    request: str
+    token: int
+    target: str
+    handle: ResponseHandle
+
 
 class NativePhysicalQueue:
     """One physical endpoint's queues; the provider lane owns render effects.
@@ -39,12 +61,14 @@ class NativePhysicalQueue:
 
     CAPACITY = 64
 
-    def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False) -> None:
+    def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
+        self._sleep_notice = sleep_notice
+        self._observed: _ObservedRoute | None = None
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
-        self._output: deque[NativePresentation] = deque()
+        self._output: deque[NativePresentation | _SleepNotice] = deque()
         self._receipts: deque[NativeReceipt] = deque()
         # Provider-private reply authority and its existing durable snapshot
         # stay with the physical owner. The queue carries only an exact token.
@@ -142,13 +166,30 @@ class NativePhysicalQueue:
         route = self._routes.get(request)
         if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
             return None
+        # Remember only an exact provider-owned snapshot selected by Native,
+        # not the latest merely buffered ingress. Keep one bounded handle
+        # after terminal delivery, and never reconstruct it from JSON.
+        if self._sleep_notice:
+            self._observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
         return route[2]
 
-    def submit(self, presentation: NativePresentation) -> int:
-        _, request, token, _, _, _ = presentation
-        route = self._routes.get(request)
-        if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
+    def submit_sleep_notice(self, ticket: int, request: str, target: str) -> int:
+        observed = self._observed
+        if (not self._sleep_notice or self._closed or self._failed
+                or observed is None or observed.request != request or observed.target != target
+                or type(ticket) is not int or not 0 < ticket < (1 << 64)):
             return -1
+        return self._admit(_SleepNotice(ticket, request, observed.token, target))
+
+    def submit(self, presentation: NativePresentation) -> int:
+        _, request, token, _, _, kind = presentation
+        route = self._routes.get(request)
+        if (self._closed or self._failed or route is None or type(token) is not int
+                or route[1] != token or kind not in ("terminal", "preview")):
+            return -1
+        return self._admit(presentation)
+
+    def _admit(self, presentation: NativePresentation | _SleepNotice) -> int:
         if self._outstanding >= self.CAPACITY:
             return 1
         self._output.append(presentation)
@@ -188,17 +229,40 @@ class NativePhysicalQueue:
         """Run at most one physical presentation on the provider's lane."""
         if self._closed or not self._output:
             return False
-        ticket, request, token, frames, extent, kind = self._output.popleft()
-        route = self._routes.get(request)
-        if route is None or route[1] != token:
+        presentation = self._output.popleft()
+        request: str | None
+        frames: tuple[NativeFrame, ...]
+        if isinstance(presentation, _SleepNotice):
+            observed = self._observed
+            ticket = presentation.ticket
+            if (observed is None or observed.request != presentation.request
+                    or observed.token != presentation.token or observed.target != presentation.target
+                    or self._failed):
+                self._receipts.append((ticket, 1, 0))
+                self._wake()
+                return True
+            # No live reply token is fabricated or retired. The provider
+            # opted in to an independent fixed maintenance presentation.
+            handle = deepcopy(observed.handle)
+            frames = (("text", SLEEP_NOTICE_TEXT),)
+            extent = SLEEP_NOTICE_EXTENT
+            kind = "maintenance"
+            request = None
+        else:
+            ticket, request, token, frames, extent, kind = presentation
+        route = self._routes.get(request) if request is not None else None
+        if request is not None and (route is None or route[1] != token):
             # A delayed value must not be rendered against a replacement
             # request even if the provider reuses its correlation id.
             self._receipts.append((ticket, 1, 0))
             self._wake()
             return True
+        if request is not None:
+            assert route is not None
+            handle = route[0]
         self._inflight += 1
         try:
-            await render(route[0], frames, kind)
+            await render(handle, frames, kind)
         except Exception as error:
             # A failed effect is not an accepted delivery. Keep the diagnostic
             # type local to the provider; do not send raw exception text to the model.
@@ -213,7 +277,7 @@ class NativePhysicalQueue:
             raise
         else:
             receipt = (ticket, 0, extent)
-        if kind == "terminal":
+        if kind == "terminal" and request is not None:
             self._routes.pop(request, None)
         self._receipts.append(receipt)
         self._inflight -= 1
@@ -233,6 +297,7 @@ class NativePhysicalQueue:
         self._output.clear()
         self._receipts.clear()
         self._routes.clear()
+        self._observed = None
         descriptors = (self._read, self._write)
         self._read = self._write = -1
         for fd in descriptors:

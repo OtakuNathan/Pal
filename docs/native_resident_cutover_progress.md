@@ -14341,3 +14341,22 @@ Remaining Memory: live addition of previously undeclared plugin
 contributions, actual external unsolicited maintenance notice, and
 final independent service composition. Strict source gate still
 refuses 18 old construction/effect sites. No deployment or remote CI.
+
+### Physical sleep notice receipt edge
+
+The reusable physical provider registry now supports an explicitly
+opted-in fixed Memory sleep notice. One provider-owned exact selected
+route snapshot survives terminal presentation, without reconstructing
+delivery authority from persistent JSON or allowing arbitrary outgoing
+content. It shares the original bounded physical credit and receipt
+queue; stale snapshot/mount, unknown target, unsupported capability and
+physical failure refuse explicitly. Ordinary presentation cannot use
+the maintenance kind. The existing legacy sleep notice text is
+compared in the regression.
+
+Private physical provider regression: 15 passed, including actual
+provider lane held rendering before receipt, failed render, retired
+mount, unobserved cold route and stale selected route. Contract mypy
+(128 files) and targeted strict mypy (2 files) passed. This does not
+yet connect the Native maintenance lease or enable real deployed
+providers; the strict production source gate remains unchanged.

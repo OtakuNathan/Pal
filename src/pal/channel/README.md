@@ -280,3 +280,19 @@ The native owner checks the exact token, physical scope, durable
 revision and expected input. A user-message envelope cannot carry a
 selection, and a selection envelope cannot become a model body.
 The provider does not resolve the token into business action arguments.
+
+The optional detached Memory sleep notice is narrower than ordinary
+presentation. A physical registration explicitly opts in with
+`sleep_notice=True`. Its existing render callback must implement
+`kind == "maintenance"` as a separate fixed human notification and
+return only after physical delivery/flush. The queue retains one exact
+provider-owned handle from a selected route snapshot, independent of
+terminal reply retirement. It never constructs a handle from persisted
+JSON. The notice command carries only its receipt ticket, correlation
+and matching opaque serialized target; the content is fixed, and
+ordinary presentation cannot select the maintenance kind. The same
+bounded queue credit, actual receipt and mount retirement rules apply.
+A replacement snapshot before rendering, a stale mount or a cold
+instance with no observed route refuses the request rather than
+redirecting it. This is a language-edge contract; Native maintenance
+lease wiring and actual provider opt-in remain separate work.

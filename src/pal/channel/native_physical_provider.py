@@ -57,12 +57,13 @@ class PhysicalRegistration:
     kinds: tuple[str, ...]
     factory: ProviderFactory
     interactive: bool = False
+    sleep_notice: bool = False
 
 
 class PhysicalProviderRuntime:
     """One language-owned transport instance, retained until its exact join."""
 
-    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False) -> None:
+    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -75,7 +76,7 @@ class PhysicalProviderRuntime:
         self._provider: PhysicalProvider | None = None
         self._queue_closed = False
         self._queue_clean = False
-        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive)
+        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -190,7 +191,7 @@ class PhysicalProviderRegistry:
         for registration in registrations:
             if (
                 not registration.provider or not registration.version or not registration.kinds
-                or type(registration.interactive) is not bool
+                or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
                 or registration.provider in self._registrations
                 or len(set(registration.kinds)) != len(registration.kinds)
                 or kinds.intersection(registration.kinds)
@@ -221,7 +222,7 @@ class PhysicalProviderRegistry:
         ):
             return -1
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
-        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout, interactive=registration.interactive)
+        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice)
         self._instances[ticket] = owner
         fd = owner.open()
         return (fd, True) if fd >= 0 and registration.interactive else fd
@@ -235,6 +236,10 @@ class PhysicalProviderRegistry:
 
     def submit(self, ticket: str, presentation: NativePresentation) -> int:
         return self._instances[ticket].queue.submit(presentation)
+
+    def submit_sleep_notice(self, ticket: str, notice: tuple[int, str, str]) -> int:
+        owner = self._instances.get(ticket)
+        return -1 if owner is None else owner.queue.submit_sleep_notice(*notice)
 
     def take_receipt(self, ticket: str) -> NativeReceipt | None:
         return self._instances[ticket].queue.take_receipt()
