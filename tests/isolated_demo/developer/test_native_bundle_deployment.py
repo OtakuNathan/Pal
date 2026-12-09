@@ -935,6 +935,8 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     opaque = mode.startswith("opaque_")
     count_only = mode in ("opaque_count_error", "opaque_count_held", "opaque_count_fits")
     tight = mode == "opaque_tight"
+    debug = mode in ("valid", "bad_compact")
+    log_path = root / "private-debug/pal.log"
     def operation(body):
         return body.get("_fixture_path", "").rsplit("/", 1)[-1]
     def operations():
@@ -964,7 +966,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
 
     async def run():
         proc = await asyncio.create_subprocess_exec(*_command(executable, root, *extra, entry="dialogue-resident-socket"),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env={**_environment(), "PAL_LOG_ROOT": str(log_path.parent)})
         errors = asyncio.create_task(proc.stderr.read())
         session = None
         try:
@@ -986,6 +988,9 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 assert operations().count("responses") == 1 and "compact" not in operations(), operations()
             else:
                 assert len(seen) == 1
+            if debug:
+                assert not log_path.exists()
+                assert (await send("/log start"))[-1]["type"] == "done"
             if mode == "bad_profile":
                 with sqlite3.connect(db) as connection:
                     connection.execute("UPDATE pal_personas SET core_policy='invalid'")
@@ -1029,6 +1034,8 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                     assert operations().count("responses") == 1 and operations().count("compact") == (0 if count_only else 1), operations()
                 else:
                     assert len(seen) == (1 if mode == "bad_profile" else 2)
+            if debug:
+                assert (await send("/log end"))[-1]["type"] == "done"
             assert (await send("/quit"))[-1]["type"] == "done"
             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
             assert await asyncio.wait_for(proc.wait(), 30) == 0
@@ -1044,6 +1051,19 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
                 assert "ERROR SUMMARY: 0 errors" in stderr
     asyncio.run(run())
+    if debug:
+        lines = log_path.read_text().splitlines()
+        requests = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL PROMPT DEBUG ==="]
+        outcomes = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL LLM OUTCOME ==="]
+        assert len(requests) == len(outcomes) == (2 if valid else 1)
+        assert [r["response_id"] for r in requests] == [r["response_id"] for r in outcomes]
+        compact = json.dumps(requests[0])
+        assert "Produce a bounded continuity checkpoint" in compact
+        assert "private left marker" in compact and "private right marker" not in compact
+        if valid:
+            successor = json.dumps(requests[1])
+            assert "private right marker" in successor and "private left marker" not in successor
+        assert all(r["submission_extent"] == 2 for r in outcomes)
     if opaque:
         generations = [body for body in seen if operation(body) == "responses"]
         first = json.dumps(generations[0])

@@ -11371,3 +11371,40 @@ value/grammar contract, not a new state machine or modified Jacquard
 relation. The complete independent production resident/source gate
 remains unadmitted with 18 transitional construction/effect sites.
 No production activation, push or remote CI.
+
+### Semantic Compact prompt-debug ownership
+
+Explicit Compact, confirmed model-handoff semantic Compact and the actual
+common Resident automatic semantic Compact now consume the existing Native
+prompt-debug setting at admission. Automatic Compact inherits the setting
+captured by its open ordinary turn; it does not re-read a mutable flag when
+the budget continuation resumes. The exact retained semantic request and
+observed provider terminal outcome use the same Model FF lane sink as an
+ordinary generation, with the same response identity and submission extent.
+A rejected continuity candidate is still an observed response, not a
+successful installation. Disabled logging does not materialize debug
+payloads. No provider request, history/installation authority, retry or
+cancellation transition changes.
+
+An unsafe debug destination remains a diagnostic-only failure: explicit
+Compact and handoff presentation report it separately, and automatic Compact
+retains it across the resumed ordinary opening. No new lifecycle state or
+Jacquard relation was introduced. Provider-opaque Compact diagnostics and
+the separately delivered final reply record remain unimplemented.
+
+The independent exception-disabled executable and dialogue owner driver
+rebuilt. 29 focused Compact, ordinary and side-question integration
+regressions and three dialogue/clock CTests passed. The explicit CLI fixture
+exercises default-off, opt-in rejection and successful installation, paired
+request/outcome identities, private file permissions, opt-out and symlink
+refusal without mutation of the target or interference with Compact. The
+actual common Resident socket fixture exercises automatic semantic Compact
+success and candidate refusal, exact frozen L versus active R in the logged
+request, and the subsequent ordinary generation using the installed epoch.
+All three focused cases also passed unsuppressed Valgrind (zero definite,
+indirect or possible loss and zero reported access errors; reachable
+process-exit timezone/loader allocations remain). Log:
+`build/native-resident-cutover-direct/semantic-compact-debug-memcheck.log`.
+
+The complete production composition/source gate is still unadmitted.
+No production activation, push or remote CI.

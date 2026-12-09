@@ -384,6 +384,7 @@ class DialogueOwner::Impl {
     std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate;
     std::optional<m::compact::AttemptId> opaque_attempt;
     bool run_open = false, opaque_submission_credit = false, opaque_carrier_submit = false;
+    bool prompt_debug = false;
   };
   std::optional<CompactCurrent> compact_;
 
@@ -788,7 +789,7 @@ class DialogueOwner::Impl {
       return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
     }
     auto accepted = std::get<m::HostOpened>(std::move(value));
-    turn.report.debug_failure = accepted.debug_failure;
+    if(!m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = accepted.debug_failure;
     turn.stream = accepted.id;
     return observe();
   }
@@ -867,6 +868,7 @@ class DialogueOwner::Impl {
       auto result = std::move(report);
       compact_.reset();
       auto& turn = *turn_;
+      if(m::prompt_debug_failed(result.debug_failure) && !m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = result.debug_failure;
       if(installed) {
         auto next_epoch = memory_->write([](ColdMemory& state) { return pr::observe_epoch(*state.records, *state.cut); });
         if(auto* epoch = std::get_if<pr::EpochObservation>(&next_epoch); epoch && !epoch->cold() && available_ticket() && phase_.dispatch<E::ResumeActive>()) {
@@ -940,14 +942,17 @@ class DialogueOwner::Impl {
     if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return finish_compact(true, fault(DialogueCode::model, std::move(*rejected)));
     auto operation = model_operation<E::OpenCompact>(
         DialogueOperation::compact_open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), current.input.run + ":response", false},
-                                                               m::HumanGenerateKind::semantic_compact});
+                                                               m::HumanGenerateKind::semantic_compact,
+                                                               current.prompt_debug});
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
     current.report.extent = m::Extent::unknown;
     return std::get<DialogueWait>(std::move(operation));
   }
   DialogueStep compact_join_stream() {
     auto& current = *compact_;
-    auto operation = model_operation<E::JoinCompact>(DialogueOperation::compact_join, m::AsyncHumanClose{*current.stream});
+    auto operation = model_operation<E::JoinCompact>(
+        DialogueOperation::compact_join, m::AsyncHumanClose{*current.stream, current.prompt_debug, current.prompt_debug ? current.response : ir::ResponseRef{},
+                                                            current.report.extent, current.prompt_debug ? current.input.run + ":response" : std::string{}});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       current.report.cleanup = std::move(*error);
       return finish_compact(false);
@@ -973,7 +978,9 @@ class DialogueOwner::Impl {
       current.report.extent = m::Extent::not_submitted;
       return finish_compact(true, fault(DialogueCode::model, std::move(*error)));
     }
-    current.stream = std::get<m::HostOpened>(std::move(value)).id;
+    auto opened = std::get<m::HostOpened>(std::move(value));
+    current.report.debug_failure = opened.debug_failure;
+    current.stream = opened.id;
     return compact_observe();
   }
   DialogueStep compact_observed(m::Observed value) {
@@ -1008,6 +1015,7 @@ class DialogueOwner::Impl {
   DialogueStep compact_joined(m::HumanCloseReceipt value) {
     auto& current = *compact_;
     auto& report = current.report;
+    if(m::prompt_debug_failed(value.debug_failure) && !m::prompt_debug_failed(report.debug_failure)) report.debug_failure = value.debug_failure;
     if(auto* failure = std::get_if<m::Failure>(&value.physical)) {
       report.cleanup = model_fault(std::move(*failure));
       return finish_compact(false);
@@ -1621,7 +1629,9 @@ public:
     if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
     advice_.reset();
     auto id = input.run;
+    const bool debug = source.active_tail && turn_ ? turn_->prompt_debug : prompt_debug_;
     compact_.emplace(CompactCurrent{std::move(input), {std::move(id)}, std::move(source)});
+    compact_->prompt_debug = debug;
     return std::get<DialogueWait>(std::move(operation));
   }
   [[nodiscard]] bool side_available() const noexcept {

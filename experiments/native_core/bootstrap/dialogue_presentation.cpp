@@ -330,6 +330,9 @@ bool turn_result(EventSink const& output, DialogueTurn value) {
   return output(DisplayKind::reply, {{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
 }
 bool compact_result(EventSink const& output, DialogueCompactReport value) {
+  if(m::prompt_debug_failed(value.debug_failure) &&
+     !output(DisplayKind::control, {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.debug_failure)}}))
+    return false;
   auto sequence =
       value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
   bool complete = compact_complete(value);
@@ -365,6 +368,10 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
   return output(complete ? DisplayKind::control : DisplayKind::failure, std::move(event)) && value.ready;
 }
 bool handoff_result(EventSink const& output, DialogueHandoffReport value) {
+  if(value.compact && m::prompt_debug_failed(value.compact->debug_failure) &&
+     !output(DisplayKind::control,
+             {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.compact->debug_failure)}}))
+    return false;
   auto checkpoint = value.compact && value.compact->checkpoint && value.compact->checkpoint->transport.ok() && value.compact->checkpoint->reply.failure.ok()
                         ? Json(value.compact->checkpoint->reply.sequence)
                         : Json(nullptr);

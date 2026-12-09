@@ -232,6 +232,7 @@ struct DialogueCompactReport {
   std::optional<MemorySaveJoin> checkpoint;
   std::optional<MemoryArchiveReconcileJoin> reconciliation;
   std::optional<model::usage::Code> accounting_failure;
+  model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
 };
 struct DialogueHandoffReport {
   bool ready = false;

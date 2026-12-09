@@ -57,7 +57,7 @@ def assert_native_control_panel(panel):
 
 
 @pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
-def test_native_dialogue_owner(mode, tmp_path):
+def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     side_interrupt = mode == "cli-socket-side-interrupt"
     if side_interrupt:
         mode = "cli-socket-interrupt"
@@ -2271,7 +2271,26 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
                 return
             if mode == "cli-compact":
-                first = invoke("/compact\nfirst question\n/compact\n/compact\n/status\n/quit\n")
+                log_root = tmp_path / "compact-debug"
+                log_path = log_root / "pal.log"
+                monkeypatch.setenv("PAL_LOG_ROOT", str(log_root))
+                # Explicit compaction uses the same opt-in semantic sink as
+                # an ordinary turn. Even a rejected candidate is an observed
+                # provider response; do not mistake it for an installed cut.
+                first = invoke("/compact\nfirst question\n/log start\n/compact\n/compact\n/log end\n/status\n/quit\n")
+                assert [event["enabled"] for event in first if event["event"] == "log_state"] == [True, False]
+                first = [event for event in first if event["event"] != "log_state"]
+                logged = log_path.read_text()
+                lines = logged.splitlines()
+                requests = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL PROMPT DEBUG ==="]
+                outcomes = [json.loads(lines[i + 1]) for i, line in enumerate(lines) if line == "=== PAL LLM OUTCOME ==="]
+                assert len(requests) == len(outcomes) == 2
+                assert [r["response_id"] for r in requests] == [r["response_id"] for r in outcomes]
+                assert len({r["response_id"] for r in requests}) == 2
+                assert all(r["submission_extent"] == 2 for r in outcomes)
+                assert all("Produce a bounded continuity checkpoint" in json.dumps(r) for r in requests)
+                assert "first question" in logged and "private-fixture-key" not in logged
+                assert log_path.stat().st_mode & 0o777 == 0o600
                 assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "status", "closed"], first
                 assert first[2]["checkpoint"] == 1
                 assert first[3]["ready"] and not first[3]["installed"] and first[3]["checkpoint"] is None
@@ -2282,7 +2301,17 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert usage["total"]["successful_request_count"] == 3
                 assert usage["total"]["provider_response_count"] == 3
                 assert usage["total"]["input_tokens"] == 60 and usage["total"]["output_tokens"] == 12
-                second = invoke("/compact\nsecond question\n/compact\n/quit\n")
+                # A refused diagnostic destination must not refuse the
+                # compact, change its extent or interfere with recovery.
+                saved = log_root / "saved.log"
+                log_path.rename(saved)
+                log_path.symlink_to(saved)
+                second = invoke("/compact\nsecond question\n/log start\n/compact\n/log end\n/quit\n")
+                assert [event["enabled"] for event in second if event["event"] == "log_state"] == [True, False]
+                diagnostics = [event for event in second if event["event"] == "prompt_log_failed"]
+                assert diagnostics == [{"event": "prompt_log_failed", "diagnostic_only": True, "diagnostic_code": 3}]
+                assert saved.read_text() == logged
+                second = [event for event in second if event["event"] not in ("log_state", "prompt_log_failed")]
                 assert [event["event"] for event in second] == ["ready", "compact_refused", "reply", "compacted", "closed"], second
                 assert second[0]["restored"] and second[0]["checkpoint"] == 2
                 assert second[2] == {"event": "reply", "text": "private second answer", "checkpoint": 3}
