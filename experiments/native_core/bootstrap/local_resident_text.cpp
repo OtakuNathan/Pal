@@ -368,6 +368,7 @@ class LocalResidentTextChannel::Impl {
       admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native memory review route unavailable.")));
       return;
     }
+    request.interactive = socket_->interaction_capable(route);
     control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
     auto admitted = review_(std::move(request), std::move(*authority), [this, route](ReviewResponse result) { review_reply(route, std::move(result)); });
     if(admitted != Enqueue::queued) catalogue_reply(route, error_reply("Native memory review admission refused."));
@@ -376,7 +377,7 @@ class LocalResidentTextChannel::Impl {
     auto selection = std::move(*value.interaction);
     auto route = value.envelope.route;
     auto found = std::ranges::find_if(review_bindings_, [&](auto const& entry) { return entry.scope == route.scope && entry.binding.batch == selection.id; });
-    if(found != review_bindings_.end()) {
+    if(socket_->interaction_capable(route) && found != review_bindings_.end()) {
       auto action = std::ranges::find_if(found->binding.actions, [&](auto const& entry) { return entry.first == selection.token; });
       if(action != found->binding.actions.end() && action->second.input_required == selection.input.has_value()) {
         auto decision = action->second;

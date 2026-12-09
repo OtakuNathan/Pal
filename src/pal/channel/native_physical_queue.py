@@ -11,12 +11,14 @@ from collections.abc import Awaitable, Callable
 import json
 import logging
 import os
+from typing import Literal
 
 from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
 
-NativeBody = str | tuple[tuple[str, str], ...]
+NativeInteraction = tuple[Literal["interaction"], str, str, str | None]
+NativeBody = str | tuple[tuple[str, str], ...] | NativeInteraction
 NativeInput = tuple[str, str, str, NativeBody]
 NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, str, tuple[NativeFrame, ...], int, str]
@@ -33,8 +35,9 @@ class NativePhysicalQueue:
 
     CAPACITY = 64
 
-    def __init__(self, endpoint_id: str, notify_output: Callable[[], None]) -> None:
+    def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False) -> None:
         self.endpoint_id = endpoint_id
+        self.interactive = interactive
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
         self._output: deque[NativePresentation] = deque()
@@ -80,6 +83,17 @@ class NativePhysicalQueue:
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
         event = envelope.event
+        selection = isinstance(body, tuple) and len(body) == 4 and body[0] == "interaction"
+        if selection:
+            if (not self.interactive or event.event_kind != EventKind.INTERACTION_RESULT
+                    or not isinstance(body[1], str) or not isinstance(body[2], str)
+                    or not 0 < len(body[1]) <= 256 or not 0 < len(body[2]) <= 256
+                    or "\0" in body[1] or "\0" in body[2]
+                    or (body[3] is not None and (not isinstance(body[3], str) or "\0" in body[3]
+                                                 or len(body[3].encode("utf-8")) > 1024 * 1024))):
+                return False
+        elif event.event_kind != EventKind.USER_MESSAGE:
+            return False
         request = event.correlation_id or event.event_id
         if (
             self._closed
@@ -87,7 +101,6 @@ class NativePhysicalQueue:
             or envelope.endpoint.endpoint_id != self.endpoint_id
             or envelope.response_handle.endpoint_id != self.endpoint_id
             or event.source_kind != SourceKind.CHANNEL
-            or event.event_kind != EventKind.USER_MESSAGE
             or envelope.slash_input is not None
             or not actor
             or not request

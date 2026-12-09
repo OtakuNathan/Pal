@@ -425,3 +425,62 @@ def test_actual_native_review_cards_and_manual_decisions(tmp_path, provider, dec
 
     asyncio.run(run())
     assert len(seen) == 1 and "private review" not in json.dumps(seen[0]) and "Human edited title" not in json.dumps(seen[0])
+
+
+@pytest.mark.parametrize("mode", ["normal", "noninteractive"])
+def test_actual_external_review_card_delivery(tmp_path, provider, mode):
+    from tests.isolated_demo.developer.test_native_python_channel import (
+        _edge_environment, _external_row, _language_registry, _manifest, _native_image_args,
+    )
+
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
+                        "ControlRoute(endpoint, 'fixture_provider', {'chat_id':'fixture-chat','user_id':'fixture-user'})")
+    seed = seed.replace("'fixture-socket'", "'fixture-external'")
+    seeded = _legacy(root, seed, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    (oracle / "memory").mkdir(parents=True)
+    with sqlite3.connect(root / "memory/archive.sqlite3") as source, sqlite3.connect(oracle / "memory/archive.sqlite3") as target:
+        source.backup(target)
+    registry = _language_registry(tmp_path / "language.json", module="tests.isolated_demo.developer.python_review_channel_fixture")
+    args = _native_image_args(_build(), root, registry)
+    env = _edge_environment(mode)
+    memcheck = os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1"
+    if memcheck:
+        args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
+    result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=120 if memcheck else 40)
+    if memcheck:
+        print(result.stderr)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    replies = {event["request"]: event["frames"] for event in events if event["event"] == "external_review_reply"}
+    assert events[-1]["event"] == "closed"
+    assert len(seen) == 1 and "private review" not in json.dumps(seen[0])
+    route = _rows(root)[batch]["route"]
+    prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route})
+    if mode == "noninteractive":
+        assert set(replies) == {"review-open", "ordinary", "quit"}
+        assert "does not yet support review interactions" in json.dumps(replies["review-open"])
+        assert _rows(root)[batch] == prior["state"]
+    else:
+        assert set(replies) == {"review-open", "wrong-actor", "wrong-owner", "reject", "finish", "ordinary", "quit"}
+        assert replies["wrong-actor"][0][0] == "failure"
+        assert replies["wrong-owner"][0][0] == "failure"
+        for request, operation, candidate, frame_mode in (
+                ("review-open", None, "", "open"), ("reject", "skip", "c1", "update"), ("finish", "submit", "", "resolve")):
+            if operation:
+                prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route,
+                    "action": {"decision": operation, "revision": str(prior["state"]["revision"]), "candidate_id": candidate, "field": ""}})
+            card = replies[request][0]
+            assert card[:2] == ["interaction", frame_mode]
+            assert json.loads(card[2]) == prior["projection"]
+        assert prior["state"]["status"] == "completed"
+        assert _rows(root)[batch] == prior["state"]
+    assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]

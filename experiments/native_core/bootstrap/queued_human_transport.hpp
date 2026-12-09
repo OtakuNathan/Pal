@@ -7,6 +7,11 @@ namespace pal::native_v1::bootstrap {
 struct QueuedHumanInput {
   std::string actor, request, reply_target;
   std::variant<std::string, history::HumanBody> body;
+  std::optional<HumanInteractionSelection> interaction{};
+};
+struct QueueOpenReceipt {
+  int fd = -1;
+  bool interactive = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -26,6 +31,7 @@ using QueuedHumanDelivery = std::variant<QueueRead, QueuedHumanReceipt>;
 class HumanQueuePort {
 public:
   virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
+  virtual bool interaction_capable() const noexcept { return false; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;
   virtual LocalDeliveryCode submit(QueuedHumanPresentation) noexcept = 0;

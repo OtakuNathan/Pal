@@ -148,6 +148,24 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        capability = SPEC / "PhysicalCardCapabilitySafety.tla"
+        check(capability, "physical_card_capability", True)
+        source = capability.read_text()
+        for name, before, after, invariant in (
+            ('physical_card_unadvertised', 'state="Serving" /\\ capable', 'state="Serving"', 'CapabilityExact'),
+            ('physical_card_selection_without_capability', "THEN capable /\\ eventInteraction'", "THEN eventInteraction'", 'SelectionCapability'),
+            ('physical_card_selection_from_plain_input', "THEN capable /\\ eventInteraction'", 'THEN capable', 'EventClassExact'),
+            ('physical_card_interaction_as_text', "ELSE ~eventInteraction'", 'ELSE TRUE', 'EventClassExact'),
+):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / capability.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

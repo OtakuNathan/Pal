@@ -264,3 +264,19 @@ the exact owner and refuses success. Exclusive physical ingress on the
 existing endpoint base reports refused offers instead of putting them
 back into the portable business mailbox. It is a distinct opt-in
 provider facade, not a second Native core or the old ChannelRuntime.
+
+Physical providers supporting detached cards opt in via
+`PhysicalRegistration(..., interactive=True)`. The exact mount
+receipt carries its wake descriptor and capability. An ordinary
+integer descriptor remains the noninteractive contract. Native cards
+arrive as `("interaction", mode, projection_json)` frames, where mode
+is `open`, `update` or `resolve`. The projection includes only public
+presentation, revision and opaque button tokens. The provider must
+render and return the actual physical receipt, authenticate the actor,
+normalize the selected card ID and token, and emit an
+`EventKind.INTERACTION_RESULT` envelope with body
+`("interaction", card_id, button_token, input_value_or_none)`.
+The native owner checks the exact token, physical scope, durable
+revision and expected input. A user-message envelope cannot carry a
+selection, and a selection envelope cannot become a model body.
+The provider does not resolve the token into business action arguments.

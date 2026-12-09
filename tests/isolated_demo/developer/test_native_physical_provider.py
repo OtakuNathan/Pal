@@ -248,3 +248,20 @@ def test_physical_queue_wake_failure_after_consumption_keeps_admission():
     assert queue.submit((1, request, target, (("text", "answer"),), 7, "terminal")) == 0
     assert queue.take_receipt() == (1, 0, 7)
     assert queue.close()
+
+
+def test_interaction_selection_requires_explicit_capability_and_human_event():
+    from dataclasses import replace
+
+    ordinary = _envelope("endpoint", "human-interaction")
+    selected = replace(ordinary, event=replace(ordinary.event, event_kind=EventKind.INTERACTION_RESULT))
+    body = ("interaction", "private-card", "private-token", None)
+    for capable in (False, True):
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=capable)
+        assert not queue.offer(ordinary, "actor", body)
+        assert not queue.offer(selected, "actor", "ordinary text")
+        assert not queue.offer(selected, "actor", ("interaction", "", "private-token", None))
+        assert queue.offer(selected, "actor", body) is capable
+        if capable:
+            assert queue.take_input()[3] == body
+        assert queue.close()

@@ -12917,3 +12917,56 @@ selected physical-image fixtures passed, and both extended manual
 decision scenarios (including peer replacement and stale durable
 revision) passed unsuppressed Memcheck with zero definite, indirect
 or possible loss and zero access errors.
+
+### Optional physical language providers carry actual native human cards
+
+The same Native Control review authority now serves opt-in physical
+channel adapters through the existing Portal queue. Capability is
+declared by the exact physical provider registration and returned with
+its wake FD in a typed open receipt. Existing integer-FD modules still
+mean noninteractive. ABI 3 coherently rebuilds the native transport and
+optional physical language image. A noninteractive provider receives
+read-only review text with an explicit notice rather than an unsupported
+card or fabricated render receipt.
+
+The provider-owned lane renders a detached, presentation-only
+interaction frame and returns the actual delivery receipt. It may
+normalize an authenticated interaction envelope into a card ID,
+button token and optional input value. No business arguments or action
+dispatch are delegated to Python. The queue refuses a selection in an
+ordinary user envelope, a normal body in an interaction envelope or a
+selection from an undeclared capability. Native independently checks
+the physical descriptor, exact actor scope, compiled card binding,
+input contract, durable owner and revision before applying the existing
+Review operation. Model ingress remains separate.
+
+Actual Native executable with optional language image and the existing
+provider-local facade rendered a real private interactive card,
+rejected the wrong physical actor and separately the wrong durable
+conversation owner, accepted a manual reject, rendered the update and
+resolved the all-skipped batch. The full durable state and every card
+projection matched the independent pinned legacy process. A subsequent
+ordinary question reached the model without review/card data. The
+noninteractive fixture preserved the prior explicit read-only behavior.
+This is a reusable optional provider contract and tested effect path,
+not installation or activation of the production Telegram provider.
+
+Focused validation: 19 review and portable physical-provider tests,
+37 existing optional language-image tests, 20 native dialogue variants
+and six CTests passed. Mypy passed 128 contract sources and targeted
+physical facade checks (3 files). Generated relation conformance and
+actual TLC passed seven positive models and 32 expected guard mutant
+counterexamples, including the new capability and exact event class
+guards. Both complete pure Native manual-review lifetimes passed
+unsuppressed Memcheck with zero definite, indirect or possible loss
+and zero access errors. The actual Python physical card fixture did not
+pass whole-process Memcheck: 240 bytes definite, 1,664 possible, zero
+indirect, with allocation traces in pydantic_core/CPython/rpds and no
+reported invalid memory accesses. An independent import-only process
+of the same fixture reproduced 240 definite/1,696 possible bytes.
+No suppression or waiver was added; the remaining third-party
+whole-process result is not certified clean. Logs:
+`build/native-resident-cutover-direct/external-review-*`.
+
+The L3 provider submission binding and formal production
+composition remain open. No production activation or remote CI.

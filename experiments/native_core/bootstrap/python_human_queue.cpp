@@ -40,13 +40,31 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
           return Py_BuildValue("(ssN)", "failure", value.kind == c::FailureKind::terminal ? "terminal" : "generation",
                                Backend::converter<std::string>::to(ctx, std::move(value.diagnostic)));
         else if constexpr(std::is_same_v<T, c::InteractiveCard>) {
-          PyErr_SetString(PyExc_ValueError, "physical language queue does not support interactive cards");
-          return nullptr;
+          auto mode = value.mode == c::InteractionMode::open ? "open" : value.mode == c::InteractionMode::update ? "update" : "resolve";
+          return Py_BuildValue("(ssN)", "interaction", mode, Backend::converter<std::string>::to(ctx, std::move(value.projection)));
         } else return Py_BuildValue("(s)", "message_end");
       },
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<b::QueueOpenReceipt> {
+  static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
+    bool interactive = false;
+    if(PyTuple_CheckExact(row)) {
+      if(PyTuple_GET_SIZE(row) != 2 || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      interactive = PyTuple_GET_ITEM(row, 1) == Py_True;
+      row = PyTuple_GET_ITEM(row, 0);
+    }
+    if(!PyLong_CheckExact(row)) return {};
+    auto fd = PyLong_AsLong(row);
+    if(PyErr_Occurred() || fd < -1 || fd > std::numeric_limits<int>::max()) {
+      PyErr_Clear();
+      return {};
+    }
+    if(fd < 0 && interactive) return {};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive};
+  }
+};
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
   static optional<b::QueuedHumanIngress> from(context_t& ctx, PyObject* row) {
     if(row == Py_None) return b::QueuedHumanIngress{b::QueueRead::empty};
@@ -56,6 +74,18 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
     auto target = string_value(ctx, PyTuple_GET_ITEM(row, 2));
     if(!actor || !request || !target) return {};
     auto body = PyTuple_GET_ITEM(row, 3);
+    if(PyTuple_CheckExact(body) && PyTuple_GET_SIZE(body) == 4 && PyUnicode_CheckExact(PyTuple_GET_ITEM(body, 0))) {
+      auto tag = string_value(ctx, PyTuple_GET_ITEM(body, 0));
+      auto id = string_value(ctx, PyTuple_GET_ITEM(body, 1)), token = string_value(ctx, PyTuple_GET_ITEM(body, 2));
+      if(!tag || *tag != "interaction" || !id || !token) return {};
+      std::optional<std::string> value;
+      if(auto* field = PyTuple_GET_ITEM(body, 3); field != Py_None) {
+        value = string_value(ctx, field);
+        if(!value) return {};
+      }
+      return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), std::move(*target), std::string{},
+                                                       b::HumanInteractionSelection{std::move(*id), std::move(*token), std::move(value)}}};
+    }
     std::variant<std::string, h::HumanBody> input;
     if(PyUnicode_CheckExact(body)) {
       auto text = string_value(ctx, body);
@@ -131,7 +161,7 @@ class PythonPort final : public HumanQueuePort {
   std::string module_, ticket_;
   Backend::context_t open_, input_, submit_, receipt_, close_;
   int fd_ = -1;
-  bool attempted_ = false, contexts_live_ = false;
+  bool attempted_ = false, contexts_live_ = false, interactive_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
@@ -156,11 +186,14 @@ public:
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
       attempted_ = true;
-      fd_ = portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
-                                    std::move(value.version), ticket_);
+      auto receipt = portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
+                                             std::move(value.version), ticket_);
+      fd_ = receipt.fd;
+      interactive_ = receipt.interactive;
       return fd_ >= 0;
     });
   }
+  bool interaction_capable() const noexcept override { return interactive_; }
   int wake_fd() noexcept override { return fd_; }
   QueuedHumanIngress take_input() noexcept override {
     return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });
@@ -173,6 +206,7 @@ public:
     return checked(QueuedHumanDelivery{QueueRead::failed}, [&] { return portal::call_take_receipt(receipt_, ticket_); });
   }
   bool close() noexcept override {
+    interactive_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

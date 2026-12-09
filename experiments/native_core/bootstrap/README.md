@@ -2360,9 +2360,14 @@ final human approval and empty-batch completion. Final approval of a
 nonempty batch is durable, but does not imply provider submission.
 Authorized drafts requiring reconciliation report the unavailable
 provider receipt rather than submitting or fabricating a receipt.
-Queued external physical language adapters still receive read-only
-review text with an explicit unsupported-interaction notice; their
-interactive presentation and provider binding remain open.
+A queued external physical adapter may explicitly opt into the
+same detached interactive presentation. Its typed open-queue receipt
+declares the capability; the legacy integer receipt means unsupported.
+Only normalized authenticated interaction selections cross Portal,
+not action arguments. Non-opted-in adapters receive read-only review
+text with an explicit unsupported-interaction notice. The optional
+language image ABI is 3. Production provider mounting and the actual
+L3 review provider port remain separate open gates.
 
 The common owner retains the runtime/root lease until the exact FF
 receipt, even if a shutdown interrupts the human reply. Such a shutdown

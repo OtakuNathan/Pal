@@ -144,7 +144,7 @@ OpenResult open_review(OpenJob job) {
   if(!value || !value->is_object() || !s::field(*value, "text", Json::value_t::string) || !s::field(*value, "items", Json::value_t::array))
     return {OpenCode::malformed, "Native memory review presentation malformed."};
   auto text = value->at("text").get<std::string>();
-  if(job.route.channel != "socket") {
+  if(!job.request.interactive) {
     for(auto const& item : value->at("items")) {
       if(!item.is_object() || !s::field(item, "title", Json::value_t::string) || !s::field(item, "text", Json::value_t::string))
         return {OpenCode::malformed, "Native memory review item malformed."};

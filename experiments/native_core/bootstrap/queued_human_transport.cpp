@@ -23,12 +23,12 @@ std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
   if(frames.empty() || frames.size() > limit) return {};
   std::size_t count = 0;
   for(auto const& frame : frames) {
-    if(std::holds_alternative<channel::InteractiveCard>(frame)) return {};
     auto size = std::visit(
         [](auto const& part) -> std::size_t {
           using T = std::decay_t<decltype(part)>;
           if constexpr(std::is_same_v<T, channel::TextDelta>) return part.text.size();
           else if constexpr(std::is_same_v<T, channel::PresentationFailure>) return part.diagnostic.size();
+          else if constexpr(std::is_same_v<T, channel::InteractiveCard>) return part.projection.size();
           else return 0;
         },
         frame);
@@ -120,6 +120,14 @@ class QueuedTransport final : public HumanPhysicalTransport {
         fault();
         break;
       }
+      if(message.interaction && (!port_->interaction_capable() || !std::holds_alternative<std::string>(message.body) ||
+                                 !std::get<std::string>(message.body).empty() || !field(message.interaction->id) || !field(message.interaction->token) ||
+                                 message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
+                                 (message.interaction->input && (message.interaction->input->size() > history::human_text_limit ||
+                                                                 message.interaction->input->find('\0') != std::string::npos)))) {
+        fault();
+        break;
+      }
       if(auto* plain = std::get_if<std::string>(&message.body); plain && plain->size() > history::human_text_limit) {
         fault();
         break;
@@ -174,7 +182,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     HumanReplyRoute route{found->second, next_request_++};
     auto request = input.request;
     active_.emplace(route.request, Active{route, std::move(input.request), std::move(input.reply_target), std::move(input.actor)});
-    return LocalSocketMessage{{route, std::move(input.body)}, std::move(request)};
+    return LocalSocketMessage{{route, std::move(input.body)}, std::move(request), std::move(input.interaction)};
   }
   LocalDeliveryAdmission send(HumanReplyRoute route, std::optional<std::string> request, channel::HumanFrames frames, LocalDeliveryKind kind) noexcept {
     auto found = active_.find(route.request);
@@ -182,6 +190,8 @@ class QueuedTransport final : public HumanPhysicalTransport {
       return {LocalDeliveryCode::wrong_route, route, 0, kind};
     auto& value = found->second;
     if(value.terminal || (kind == LocalDeliveryKind::preview && value.preview) || pending_.size() >= limit) return {LocalDeliveryCode::busy, route, 0, kind};
+    if(!port_->interaction_capable() && std::ranges::any_of(frames, [](auto const& frame) { return std::holds_alternative<channel::InteractiveCard>(frame); }))
+      return {LocalDeliveryCode::invalid_frame, route, 0, kind};
     auto size = extent(frames);
     if(!size || !next_ticket_) return {LocalDeliveryCode::frame_limit, route, 0, kind};
     auto ticket = next_ticket_;
@@ -238,6 +248,7 @@ public:
     pump(); // preloaded values are valid even before the first wake
     return true;
   }
+  bool interaction_capable() const noexcept override { return opened_ && !closing_ && port_->interaction_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
@@ -257,7 +268,7 @@ public:
     if(failure_ || !opened_ || closing_) return {};
     for(auto it = input_.begin(); it != input_.end(); ++it) {
       auto* plain = std::get_if<std::string>(&it->body);
-      if(!plain || actor_busy(it->actor)) continue;
+      if(it->interaction || !plain || actor_busy(it->actor)) continue;
       auto kind = resolver ? resolver(*plain) : human_immediate_candidate(*plain);
       if(!kind || (*kind == HumanImmediateControl::interrupt && !interrupt) || (*kind == HumanImmediateControl::side_question && !side)) continue;
       auto message = std::move(*it);

@@ -26,6 +26,7 @@ struct ReviewAction {
 struct ReviewRequest {
   std::string batch;
   std::optional<ReviewAction> action;
+  bool interactive = false;
 };
 struct ReviewBinding {
   std::string batch;

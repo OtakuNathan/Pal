@@ -56,12 +56,13 @@ class PhysicalRegistration:
     version: str
     kinds: tuple[str, ...]
     factory: ProviderFactory
+    interactive: bool = False
 
 
 class PhysicalProviderRuntime:
     """One language-owned transport instance, retained until its exact join."""
 
-    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float) -> None:
+    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -74,7 +75,7 @@ class PhysicalProviderRuntime:
         self._provider: PhysicalProvider | None = None
         self._queue_closed = False
         self._queue_clean = False
-        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output)
+        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -189,6 +190,7 @@ class PhysicalProviderRegistry:
         for registration in registrations:
             if (
                 not registration.provider or not registration.version or not registration.kinds
+                or type(registration.interactive) is not bool
                 or registration.provider in self._registrations
                 or len(set(registration.kinds)) != len(registration.kinds)
                 or kinds.intersection(registration.kinds)
@@ -200,7 +202,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int | tuple[int, bool]:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -219,9 +221,10 @@ class PhysicalProviderRegistry:
         ):
             return -1
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
-        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout)
+        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout, interactive=registration.interactive)
         self._instances[ticket] = owner
-        return owner.open()
+        fd = owner.open()
+        return (fd, True) if fd >= 0 and registration.interactive else fd
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()

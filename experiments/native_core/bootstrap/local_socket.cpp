@@ -908,6 +908,7 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
 public:
   SocketHumanTransport(uv_loop_t* loop, std::size_t index) : transport_(loop, SocketProfile::human, index) {}
   bool start(std::string root, std::optional<std::string> binding) noexcept override { return transport_.start(std::move(root), std::move(binding)); }
+  bool interaction_capable() const noexcept override { return true; }
   bool ready() const noexcept override { return transport_.ready(); }
   bool reserved() const noexcept override { return transport_.reserved(); }
   std::size_t buffered_messages() const noexcept override { return transport_.buffered_messages(); }
@@ -1280,6 +1281,10 @@ std::optional<std::string> LocalHumanSocket::endpoint(HumanReplyRoute route) con
   auto* slot = impl_->select(route);
   if(!slot) return {};
   return slot->hub.endpoint();
+}
+bool LocalHumanSocket::interaction_capable(HumanReplyRoute route) const noexcept {
+  auto* slot = impl_->select(route);
+  return slot && slot->transport->interaction_capable();
 }
 std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route, std::string request, std::string session) {
   auto* slot = impl_->select(route);
