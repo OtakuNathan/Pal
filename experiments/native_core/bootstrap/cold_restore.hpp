@@ -20,7 +20,7 @@ struct ColdMemory {
 
 // The actual built-in passive module declaration. This is also the
 // target of the one explicit predecessor introduction below.
-inline persistence::manifest::Module memory_declaration() { return {"memory", "6", {"6"}, 100}; }
+inline persistence::manifest::Module memory_declaration() { return {"memory", "6", {"1", "2", "3", "4", "5", "6"}, 100}; }
 inline persistence::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
 inline persistence::manifest::Module execution_declaration() { return {"execution", "2", {"2"}, 200}; }
 inline std::vector<persistence::manifest::Module> installed_passive_roster() {

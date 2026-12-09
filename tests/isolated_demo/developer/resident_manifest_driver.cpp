@@ -34,6 +34,14 @@ int main() {
     if(restored.is_discarded() || restored["modules"]["memory"] != snapshot["modules"]["memory"] ||
        restored["modules"]["checklist"]["payload"]["plan"] != nullptr || restored["runtime_spec_hash"] != plan(current).digest)
       return 81;
+    // A readable historical payload is not a current-schema envelope.
+    // The upgraded detached value must be recaptured by its owner, not
+    // re-admitted as if those recorded schema versions had changed.
+    auto relabel = owner.admit_recovery({current, 2, plan(current).digest, Json::to_msgpack(restored)});
+    if(relabel.code != RecoveryCode::invalid_manifest || relabel.manifest.code != Code::hash_mismatch || !relabel.snapshot.empty()) return 87;
+    restored["modules"]["memory"]["schema_version"] = "6";
+    auto exact = owner.admit_recovery({current, 2, plan(current).digest, Json::to_msgpack(restored)});
+    if(exact.code != RecoveryCode::ok || exact.upgraded) return 88;
     auto absent = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot), true});
     if(absent.code != RecoveryCode::invalid_history || !absent.snapshot.empty() || !absent.history.empty()) return 84;
     auto records = Json::array({Json{{"turn_id", "saved"}, {"messages", Json::array()}}});

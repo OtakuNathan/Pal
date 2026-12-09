@@ -1498,3 +1498,175 @@ def test_bundle_legacy_provider_commit_record_is_not_model_input(tmp_path, provi
     restored = next(message for turn in final["modules"]["memory"]["payload"]["l1_turns"]
                     for message in turn["messages"] if message["message_id"] == message_id)
     assert restored["metadata"]["committed_items"] == record
+
+
+@pytest.mark.parametrize("version", range(1, 6))
+@pytest.mark.parametrize("roster", [
+    ("memory",), ("memory", "checklist"), ("memory", "execution"), ("memory", "checklist", "execution"),
+])
+def test_bundle_restores_readable_legacy_memory_versions(tmp_path, provider, version, roster):
+    """A real authenticated predecessor migrates through the actual native entry."""
+    import asyncio
+    import sys
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+
+    pinned = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not pinned:
+        pytest.skip("pinned independent legacy source required")
+    legacy = Path(pinned).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    assert not subprocess.check_output(["git", "-C", str(legacy), "status", "--porcelain", "--", "src"], text=True).strip()
+    executable = _build() / "pal-native"
+    root = tmp_path / "r"
+    url, seen = provider
+    _seed(root, url)
+    assert _run(executable, root, "first legacy question\n/quit\n")[1]["checkpoint"] == 1
+    journal = open_resident_journal(root)
+    snapshot = journal.read()
+    current_hash = snapshot["runtime_spec_hash"]
+
+    # Historical writers 1f0fb360 (v1), cfa76c88 (v2), 3a7bbe94
+    # (v3), c84871d4 (v4), 73ceabe3 (v5) emitted these field sets.
+    payload = snapshot["modules"]["memory"]["payload"]
+    payload.pop("role_recall_refs", None)
+    payload.pop("background_handoff_ids", None)
+    payload["l2_entries"] = [{"entry_id": "old-l2", "title": "Retired projection",
+                             "source_ref": "fact:old", "payload": {"note": "retired private projection"}}]
+    payload["l2_top_of_mind_refs"] = ["old-l2"]
+    payload["l2_heat"] = {"old-l2": {"key": "old-l2", "heat_level": "HOT",
+                                   "hot_ttl": 5, "ghost_ttl": 3, "renewal_count": 1}}
+    if version == 1:
+        payload.pop("context_epoch", None)
+        payload.pop("compaction_receipts", None)
+    else:
+        payload["context_epoch"] = 2
+    if version < 3:
+        payload.pop("history_root", None)
+
+    schemas = {"memory": str(version), "checklist": "1", "execution": "2"}
+    schemas = {name: schemas[name] for name in roster}
+    script = """
+import json, sys
+from types import SimpleNamespace
+from pal.core.runtime_state import runtime_spec_hash
+from pal.memory.runtime_state import MemoryRuntimeStatePort
+from pal.memory.service import MemoryService
+value = json.load(sys.stdin)
+state_port = MemoryRuntimeStatePort(MemoryService())
+assert value['schemas']['memory'] in state_port.readable_schema_versions
+state_port.install_prepared_state(state_port.prepare_restore_state(value['payload']))
+canonical = state_port.snapshot_state()
+registry = SimpleNamespace(modules={name: SimpleNamespace(runtime_state_port=SimpleNamespace(
+    module_id=name, schema_version=schema)) for name, schema in value['schemas'].items()})
+print(json.dumps({'hash': runtime_spec_hash(registry, identity_parts={'host':'pal:resident'}),
+    'original_fields': {key: canonical[key] for key in value['payload']},
+    'epoch': canonical['context_epoch'], 'root': canonical['history_root']}))
+"""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(legacy / "src"),
+           "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"}
+    result = subprocess.run([sys.executable, "-c", script], cwd=legacy, env=env,
+                            input=json.dumps({"payload": payload, "schemas": schemas}),
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    oracle = json.loads(result.stdout)
+    old = {"schema_version": str(version), "payload": oracle["original_fields"]}
+    snapshot["modules"] = {name: snapshot["modules"][name] for name in roster}
+    snapshot["modules"]["memory"] = old
+    snapshot["runtime_spec_hash"] = oracle["hash"]
+    assert oracle["hash"] != current_hash
+    assert journal.save(snapshot, rebase=True)
+    assert journal.sequence == 2
+    journal.close()
+    before = open_resident_journal(root, read_only=True).read()
+
+    cold = _run(executable, root, "/quit\n")
+    assert cold[0]["restored"] and cold[0]["checkpoint"] == 2 and len(seen) == 1
+    assert open_resident_journal(root, read_only=True).read() == before
+    async def resume_common():
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["restored"] and ready["common_resident"] and ready["checkpoint"] == 2, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"legacy-clock-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                return await asyncio.wait_for(collect(), 30)
+            frames = await send("second legacy question")
+            assert frames[-1]["type"] == "llm_done" and "".join(frame.get("text", "") for frame in frames) == "answer 2"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+
+    asyncio.run(resume_common())
+    assert len(seen) == 2
+    wire = json.dumps(seen[-1])
+    assert "first legacy question" in wire and "answer 1" in wire and "retired private projection" not in wire
+    after = open_resident_journal(root, read_only=True).read()
+    assert after["sequence"] == 5 and after["runtime_spec_hash"] == current_hash
+    assert {name: module["schema_version"] for name, module in after["modules"].items()} == {"memory": "6", "checklist": "1", "execution": "2"}
+    restored = after["modules"]["memory"]["payload"]
+    assert restored["context_epoch"] == oracle["epoch"]
+    assert not restored.get("l2_entries") and not restored.get("l2_top_of_mind_refs") and not restored.get("l2_heat")
+    assert restored["l1_turns"][0]["turn_id"] == oracle["original_fields"]["l1_turns"][0]["turn_id"]
+    assert restored["history_root"]["incarnation"]
+    if version >= 3:
+        assert restored["history_root"]["incarnation"] == oracle["root"]["incarnation"]
+    assert _run(executable, root, "/quit\n")[0]["checkpoint"] == 5
+    assert open_resident_journal(root, read_only=True).read() == after
+
+
+@pytest.mark.parametrize("mode", ["relabeled_current", "relabeled_predecessor", "unknown_schema", "invalid_retired_projection"])
+def test_bundle_refuses_noncanonical_legacy_memory_identity(tmp_path, provider, mode):
+    from hashlib import sha256
+    from pal.memory.persistence.journal import open_resident_journal
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    executable = _build() / "pal-native"
+    _seed(root, url)
+    assert _run(executable, root, "private first turn\n/quit\n")[1]["checkpoint"] == 1
+    journal = open_resident_journal(root)
+    snapshot = journal.read()
+    module = snapshot["modules"]["memory"]
+    module["schema_version"] = "7" if mode == "unknown_schema" else "5"
+    if mode.startswith("relabeled"):
+        if mode == "relabeled_predecessor":
+            snapshot["modules"].pop("execution")
+            recorded = [("checklist", "1"), ("memory", "4")]
+        else:
+            recorded = None  # Head still advertises the actual current hash.
+    else:
+        recorded = sorted((name, value["schema_version"]) for name, value in snapshot["modules"].items())
+        if mode == "invalid_retired_projection":
+            module["payload"]["l2_top_of_mind_refs"] = ["missing-old-entry"]
+    if recorded is not None:
+        snapshot["runtime_spec_hash"] = sha256(json.dumps({"identity": {"host": "pal:resident"}, "modules": recorded},
+                                                          sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert journal.save(snapshot, rebase=True)
+    journal.close()
+    before = open_resident_journal(root, read_only=True).read()
+    refused = _run(executable, root, "must not reach provider\n/quit\n", expected=1)
+    assert refused[0]["stage"] == "restore"
+    assert refused[0]["fault"]["recovery_stage"] == ("memory_metadata" if mode == "invalid_retired_projection" else "manifest")
+    assert len(seen) == 1 and open_resident_journal(root, read_only=True).read() == before

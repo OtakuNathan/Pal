@@ -10209,3 +10209,48 @@ memory errors. A test-only concurrent local MessageView lineage was
 caught by Lease and corrected by ending the first view before taking
 the next one. No new state machine or Jacquard transition topology,
 and no production activation or push.
+
+### Actual Native Memory cold restore admits all legacy readable schemas
+
+The legacy Memory runtime state port has declared v1–v6 readable,
+but the independent Native host had admitted only v6. The actual
+Native Memory declaration now names the full readable inventory and
+reuses the existing cold History converter, detached retired-L2
+validation and metadata/cut owners. The installed predecessor
+introduction computes authenticated fingerprints for the two already
+supported predecessor rosters across those declared schema versions.
+It does not use checkpoint data to choose a new module graph or
+fabricate historical Execution inputs. Other unmounted modules and
+unsupported execution schemas remain explicitly refused.
+
+The manifest owner now also verifies the recorded schema fingerprint
+when the stored hash already equals today's compiled fingerprint:
+readability alone cannot legitimize an old schema relabelled with
+the current hash. This is a persisted identity guard, not a message
+metadata admission. A successful old cold start alone leaves the
+original authenticated envelope unchanged; its first real successor
+save rebases to the current v6/v1/v2 roster. Existing L2 projection
+data is checked and retired, as specified by the Native Memory owner.
+
+The actual historical v1–v5 writer field sets were checked against
+1f0fb360, cfa76c88, 3a7bbe94, c84871d4 and 73ceabe3. The independent
+pinned Python MemoryRuntimeStatePort prepares and exports the old
+fixture data; its runtime_spec_hash computes the predecessor
+fingerprint. All 20 combinations of five readable old Memory
+schema versions and four supported historical rosters are persisted
+as actual authenticated private journals, restored without a write,
+then advanced through the actual common native Resident socket and
+restarted from the recaptured current roster. Exact retained L1
+identity and semantic text, epoch, existing cut incarnation and
+retirement of L2 are checked. Four invalid relabel/schema/projection
+cases preserve the old journal and submit no provider request.
+
+The actual exception-disabled Lease-checked Release build is current.
+28 focused bundle cases (including the 20 old combinations and four
+original v6 roster regressions), two independent legacy-process
+migration cases and 12 native manifest/Memory/restore CTests passed:
+42 distinct targeted checks. The oldest Memory-only fixture also
+passed with unsuppressed Valgrind error-exit gating on its four
+private process runs; the common socket process reported zero
+definite, indirect or possible losses and zero memory errors.
+No new state machine, no topology changes, no live activation or push.

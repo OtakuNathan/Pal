@@ -254,6 +254,16 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
   descriptors.stored = stored_modules(modules);
   auto admitted = plan(descriptors);
   if(admitted.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(admitted), upgraded};
+  if(!upgraded) {
+    // "Readable" is codec compatibility, not identity. Even when the
+    // head advertises today's hash, authenticate the recorded versions.
+    // Otherwise an old schema relabelled with a current hash bypasses
+    // the migration identity check.
+    auto recorded = descriptors;
+    recorded.mode = Mode::upgrade;
+    auto verified = plan(std::move(recorded));
+    if(verified.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(verified), false};
+  }
   if(upgraded) {
     if(admitted.add_checklist) modules.emplace("checklist", Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
     snapshot["runtime_spec_hash"] = admitted.digest;

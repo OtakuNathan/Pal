@@ -112,8 +112,12 @@ persisted module remains a refusal.
 The installed bundle now declares this exact three-module roster too,
 without a private deployment override. Its explicit cold introduction
 policy recognizes only the authenticated predecessor Memory-only and
-Memory+Checklist fingerprints. The original envelope must pass the
-existing predecessor manifest admission; the detached successor
+Memory+Checklist fingerprints at an explicitly readable Memory schema
+(v1 through v6). Memory-only, Memory+Checklist, Memory+Execution v2,
+and complete three-module historical rosters use the declared readable
+schema converter rather than a Python compatibility path. The original
+envelope must pass exact recorded-schema fingerprint and manifest
+admission, even if it advertises the current hash. The detached successor
 introduces a fresh empty Execution v2 clock, not reconstructed old
 input identities or file grants. The normal next durable save rebases
 onto the complete current roster; a cold start/quit alone never writes

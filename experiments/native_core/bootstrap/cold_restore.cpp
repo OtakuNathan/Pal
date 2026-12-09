@@ -14,7 +14,8 @@ namespace {
 using namespace history;
 using namespace persistence;
 // The old built-in native graph had no Execution owner or authority.
-// Admit only its two known authenticated manifest fingerprints. This
+// Admit only the two known predecessor module rosters at readable
+// Memory schema versions, using their exact authenticated fingerprints. This
 // is an explicit cold module introduction, not a selection of a live
 // graph from stored data. All other manifests use exact admission.
 struct RosterAdmission {
@@ -32,13 +33,19 @@ RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, 
   if(desired.code != manifest::Code::ok) return desired;
   auto prior = query;
   prior.current.pop_back();
-  auto prior_manifest = manifest::plan(prior);
-  if(prior_manifest.code != manifest::Code::ok) return prior_manifest;
-  auto memory_only = prior;
-  memory_only.current.pop_back();
-  auto memory_manifest = manifest::plan(std::move(memory_only));
-  if(memory_manifest.code != manifest::Code::ok) return memory_manifest;
-  if(stored_digest == prior_manifest.digest || stored_digest == memory_manifest.digest) return RosterAdmission{std::move(prior), std::move(desired)};
+  // Compute known fingerprints from declared historical schema values,
+  // never from an attacker-supplied roster. The actual subsequent
+  // restore still authenticates the recorded descriptor and payload.
+  for(auto const& schema : prior.current.front().readable) {
+    auto predecessor = prior;
+    predecessor.current.front().schema = schema;
+    auto prior_manifest = manifest::plan(predecessor);
+    if(prior_manifest.code != manifest::Code::ok) return prior_manifest;
+    predecessor.current.pop_back();
+    auto memory_manifest = manifest::plan(std::move(predecessor));
+    if(memory_manifest.code != manifest::Code::ok) return memory_manifest;
+    if(stored_digest == prior_manifest.digest || stored_digest == memory_manifest.digest) return RosterAdmission{std::move(prior), std::move(desired)};
+  }
   return RosterAdmission{std::move(query)};
 }
 // The already admitted predecessor shell has detached History. Add
