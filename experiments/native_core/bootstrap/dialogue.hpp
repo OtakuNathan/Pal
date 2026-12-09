@@ -222,7 +222,9 @@ struct DialogueCompactInput {
   std::uint32_t timeout_ms;
   std::optional<std::vector<prompt::EpochContribution>> next_authors{};
   bool memory_proposals = false;
+  std::optional<model::budget::PaidHotCompact> hot_compact{};
 };
+enum class DialogueHotCancel { accepted, stale, too_late, wrong_owner };
 struct DialogueCompactReport {
   std::string run;
   model::Extent extent = model::Extent::not_submitted;
@@ -337,6 +339,7 @@ public:
   [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
+  [[nodiscard]] DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact);
   [[nodiscard]] DialogueStep compact_active(DialogueTicket, DialogueCompactInput);
   [[nodiscard]] DialogueStep refuse_active_compact(DialogueTicket, DialogueFault);
   [[nodiscard]] DialogueStep abandon_active_compact(DialogueTicket);

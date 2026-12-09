@@ -1320,6 +1320,121 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 5, "private third answer");
   check(owner.close().closed);
 }
+void paid_compact_dialogue(std::string directory, std::string db, std::string image, std::string outcome) {
+  Consumer consumer;
+  auto roster = descriptors();
+  roster.replay_shapes = {"openai_response"};
+  auto root = std::filesystem::path(image).parent_path();
+  auto artifact = [&](std::string name) { return m::ColdImageArtifact{name, (root / ("pal_model_" + name + ".so")).string(), "paid-private-fixture"}; };
+  m::HostEndpointPolicyQuery query;
+  query.shapes = {artifact("openai_response")};
+  query.assemblies = {artifact("fixture_paid_assembly")};
+  query.strategies = {artifact("common_strategies")};
+  query.selections = {{"fixture-offline", "fixture_paid_assembly", "common_strategies", "", true}};
+  auto configure = [&](b::DialogueOwner& owner) {
+    check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
+    check(committed.code == m::HostCatalogCode::ok && committed.generation == 1);
+    auto settings = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{1, false, std::string(when)});
+    check(settings.code == m::HostCatalogCode::ok && settings.setting.view && settings.setting.view->active == "fixture-offline");
+    return control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, {}, false});
+  };
+  auto wait_due = [](double deadline) {
+    auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., deadline - now) + .035));
+  };
+  bool installed = outcome == "success" || outcome == "too-late";
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto route = configure(owner);
+    check(bool(route.binding));
+    auto request = input(owner, 1, "first", "first private paid question", false);
+    request.policy.endpoint = route.binding->endpoint;
+    request.policy.digest = route.binding->digest;
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 1, "answer 1");
+    auto observed = control<m::HostCacheConfigurationObservation>(consumer, owner, m::cache_configuration::Command{});
+    auto initial = take<m::keepalive::DeadlinePlan>(std::move(*observed.paid_deadline));
+    check(initial.action == m::keepalive::Decision::heartbeat && initial.key.turn == "first");
+    wait_due(initial.notice_at);
+    auto renewal = take<m::PaidHeartbeatReceipt>(consumer.finish(owner, owner.paid_heartbeat({initial.key, initial.expires_at})));
+    check(renewal.code == m::PaidHeartbeatCode::renewed);
+    auto renewed = control<m::HostCacheConfigurationObservation>(consumer, owner, m::cache_configuration::Command{});
+    auto next = take<m::keepalive::DeadlinePlan>(std::move(*renewed.paid_deadline));
+    check(next.action == m::keepalive::Decision::compact && next.key == initial.key);
+    wait_due(next.notice_at);
+    m::budget::PaidHotCompact hot{next.key, next.expires_at};
+    b::DialogueCompactInput work{"paid-compact",
+                                 std::string(when),
+                                 "UTC",
+                                 1,
+                                 {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+                                 {0, 0, 0, 16, 0, 0, false, false, true, true},
+                                 3000};
+    work.hot_compact = hot;
+    work.next_authors = std::vector<pr::EpochContribution>{
+        {{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, std::string("native updated prompt"), {}}};
+    auto wrong = work;
+    wrong.hot_compact->key.turn = "wrong-turn";
+    check(take<b::DialogueFault>(owner.compact(std::move(wrong))).code == b::DialogueCode::stale);
+    auto step = owner.compact(std::move(work));
+    bool cancelled = false;
+    while(auto* waiting = std::get_if<b::DialogueWait>(&step)) {
+      auto foreign = hot;
+      ++foreign.key.carrier;
+      check(owner.cancel_hot_compact(std::move(foreign)) == b::DialogueHotCancel::stale);
+      if(!cancelled && ((outcome == "cancel-opening" && waiting->ticket.operation == b::DialogueOperation::compact_open) ||
+                        (outcome == "cancel-joining" && waiting->ticket.operation == b::DialogueOperation::compact_join))) {
+        check(owner.cancel_hot_compact(hot) == b::DialogueHotCancel::accepted);
+        cancelled = true;
+      }
+      if(outcome == "too-late" && waiting->ticket.operation == b::DialogueOperation::compact_archive)
+        check(owner.cancel_hot_compact(hot) == b::DialogueHotCancel::too_late);
+      step = consumer.next(owner, *waiting);
+    }
+    if(auto* refused = std::get_if<b::DialogueFault>(&step)) std::cerr << "paid compact dialogue refusal " << static_cast<int>(refused->code) << "\n";
+    auto receipt = take<b::DialogueCompactReport>(std::move(step));
+    if(receipt.failure) {
+      std::cerr << "paid compact dialogue failure " << static_cast<int>(receipt.failure->code) << "\n";
+      if(auto* failed = std::get_if<m::Failure>(&receipt.failure->evidence)) std::cerr << failed->diagnostic << "\n";
+      if(auto* prepared = std::get_if<m::HostCataloguePrepared>(&receipt.failure->evidence)) {
+        std::cerr << "paid compact preparation " << static_cast<int>(prepared->admission.code) << " hot "
+                  << (prepared->hot_compact ? static_cast<int>(*prepared->hot_compact) : -1) << "\n";
+        if(prepared->prepared) std::cerr << prepared->prepared->budget.count.plan.measured.diagnostic << "\n";
+        if(prepared->failure) std::cerr << prepared->failure->diagnostic << "\n";
+      }
+    }
+    if(receipt.candidate_failure) std::cerr << "paid compact candidate failure " << receipt.candidate_failure->diagnostic << "\n";
+    check(receipt.ready && receipt.installed == installed && !receipt.cleanup && !receipt.failure && receipt.cancelled == !installed);
+    if(installed) {
+      check(receipt.extent == m::Extent::submitted && receipt.checkpoint && receipt.checkpoint->reply.sequence == 2 && receipt.reconciliation &&
+            receipt.reconciliation->archive && receipt.reconciliation->archive->stage == p::archive_outbox::ReconcileStage::complete);
+    } else {
+      check(cancelled && !receipt.checkpoint && receipt.extent == (outcome == "cancel-opening" ? m::Extent::not_submitted : m::Extent::submitted));
+    }
+    check(owner.cancel_hot_compact(hot) == b::DialogueHotCancel::stale && owner.close().closed);
+  }
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
+    auto restored = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    check(restored.restored && restored.sequence == (installed ? 2u : 1u));
+    if(installed) {
+      auto route = configure(owner);
+      auto request = input(owner, 1, "next", "next private question", false);
+      request.policy.endpoint = route.binding->endpoint;
+      request.policy.digest = route.binding->digest;
+      successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 3, "answer 2");
+    }
+    check(owner.close().closed);
+  }
+  std::cout << "native paid compact dialogue passed\n";
+}
+
 void owner_compact_recovery(std::string directory, std::string db, std::string image, bool checklist = false) {
   namespace archive = p::archive_outbox;
   Consumer consumer;
@@ -1653,6 +1768,10 @@ int main(int argc, char** argv) {
     auto parsed = std::from_chars(text.data(), text.data() + text.size(), sequence);
     check(parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && sequence);
     verify_passive(argv[2], sequence, std::string_view(argv[1]) == "--verify-empty-passive");
+    return 0;
+  }
+  if(argc == 6 && std::string_view(argv[1]) == "--paid-compact") {
+    paid_compact_dialogue(argv[2], argv[3], argv[4], argv[5]);
     return 0;
   }
   if(argc == 4 && std::string_view(argv[1]) == "human-host") {

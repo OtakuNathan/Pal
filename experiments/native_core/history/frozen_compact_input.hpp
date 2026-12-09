@@ -111,7 +111,8 @@ public:
 // a sealed batch, not serialized by a facade or selected from legacy
 // metadata on each compact request.
 template <class CheckWindow>
-inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window) {
+inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window,
+                                                       bool canonical_regions = false) {
   if(!pin.value || !preamble) return {{TableCode::invalid, "missing native compact source or preamble"}};
   auto count = preamble->size();
   for(auto const& turn : pin.value->turns) {
@@ -127,6 +128,17 @@ inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::Me
     if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window); !status) return {status};
   auto out = std::move(builder).finish();
   if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
+  // Hot compact must describe the same preamble and closed-history ranges
+  // as ordinary generation. Overlay the model view only; keep raw archive
+  // messages and their immutable backing batches intact.
+  if(out.outcome && canonical_regions) {
+    auto fixed_count = preamble->size();
+    if(!out.wire || fixed_count > out.wire->count) return {{TableCode::invalid, "compact region extent mismatch"}};
+    auto regions = ir::NativeValues::compose_input(
+        {{out.wire, 0, fixed_count, ir::Region::stable_system}, {out.wire, fixed_count, out.wire->count - fixed_count, ir::Region::settled_history}});
+    if(auto* error = std::get_if<ir::Error>(&regions)) return {table_error(*error)};
+    out.wire = std::get<ir::FrozenInput>(std::move(regions));
+  }
   return out;
 }
 template <class CheckWindow>

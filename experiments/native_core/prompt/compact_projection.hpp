@@ -22,7 +22,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
 [[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut,
                                                                         std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false,
                                                                         std::optional<std::vector<EpochContribution>> next_authors = {},
-                                                                        std::optional<history::TurnKey> active_tail = {}) {
+                                                                        std::optional<history::TurnKey> active_tail = {}, bool hot = false) {
   namespace h = history;
   auto current = cut.read();
   if(current.status != h::Status::ok || !current.stamp)
@@ -30,6 +30,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto stamp = std::move(*current.stamp);
   // Only the explicit enclosing active-turn owner can supply an exact
   // right token; ordinary idle control keeps the closed-history guard.
+  if(hot && (handoff || active_tail)) return h::TableOutcome{h::TableCode::invalid, "hot compact requires idle resident history"};
   if(handoff && active_tail) return h::TableOutcome{h::TableCode::invalid, "handoff requires idle history"};
   if(auto valid = table.validate_owned_compact_boundary(stamp, active_tail); !valid) return valid;
   auto observed = observe_epoch(table, cut);
@@ -50,7 +51,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto captured = table.capture_owned_compact_source(stamp);
   if(!captured.outcome) return captured.outcome;
   if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
-  auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema);
+  auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema, hot);
   if(!source.outcome) return source.outcome;
   std::optional<h::FixedPreambleCommit> next_preamble;
   if(next_authors) {

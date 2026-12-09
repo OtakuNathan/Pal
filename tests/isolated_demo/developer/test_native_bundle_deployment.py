@@ -75,6 +75,30 @@ def provider(request, compact_gate, tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
+            if mode == "cache_hot_compact":
+                assert self.path.endswith("/responses") and not body.get("tools")
+                heartbeat = body["max_output_tokens"] == 16
+                compact = "Produce a bounded continuity checkpoint" in json.dumps(body)
+                if compact:
+                    text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                                       "summary": {"summary": "Private hot checkpoint."},
+                                       "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                                       "retained_result_refs": []})
+                else:
+                    text = "PING" if heartbeat else "answer 1" if len(seen) == 1 else "answer 2"
+                answer = {"id": f"resp_{len(seen)}", "object": "response", "model": body["model"], "status": "completed",
+                          "output": [{"type": "message", "id": f"msg_{len(seen)}", "role": "assistant", "status": "completed",
+                                      "content": [{"type": "output_text", "text": text, "annotations": []}]}],
+                          "usage": {"input_tokens": 50000, "output_tokens": 1 if heartbeat else 3,
+                                    "input_tokens_details": {"cached_tokens": 49000 if heartbeat or compact else 40000,
+                                                             "cache_write_tokens": 0 if heartbeat or compact else 9000}}}
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if mode in {"cache_paid", "cache_paid_cancel", "cache_paid_failed", "cache_paid_reasoning"}:
                 assert self.path.endswith("/responses") and not body.get("tools")
                 heartbeat = len(seen) > 1

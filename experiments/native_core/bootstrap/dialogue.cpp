@@ -921,13 +921,14 @@ class DialogueOwner::Impl {
     auto& current = *compact_;
     auto& input = current.input;
     if(selected.code != m::HostCatalogCode::ok || !selected.binding) return finish_compact(true, fault(DialogueCode::model, std::move(selected)));
+    if(input.hot_compact && current.report.cancelled) return finish_compact(true);
     if(current.source.active_tail && (!turn_ || selected.binding->endpoint != turn_->input.policy.endpoint ||
                                       selected.binding->digest != turn_->input.policy.digest || selected.binding->generation != turn_->input.policy.generation))
       return finish_compact(true, fault(DialogueCode::stale));
     m::HostGenerationPolicyQuery policy{selected.binding->endpoint, selected.binding->digest, input.generation, input.policy, {}, false, input.timestamp};
     m::HostCataloguePreparation preparation;
     if(handoff_ && selected.binding->endpoint != handoff_->proposal.expected_active.value_or("")) return finish_compact(true, fault(DialogueCode::stale));
-    if(!handoff_ && selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
+    if(!input.hot_compact && !handoff_ && selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
       auto projection = OpaqueCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<OpaqueCompactProjection>(std::get<OpaqueCompactProjection>(std::move(projection)));
@@ -936,7 +937,7 @@ class DialogueOwner::Impl {
       auto projection = SemanticCompactProjection::prepare(
           current.source, std::move(selected), std::move(policy), input.limits, input.run,
           handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt,
-          current.input.memory_proposals);
+          current.input.memory_proposals, input.hot_compact);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
@@ -962,6 +963,7 @@ class DialogueOwner::Impl {
     auto bound = std::get<SemanticCompactProjection>(current.model_projection).bind(std::move(value), current.input.timeout_ms);
     if(auto* error = std::get_if<m::Failure>(&bound)) return finish_compact(true, model_fault(std::move(*error)));
     if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return finish_compact(true, fault(DialogueCode::model, std::move(*rejected)));
+    if(current.input.hot_compact && current.report.cancelled) return finish_compact(true);
     auto operation = model_operation<E::OpenCompact>(
         DialogueOperation::compact_open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), current.input.run + ":response", false},
                                                                m::HumanGenerateKind::semantic_compact,
@@ -1003,6 +1005,11 @@ class DialogueOwner::Impl {
     auto opened = std::get<m::HostOpened>(std::move(value));
     current.report.debug_failure = opened.debug_failure;
     current.stream = opened.id;
+    if(current.input.hot_compact && current.report.cancelled) {
+      // The fixed bound hot opening has no submission before its first pull.
+      current.report.extent = m::Extent::not_submitted;
+      return compact_join_stream();
+    }
     return compact_observe();
   }
   DialogueStep compact_observed(m::Observed value) {
@@ -1029,6 +1036,7 @@ class DialogueOwner::Impl {
     }
     if(auto* activity = std::get_if<m::Activity>(&semantic)) {
       if(activity->wire_send || activity->http_status || activity->first_socket_frame) current.report.extent = m::Extent::submitted;
+      if(current.input.hot_compact && current.report.cancelled) return compact_join_stream();
       return compact_observe();
     }
     current.report.failure = fault(DialogueCode::unsupported_response);
@@ -1045,6 +1053,12 @@ class DialogueOwner::Impl {
     report.joined = std::get<m::Joined>(std::move(value.physical));
     current.stream.reset();
     observe_accounting(report, std::move(value.accounting));
+    if(current.input.hot_compact && (!value.cache_retirement || !std::holds_alternative<m::CacheTurnRetired>(*value.cache_retirement))) {
+      report.cleanup = value.cache_retirement && std::holds_alternative<m::Failure>(*value.cache_retirement)
+                           ? model_fault(std::move(std::get<m::Failure>(*value.cache_retirement)))
+                           : fault(DialogueCode::invariant);
+      return finish_compact(false);
+    }
     if(report.failure || report.cancelled) return finish_compact(true);
     auto validated = std::get<SemanticCompactProjection>(current.model_projection).candidate(std::move(current.response));
     if(auto* error = std::get_if<m::Failure>(&validated)) return finish_compact(true, model_fault(std::move(*error)));
@@ -1536,11 +1550,11 @@ public:
     if(auto* failed = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *failed);
     return std::get<pr::EpochObservation>(std::move(value));
   }
-  std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors = {}) {
+  std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors = {}, bool hot = false) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || paid_cancel_) return fault(DialogueCode::busy);
-    auto captured = memory_->read([next_authors = std::move(next_authors)](ColdMemory const& state) mutable {
-      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_authors));
+    auto captured = memory_->read([next_authors = std::move(next_authors), hot](ColdMemory const& state) mutable {
+      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_authors), {}, hot);
     });
     if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
@@ -1635,9 +1649,26 @@ public:
     if(!valid_identity(input.run) || input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms ||
        !input.limits.catalogue_owned || input.limits.verify)
       return fault(DialogueCode::invalid);
-    auto source = capture_compact(std::move(input.next_authors));
+    if(input.hot_compact && (input.hot_compact->key.anchor.catalogue != input.generation || input.hot_compact->key.anchor.scope != "pal:resident" ||
+                             !std::isfinite(input.hot_compact->expires_at)))
+      return fault(DialogueCode::invalid);
+    auto source = capture_compact(std::move(input.next_authors), input.hot_compact.has_value());
     if(auto* error = std::get_if<DialogueFault>(&source)) return std::move(*error);
-    return start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(source)));
+    auto captured = std::get<pr::CompactProjection>(std::move(source));
+    if(input.hot_compact && (!captured.source_pin.value || captured.source_pin.value->turns.empty() ||
+                             captured.source_pin.value->turns.back().turn_id != input.hot_compact->key.turn))
+      return fault(DialogueCode::stale);
+    return start_compact(std::move(input), std::move(captured));
+  }
+  DialogueHotCancel cancel_hot_compact(m::budget::PaidHotCompact permit) {
+    if(!on_owner()) return DialogueHotCancel::wrong_owner;
+    if(!compact_ || compact_->input.hot_compact != permit) return DialogueHotCancel::stale;
+    auto phase = phase_.state();
+    // No cancellation may interrupt an admitted archive/checkpoint install.
+    if(phase != S::CompactBinding && phase != S::CompactPreparing && phase != S::CompactOpening && phase != S::CompactObserving && phase != S::CompactJoining)
+      return DialogueHotCancel::too_late;
+    compact_->report.cancelled = true;
+    return DialogueHotCancel::accepted;
   }
   DialogueStep refuse_active_compact(DialogueTicket ticket, DialogueFault error) {
     if(!on_owner() || !exact_completion(ticket, S::NeedsCompact)) return fault(DialogueCode::stale);
@@ -1650,6 +1681,7 @@ public:
     return request_close();
   }
   DialogueStep compact_active(DialogueTicket ticket, DialogueCompactInput input) {
+    if(input.hot_compact) return refuse_active_compact(ticket, fault(DialogueCode::invalid));
     if(!on_owner() || !exact_completion(ticket, S::NeedsCompact)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
     if(turn.stop) return abandon_active_compact(ticket);
@@ -2431,6 +2463,7 @@ std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { retur
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::side_epoch() { return impl_->side_epoch(); }
 std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() { return impl_->capture_compact(); }
 DialogueStep DialogueOwner::compact(DialogueCompactInput input) { return impl_->compact(std::move(input)); }
+DialogueHotCancel DialogueOwner::cancel_hot_compact(m::budget::PaidHotCompact value) { return impl_->cancel_hot_compact(std::move(value)); }
 DialogueStep DialogueOwner::compact_active(DialogueTicket ticket, DialogueCompactInput input) { return impl_->compact_active(ticket, std::move(input)); }
 DialogueStep DialogueOwner::refuse_active_compact(DialogueTicket ticket, DialogueFault error) { return impl_->refuse_active_compact(ticket, std::move(error)); }
 DialogueStep DialogueOwner::abandon_active_compact(DialogueTicket ticket) { return impl_->abandon_active_compact(ticket); }

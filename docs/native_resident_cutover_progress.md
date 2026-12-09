@@ -15549,3 +15549,46 @@ construction/effect sites); no production activation.
 Final explicit nonsemantic route guards were rebuilt after the
 preceding suite; actual bound hot submit, read-only/opaque-bypass
 refusal and ordinary semantic compact 3/3 passed on that image.
+
+### Actual hot semantic Compact on the Native Dialogue owner
+
+The idle Dialogue/History owner now admits the measured exact paid
+Compact deadline and binds it to the last turn of the captured sealed
+history. The hot route is always semantic, uses the retained resident
+scope, and cannot enter the active-tail or handoff route. The next
+Identity preamble is prepared separately and never sent as the old
+prefix. The actual Shape proof exposed a discrepancy not exercised
+by the earlier direct ModelHost fixture: ordinary History projection
+assigned settled-history regions to closed ranges, but the detached
+Compact source retained their original region tags and consequently
+lost the old marker. Hot projection now overlays the fixed-preamble
+and settled-history regions on immutable range pins; it does not
+rewrite archival data, copy semantic bodies, change the cached bytes,
+or relax the Shape proof. Responses gives a distinct diagnostic for
+missing marker, invalid evidence and a changed fingerprint.
+
+An exact-key cancellation is admitted only before archive admission,
+with the existing generated DialoguePhase controlling custody.
+Cancellation after opening suppresses the first pull; cancellation
+after submission retains physical join and accounting but refuses
+candidate installation. Cache-turn retirement must be positively
+acknowledged. Once archival installation is admitted, cancellation
+is too late and the real durable commit result remains authoritative.
+
+Checked Release/no-exceptions build of the actual resident, Dialogue
+driver and private paid assembly passed. Actual loopback Responses
+Dialogue fixtures 4/4 on the final test roster: success, cancellation
+at opening (two provider requests only), cancellation at joining
+(three requests, no durable Compact), and too-late cancellation.
+Cold recovery verifies the exact old or new checkpoint sequence;
+successful install also verifies the next request uses the updated
+preamble and compact summary. The fixture must declare its actual
+Responses replay identity for an un-compacted checkpoint restore.
+Six prior ordinary Compact and direct Responses/Anthropic hot
+submission/prefix mismatch regressions passed. Success Memcheck:
+zero definite, indirect or possible loss and zero errors (3,538
+still-reachable bytes). Generated DialoguePhase conformance plus
+TLC two positive models and four expected safety mutants passed.
+Automatic resident schedule and physical result notice are still
+unmounted; no production activation or weakening of the 18-site
+source gate.

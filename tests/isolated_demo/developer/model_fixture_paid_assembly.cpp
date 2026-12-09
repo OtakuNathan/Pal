@@ -20,10 +20,11 @@ public:
     return result;
   }
   CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override {
-    if(!query.url.starts_with("http://127.0.0.1:") || query.model != "offline" || query.reminder_ttl != 10) return {};
+    if(!query.url.starts_with("http://127.0.0.1:") || query.model != "offline" || (query.reminder_ttl != 10 && query.reminder_ttl != 11)) return {};
+    const bool hot = query.reminder_ttl == 11;
     if(query.requested_ttls.empty() || !std::all_of(query.requested_ttls.begin(), query.requested_ttls.end(), [](auto const& ttl) { return ttl == "30m"; }))
       return {10, CacheLifetimeSource::endpoint, {}};
-    return {10, CacheLifetimeSource::model, keepalive::Terms{.125, 2., 3., 1.5, 10, 4}};
+    return {10, CacheLifetimeSource::model, keepalive::Terms{.125, hot ? .5 : 2., 3., 1.5, 10, 4}};
   }
   ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.model_id != "offline" || !config.base_url.starts_with("http://127.0.0.1:")) return {{RegistryCode::invalid_identity}};

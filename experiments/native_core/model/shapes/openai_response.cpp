@@ -629,8 +629,10 @@ struct ResponsesConverter {
     }
     auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
       if(auto error = finalize_projection_generation(config, request, state, body, &evidence)) return std::move(*error);
-      if(claim && (!evidence.markers || !responses_keepalive::prove_compact(claim->markers, *evidence.markers)))
-        return unsupported_request("Responses compact marked prefix changed");
+      if(claim) {
+        if(!evidence.markers) return unsupported_request("Responses compact marker proof missing");
+        if(auto error = responses_keepalive::compact_proof_error(claim->markers, *evidence.markers)) return unsupported_request(std::move(*error));
+      }
       auto lower = prepare_http(config, body, streaming);
       bool offer = attempt.capture && evidence.markers && responses_keepalive::eligible(*evidence.markers, body);
       if(offer) {
