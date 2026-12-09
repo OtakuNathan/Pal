@@ -172,6 +172,14 @@ class LocalResidentTextChannel::Impl {
   LocalConfigurationPort configuration_port_;
   LocalCataloguePort catalogue_;
   LocalReviewPort review_;
+  // Only published cards can authorize an exact selection. Scope is
+  // allocated by the physical owner, not supplied by the peer.
+  struct BoundReview {
+    std::uint64_t scope;
+    ReviewBinding binding;
+  };
+  std::vector<BoundReview> review_bindings_;
+  static constexpr std::size_t review_binding_limit = 64;
   LocalControlResolver classify_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
@@ -337,6 +345,47 @@ class LocalResidentTextChannel::Impl {
     admission(socket_->deliver(route, std::move(exact->external), std::move(frames)));
     wake();
   }
+  void review_reply(HumanReplyRoute route, ReviewResponse response) {
+    if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
+    auto exact = std::exchange(control_route_, {});
+    auto admitted = socket_->deliver(route, std::move(exact->external), std::move(response.frames));
+    if(response.binding) {
+      // The durable revision is authoritative; a bounded recent-card
+      // table merely resolves already rendered physical selections.
+      std::erase_if(review_bindings_, [&](auto const& entry) { return entry.binding.batch == response.binding->batch; });
+      if(admitted.accepted() && !response.binding->actions.empty()) {
+        if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
+        review_bindings_.push_back({route.scope, std::move(*response.binding)});
+      }
+    }
+    admission(std::move(admitted));
+    wake();
+  }
+  void begin_review(LocalSocketMessage value, ReviewRequest request) {
+    auto route = value.envelope.route;
+    auto authority = socket_->user_route(route, value.request_id, session_);
+    if(!retire_advice_(route.scope) || !authority) {
+      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native memory review route unavailable.")));
+      return;
+    }
+    control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+    auto admitted = review_(std::move(request), std::move(*authority), [this, route](ReviewResponse result) { review_reply(route, std::move(result)); });
+    if(admitted != Enqueue::queued) catalogue_reply(route, error_reply("Native memory review admission refused."));
+  }
+  void select_review(LocalSocketMessage value) {
+    auto selection = std::move(*value.interaction);
+    auto route = value.envelope.route;
+    auto found = std::ranges::find_if(review_bindings_, [&](auto const& entry) { return entry.scope == route.scope && entry.binding.batch == selection.id; });
+    if(found != review_bindings_.end()) {
+      auto action = std::ranges::find_if(found->binding.actions, [&](auto const& entry) { return entry.first == selection.token; });
+      if(action != found->binding.actions.end() && action->second.input_required == selection.input.has_value()) {
+        auto decision = action->second;
+        decision.input = std::move(selection.input);
+        return begin_review(std::move(value), {std::move(selection.id), std::move(decision)});
+      }
+    }
+    admission(socket_->deliver(route, std::move(value.request_id), error_reply("interaction is unavailable or the selection is invalid")));
+  }
   void offer_ordinary(LocalSocketMessage value, history::HumanBody body) {
     auto route = value.envelope.route;
     if(!retire_advice_(route.scope)) {
@@ -354,6 +403,7 @@ class LocalResidentTextChannel::Impl {
     }
   }
   void ordinary(LocalSocketMessage value) {
+    if(value.interaction) return select_review(std::move(value));
     auto route = value.envelope.route;
     if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
       if(history::human_body_code(*body) == history::HumanBodyCode::invalid) {
@@ -396,15 +446,7 @@ class LocalResidentTextChannel::Impl {
         (void)retire_advice_(route.scope);
         frames = error_reply("Usage: /memory_review [batch_id]");
       } else if(command.route == HumanControlRoute::review_open) {
-        auto authority = socket_->user_route(route, value.request_id, session_);
-        if(!retire_advice_(route.scope) || !authority) frames = error_reply("Native memory review route unavailable.");
-        else {
-          control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
-          auto admitted = review_(std::move(command.text), std::move(*authority),
-                                  [this, route](channel::HumanFrames result) { catalogue_reply(route, std::move(result)); });
-          if(admitted != Enqueue::queued) catalogue_reply(route, error_reply("Native memory review admission refused."));
-          return;
-        }
+        return begin_review(std::move(value), {std::move(command.text), {}});
       } else if(command.route == HumanControlRoute::catalogue) {
         // One exact local route owns the control until its terminal
         // receipt. Ordinary generation cannot overtake it.
@@ -504,6 +546,7 @@ class LocalResidentTextChannel::Impl {
     ingress_.reset();
     catalogue_ = {};
     review_ = {};
+    review_bindings_.clear();
     classify_ = {};
     retire_advice_ = {};
     status_ = {};

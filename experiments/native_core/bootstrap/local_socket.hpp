@@ -14,9 +14,14 @@ struct HubReceipt;
 namespace pal::native_v1::bootstrap {
 // Local human channel only. No network discovery, remote endpoints, tool
 // callbacks, active sends or model-controlled messages enter this adapter.
+struct HumanInteractionSelection {
+  std::string id, token;
+  std::optional<std::string> input;
+};
 struct LocalSocketMessage {
   HumanEnvelope envelope;
   std::string request_id;
+  std::optional<HumanInteractionSelection> interaction{};
 };
 struct LocalImmediateRequest {
   LocalSocketMessage message;

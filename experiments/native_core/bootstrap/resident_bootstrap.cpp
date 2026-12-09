@@ -356,8 +356,8 @@ public:
     if(!socket->start(
            loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
-           [this](std::string batch, channel::UserRoute route, LocalCatalogueFrames done) {
-             return review(std::move(batch), std::move(route), std::move(done));
+           [this](ReviewRequest request, channel::UserRoute route, LocalReviewDone done) {
+             return review(std::move(request), std::move(route), std::move(done));
            },
            [this](std::string text) {
              return host_ && ticket_ ? host_->classify_text_control(*ticket_, std::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
@@ -385,18 +385,18 @@ public:
                    {"passive_channel_endpoints", std::move(sink_ids)},
                    {"unmounted_channels", unmounted}});
   }
-  Enqueue review(std::string batch, channel::UserRoute route, LocalCatalogueFrames done) noexcept {
+  Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || !done) return Enqueue::full;
     review_active_ = true;
-    auto accepted = open_memory_review(*configuration_loop_, root_, std::move(batch), std::move(route),
-                                       [this, done = std::move(done)](channel::HumanFrames frames) mutable {
-                                         review_active_ = false;
-                                         done(std::move(frames));
-                                         if(review_close_deferred_) {
-                                           auto receipt = std::exchange(review_close_deferred_, {});
-                                           join_host(std::move(*receipt));
-                                         }
-                                       });
+    auto accepted =
+        run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), [this, done = std::move(done)](ReviewResponse response) mutable {
+          review_active_ = false;
+          done(std::move(response));
+          if(review_close_deferred_) {
+            auto receipt = std::exchange(review_close_deferred_, {});
+            join_host(std::move(*receipt));
+          }
+        });
     if(accepted != Enqueue::queued) review_active_ = false;
     return accepted;
   }

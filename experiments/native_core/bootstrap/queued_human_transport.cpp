@@ -23,6 +23,7 @@ std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
   if(frames.empty() || frames.size() > limit) return {};
   std::size_t count = 0;
   for(auto const& frame : frames) {
+    if(std::holds_alternative<channel::InteractiveCard>(frame)) return {};
     auto size = std::visit(
         [](auto const& part) -> std::size_t {
           using T = std::decay_t<decltype(part)>;

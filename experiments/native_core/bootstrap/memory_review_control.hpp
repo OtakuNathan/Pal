@@ -4,5 +4,5 @@
 namespace pal::native_v1::bootstrap {
 // The explicit human control sends one owning route and exact batch
 // selection to the Memory Review owner. No model/tool caller has this port.
-Enqueue open_memory_review(uv_loop_s&, std::string root, std::string batch, channel::UserRoute, LocalCatalogueFrames) noexcept;
+Enqueue run_memory_review(uv_loop_s&, std::string root, ReviewRequest, channel::UserRoute, LocalReviewDone) noexcept;
 }

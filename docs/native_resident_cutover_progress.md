@@ -12860,3 +12860,60 @@ human ingress and durable owner guards. This is a bounded guard model,
 not a claim of verified arbitrary filesystem or provider behavior.
 The source gate still lists 18 legacy construction/effect sites;
 public `run` admission remains unchanged.
+
+### Actual native Memory Review cards and human decisions
+
+Private configured Native socket now consumes the existing
+`interaction_result` protocol and publishes the existing
+`interactive_open/update/resolve` projection, including exact
+revision-hashed button token strings, inputs and item rows. The
+Native Control owner retains a bounded recent-card table (64 cards,
+512 actions per card) binding each issued token and exact input
+contract to the server-allocated physical scope and durable batch.
+Tokens do not carry action arguments or model authority. Reopening
+replaces the old binding; scope changes, stale tokens, invalid input
+sets and forged tokens cannot authorize a review mutation. The existing
+Review coordinator independently checks the durable owner and revision.
+The serial diagnostic socket does not admit interactions.
+
+Manual view/edit/field/save, accept, reject and submit now invoke the
+existing native review operation on the FF archive worker. All-skipped
+batches complete without provider effects. For nonempty accepted
+batches, final human approval is durably recorded and explicitly
+reported as not submitted; the actual L3 review provider port is not
+yet bound to this graph. A provider-required authorized draft cannot
+be reconciled by fabricating a receipt. External queued physical
+adapters are still read-only for this review control, with an explicit
+notice that card actions are unsupported. The physical language image
+ABI moves to 2 to account for the detached frame variant change; both
+the optional queue and language conversion explicitly reject unsupported
+interactive presentation. No provider or model execution authority was
+added.
+
+The pinned separate legacy process matches the full draft state and
+public card projection after each open, edit view, field choice, save,
+accept/reject and final decision. The differential fixture also
+includes reopening on another physical peer, a stale durable revision
+while the card remains bound, wrong-scope and malformed selections,
+completed cards, and an ordinary generation after the controls.
+Source-label display is recovered from the exact opaque source member,
+not by admitting arbitrary source metadata into the decision domain.
+
+Focused validation: seven actual native review cases, twenty affected
+dialogue cases, 37 optional physical language cases and six CTests
+passed. Generated local lifecycle conformance and actual TLC passed
+six models and 28 expected guard mutant counterexamples including
+the new exact scope, token, input, durable revision and card retirement
+guards. The TLA+ model is bounded; actual routing and persistence were
+verified by the private runtime fixtures. Both original complete
+manual decision scenarios were clean under unsuppressed Valgrind.
+Logs: `build/native-resident-cutover-direct/memory-review-card-*`.
+This is a Native human control and draft authority, **not** the
+complete L3 provider service or production cutover. The final source
+gate still lists 18 legacy construction/effect sites.
+
+Final rebuilt binary: seven review fixtures passed again, twenty
+selected physical-image fixtures passed, and both extended manual
+decision scenarios (including peer replacement and stale durable
+revision) passed unsuppressed Memcheck with zero definite, indirect
+or possible loss and zero access errors.

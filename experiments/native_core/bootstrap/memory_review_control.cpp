@@ -35,10 +35,13 @@ enum class OpenCode { ok, unavailable, refused, storage, malformed };
 struct OpenResult {
   OpenCode code;
   std::string text;
+  std::optional<channel::InteractiveCard> card{};
+  std::optional<ReviewBinding> binding{};
 };
 struct OpenJob {
   uv_loop_t* loop;
-  std::string root, batch, timestamp;
+  std::string root, timestamp;
+  ReviewRequest request;
   channel::UserRoute route;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
@@ -61,11 +64,11 @@ OpenResult open_review(OpenJob job) {
   auto memory = fs::path(job.root) / "memory";
   std::error_code error;
   auto directory = fs::symlink_status(memory, error);
-  if(absent_path(directory, error)) return absent(std::move(job.batch));
+  if(absent_path(directory, error)) return absent(std::move(job.request.batch));
   if(error || !fs::is_directory(directory)) return {OpenCode::storage, "Native memory review directory unavailable."};
   auto catalog = memory / "archive.sqlite3";
   auto observed = fs::symlink_status(catalog, error);
-  if(absent_path(observed, error)) return absent(std::move(job.batch));
+  if(absent_path(observed, error)) return absent(std::move(job.request.batch));
   if(error || !fs::is_regular_file(observed)) return {OpenCode::storage, "Native memory review catalog unavailable."};
 
   // The coordinator executes unchanged on this FF work receipt's
@@ -73,15 +76,33 @@ OpenResult open_review(OpenJob job) {
   // lane is constructed on the resident owner.
   r::Store store;
   auto initialized = store.configure({catalog.string(), false, false, true});
-  if(initialized.code == r::Code::missing) return absent(std::move(job.batch));
+  if(initialized.code == r::Code::missing) return absent(std::move(job.request.batch));
   if(!initialized.ok()) return {OpenCode::storage, "Native memory review catalog refused."};
   auto route = Json{{"endpoint_id", job.route.endpoint},
                     {"channel_kind", job.route.channel},
                     {"reply_target", std::move(*target)},
                     {"control_scope_key", job.route.scope},
                     {"correlation_id", job.route.correlation ? Json(*job.route.correlation) : Json(nullptr)}};
-  c::Command command{
-      c::Kind::get, std::move(job.batch), {}, {}, route.dump(), {}, std::move(job.timestamp), job.route.correlation.value_or("native-review-open"), true};
+  const bool opening = !job.request.action;
+  std::string view = "overview", candidate, field;
+  c::Command command{opening ? c::Kind::get : c::Kind::apply,
+                     std::move(job.request.batch),
+                     {},
+                     {},
+                     route.dump(),
+                     {},
+                     std::move(job.timestamp),
+                     job.route.correlation.value_or("native-review-open"),
+                     opening};
+  if(job.request.action) {
+    auto action = std::move(*job.request.action);
+    view = action.decision == "save"                                                              ? "view"
+           : action.decision == "edit" || action.decision == "field" || action.decision == "view" ? action.decision
+                                                                                                  : "overview";
+    candidate = action.candidate;
+    field = action.field;
+    command.action = {std::move(action.revision), std::move(action.decision), std::move(action.candidate), std::move(action.field), std::move(action.input)};
+  }
   bool unavailable = false;
   auto receipt = c::run(store, std::move(command), [&](c::FacetRequest) {
     unavailable = true;
@@ -98,22 +119,94 @@ OpenResult open_review(OpenJob job) {
   auto state = s::decode(receipt.domain.state);
   if(!state) return {OpenCode::malformed, "Invalid durable memory review state."};
   auto const& source = state->value.at("source");
-  auto label = c::string_fact(source.value("source_label", Json(nullptr))), task = c::string_fact(source.value("task_id", Json(nullptr)));
+  // The domain decoder deliberately retains non-decision source fields
+  // as opaque lexemes. Inspect only the requested display member here.
+  std::optional<std::string> label = std::string{};
+  auto members = ir::split_json_object_strict(state->source_json);
+  if(auto* fields = std::get_if<ir::JsonObjectMembers>(&members)) {
+    for(auto const& member : *fields)
+      if(member.key == "source_label") {
+        auto fact = s::parsed(member.value);
+        label = fact ? c::string_fact(*fact) : persistence::legacy_display::display(member.value);
+        break;
+      }
+  } else label.reset();
+  auto task = c::string_fact(source.value("task_id", Json(nullptr)));
   if(!label || !task) return {OpenCode::malformed, "Invalid durable memory review source."};
-  auto panel = s::project_panel(std::move(receipt.domain.state), {"overview", {}, {}, std::move(*label), std::move(*task), {}, false, true});
+  bool authorized = state->phase == s::S::Authorized;
+  auto panel = s::project_panel(std::move(receipt.domain.state),
+                                {std::move(view), std::move(candidate), std::move(field), std::move(*label), std::move(*task),
+                                 authorized ? "Final review approval was saved. Provider submission is unavailable; no proposal submission was attempted." : "",
+                                 authorized, opening});
   if(panel.code != s::Code::ok) return {OpenCode::malformed, "Native memory review presentation refused."};
   auto body = ir::parse_json(panel.state);
   auto* value = std::get_if<Json>(&body);
   if(!value || !value->is_object() || !s::field(*value, "text", Json::value_t::string) || !s::field(*value, "items", Json::value_t::array))
     return {OpenCode::malformed, "Native memory review presentation malformed."};
   auto text = value->at("text").get<std::string>();
-  for(auto const& item : value->at("items")) {
-    if(!item.is_object() || !s::field(item, "title", Json::value_t::string) || !s::field(item, "text", Json::value_t::string))
-      return {OpenCode::malformed, "Native memory review item malformed."};
-    text += "\n\n" + item.at("title").get<std::string>() + "\n" + item.at("text").get<std::string>();
+  if(job.route.channel != "socket") {
+    for(auto const& item : value->at("items")) {
+      if(!item.is_object() || !s::field(item, "title", Json::value_t::string) || !s::field(item, "text", Json::value_t::string))
+        return {OpenCode::malformed, "Native memory review item malformed."};
+      text += "\n\n" + item.at("title").get<std::string>() + "\n" + item.at("text").get<std::string>();
+    }
+    if(state->phase != s::S::Completed) text += "\n\nThis physical adapter does not yet support review interactions.";
+    return {OpenCode::ok, std::move(text)};
   }
-  if(state->phase != s::S::Completed) text += "\n\nThis Native composition opens saved drafts; decision and submission controls are not yet bound.";
-  return {OpenCode::ok, std::move(text)};
+  if(!s::field(*value, "batch_id", Json::value_t::string) || !s::field(*value, "revision", Json::value_t::string) ||
+     !s::field(*value, "mode", Json::value_t::string) || !s::field(*value, "buttons", Json::value_t::array) ||
+     !s::field(*value, "inputs", Json::value_t::array))
+    return {OpenCode::malformed, "Native memory review presentation malformed."};
+  ReviewBinding binding{value->at("batch_id").get<std::string>(), {}};
+  auto revision = value->at("revision").get<std::string>();
+  auto mode = value->at("mode").get<std::string>();
+  if(mode == "reply") return {OpenCode::ok, std::move(text), {}, std::move(binding)};
+  auto digest = persistence::sha256({reinterpret_cast<unsigned char const*>(revision.data()), revision.size()});
+  if(!digest.failure.ok()) return {OpenCode::storage, "Native review token preparation refused."};
+  auto prefix = "r" + persistence::hex(digest.value).substr(0, 12) + "b";
+  auto button = [&](Json& entry, bool input) {
+    if(!entry.is_object() || !s::field(entry, "label", Json::value_t::string) || !s::field(entry, "decision", Json::value_t::string) ||
+       !s::field(entry, "candidate", Json::value_t::string) || !s::field(entry, "field", Json::value_t::string) || binding.actions.size() >= 512)
+      return false;
+    auto token = prefix + std::to_string(binding.actions.size());
+    binding.actions.emplace_back(token, ReviewAction{revision, entry.at("decision").get<std::string>(), entry.at("candidate").get<std::string>(),
+                                                     entry.at("field").get<std::string>(), input});
+    entry = Json{{"label", entry.at("label").get<std::string>()}, {"token", std::move(token)}};
+    return true;
+  };
+  auto rows = [&](Json& list) {
+    if(!list.is_array()) return false;
+    for(auto& row : list) {
+      if(!row.is_array()) return false;
+      for(auto& entry : row)
+        if(!button(entry, false)) return false;
+    }
+    return true;
+  };
+  if(!rows(value->at("buttons"))) return {OpenCode::malformed, "Native memory review buttons malformed."};
+  for(auto& item : value->at("items"))
+    if(!item.is_object() || !s::field(item, "buttons", Json::value_t::array) || !rows(item.at("buttons")))
+      return {OpenCode::malformed, "Native memory review item buttons malformed."};
+  for(auto& input : value->at("inputs")) {
+    if(!input.is_object() || !s::field(input, "input_id", Json::value_t::string) || input.at("input_id") != "value" ||
+       !s::field(input, "submit", Json::value_t::object) || !button(input.at("submit"), true))
+      return {OpenCode::malformed, "Native memory review input malformed."};
+    input["multiline"] = true;
+  }
+  auto kind = mode == "interactive_open"     ? channel::InteractionMode::open
+              : mode == "interactive_update" ? channel::InteractionMode::update
+                                             : channel::InteractionMode::resolve;
+  auto projection = Json{{"interaction_id", binding.batch},
+                         {"interaction_kind", "memory_candidate_approval"},
+                         {"text", std::move(text)},
+                         {"revision", std::move(revision)},
+                         {"expires_at", nullptr},
+                         {"buttons", std::move(value->at("buttons"))},
+                         {"items", std::move(value->at("items"))},
+                         {"inputs", std::move(value->at("inputs"))}}
+                        .dump();
+  if(projection.size() > 1024 * 1024) return {OpenCode::storage, "Native memory review card exceeds physical presentation limit."};
+  return {OpenCode::ok, {}, channel::InteractiveCard{kind, std::move(projection)}, std::move(binding)};
 }
 
 class ReviewAwaitable final : public flux_foundry::fast_awaitable_base<ReviewAwaitable, OpenResult, ReviewOpenError> {
@@ -149,31 +242,33 @@ public:
 };
 struct ReviewReceiver {
   using value_type = ReviewAwaitable::async_result_type;
-  LocalCatalogueFrames* completion; // exact FF callback cell; consumed once on the owner lane
+  LocalReviewDone* completion; // exact FF callback cell; consumed once on the owner lane
   void emplace(value_type&& result) noexcept {
-    auto done = std::unique_ptr<LocalCatalogueFrames>(completion);
+    auto done = std::unique_ptr<LocalReviewDone>(completion);
     OpenResult value = result.has_value() ? std::move(result.value()) : OpenResult{OpenCode::storage, "Native memory review work receipt unavailable."};
     channel::HumanFrames frames;
     if(value.code == OpenCode::ok) {
-      frames.emplace_back(channel::TextDelta{std::move(value.text)});
+      if(value.card) frames.emplace_back(std::move(*value.card));
+      else frames.emplace_back(channel::TextDelta{std::move(value.text)});
       frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
     } else frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, std::move(value.text)});
-    (*done)(std::move(frames));
+    (*done)(ReviewResponse{std::move(frames), std::move(value.binding)});
   }
 };
 }
-Enqueue open_memory_review(uv_loop_s& loop, std::string root, std::string batch, channel::UserRoute route, LocalCatalogueFrames done) noexcept {
+Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
-  if(!now || !done || root.empty() || batch.size() > 256 || batch.find('\0') != batch.npos) return Enqueue::invalid;
+  if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos || (request.action && request.batch.empty()))
+    return Enqueue::invalid;
   static constexpr auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
-  auto completion = std::unique_ptr<LocalCatalogueFrames>(new(std::nothrow) LocalCatalogueFrames(std::move(done)));
+  auto completion = std::unique_ptr<LocalReviewDone>(new(std::nothrow) LocalReviewDone(std::move(done)));
   if(!completion) return Enqueue::full;
   ReviewReceiver receiver{completion.get()};
   auto runner = flux_foundry::make_runner_view(blueprint, receiver);
   // The FF receiver is nothrow-copyable, but one accepted terminal owns
   // this unique completion cell. A non-admitted runner returns it here.
   auto* transferred = completion.release();
-  if(!runner(OpenJob{&loop, std::move(root), std::move(batch), std::move(*now), std::move(route)})) {
+  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route)})) {
     delete transferred;
     return Enqueue::full;
   }

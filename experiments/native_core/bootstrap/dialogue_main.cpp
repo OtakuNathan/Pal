@@ -488,6 +488,13 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
         }
         auto* message = std::get_if<LocalSocketMessage>(&input);
         if(!message) return std::get<LocalSocketError>(input) == LocalSocketError::stopped ? 0 : error("socket_receive");
+        if(message->interaction) {
+          auto admitted =
+              consumer.deliver(message->envelope.route, std::move(message->request_id),
+                               {channel::PresentationFailure{channel::FailureKind::terminal, "interaction is unavailable or the selection is invalid"}});
+          if(!delivery_diagnostic(std::move(admitted))) return 1;
+          continue;
+        }
         if(!consumer.begin_presentation(message->envelope.route)) return error("socket_presentation");
         auto delivery = ready.host->consume(consumer, std::move(message->envelope));
         auto [prefix, presentation_ok] = consumer.finish_presentation();

@@ -18,7 +18,25 @@ struct LocalResidentChannelReport {
 // The socket owns exact reply routing; the model receives only text.
 using LocalCatalogueFrames = std::function<void(channel::HumanFrames)>;
 using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueFrames)>;
-using LocalReviewPort = std::function<Enqueue(std::string, channel::UserRoute, LocalCatalogueFrames)>;
+struct ReviewAction {
+  std::string revision, decision, candidate, field;
+  bool input_required = false;
+  std::optional<std::string> input;
+};
+struct ReviewRequest {
+  std::string batch;
+  std::optional<ReviewAction> action;
+};
+struct ReviewBinding {
+  std::string batch;
+  std::vector<std::pair<std::string, ReviewAction>> actions;
+};
+struct ReviewResponse {
+  channel::HumanFrames frames;
+  std::optional<ReviewBinding> binding;
+};
+using LocalReviewDone = std::function<void(ReviewResponse)>;
+using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute, LocalReviewDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {

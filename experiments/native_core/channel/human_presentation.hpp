@@ -22,6 +22,13 @@ struct PresentationFailure {
 };
 // A nonterminal legacy message boundary in the socket presentation protocol.
 struct MessageEnd {};
-using HumanFrame = std::variant<TextDelta, Completed, PresentationFailure, MessageEnd>;
+// A detached public interaction projection. The control owner retains
+// the token-to-action table; no actionable payload enters this frame.
+enum class InteractionMode { open, update, resolve };
+struct InteractiveCard {
+  InteractionMode mode;
+  std::string projection;
+};
+using HumanFrame = std::variant<TextDelta, Completed, PresentationFailure, MessageEnd, InteractiveCard>;
 using HumanFrames = std::vector<HumanFrame>;
 }

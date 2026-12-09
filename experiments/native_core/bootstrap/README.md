@@ -2344,12 +2344,25 @@ human control, not a model tool. The current physical route is resolved
 by the channel owner and supplied to the existing review coordinator.
 The FF work receipt owns an existing-only archive store on its worker
 thread, checks the durable legacy-compatible owner, resumes the draft
-transaction and projects its panel to human text. Missing storage is
-not provisioned by this control. A foreign owner or unconfirmed
-storage transaction is refused. Authorized drafts that require
-reconciliation report the unavailable provider receipt rather than
-submitting or producing a fabricated receipt. Interactive editing,
-submission and provider binding are separate unmounted capabilities.
+transaction and uses the native review panel projection. Missing storage
+is not provisioned by this control. A foreign owner or unconfirmed
+storage transaction is refused.
+
+For the private native socket, the same portable interaction wire
+format carries the detached presentation, revision and button tokens.
+A bounded native human control table retains the token-to-decision
+binding for the exact physical scope and batch; action arguments do not
+cross the wire. A selection with a wrong scope, stale revision, unknown
+token or wrong input set cannot mutate the draft. Reopening replaces
+the old binding; a retired or evicted card must be reopened. The
+existing Review coordinator handles manual editing, accept/reject,
+final human approval and empty-batch completion. Final approval of a
+nonempty batch is durable, but does not imply provider submission.
+Authorized drafts requiring reconciliation report the unavailable
+provider receipt rather than submitting or fabricating a receipt.
+Queued external physical language adapters still receive read-only
+review text with an explicit unsupported-interaction notice; their
+interactive presentation and provider binding remain open.
 
 The common owner retains the runtime/root lease until the exact FF
 receipt, even if a shutdown interrupts the human reply. Such a shutdown

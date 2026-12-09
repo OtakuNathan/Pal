@@ -39,7 +39,10 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
         else if constexpr(std::is_same_v<T, c::PresentationFailure>)
           return Py_BuildValue("(ssN)", "failure", value.kind == c::FailureKind::terminal ? "terminal" : "generation",
                                Backend::converter<std::string>::to(ctx, std::move(value.diagnostic)));
-        else return Py_BuildValue("(s)", "message_end");
+        else if constexpr(std::is_same_v<T, c::InteractiveCard>) {
+          PyErr_SetString(PyExc_ValueError, "physical language queue does not support interactive cards");
+          return nullptr;
+        } else return Py_BuildValue("(s)", "message_end");
       },
       std::move(frame));
 }

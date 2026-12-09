@@ -129,6 +129,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION ReviewSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        cards = SPEC / "ReviewCardAuthoritySafety.tla"
+        check(cards, "review_card_authority", True)
+        source = cards.read_text()
+        for name, before, after, invariant in (
+            ('review_card_wrong_scope', "/\\ selectedScope'=cardScope", '', 'ExactScope'),
+            ('review_card_wrong_token', "/\\ tokenExact'\n", '\n', 'ExactSelection'),
+            ('review_card_wrong_input', "/\\ inputExact'\n", '\n', 'ExactSelection'),
+            ('review_card_stale_revision', '/\\ cardRev=revision', '', 'ExactRevision'),
+            ('review_card_retained_on_close', 'cardScope\'=IF event\'="Joined" THEN 0 ELSE cardScope', "cardScope'=cardScope", 'RetiredCards'),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / cards.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION CardSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

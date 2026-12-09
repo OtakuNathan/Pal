@@ -239,6 +239,7 @@ public:
 };
 struct Request {
   std::string id, text;
+  std::optional<HumanInteractionSelection> interaction{};
 };
 struct ConfigurationRequest {
   std::string id;
@@ -263,6 +264,27 @@ Parsed parse_human_frame(std::string bytes) {
   if(id == object.end() || !id->is_string()) return Malformed{};
   auto request = id->get<std::string>();
   if(request.empty() || request.size() > 256 || request.find('\0') != request.npos || request.starts_with("task-notification:")) return Malformed{};
+  if(type != object.end() && *type == "interaction_result") {
+    auto interaction = object.find("interaction_id"), token = object.find("button_token"), inputs = object.find("input_values");
+    auto field = [](auto const& value) {
+      return value.is_string() && !value.template get_ref<std::string const&>().empty() && value.template get_ref<std::string const&>().size() <= 256 &&
+             value.template get_ref<std::string const&>().find('\0') == std::string::npos;
+    };
+    if(interaction == object.end() || token == object.end() || !field(*interaction) || !field(*token))
+      return Refusal{std::move(request), "interaction is unavailable or the selection is invalid"};
+    std::optional<std::string> input;
+    if(inputs != object.end() && !inputs->is_null()) {
+      if(!inputs->is_object() || inputs->size() > 1) return Refusal{std::move(request), "interaction is unavailable or the selection is invalid"};
+      if(!inputs->empty()) {
+        auto v = inputs->find("value");
+        if(v == inputs->end() || !v->is_string() || v->get_ref<std::string const&>().size() > 1024 * 1024 ||
+           v->get_ref<std::string const&>().find('\0') != std::string::npos)
+          return Refusal{std::move(request), "interaction is unavailable or the selection is invalid"};
+        input = v->get<std::string>();
+      }
+    }
+    return Request{std::move(request), {}, HumanInteractionSelection{interaction->get<std::string>(), token->get<std::string>(), std::move(input)}};
+  }
   auto text = object.find("text");
   auto attachments = object.find("attachments");
   if((type != object.end() && *type != "user_message" && *type != "slash_command") ||
@@ -771,7 +793,7 @@ public:
         outstanding_ = route;
         external_id_ = request.id;
         cursor_ = (index + 1) % max_peers;
-        return LocalSocketMessage{{route, std::move(request.text)}, std::move(request.id)};
+        return LocalSocketMessage{{route, std::move(request.text)}, std::move(request.id), std::move(request.interaction)};
       }
     }
     // A peer may have retired, leaving a slot. Accept/rearm before waiting.
@@ -863,6 +885,15 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
           else if constexpr(std::is_same_v<T, channel::PresentationFailure>) {
             if(value.kind == channel::FailureKind::generation) return {{"type", "llm_error"}, {"error_text", std::move(value.diagnostic)}};
             return {{"type", "error"}, {"finish_reason", "error"}, {"error_text", std::move(value.diagnostic)}};
+          } else if constexpr(std::is_same_v<T, channel::InteractiveCard>) {
+            auto parsed = ir::parse_json(std::move(value.projection));
+            auto* projection = std::get_if<Json>(&parsed);
+            if(!projection || !projection->is_object())
+              return {{"type", "error"}, {"finish_reason", "error"}, {"error_text", "Invalid native interaction projection."}};
+            auto type = value.mode == channel::InteractionMode::open     ? "interactive_open"
+                        : value.mode == channel::InteractionMode::update ? "interactive_update"
+                                                                         : "interactive_resolve";
+            return {{"type", type}, {"interaction", std::move(*projection)}};
           } else return {{"type", "message_end"}};
         },
         std::move(frame)));

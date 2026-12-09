@@ -248,3 +248,180 @@ def test_native_review_shutdown_retains_root_until_work_receipt(tmp_path, provid
                 assert "ERROR SUMMARY: 0 errors" in stderr
     asyncio.run(run())
     assert not seen
+
+ORACLE_STEP = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from pal.control.contracts import ControlRoute
+from pal.control.presentation import interaction_projection
+from pal.memory.review import MemoryReviewService
+from pal.memory.storage import MemoryStorage
+storage = MemoryStorage(Path(sys.argv[1]))
+review = MemoryReviewService(SimpleNamespace(l3_selector=SimpleNamespace(active_provider_id='fixture-memory')), storage)
+value = json.load(sys.stdin)
+route = ControlRoute(**value['route'])
+action = value.get('action')
+if action is None:
+    state = review.get(value['batch'], route, resume=True)
+    delivery = review.delivery(state, route, opening=True)
+else:
+    state = review.apply(value['batch'], action, route)
+    operation = action['decision']
+    view = 'view' if operation == 'save' else operation if operation in {'edit','field','view'} else 'overview'
+    delivery = review.delivery(state, route, view=view, candidate_id=action.get('candidate_id',''), field=action.get('field',''),
+        banner='Final review approval was saved. Provider submission is unavailable; no proposal submission was attempted.' if state['status']=='authorized' else '')
+projection = interaction_projection(delivery.interaction)[0] if delivery.interaction is not None else None
+print(json.dumps({'state':state,'kind':delivery.delivery_kind,'projection':projection}, ensure_ascii=False))
+"""
+
+
+@pytest.mark.parametrize("decision", ["skip", "accept"])
+def test_actual_native_review_cards_and_manual_decisions(tmp_path, provider, decision):
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                            0, '{}', '{}', "created", "original", None))
+    seeded = _legacy(root, SEED, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    (oracle / "memory").mkdir(parents=True)
+    with sqlite3.connect(root / "memory/archive.sqlite3") as source, sqlite3.connect(oracle / "memory/archive.sqlite3") as target:
+        source.backup(target)
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(
+            *_command(_build() / "pal-native", root, entry="dialogue-configured-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment(),
+        )
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        writers = []
+        serial = 0
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
+            assert ready["event"] == "ready", ready
+            first = await asyncio.open_unix_connection(root / "pal.sock")
+            other = await asyncio.open_unix_connection(root / "pal.sock")
+            writers.extend((first[1], other[1]))
+
+            async def send(peer, body):
+                nonlocal serial
+                serial += 1
+                identity = f"review-card-{serial}"
+                reader, writer = peer
+                writer.write(pack_socket_message({**body, "request_id": identity}))
+                await writer.drain()
+                frames = []
+                while True:
+                    frame = await asyncio.wait_for(read_socket_message(reader), 40)
+                    assert frame["request_id"] == identity
+                    frames.append(frame)
+                    if frame["type"] in ("done", "llm_done", "error"):
+                        return frames
+
+            def slash(text):
+                return {"type": "slash_command", "text": text}
+
+            def select(token, inputs=None):
+                return {"type": "interaction_result", "interaction_id": batch, "button_token": token,
+                        **({"input_values": inputs} if inputs is not None else {})}
+
+            def card(frames):
+                assert frames[-1]["type"] == "done", frames
+                return frames[0]["interaction"]
+
+            def token(projection, label):
+                rows = [*projection["buttons"], *(row for item in projection["items"] for row in item["buttons"])]
+                return next(button["token"] for row in rows for button in row if button["label"] == label)
+
+            async def compare(frames, action=None):
+                route = _rows(root)[batch]["route"]
+                expected = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route, "action": action})
+                assert _rows(root)[batch] == expected["state"]
+                assert frames[0]["type"] == expected["kind"]
+                assert card(frames) == expected["projection"]
+                return card(frames)
+
+            async def advance(projection, label, operation, candidate="", field="", inputs=None):
+                choice = projection["inputs"][0]["submit"]["token"] if inputs is not None else token(projection, label)
+                frames = await send(first, select(choice, inputs))
+                args = {"decision": operation, "revision": projection["revision"], "candidate_id": candidate, "field": field}
+                if inputs is not None:
+                    args["input_values"] = inputs
+                return await compare(frames, args)
+
+            initial = await compare(await send(first, slash("/memory_review " + batch)))
+            before = _rows(root)
+            accept = token(initial, "Accept")
+            assert (await send(other, select(accept)))[-1]["type"] == "error"
+            assert (await send(first, select("forged-token")))[-1]["type"] == "error"
+            assert (await send(first, select(accept, {"value": "not expected"})))[-1]["type"] == "error"
+            assert _rows(root) == before
+
+            # Reopening on a different physical peer owns the new
+            # presentation, even though the legacy private socket owner is
+            # the same endpoint.
+            replacement = await compare(await send(other, slash("/memory_review " + batch)))
+            before = _rows(root)
+            assert (await send(first, select(token(replacement, "Accept"))))[-1]["type"] == "error"
+            assert _rows(root) == before
+            initial = await compare(await send(first, slash("/memory_review " + batch)))
+            accept = token(initial, "Accept")
+
+            # A storage-only revision change cannot be made authoritative
+            # by a still-present physical token (private fixture fault).
+            for base in (root, oracle):
+                with sqlite3.connect(base / "memory/archive.sqlite3") as connection:
+                    state = _rows(base)[batch]
+                    state["revision"] += 1
+                    connection.execute("UPDATE memory_reviews SET state_json=? WHERE batch_id=?",
+                                       (json.dumps(state, ensure_ascii=False), batch))
+            before = _rows(root)
+            stale = await send(first, select(accept))
+            assert stale[-1]["type"] == "error" and "review has changed" in json.dumps(stale)
+            assert _rows(root) == before
+            initial = await compare(await send(first, slash("/memory_review " + batch)))
+            accept = token(initial, "Accept")
+
+            edited = await advance(initial, "Edit", "edit", "c1")
+            assert (await send(first, select(accept)))[-1]["type"] == "error"
+            field = await advance(edited, "Title", "field", "c1", "title")
+            assert (await send(first, select(field["inputs"][0]["submit"]["token"], {"unexpected": "bad"})))[-1]["type"] == "error"
+            updated = await advance(field, "Save changes", "save", "c1", "title", {"value": "Human edited title"})
+            marked = await advance(updated, "Reject" if decision == "skip" else "Accept", decision, "c1")
+            final = await advance(marked, "Finish without saving" if decision == "skip" else "Submit accepted items", "submit")
+            state = _rows(root)[batch]
+            assert state["status"] == ("completed" if decision == "skip" else "authorized")
+            if decision == "skip":
+                assert "Memory review complete" in final["text"]
+                assert not final["buttons"]
+            else:
+                assert "no proposal submission was attempted" in final["text"]
+                assert state["drafts"][0]["content"]["title"] == "Human edited title"
+            before = _rows(root)
+            assert (await send(first, select(token(marked, "Finish without saving" if decision == "skip" else "Submit accepted items"))))[-1]["type"] == "error"
+            assert _rows(root) == before
+            assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+            assert (await send(first, {"type": "user_message", "text": "ordinary question after review cards"}))[-1]["type"] == "llm_done"
+            assert (await send(first, slash("/quit")))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            for writer in writers:
+                writer.close()
+                await writer.wait_closed()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await stderr_task).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run())
+    assert len(seen) == 1 and "private review" not in json.dumps(seen[0]) and "Human edited title" not in json.dumps(seen[0])
