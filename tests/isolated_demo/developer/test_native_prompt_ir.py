@@ -295,6 +295,33 @@ def test_context_identity_owner_roundtrip(driver, metadata):
     assert run(driver, "semantic_request", request) == expected
 
 
+@pytest.mark.parametrize("details", [
+    {"source_revision": 2**64 - 1, "withdrawn": False, "context_title": "标题",
+     "context_action": "replace", "event_id": "", "replaces_revision": 1,
+     "checklist_active": True, "remaining": ["一", "二"], "remaining_count": 2},
+    {"source_revision": -1, "withdrawn": "legacy", "context_title": None,
+     "context_action": ["old"], "event_id": 3, "replaces_revision": True,
+     "checklist_active": [1], "remaining": ["one", 2], "remaining_count": 1.0},
+    {"checklist_active": False, "remaining": []},
+])
+def test_prompt_context_detail_owner_roundtrip(driver, details):
+    context = LLMMessageIR(MessageRole.USER, (TextPartIR("context"),),
+                           message_id="fact", semantic_kind="pal_prompt_context")
+    request = request_to_payload(LLMRequestIR((context,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    record = request["messages"][0]
+    record["metadata"] = {"pal_authored": True, "history_fact": "checklist", **details}
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+    # Generic extension payloads with coincidentally named keys are not
+    # reinterpreted as Prompt's private typed details.
+    record["semantic_kind"] = "ordinary"
+    record["metadata"] = details
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "semantic_request", request)["messages"][0]["metadata"] == details
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

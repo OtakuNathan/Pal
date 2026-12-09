@@ -317,13 +317,30 @@ inline Json export_provider_commitments(ProviderCommitRecord const& record) {
 }
 // Context provenance is a sparse typed History owner record. Old
 // noncanonical spellings are retained as opaque evidence, not authority.
-enum class ContextField { authored, scope_turn, key, kind, history_fact, source_call, source_name };
+enum class ContextField {
+  authored,
+  scope_turn,
+  key,
+  kind,
+  history_fact,
+  source_call,
+  source_name,
+  source_revision,
+  withdrawn,
+  title,
+  action,
+  event_id,
+  replaces_revision,
+  checklist_active,
+  remaining,
+  remaining_count
+};
 enum class ContextAuthor { absent, yes, no, malformed };
 struct ContextProjectionFacts {
   ContextAuthor author;
   bool scope_empty, tool_context, invalid;
 };
-using ContextValue = std::variant<bool, std::string, Json>;
+using ContextValue = std::variant<bool, std::string, std::uint64_t, std::vector<std::string>, Json>;
 struct ContextEntry {
   ContextField field;
   ContextValue value;
@@ -344,11 +361,69 @@ inline constexpr char const* context_field_key(ContextField field) noexcept {
     return "source_tool_call_id";
   case ContextField::source_name:
     return "source_tool_name";
+  case ContextField::source_revision:
+    return "source_revision";
+  case ContextField::withdrawn:
+    return "withdrawn";
+  case ContextField::title:
+    return "context_title";
+  case ContextField::action:
+    return "context_action";
+  case ContextField::event_id:
+    return "event_id";
+  case ContextField::replaces_revision:
+    return "replaces_revision";
+  case ContextField::checklist_active:
+    return "checklist_active";
+  case ContextField::remaining:
+    return "remaining";
+  case ContextField::remaining_count:
+    return "remaining_count";
   }
   return nullptr;
 }
-inline constexpr std::array context_fields{ContextField::authored,     ContextField::scope_turn,  ContextField::key,        ContextField::kind,
-                                           ContextField::history_fact, ContextField::source_call, ContextField::source_name};
+inline constexpr std::array context_fields{ContextField::authored,
+                                           ContextField::scope_turn,
+                                           ContextField::key,
+                                           ContextField::kind,
+                                           ContextField::history_fact,
+                                           ContextField::source_call,
+                                           ContextField::source_name,
+                                           ContextField::source_revision,
+                                           ContextField::withdrawn,
+                                           ContextField::title,
+                                           ContextField::action,
+                                           ContextField::event_id,
+                                           ContextField::replaces_revision,
+                                           ContextField::checklist_active,
+                                           ContextField::remaining,
+                                           ContextField::remaining_count};
+inline constexpr bool context_detail(ContextField field) noexcept { return field >= ContextField::source_revision; }
+inline constexpr bool context_boolean(ContextField field) noexcept {
+  return field == ContextField::authored || field == ContextField::withdrawn || field == ContextField::checklist_active;
+}
+inline constexpr bool context_number(ContextField field) noexcept {
+  return field == ContextField::source_revision || field == ContextField::replaces_revision || field == ContextField::remaining_count;
+}
+inline constexpr bool context_list(ContextField field) noexcept { return field == ContextField::remaining; }
+inline ContextValue import_context_value(ContextField field, Json raw) {
+  if(context_boolean(field)) {
+    if(raw.is_boolean()) return raw.get<bool>();
+  } else if(context_number(field)) {
+    if(raw.is_number_unsigned()) return raw.get<std::uint64_t>();
+    if(raw.is_number_integer() && raw.get<std::int64_t>() >= 0) return static_cast<std::uint64_t>(raw.get<std::int64_t>());
+  } else if(context_list(field)) {
+    if(raw.is_array() && std::all_of(raw.begin(), raw.end(), [](auto const& value) { return value.is_string(); })) {
+      std::vector<std::string> values;
+      values.reserve(raw.size());
+      for(auto& value : raw) values.push_back(std::move(value.get_ref<std::string&>()));
+      return values;
+    }
+  } else if(raw.is_string()) {
+    return std::move(raw.get_ref<std::string&>());
+  }
+  return raw;
+}
 struct ContextIdentityRecord {
   std::vector<ContextEntry> fields;
   [[nodiscard]] auto find(ContextField field) const noexcept {
@@ -368,11 +443,25 @@ struct ContextIdentityRecord {
       if(auto* text = std::get_if<std::string>(&entry->value)) return *text;
     return {};
   }
+  [[nodiscard]] std::optional<std::uint64_t> number(ContextField field) const noexcept {
+    auto entry = find(field);
+    if(entry != fields.end())
+      if(auto* number = std::get_if<std::uint64_t>(&entry->value)) return *number;
+    return {};
+  }
+  [[nodiscard]] std::optional<std::vector<std::string>> strings(ContextField field) const {
+    auto entry = find(field);
+    if(entry != fields.end())
+      if(auto* list = std::get_if<std::vector<std::string>>(&entry->value)) return *list;
+    return {};
+  }
   [[nodiscard]] bool truthy(ContextField field) const noexcept {
     auto entry = find(field);
     if(entry == fields.end()) return false;
     if(auto* flag = std::get_if<bool>(&entry->value)) return *flag;
     if(auto* text = std::get_if<std::string>(&entry->value)) return !text->empty();
+    if(auto* number = std::get_if<std::uint64_t>(&entry->value)) return *number != 0;
+    if(auto* list = std::get_if<std::vector<std::string>>(&entry->value)) return !list->empty();
     auto* raw = std::get_if<Json>(&entry->value);
     if(!raw || raw->is_null()) return false;
     if(raw->is_boolean()) return raw->get<bool>();
@@ -438,16 +527,15 @@ inline bool prompt_provenance_kind(std::string_view kind) noexcept {
 inline Status import_context_identity(Message& message) {
   auto& context = message.owner.context;
   for(auto field : context_fields) {
+    // Revision and Checklist detail keys are scoped to actual prompt context.
+    // The same generic names on arbitrary plugin/ordinary records stay opaque.
+    if(context_detail(field) && message.semantic_kind != "pal_prompt_context") continue;
     auto found = message.metadata.find(context_field_key(field));
     if(found == message.metadata.end()) continue;
     if(context.contains(field)) return Error{ErrorKind::schema, "duplicate context identity record"};
     auto raw = std::move(*found);
     message.metadata.erase(found);
-    ContextValue value;
-    if(field == ContextField::authored && raw.is_boolean()) value = raw.get<bool>();
-    else if(field != ContextField::authored && raw.is_string()) value = std::move(raw.get_ref<std::string&>());
-    else value = std::move(raw);
-    context.fields.push_back({field, std::move(value)});
+    context.fields.push_back({field, import_context_value(field, std::move(raw))});
   }
   std::sort(context.fields.begin(), context.fields.end(), [](auto const& a, auto const& b) { return a.field < b.field; });
   return {};
@@ -771,16 +859,21 @@ struct MessageView {
   [[nodiscard]] bool valid_owner_context() const noexcept {
     return metadata.read_message([](Message const& message) {
       if(message.owner.context_projection &&
-         (!message.owner.context.fields.empty() ||
-          std::any_of(context_fields.begin(), context_fields.end(), [&](auto field) { return message.metadata.contains(context_field_key(field)); })))
+         (!message.owner.context.fields.empty() || std::any_of(context_fields.begin(), context_fields.end(), [&](auto field) {
+           return (!context_detail(field) || message.semantic_kind == "pal_prompt_context") && message.metadata.contains(context_field_key(field));
+         })))
         return false;
       std::set<ContextField> seen;
       for(auto const& entry : message.owner.context.fields) {
         auto key = context_field_key(entry.field);
         if(!key || !seen.insert(entry.field).second || message.metadata.contains(key) || entry.value.valueless_by_exception()) return false;
-        if((entry.field == ContextField::authored && std::holds_alternative<std::string>(entry.value)) ||
-           (entry.field != ContextField::authored && std::holds_alternative<bool>(entry.value)))
-          return false;
+        if(context_detail(entry.field) && message.semantic_kind != "pal_prompt_context") return false;
+        if(!std::holds_alternative<Json>(entry.value)) {
+          if(context_boolean(entry.field) != std::holds_alternative<bool>(entry.value) ||
+             context_number(entry.field) != std::holds_alternative<std::uint64_t>(entry.value) ||
+             context_list(entry.field) != std::holds_alternative<std::vector<std::string>>(entry.value))
+            return false;
+        }
       }
       return true;
     });

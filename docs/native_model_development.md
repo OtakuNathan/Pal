@@ -111,7 +111,7 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 
 上一版 IR SONAME 34 / Model Host SONAME 151 / image ABI 97 将最后一个 wire metadata alias `preserve_replay_for_output_recovery` 迁为 `RecoveryReplay` 强类型策略事实（absent/preserve/malformed）；hook 的 `protocol_tool_inventory_adapted` 属于 owner 回执。旧 JSON 拼写仅留在兼容导入/导出，真实恢复仍需精确 endpoint/model/shape replay 绑定、允许的 response hook 及活动区间，非法恢复事实在提交前拒绝。Model MetadataView 不再枚举任何本地 key，Shape 不按无关 owner 字段准入；旧 detached all-record export 保留数据用于回归/持久化，不是模型投影。
 
-当前 IR SONAME 35 / Model Host SONAME 152 / image ABI 98：历史上下文身份
+上一版 IR SONAME 35 / Model Host SONAME 152 / image ABI 98：历史上下文身份
 （`pal_authored`、`scope_turn_id`、`context_key`、`context_kind`、
 `history_fact`、`source_tool_call_id`、`source_tool_name`）由稀疏的
 `MessageOwnerRecord::context` 持有。History visibility、Prompt 和缓存策略
@@ -120,6 +120,14 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 不规范旧值）；正常 user 文本不能因附带这些本地字段而被 shape 准入拒绝。
 真正的 scoped context、replay 和记录身份完整性检查仍然有效。来源标识是历史
 provenance，不授予工具权限。所有 image 必须与新 ABI 一起重建。
+
+当前 IR SONAME 36 / Model Host SONAME 153 / image ABI 99 将实际
+`pal_prompt_context` 的 revision、撤回、标题、动作、event identity，以及 Checklist
+的 active、remaining list/count 同时收归该 Owner Record。数值和列表使用真实类型；
+非规范旧数据只在 converter 的 opaque 分支保存。仅实际 Prompt context 解释这些
+详细字段，同名普通插件数据继续作为独立的 opaque owner annotation。Checklist
+恢复和动态 Prompt context 写入不再通过 message metadata key 查询或组装 JSON；
+历史原字段依然可完整导出。此 ABI 必须整体重建，不允许混装旧 image。
 
 ## 6. JSON parse/DFA 到底怎样构建
 

@@ -10343,3 +10343,33 @@ actual ABI 98 bundle. No new native topology or C++ business operation.
 The existing native insert declaration and legacy flag-based add are not
 yet one public configuration contract; the full resident graph remains
 unadmitted. No activation or push.
+
+### Actual Prompt context revision and Checklist facts use typed History records
+
+The existing sparse context record now also owns revision/replacement,
+withdrawal, title/action, event identity and historical Checklist
+active/remaining/count on actual Prompt-context messages. Canonical
+numbers use uint64, remaining steps use a string vector, and old
+noncanonical spellings remain lossless opaque values at import/export.
+The actual Prompt planner constructs those entries directly; Checklist
+history observation consumes typed facts without looking up message
+metadata JSON keys or reparsing its saved remaining list. The existing
+absent-list, malformed-list, count-only reminder and closure distinction
+is preserved. An arbitrary non-context annotation with a checklist-like
+name is not interpreted as a real Checklist history fact. Other
+semantically unrelated extension records with the same keys remain
+opaque. No change to tool authority or lifecycle topology.
+
+Coherent exception-disabled Lease-checked Release build, with real
+executable NEEDED entries for IR SONAME 36 and Model Host SONAME 153;
+matching image ABI 99. 91 IR cases, 7 native CTests, 58 stream/cold
+History cases, all four actual Shape metadata/L-cache selection fixtures,
+and the independent legacy/common Native Checklist dogfood passed:
+161 distinct focused checks, no skips. The new fixture varies actual
+Prompt-context revision and list facts; stable semantic body bytes are
+identical and same-selection frozen L is reused. Changing the selection
+itself deliberately invalidates the cache; the initial test assumption
+of reuse across that change was corrected. The Checklist fixture ran
+under unsuppressed Valgrind and the two common Resident processes
+reported zero definite/indirect/possible losses and zero access errors.
+No production activation, push or full-release claim.

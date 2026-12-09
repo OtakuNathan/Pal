@@ -344,6 +344,21 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
     assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
     assert rows[3]["reused"] >= 100_000 and rows[3]["sealed"] < 10_000
 
+    # A real Prompt context carries its own historical revision and
+    # Checklist facts. Neither the original nor a new annotation is wire.
+    context = replace(user, semantic_kind="pal_prompt_context",
+                      metadata={"pal_authored": True, "scope_turn_id": "turn",
+                                "source_revision": 1, "checklist_active": True,
+                                "remaining": ["one"], "remaining_count": 1})
+    revised = replace(context, metadata={**context.metadata, "source_revision": 2,
+                                        "remaining": ["one", "two"], "remaining_count": 2})
+    rows, bodies = exchange(build, shape, [
+        step((context,)), step(model=False), step(), step(), step((revised,)), step(model=False),
+    ])
+    assert [row["admissions"] for row in rows] == [1] * 6
+    assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
+    assert rows[3]["reused"] >= 100_000 and rows[3]["sealed"] < 10_000
+
     # Typed conversation owner data is excluded independently of the
     # legacy metadata selection. Generic model-view annotations are local.
     conversation = replace(user, metadata={"conversation_timestamp": "local only", "continuity_id": "seed",

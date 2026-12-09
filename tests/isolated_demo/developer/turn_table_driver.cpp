@@ -794,6 +794,41 @@ void prompt_text_digest() {
   candidate.body_parts.emplace_back(ir::Text{std::string("\xc0\x80", 2)});
   check(std::holds_alternative<pc::Failure>(digest.hash(candidate)));
 }
+void typed_checklist_history_details() {
+  namespace pc = prompt_context;
+  auto fact = [](ir::Json payload, std::string kind = "pal_prompt_context") {
+    ir::Message message;
+    message.role = ir::Role::user;
+    message.message_id = "typed-checklist";
+    message.semantic_kind = std::move(kind);
+    message.parts.emplace_back(ir::Text{"historical checklist fact"});
+    message.metadata = std::move(payload);
+    message.metadata["history_fact"] = "checklist";
+    message.metadata["scope_turn_id"] = "turn";
+    auto imported = ir::NativeValues::seal_messages({std::move(message)});
+    check(std::holds_alternative<ir::MessageBatch>(imported));
+    return std::get<ir::MessageBatch>(std::move(imported));
+  };
+  pc::ChecklistView view;
+  auto full = fact({{"checklist_active", true}, {"remaining", ir::Json::array({"one", "two"})}, {"remaining_count", 2}});
+  auto const& message = (*full)[0];
+  check(message.metadata.empty());
+  check(message.owner.context.number(ir::ContextField::remaining_count) == 2);
+  view.observe(message, "turn");
+  check(view.active == true && view.reminder_seen && view.remaining == std::vector<std::string>{"one", "two"});
+  auto short_fact = fact({{"checklist_active", true}, {"remaining_count", 2}});
+  view.observe((*short_fact)[0], "other");
+  check(view.remaining == std::vector<std::string>{"one", "two"});
+  auto unrelated = fact({{"checklist_active", false}}, "ordinary");
+  view.observe((*unrelated)[0], "other");
+  check(view.active == true && view.remaining == std::vector<std::string>{"one", "two"});
+  auto malformed = fact({{"checklist_active", true}, {"remaining", ir::Json::array({"one", 2})}});
+  view.observe((*malformed)[0], "other");
+  check(view.active == true && !view.remaining);
+  auto closed = fact({{"checklist_active", false}, {"remaining", ir::Json::array()}});
+  view.observe((*closed)[0], "other");
+  check(view.active == false && view.remaining == std::vector<std::string>{});
+}
 void prompt_plan_publication() {
   namespace pc = prompt_context;
   TurnTable table;
@@ -1639,6 +1674,7 @@ int main(int argc, char** argv) {
   effort_opening_publication();
   interjection_publication();
   prompt_text_digest();
+  typed_checklist_history_details();
   prompt_plan_publication();
   record_actions();
 

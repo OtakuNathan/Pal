@@ -326,15 +326,6 @@ inline std::optional<std::vector<std::string>> remaining_plan(ir::Json const& pl
   }
   return remaining;
 }
-inline std::optional<std::vector<std::string>> remaining_fact(ir::Json const& value) {
-  if(!value.is_array()) return {};
-  std::vector<std::string> result;
-  for(auto const& item : value) {
-    if(!item.is_string()) return {};
-    result.push_back(item.get<std::string>());
-  }
-  return result;
-}
 inline bool counts_match(ir::Json const& data, std::size_t size) noexcept {
   auto const& total = field(data, "total");
   auto const& done = field(data, "done");
@@ -364,12 +355,13 @@ struct ChecklistView {
     active.reset();
   }
   void observe(ir::Message const& message, std::string_view turn_id) {
-    if(message.owner.context.text(ir::ContextField::history_fact) == "checklist") {
+    if(message.semantic_kind == context_kind && message.owner.context.text(ir::ContextField::history_fact) == "checklist") {
       reminder_seen |= message.owner.context.text(ir::ContextField::scope_turn) == turn_id;
-      active = truth(message.metadata, "checklist_active");
-      if(message.metadata.contains("remaining")) remaining = remaining_fact(field(message.metadata, "remaining"));
+      auto const& context = message.owner.context;
+      active = context.truthy(ir::ContextField::checklist_active);
+      if(context.contains(ir::ContextField::remaining)) remaining = context.strings(ir::ContextField::remaining);
       else if(!*active) remaining = std::vector<std::string>{};
-      else if(remaining && number(message.metadata, "remaining_count") != remaining->size()) remaining.reset();
+      else if(remaining && context.number(ir::ContextField::remaining_count) != remaining->size()) remaining.reset();
     }
     for(auto const& part : message.parts) {
       if(auto* call = std::get_if<ir::ToolCall>(&part)) {
@@ -625,10 +617,15 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
     message.owner.context.fields = {{ir::ContextField::authored, true},
                                     {ir::ContextField::scope_turn, std::string(turn_id)},
                                     {ir::ContextField::key, item.key},
-                                    {ir::ContextField::kind, std::string(item.kind == Kind::event ? "event" : "state")}};
-    message.metadata = {{"source_revision", revision}, {"withdrawn", item.withdrawn}, {"context_title", title}, {"context_action", action}};
-    if(item.kind == Kind::event) message.metadata["event_id"] = item.event_id;
-    if(!previous.is_null()) message.metadata["replaces_revision"] = field(previous, "revision");
+                                    {ir::ContextField::kind, std::string(item.kind == Kind::event ? "event" : "state")},
+                                    {ir::ContextField::source_revision, revision},
+                                    {ir::ContextField::withdrawn, item.withdrawn},
+                                    {ir::ContextField::title, title},
+                                    {ir::ContextField::action, std::string(action)}};
+    if(item.kind == Kind::event) message.owner.context.fields.push_back({ir::ContextField::event_id, item.event_id});
+    if(!previous.is_null())
+      message.owner.context.fields.push_back(
+          {ir::ContextField::replaces_revision, ir::import_context_value(ir::ContextField::replaces_revision, field(previous, "revision"))});
     plan.additions.push_back(std::move(message));
     if(item.kind == Kind::state)
       sources[item.key] = {{"digest", hash},
@@ -670,7 +667,7 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
       auto const& message = (*active)[position];
       if(!excluded.contains(message.message_id)) view.observe(message, turn_id);
     }
-    auto fact = [&](std::string value, ir::Json metadata) -> std::optional<Failure> {
+    auto fact = [&](std::string value, std::vector<ir::ContextEntry> details) -> std::optional<Failure> {
       auto identity = next_id(state, turn_id);
       if(auto* error = std::get_if<Failure>(&identity)) return *error;
       ir::Message message;
@@ -683,13 +680,14 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
                                       {ir::ContextField::history_fact, std::string("checklist")},
                                       {ir::ContextField::scope_turn, std::string(turn_id)},
                                       {ir::ContextField::kind, std::string("fact")}};
-      for(auto it = metadata.begin(); it != metadata.end(); ++it) message.metadata[it.key()] = std::move(*it);
+      for(auto& entry : details) message.owner.context.fields.push_back(std::move(entry));
       plan.additions.push_back(std::move(message));
       return {};
     };
     auto const& checklist = *input.checklist;
     if(!checklist.active && view.active == true) {
-      if(auto error = fact("Checklist closed.", {{"checklist_active", false}, {"remaining", ir::Json::array()}})) return *error;
+      if(auto error = fact("Checklist closed.", {{ir::ContextField::checklist_active, false}, {ir::ContextField::remaining, std::vector<std::string>{}}}))
+        return *error;
     } else if(checklist.active) {
       auto count = checklist.remaining.size();
       auto reminder = "Checklist: " + std::to_string(count) + " unfinished steps.";
@@ -699,9 +697,14 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
           if(i) reminder += '\n';
           reminder += "- " + checklist.remaining[i];
         }
-        if(auto error = fact(std::move(reminder), {{"checklist_active", true}, {"remaining", checklist.remaining}, {"remaining_count", count}})) return *error;
+        if(auto error = fact(std::move(reminder), {{ir::ContextField::checklist_active, true},
+                                                   {ir::ContextField::remaining, checklist.remaining},
+                                                   {ir::ContextField::remaining_count, static_cast<std::uint64_t>(count)}}))
+          return *error;
       } else if(!view.reminder_seen && !truth(state, "initialized")) {
-        if(auto error = fact(std::move(reminder), {{"checklist_active", true}, {"remaining_count", count}})) return *error;
+        if(auto error =
+               fact(std::move(reminder), {{ir::ContextField::checklist_active, true}, {ir::ContextField::remaining_count, static_cast<std::uint64_t>(count)}}))
+          return *error;
       }
     }
   }

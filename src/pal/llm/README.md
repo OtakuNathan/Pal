@@ -81,6 +81,14 @@ on ordinary user messages cannot cause model admission failure. Context
 provenance and actual replay/semantic validity remain distinct concerns;
 the source identity does not grant tool authority.
 
+The context record also owns actual Prompt-context revision, withdrawal,
+title/action, event identity and Checklist active/list/count facts
+(IR SONAME 36 / Model Host SONAME 153 / image ABI 99). Numeric revision
+and count use uint64, Checklist remaining uses a typed string vector.
+The old JSON spellings are durable record compatibility, not History
+business queries. Coincidentally named extension keys on other message
+kinds remain opaque, and do not participate in Checklist restoration.
+
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding
 policy, not a second model-name/URL preset table in Python. The facade
