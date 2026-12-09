@@ -35,6 +35,9 @@ class MemoryPluginRepository:
 
     def set_enabled(self, plugin_id, enabled):
         self.rows[plugin_id].enabled = enabled
+        # Match the actual portable repository's disabled projection.
+        if not enabled:
+            self.rows[plugin_id].last_load_status = "disabled"
         return self.rows[plugin_id]
 
     def set_load_status(self, plugin_id, *, status, error_text=None):
@@ -42,9 +45,16 @@ class MemoryPluginRepository:
         self.rows[plugin_id].last_error = error_text
 
 
-@pytest.fixture(params=["first_party", "third_party"])
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.fixture(params=[("first_party", False), ("third_party", False),
+                        ("first_party", True), ("third_party", True)],
+                ids=["first-party-portable", "third-party-portable", "first-party-native", "third-party-native"])
 def staged_plugin(tmp_path, monkeypatch, request):
-    root = (tmp_path / "builtin" if request.param == "first_party"
+    source_kind, use_native = request.param
+    native = request.getfixturevalue("native_module") if use_native else None
+    root = (tmp_path / "builtin" if source_kind == "first_party"
             else tmp_path / "plugins" / "community")
     _write_plugin(root, "publication_test")
     source = root / "publication_test_runtime.py"
@@ -52,22 +62,34 @@ def staged_plugin(tmp_path, monkeypatch, request):
         "        return handle", "        scope.subscribe_core_events()\n        return handle"))
     monkeypatch.syspath_prepend(str(root))
     core = build_core()
+    data = db = None
+    if native is not None:
+        from pal.plugins.native_data import NativePluginDataFactory
+        from tests.test_native_plugin_data import setup_db
+        db = setup_db(tmp_path)
+        data = NativePluginDataFactory(native)(db.db_path)
     host = PluginHost(context=core.context, runtime_root=tmp_path,
                       builtin_root=tmp_path / "builtin", services={"ledger": []},
-                      third_party_repository=MemoryPluginRepository())
+                      third_party_repository=MemoryPluginRepository(), native_data=data)
     host.rescan()
-    yield host, core, root
-    host.shutdown()
+    try:
+        yield host, core, root
+        host.shutdown()
+    finally:
+        if data is not None:
+            data.close()
+        if db is not None:
+            db.close()
 
 
-def assert_rolled_back(host, core):
+def assert_rolled_back(host, core, load_status="load_failed"):
     assert "publication_test" not in host.generations
     assert "publication_test" not in host.first_party_handles
     assert "publication_test" not in host.third_party_handles
     assert core.context.module_registry.get("publication_test") is None
     record = host._record("publication_test")
     assert not record.attached
-    assert record.last_load_status == "load_failed"
+    assert record.last_load_status == load_status
 
 
 @pytest.mark.parametrize("cleanup_blocked", [False, True])
@@ -115,8 +137,9 @@ def test_cancelled_enable_restores_disabled_setting(staged_plugin):
     ).replace("        return handle", "        raise asyncio.CancelledError('start cancelled')"))
     with pytest.raises(asyncio.CancelledError, match="start cancelled"):
         host.enable("publication_test")
-    assert not host._record("publication_test").enabled
-    assert_rolled_back(host, core)
+    record = host._record("publication_test")
+    assert not record.enabled
+    assert_rolled_back(host, core, "disabled" if record.source == "third_party" else "load_failed")
 
 
 def test_detach_import_cleanup_failure_retains_retry_owner(staged_plugin):
@@ -365,6 +388,10 @@ def test_pending_rollback_blocks_dependents_and_disable_until_reload_cleans(stag
         "    def start(self, scope):\n        scope.defer(self.ledger[0])"))
     with patch.object(host, "_publish_module_capabilities", side_effect=RuntimeError("publication failed")):
         assert host.attach("publication_test")["status"] == RuntimeStatus.ERROR
+    if host._membership is not None:
+        receipt = host._membership._owner.lookup("publication_test")
+        assert receipt[0] == 0 and receipt[1] == 2 and receipt[2] and receipt[3] == 0
+        assert "publication_test" in host._pending_rollbacks and "publication_test" not in host.generations
     assert host.attach("publication_dependent")["status"] == RuntimeStatus.ERROR
     assert core.context.module_registry.get("publication_dependent") is None
     assert host.disable("publication_test")["status"] == RuntimeStatus.ERROR
@@ -372,6 +399,7 @@ def test_pending_rollback_blocks_dependents_and_disable_until_reload_cleans(stag
     assert attempts == ["cleanup"] * 2
     blocked = False
     assert host.reattach("publication_test")["status"] == RuntimeStatus.OK
+    assert host.generations["publication_test"].number == 1
     assert attempts == ["cleanup"] * 3
     assert host.attach("publication_dependent")["status"] == RuntimeStatus.OK
     assert host.detach("publication_test")["status"] == RuntimeStatus.OK

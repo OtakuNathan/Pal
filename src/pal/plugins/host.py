@@ -10,7 +10,7 @@ import tomllib
 from pal.packages import installed_environment
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping, cast
 
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerResult, lifecycle_owner_not_found
 from pal.core.module_registry import ModuleHandle
@@ -34,6 +34,7 @@ from pal.plugins.contracts import (
 from pal.plugins.lifecycle import PluginGeneration, PluginScope, _run_awaitable
 from pal.plugins.repository import PluginBundleRepository
 from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings, GraphNode
+from pal.plugins.native_membership import NativePluginMembership, Rollback
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -109,9 +110,9 @@ class PluginHost:
     first_party_records: dict[str, PluginRecord] = field(default_factory=dict)
     first_party_handles: dict[str, ModuleHandle] = field(default_factory=dict)
     third_party_handles: dict[str, ModuleHandle] = field(default_factory=dict)
-    generations: dict[str, PluginGeneration] = field(default_factory=dict)
+    generations: Mapping[str, PluginGeneration] = field(default_factory=dict)
     # An unsuccessful start can own resources before it returns a module handle.
-    _pending_rollbacks: dict[str, tuple[PluginScope | None, PluginRecord]] = field(default_factory=dict)
+    _pending_rollbacks: Mapping[str, Rollback] = field(default_factory=dict)
     manifests: dict[str, PluginManifest] = field(default_factory=dict)
     module_to_plugin: dict[str, str] = field(default_factory=dict)
     owner_id: str = "plugins"
@@ -123,6 +124,7 @@ class PluginHost:
     _management_handle: ModuleHandle | None = None
     _attaching: set[str] = field(default_factory=set)
     native_data: NativePluginData | None = field(default=None, repr=False)
+    _membership: NativePluginMembership | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -132,6 +134,11 @@ class PluginHost:
         else:
             self.third_party_repository = self.native_data.repository
             self.settings = self.native_data.preferences
+            if self.generations or self._pending_rollbacks:
+                raise RuntimeError("native plugin membership requires an empty initial host")
+            self._membership = self.native_data.membership()
+            self.generations = self._membership.generations
+            self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
             self.builtin_root = self.runtime_root / "plugins" / "_builtin"
         self.context.lifecycle_owner_registry.register_owner(self)
@@ -918,6 +925,33 @@ class PluginHost:
         finally:
             self._attaching.discard(plugin_id)
 
+    def _bind_generation(self, plugin_id: str, instance: object, scope: PluginScope,
+                         handle: ModuleHandle) -> PluginGeneration:
+        if self._membership is not None:
+            return self._membership.bind_generation(plugin_id, instance, scope, handle)
+        self._generation_counter += 1
+        generation = PluginGeneration(self._generation_counter, instance, scope, handle)
+        cast(dict[str, PluginGeneration], self.generations)[plugin_id] = generation
+        return generation
+
+    def _retain_rollback(self, plugin_id: str, rollback: Rollback) -> None:
+        if self._membership is not None:
+            self._membership.retain_rollback(plugin_id, rollback)
+        else:
+            cast(dict[str, Rollback], self._pending_rollbacks)[plugin_id] = rollback
+
+    def _release_generation(self, plugin_id: str, generation: PluginGeneration) -> None:
+        if self._membership is not None:
+            self._membership.release_generation(plugin_id, generation)
+        else:
+            cast(dict[str, PluginGeneration], self.generations).pop(plugin_id)
+
+    def _release_rollback(self, plugin_id: str, rollback: Rollback) -> None:
+        if self._membership is not None:
+            self._membership.release_rollback(plugin_id, rollback)
+        else:
+            cast(dict[str, Rollback], self._pending_rollbacks).pop(plugin_id)
+
     def _attach_plugin(self, plugin_id: str) -> str:
         if plugin_id in self._pending_rollbacks:
             return RuntimeStatus.ERROR
@@ -993,9 +1027,7 @@ class PluginHost:
             self._restore_control_action_handlers(handle)
             if handle.control_command_lease is not None:
                 scope.defer(handle.control_command_lease.close)
-            self._generation_counter += 1
-            generation = PluginGeneration(self._generation_counter, instance, scope, handle)
-            self.generations[plugin_id] = generation
+            generation = self._bind_generation(plugin_id, instance, scope, handle)
             target = self.first_party_handles if record.source == PLUGIN_SOURCE_FIRST_PARTY else self.third_party_handles
             target[plugin_id] = handle
             self._bind_plugin_module(plugin_id, handle)
@@ -1010,7 +1042,7 @@ class PluginHost:
             errors.extend(self._rollback_plugin_scope(plugin_id, scope, record))
             status = PLUGIN_STATUS_LOAD_FAILED
             if generation is None and len(errors) > 1:
-                self._pending_rollbacks[plugin_id] = (scope, replace(record, config=dict(record.config)))
+                self._retain_rollback(plugin_id, (scope, replace(record, config=dict(record.config))))
                 status = PLUGIN_STATUS_CLEANUP_FAILED
             if generation is not None and self.generations.get(plugin_id) is generation:
                 # Replay/subscription callbacks need the staged generation in the
@@ -1022,7 +1054,7 @@ class PluginHost:
                     generation.cleanup_started = True
                     status = PLUGIN_STATUS_CLEANUP_FAILED
                 else:
-                    self.generations.pop(plugin_id)
+                    self._release_generation(plugin_id, generation)
                     for handles in (self.first_party_handles, self.third_party_handles):
                         if handles.get(plugin_id) is generation.handle:
                             handles.pop(plugin_id)
@@ -1137,7 +1169,7 @@ class PluginHost:
                                 error="\n".join(errors))
                 return RuntimeStatus.ERROR
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self._pending_rollbacks.pop(plugin_id)
+            self._release_rollback(plugin_id, pending)
             return RuntimeStatus.OK
         generation = self.generations.get(plugin_id)
         record = self._record(plugin_id)
@@ -1155,7 +1187,7 @@ class PluginHost:
                                 error="\n".join(errors))
                 return RuntimeStatus.ERROR
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self.generations.pop(plugin_id)
+            self._release_generation(plugin_id, generation)
             self.first_party_handles.pop(plugin_id, None)
             self.third_party_handles.pop(plugin_id, None)
             return RuntimeStatus.OK
@@ -1190,7 +1222,7 @@ class PluginHost:
             return RuntimeStatus.ERROR
         try:
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self.generations.pop(plugin_id, None)
+            self._release_generation(plugin_id, generation)
             self.first_party_handles.pop(plugin_id, None)
             self.third_party_handles.pop(plugin_id, None)
             return RuntimeStatus.OK

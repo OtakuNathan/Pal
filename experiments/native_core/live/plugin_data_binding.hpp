@@ -2,9 +2,26 @@
 #include "../config/plugin_data_lane.hpp"
 #include "../config/plugin_dependency.hpp"
 #include "../config/plugin_registration.hpp"
+#include "../config/plugin_membership.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
+class PluginMembership {
+  using Value = ::pal::native_v1::config::plugin_membership::Owner;
+  using Receipt = ::pal::native_v1::config::plugin_membership::Receipt;
+  using View = ::pal::native_v1::config::plugin_membership::View;
+  Value owner_;
+  bool compatible_;
+  static constexpr auto unavailable = ::pal::native_v1::config::plugin_membership::Code::unavailable;
+
+public:
+  explicit PluginMembership(unsigned version) noexcept : compatible_(version == 1) {}
+  Receipt lookup(std::string id) const { return compatible_ ? owner_.lookup(std::move(id)) : Receipt{unavailable}; }
+  View read() const { return compatible_ ? owner_.read() : View{unavailable}; }
+  Receipt claim(::pal::native_v1::config::plugin_membership::Claim value) { return compatible_ ? owner_.claim(std::move(value)) : Receipt{unavailable}; }
+  Receipt release(::pal::native_v1::config::plugin_membership::Release value) { return compatible_ ? owner_.release(std::move(value)) : Receipt{unavailable}; }
+};
+
 class PluginRegistration {
   using Value = ::pal::native_v1::config::plugin_registration::Owner;
   using Receipt = ::pal::native_v1::config::plugin_registration::Receipt;

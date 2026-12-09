@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_MEMBERSHIP_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="membership contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_MEMBERSHIP_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_REGISTRATION_ENABLED", 0)
     with pytest.raises(RuntimeError, match="registration contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -286,3 +290,115 @@ def test_native_registration_matches_every_legacy_transition(factory, native_mod
     finally:
         data.close()
         db.close()
+
+
+def test_native_membership_exact_receipt_and_cleanup_debt(native_module, caplog):
+    from types import SimpleNamespace
+    from pal.core.registration_state import RegistrationEvent as E, RegistrationPhase as S, RegistrationState
+    from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
+    from pal.plugins.native_membership import NativePluginMembership
+
+    raw = native_module.PluginMembership(1)
+    real = raw
+    class LostReceipt:
+        lose_claim = True
+        lose_release = True
+        def read(self):
+            return real.read()
+        def lookup(self, identity):
+            return real.lookup(identity)
+        def claim(self, command):
+            result = real.claim(command)
+            if self.lose_claim:
+                self.lose_claim = False
+                raise RuntimeError("fixture lost claim receipt")
+            return result
+        def release(self, command):
+            result = real.release(command)
+            if self.lose_release and result[0] == 0:
+                self.lose_release = False
+                raise RuntimeError("fixture lost release receipt")
+            return result
+
+    roster = NativePluginMembership(LostReceipt())
+    def closed_scope():
+        return SimpleNamespace(registration=RegistrationState(S.CLOSED))
+    first_scope = SimpleNamespace(registration=RegistrationState(S.PUBLISHING))
+    first = roster.bind_generation("a", object(), first_scope, ModuleHandle("a", MODULE_TIER_DETACHABLE))
+    assert first.number == 1 and roster.generations["a"] is first
+    with pytest.raises(RuntimeError, match="code=6"):
+        roster.release_generation("a", first)
+    assert roster.generations["a"] is first
+    with pytest.raises(RuntimeError, match="code=2"):
+        roster.retain_rollback("a", (None, object()))
+    first_scope.registration.begin_retirement(owns_registration=False)
+    first_scope.registration.advance(E.CLOSE, owns_registration=False)
+    roster.release_generation("a", first)
+    assert not roster.generations and "Recovered exact native plugin membership" in caplog.text
+    rollback = (closed_scope(), object())
+    roster.retain_rollback("b", rollback)
+    second = roster.bind_generation("a", object(), closed_scope(), ModuleHandle("a", MODULE_TIER_DETACHABLE))
+    assert second.number == 2 and tuple(roster.generations) == ("a",)
+    assert roster.rollbacks["b"] is rollback
+    with pytest.raises(RuntimeError, match="exact payload"):
+        roster.release_generation("a", first)
+    assert roster.generations["a"] is second
+    roster.release_rollback("b", rollback)
+    roster.release_generation("a", second)
+    assert raw.read() == (0, ()) and not roster._payloads
+    with pytest.raises(RuntimeError, match="initial receipt mismatch"):
+        NativePluginMembership(native_module.PluginMembership(0))
+    # The adapter's projection is a borrowed view, not a reference cycle
+    # that prolongs the lifetime of the native membership owner.
+    from weakref import ref
+    view = roster.generations
+    borrowed = ref(roster)
+    del roster
+    assert borrowed() is None
+    with pytest.raises(RuntimeError, match="owner retired"):
+        list(view)
+
+
+
+def test_native_membership_raw_order_and_stale_ticket(native_module):
+    owner = native_module.PluginMembership(1)
+    a = owner.claim(("a", 1, 1))
+    assert a == (0, 1, 1, 1, 1)
+    assert owner.claim(("a", 2, 2)) == (2, 1, 1, 1, 1)
+    assert owner.claim(("b", 2, 2)) == (0, 2, 2, 0, 2)
+    assert owner.claim(("c", 1, 3)) == (0, 1, 3, 2, 3)
+    assert owner.release(("a", 1, 1, False)) == (6, 1, 1, 1, 1)
+    assert owner.release(("a", 1, 1, True)) == a
+    assert owner.claim(("a", 1, 4)) == (0, 1, 4, 3, 4)
+    assert owner.release(("a", 1, 1, True)) == (3, 1, 4, 3, 4)
+    assert owner.read() == (0, (("b", 2, 2, 0, 2), ("c", 1, 3, 2, 3), ("a", 1, 4, 3, 4)))
+    with pytest.raises(TypeError, match="argument conversion failed"):
+        owner.release(("a", 1, 4, 1))
+
+
+def test_native_membership_unconfirmed_claim_keeps_opaque_binding(native_module):
+    from pal.plugins.native_membership import NativePluginMembership
+    from pal.core.registration_state import RegistrationState
+    from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
+    from types import SimpleNamespace
+
+    real = native_module.PluginMembership(1)
+
+    class Lost:
+        def read(self):
+            return real.read()
+        def lookup(self, identity):
+            raise RuntimeError("fixture receipt unavailable")
+        def claim(self, value):
+            assert real.claim(value)[0] == 0
+            raise RuntimeError("fixture claim receipt lost")
+        def release(self, value):
+            raise AssertionError("must not blindly release")
+
+    roster = NativePluginMembership(Lost())
+    scope = SimpleNamespace(registration=RegistrationState())
+    with pytest.raises(RuntimeError, match="claim receipt lost"):
+        roster.bind_generation("x", object(), scope, ModuleHandle("x", MODULE_TIER_DETACHABLE))
+    assert len(roster._payloads) == 1 and real.lookup("x")[1] == 1
+    with pytest.raises(RuntimeError, match="remains unconfirmed"):
+        list(roster.generations)

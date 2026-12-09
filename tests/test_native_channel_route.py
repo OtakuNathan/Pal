@@ -215,6 +215,14 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             from pal.plugins.native_data import NativeRegistrationState
             from pal.core.registration_state import RegistrationPhase
             assert handle.plugin_host.generations
+            membership = handle.plugin_host._membership
+            assert membership is not None and handle.plugin_host.generations is membership.generations
+            assert handle.plugin_host._pending_rollbacks is membership.rollbacks
+            assert handle.plugin_host._generation_counter == 0
+            code, members = membership._owner.read()
+            assert code == 0
+            assert {name: number for name, kind, _, number, _ in members if kind == 1} == {
+                name: item.number for name, item in handle.plugin_host.generations.items()}
             assert all(isinstance(item.scope.registration, NativeRegistrationState) and
                        item.scope.registration.phase is RegistrationPhase.ACTIVE
                        for item in handle.plugin_host.generations.values())

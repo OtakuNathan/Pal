@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
 from pal.core.registration_state import RegistrationEvent, RegistrationPhase
+from pal.plugins.native_membership import MembershipOwner, NativePluginMembership
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -79,6 +80,8 @@ class _Module(Protocol):
     PLUGIN_DATA_ENABLED: int
     PLUGIN_GRAPH_ENABLED: int
     PLUGIN_REGISTRATION_ENABLED: int
+    PLUGIN_MEMBERSHIP_ENABLED: int
+    def PluginMembership(self, version: int) -> MembershipOwner: ...
     def PluginRegistration(self, version: int) -> _RegistrationOwner: ...
     def PluginData(self, path: str) -> _Owner: ...
 
@@ -113,10 +116,17 @@ def _check(status: Status, *, write: bool = False) -> None:
 
 
 class NativePluginData:
-    def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner]) -> None:
+    def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner],
+                 membership_factory: Callable[[int], MembershipOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
         self._registration_factory = registration_factory
+        self._membership_factory = membership_factory
+
+    def membership(self) -> NativePluginMembership:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativePluginMembership(self._membership_factory(1))
 
     def registration(self) -> NativeRegistrationState:
         if self.closed:
@@ -238,5 +248,9 @@ class NativePluginDataFactory:
             lambda: ((native.PLUGIN_REGISTRATION_ENABLED,), native.PluginRegistration),
             (1,), "native plugin registration contract unavailable")
 
+        self._membership_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_MEMBERSHIP_ENABLED,), native.PluginMembership),
+            (1,), "native plugin membership contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
-        return NativePluginData(self._factory(str(database.resolve())), self._registration_factory)
+        return NativePluginData(self._factory(str(database.resolve())), self._registration_factory, self._membership_factory)

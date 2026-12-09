@@ -1,6 +1,46 @@
 #pragma once
 namespace portal {
 namespace plugin_data = ::pal::native_v1::config::plugin_data;
+namespace plugin_membership = ::pal::native_v1::config::plugin_membership;
+template <> struct py_backend::converter<plugin_membership::Claim> {
+  static optional<plugin_membership::Claim> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)), payload = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!id || !kind || *kind < 1 || *kind > 2 || !payload) return {};
+    return plugin_membership::Claim{std::move(*id), static_cast<plugin_membership::Kind>(*kind), *payload};
+  }
+};
+template <> struct py_backend::converter<plugin_membership::Release> {
+  static optional<plugin_membership::Release> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4) || !PyBool_Check(PyTuple_GET_ITEM(raw, 3))) return {};
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)), ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!id || !kind || *kind < 1 || *kind > 2 || !ticket) return {};
+    return plugin_membership::Release{std::move(*id), static_cast<plugin_membership::Kind>(*kind), *ticket, PyTuple_GET_ITEM(raw, 3) == Py_True};
+  }
+};
+template <> struct py_backend::converter<plugin_membership::Receipt> {
+  static PyObject* to(context_t&, plugin_membership::Receipt value) {
+    return history_py_detail::checked(Py_BuildValue("(iiKKK)", static_cast<int>(value.code), static_cast<int>(value.kind),
+                                                    static_cast<unsigned long long>(value.ticket), static_cast<unsigned long long>(value.generation),
+                                                    static_cast<unsigned long long>(value.payload)));
+  }
+};
+template <> struct py_backend::converter<plugin_membership::View> {
+  static PyObject* to(context_t& ctx, plugin_membership::View value) {
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.rows.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.rows.size(); ++i) {
+      auto row = std::move(value.rows[i]);
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(Py_BuildValue("(NiKKK)", converter<std::string>::to(ctx, std::move(row.id)), static_cast<int>(row.kind),
+                                                                static_cast<unsigned long long>(row.ticket), static_cast<unsigned long long>(row.generation),
+                                                                static_cast<unsigned long long>(row.payload))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), rows.release()));
+  }
+};
+
 namespace plugin_registration = ::pal::native_v1::config::plugin_registration;
 template <> struct py_backend::converter<plugin_registration::Advance> {
   static optional<plugin_registration::Advance> from(context_t&, PyObject* raw) {

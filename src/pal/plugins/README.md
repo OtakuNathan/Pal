@@ -55,6 +55,18 @@ and guarded business proof can be rerun with
 `experiments/native_core/spec/check_plugin_registration.py` and the
 `native_plugin_registration_driver` target.
 
+The selected Host additionally requires membership ABI 1. One Native
+roster owns each plugin name's retained generation or pre-generation
+rollback debt, exact non-reused ticket, generation number and insertion
+order. Python generation and rollback mappings are read-only borrowed
+projections of opaque handle/scope/record bindings. A release must carry
+the exact ticket and joined cleanup guard; a closed scope is required
+when a scope exists. Missing conversion receipts reconcile only that
+attempt's token; unconfirmed ownership retains the binding and refuses
+further membership operations. The extension callbacks themselves remain
+Python-owned. The `check_plugin_membership.py` native formal checker
+covers the generated relation and bounded ticket/cleanup guards.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

@@ -11826,3 +11826,62 @@ The per-scope registration phase is now Native in the mixed graph;
 plugin-generation membership, physical lifecycle orchestration and
 the full independent plugin/Resident composition remain open.
 No production activation, push or remote CI.
+
+### Native authority for plugin generation and rollback membership
+
+The actual selected Native PluginHost now uses one ordered Native roster
+for both retained generations and pre-generation rollback debts. A plugin
+name cannot simultaneously belong to both. Native allocates exact
+non-reused membership tickets and generation numbers, with rollback debt
+not consuming a generation number. The old Python generation counter is
+unused in the Native graph. Python keeps only opaque instance/scope/handle
+or rollback record bindings under detached tokens, and presents two
+read-only borrowed mapping views. Their weak owner reference avoids a
+new reference cycle. Short interpreter-edge serialization joins the
+typed receipt with its payload binding; no callback or cleanup runs
+under that lock and there is no Native mutex/shared ownership.
+
+A release requires the exact kind and ticket and a joined cleanup guard
+(the actual scoped registration owner must be Closed when present, and
+the existing host invokes release only after successful cleanup). A stale
+ticket cannot remove a replacement. Receipt conversion loss reconciles
+only the exact candidate payload token or the proven absence of the old
+ticket. Recovered receipts are explicitly logged; an unproven observation
+retains the opaque binding and refuses further membership operations.
+No callback is retried by this adapter. Native membership ABI 1 is
+required at bootstrap; the portable dictionary owner remains independent.
+
+Jacquard supplies the PluginMembershipPhase relation. Actual relation
+conformance and TLC passed two positive models and seven expected
+mutant counterexamples (occupied claim, ticket reuse, generation reuse,
+rollback number allocation, foreign ticket/kind, early cleanup release).
+These are membership guards, not a proof of arbitrary extension
+callback results. Log:
+`build/native-resident-cutover-direct/plugin-membership-tlc.log`.
+
+The exception-disabled native driver and rich Portal extension rebuilt.
+The driver covers ordered independent names, mutually exclusive debt/
+generation, exact release, cleanup refusal, and fresh generation
+allocation after replacement. The actual Portal tests cover accepted/
+refused receipts, lost claim/release observation, unconfirmed binding
+retention, weak-view owner retirement, malformed input and ABI refusal.
+Actual selected Bootstrap observes the same Native generation roster.
+The first-/third-party staged publication/rollback tests now run against
+both portable and Native owners, including early rollback debt,
+cancelled publication and retry. The in-memory test repository's disabled
+status now matches both actual storage implementations. 284 focused
+pytest regressions passed; a final 134-case rerun followed the borrowed
+view change. Native membership CTest and contract mypy (128 files plus
+direct adapter files) passed.
+
+Valgrind: native driver frees every allocation with zero errors. The
+actual Portal adapter exercised 32 owner lifetimes and 1024 generation
+claims/releases with empty bindings and immediate borrowed-view
+retirement, zero definite/indirect/possible loss and zero access errors
+(628397 reachable bytes, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-membership-memcheck.log`,
+`build/native-resident-cutover-full/plugin-membership-portal-final-memcheck.log`.
+
+The full independent plugin/Resident composition, extension callback
+orchestration and remaining transitional Owner construction sites
+remain open; no production activation, push or remote CI.
