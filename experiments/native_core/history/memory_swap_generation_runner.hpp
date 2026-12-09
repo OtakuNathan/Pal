@@ -131,7 +131,7 @@ inline Result fail_claimed(Prepared const& job, Result value, Stage stage, std::
 // Launch and copy while ordinary turns still run. The returned owning
 // continuation has no live fence, repository or interpreter borrow.
 inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true,
-                    std::optional<swap_facet::Reply> physical = {}, std::optional<swap::RecoverySelection> recovery = {}) {
+                    std::optional<swap_facet::Reply> physical = {}, std::optional<swap::RecoverySelection> recovery = {}, std::string unavailable = {}) {
   using namespace detail;
   using swap_runner::detail::transact;
   using swap_runner::detail::one;
@@ -145,22 +145,26 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   }
   result.storage = transact(root, swap::Operation::launch_prepare, std::move(preparation), stamp);
   auto plan = one(result.storage);
-  if(!plan || !facet || (*plan)["action"] != "run" || (*plan)["needs_source"] != true)
+  if(!plan || (*plan)["action"] != "run" || (*plan)["needs_source"] != true)
     return fail(std::move(result), Stage::launch, "Native prepublication launch unavailable");
   auto row = swap::detail::string(*plan, "job_json"), head = swap::detail::string(*plan, "head");
   auto job = row ? swap::detail::decode_job(*row) : std::optional<swap::detail::Job>{};
   if(!job || !head || job->source != *head || !job->dreaming.empty())
     return fail(std::move(result), Stage::launch, "Native prepublication launch identity invalid");
-  if(facet->binding() != swap_facet::Binding{{root, job->source_provider, job->source}, job->target_provider})
-    return fail(std::move(result), Stage::launch, "Native migration source or target facet identity changed");
-  Prepared work{root, id, job->source, job->source_provider, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
-  result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
+
   auto settle_refusal = [&](Result value) {
     if(recovery && value.storage.extent == swap::Extent::not_applied)
       value.failure = transact(root, swap::Operation::recovery_failure,
                                {{"job_id", id}, {"head", recovery->head}, {"job_json", recovery->row}, {"error", value.diagnostic}}, stamp);
     return value;
   };
+  if(!facet)
+    return settle_refusal(
+        fail(std::move(result), Stage::launch, unavailable.empty() ? "Native prepublication target provider unavailable" : std::move(unavailable)));
+  if(facet->binding() != swap_facet::Binding{{root, job->source_provider, job->source}, job->target_provider})
+    return settle_refusal(fail(std::move(result), Stage::launch, "Native migration source or target facet identity changed"));
+  Prepared work{root, id, job->source, job->source_provider, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
+  result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
   if(!profile_ok(*result.physical, work, work.source))
     return settle_refusal(fail(std::move(result), Stage::describe, "Physical target identity differs from the declared migration"));
   result.storage =

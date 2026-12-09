@@ -297,6 +297,26 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION TransferSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        restoration = SPEC / "MemorySwapColdTargetRestoration.tla"
+        check(restoration, "cold_target_restoration")
+        source = restoration.read_text()
+        for name, before, after, invariant in (
+            ("restore_undeclared", "selected'=Eligible", r"selected'=~paused /\ ~other /\ routeFree /\ scopeCurrent", "ExactSelection"),
+            ("restore_ambiguous", "selected'=Eligible", r"selected'=declared /\ ~paused /\ routeFree /\ scopeCurrent", "ExactSelection"),
+            ("restore_notice", "selected'=Eligible", r"selected'=declared /\ ~paused /\ ~other /\ scopeCurrent", "ExactSelection"),
+            ("restore_eager_load", r'/\ phase="scanned" /\ selected', r'/\ phase="scanned"', "OnlySelectedLoad"),
+            ("restore_wrong_proof", "mounted'=proofExact'", "mounted'=TRUE", "ExactMount"),
+            ("restore_stale_row", r'/\ row=token', '', "ExactLaunch"),
+            ("restore_stale_route", r'/\ scopeCurrent /\ routeFree', r'/\ scopeCurrent', "ExactLaunch"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing target restoration mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / restoration.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION RestorationSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

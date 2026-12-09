@@ -94,17 +94,17 @@ Receipt execute(Command command) noexcept {
           if(fence.stage != memory::fence::Stage::complete || fence.system || fence.sqlite || fence.cleanup || fence.guard == memory::fence::Extent::unknown ||
              fence.catalogue == memory::fence::Extent::unknown)
             return receipt;
-          if(!value.index) return receipt;
-          if(value.index->root != value.root) {
+          if(!value.committed || (!value.allow_index && value.generation_targets.empty())) return receipt;
+          receipt.scanned_jobs = true;
+          if(value.committed->root != value.root) {
             receipt.result.diagnostic = "Native recovery facet root binding changed";
             return receipt;
           }
           channel::UserRouteOwner routes(value.root);
           auto route = routes.read();
-          auto scope = memory::swap::Json{{"provider", std::move(value.index->provider)},
-                                          {"generation", std::move(value.index->generation)},
-                                          {"allow_prepublication", value.allow_prepublication},
-                                          {"notice_free", route.failure.ok() && !route.value}}
+          auto scope = memory::swap::Json{{"provider", std::move(value.committed->provider)},          {"generation", std::move(value.committed->generation)},
+                                          {"allow_prepublication", !value.generation_targets.empty()}, {"allow_index", value.allow_index},
+                                          {"generation_targets", std::move(value.generation_targets)}, {"notice_free", route.failure.ok() && !route.value}}
                            .dump();
           auto stored =
               memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), std::move(scope), *now, 0, 0);
@@ -136,8 +136,8 @@ Receipt execute(Command command) noexcept {
                 return receipt;
               }
             }
-            receipt.generation =
-                memory::swap_generation::admit(request.root, request.id, std::move(request.facet), *now, request.resume, {}, std::move(request.recovery));
+            receipt.generation = memory::swap_generation::admit(request.root, request.id, std::move(request.facet), *now, request.resume, {},
+                                                                std::move(request.recovery), std::move(request.unavailable));
             if(automatic && receipt.generation->admitted) {
               // The physical describe can yield long enough for a new human
               // route to appear. Recheck after the exact durable claim.

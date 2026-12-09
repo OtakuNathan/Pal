@@ -15,7 +15,7 @@ from pal.channel.endpoints.socket_protocol import pack_socket_message, read_sock
 from pal.control.configuration import configuration_endpoint
 from pal.foundation.sidecar import SidecarRpcClient, SidecarRpcError
 from pal.memory.storage import MemoryStorage
-from pal.memory.swap_store import SwapStore, SwapPhase
+from pal.memory.swap_store import SwapStore, SwapPhase, SwapJob
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
 from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
@@ -24,7 +24,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 SOURCE, TARGET = "sqlite_vec_l3", "fixture-cross"
 
 
-@pytest.mark.parametrize("mode", ["roundtrip", "failure-resume", "paused-resume", "cold-resume", "bind-failure"])
+@pytest.mark.parametrize("mode", ["roundtrip", "failure-resume", "paused-resume", "cold-resume", "cold-without-source-index", "cold-notice", "cold-paused", "cold-missing-target", "cold-no-facet", "cold-ambiguous", "bind-failure"])
 def test_actual_cross_provider_generation(tmp_path, provider, mode):
     url, model_calls = provider
     embedding_calls = []
@@ -62,11 +62,11 @@ def test_actual_cross_provider_generation(tmp_path, provider, mode):
         registry = _language_registry(tmp_path / "language.json")
         declaration = json.loads(registry.read_text())
         declaration.update(schema=3, providers=[], review_providers=[
-            {"provider": SOURCE, "module": "pal.plugins.l3.native_review_facade", "index_refresh": True},
+            {"provider": SOURCE, "module": "pal.plugins.l3.native_review_facade", "index_refresh": mode != "cold-without-source-index"},
             {"provider": TARGET, "module": "tests.isolated_demo.developer.memory_cross_generation_fixture_provider", "index_refresh": True},
         ])
         registry.write_text(json.dumps(declaration))
-        if mode in ("roundtrip", "paused-resume", "cold-resume"):
+        if mode in ("roundtrip", "paused-resume") or mode.startswith("cold-"):
             (root / "cross-hold-copy").touch()
         if mode == "failure-resume":
             (root / "cross-refuse-copy").touch()
@@ -143,7 +143,7 @@ def test_actual_cross_provider_generation(tmp_path, provider, mode):
                 assert state["running"] and state["phase"] == "preparing"
                 assert state["source_provider"] == SOURCE and state["target_provider"] == TARGET
                 job_id = state["job_id"]
-                if mode in ("roundtrip", "paused-resume", "cold-resume"):
+                if mode in ("roundtrip", "paused-resume") or mode.startswith("cold-"):
                     async with asyncio.timeout(10):
                         while not (root / "cross-entered-copy").exists():
                             await asyncio.sleep(.01)
@@ -166,15 +166,22 @@ def test_actual_cross_provider_generation(tmp_path, provider, mode):
                             writer.close()
                             await writer.wait_closed()
                         assert model_calls and storage.committed_binding() == ("initial", SOURCE)
-                if mode == "paused-resume":
+                if mode in ("paused-resume", "cold-paused"):
                     pause = asyncio.create_task(client.request("memory.swap-cancel", {"job_id": job_id}))
                     await asyncio.sleep(.1)
                     assert not pause.done()
                     (root / "cross-release-copy").touch()
                     assert (await pause)["state"]["paused"]
                     assert storage.committed_binding() == ("initial", SOURCE)
+                    if mode == "cold-paused":
+                        paused = store.load(job_id)
+                        await stop()
+                        client = await start()
+                        await roster(client, SOURCE, False)
+                        assert store.load(job_id) == paused and paused.paused
+                        await client.request("memory.attach", {"name": TARGET})
                     await client.request("memory.swap-resume", {"job_id": job_id})
-                elif mode == "cold-resume":
+                elif mode.startswith("cold-"):
                     proc.send_signal(signal.SIGTERM)
                     await asyncio.sleep(.1)
                     assert proc.returncode is None
@@ -183,13 +190,46 @@ def test_actual_cross_provider_generation(tmp_path, provider, mode):
                     await drain
                     interrupted = store.load(job_id)
                     assert interrupted.phase == SwapPhase.CATCHING_UP and "interrupted" in interrupted.error
+                    if mode == "cold-notice":
+                        (root / "channel").mkdir(exist_ok=True)
+                        (root / "channel/last_user_route.json").write_text(json.dumps({"endpoint_id":"fixture-socket", "channel_kind":"socket",
+                            "reply_target":{}, "control_scope_key":"fixture", "correlation_id":None}))
+                    elif mode in ("cold-missing-target", "cold-no-facet"):
+                        declaration["review_providers"][1]["module"] = ("missing_cross_fixture" if mode == "cold-missing-target" else
+                            "tests.isolated_demo.developer.memory_cross_index_only_fixture")
+                        registry.write_text(json.dumps(declaration))
+                    elif mode == "cold-ambiguous":
+                        other = SwapJob("ambiguous-other", SOURCE, SOURCE, "initial", "", phase=SwapPhase.PREPARING,
+                                        profile=storage.generation_profile("initial"))
+                        store.save(other)
                     client = await start()
-                    await roster(client, SOURCE, False)
-                    assert store.load(job_id) == interrupted
-                    with pytest.raises(SidecarRpcError, match="target not mounted"):
+                    if mode == "cold-notice":
+                        await roster(client, SOURCE, False)
+                        assert store.load(job_id) == interrupted
+                        assert any(e["event"] == "memory_swap_recovery" and e["selected"] is None and
+                                   e["deferred"] == [{"job_id":job_id, "reason":"prepublication_notice_required"}] for e in logs), logs
+                        with pytest.raises(SidecarRpcError, match="target not mounted"):
+                            await client.request("memory.swap-resume", {"job_id": job_id})
+                        await client.request("memory.attach", {"name": TARGET})
                         await client.request("memory.swap-resume", {"job_id": job_id})
-                    await client.request("memory.attach", {"name": TARGET})
-                    await client.request("memory.swap-resume", {"job_id": job_id})
+                    elif mode in ("cold-missing-target", "cold-no-facet"):
+                        failed = await settled(client, job_id)
+                        assert failed["status"] == "error" and failed["state"]["phase"] == "catching_up", failed
+                        expected = "declaration open refused" if mode == "cold-missing-target" else "generation/index capability unavailable"
+                        assert expected in failed["state"]["error"], failed
+                        assert store.load(job_id).candidate_generation == interrupted.candidate_generation
+                        assert storage.committed_binding() == ("initial", SOURCE) and not embedding_calls
+                        await roster(client, SOURCE, False)
+                        await stop()
+                        return
+                    elif mode == "cold-ambiguous":
+                        await roster(client, SOURCE, False)
+                        assert store.load(job_id) == interrupted and store.load(other.job_id) == other
+                        assert any(e["event"] == "memory_swap_recovery_refused" and e["sqlite"] == sqlite3.SQLITE_CONSTRAINT for e in logs), logs
+                        await stop()
+                        return
+                    # Otherwise the exact durable job authorizes cold
+                    # restoration of its one target; no human resume.
                 elif mode == "failure-resume":
                     failure = await settled(client, job_id)
                     assert failure["status"] == "error" and failure["state"]["phase"] == "copying", failure
@@ -207,6 +247,13 @@ def test_actual_cross_provider_generation(tmp_path, provider, mode):
                     assert storage.committed_binding() == (durable.candidate_generation, TARGET)
                     assert not storage.is_frozen("initial") and not embedding_calls
                     assert any(row["event"] == "memory_swap_generation_failed" for row in logs)
+                    # A new resident binds the already committed target
+                    # and recovers only indexing. Never republish it.
+                    (root / "cross-refuse-bind").unlink()
+                    client = await start()
+                    assert await finished(client, job_id, TARGET, "initial") == durable.candidate_generation
+                    await roster(client, TARGET, False)
+                    await stop()
                     return
                 new = await finished(client, job_id, TARGET, "initial")
                 await roster(client, TARGET, True)

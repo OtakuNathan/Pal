@@ -14297,3 +14297,47 @@ open, as does live new declaration registration, unsolicited external
 notice and final independent Memory composition. Strict source gate
 still refuses the 18 old construction/effect sites. No deployment or
 remote CI.
+
+### Automatic cold restoration of one declared cross-provider target
+
+The cold catalogue scan now separates the exact committed source and
+its actual index capability from the set of declared generation
+targets, without importing the inactive roster. The native
+transaction recognizes a unique unpaused cross-provider candidate,
+only when the actual source provider/head and notice-free facts
+permit automatic recovery. It still refuses mixed runnable jobs
+before stale-row supersession. A source with no index contribution
+may recover a generation targeting a distinct provider; any committed
+index job without the active index facet is separately deferred.
+
+Only the selected durable job authorizes target restoration. Cold
+startup reuses the same exact unpublished attach claim, FF physical
+unbound proof and rollback used for human attach. It requires the
+actual target generation and index facets before publishing that
+restored mount; missing module or capability withdraws its precise
+claim, then records the truthful diagnostic on the original exact
+unpaused job row. No target copy occurs. The native generation
+background receives the original raw observation and rechecks route
+and durable identity before copy/freeze. Paused, foreign, ambiguous
+or notice-requiring jobs do not import or mount an inactive target.
+A published cross-provider target uses the actual committed binding
+and resumes only indexing on cold restart.
+
+Actual cross-provider fixtures now include automatic interrupted
+recovery, source without its own index facet, persisted notice
+deferral with explicit later resume, paused job, missing target
+module, missing physical generation/index facet, mixed ambiguity and
+postpublication binding refusal followed by cold target index
+recovery, as well as round trip and failure/pause resume. Coherent
+standalone related regression set: 66 passed; rebuilt selected
+extension store/directory tests passed. Direct exact cold scope
+fixture passed unsuppressed Memcheck. Actual TLC and 2816 generated
+transition/guard comparisons passed; the additional target recovery
+payload model catches seven wrong-selection, eager load, wrong
+physical proof, stale row and route mutants. Contract mypy (128
+files), formal inventory and diff checks passed.
+
+Remaining Memory: live addition of previously undeclared plugin
+contributions, actual external unsolicited maintenance notice, and
+final independent service composition. Strict source gate still
+refuses 18 old construction/effect sites. No deployment or remote CI.

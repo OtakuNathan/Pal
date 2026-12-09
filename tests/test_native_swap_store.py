@@ -746,3 +746,49 @@ def test_noexcept_cross_provider_launch_claim_pins_source_provider(tmp_path):
     receipt, (updated,) = invoke(14, error)
     assert receipt == (0, 0, 0, 0, 1)
     assert updated["source_provider"] == source and updated["target_provider"] == target and updated["error"] == error["error"]
+
+
+def test_noexcept_cold_cross_target_scope_separates_index_and_generation(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if not driver or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    source, target = "sqlite_vec_l3", "fixture-cross"
+    store = SwapStore(storage)
+    generation = SwapJob("cross", source, target, "initial", "", phase=SwapPhase.PREPARING, profile={"model_name":"target"})
+    index = SwapJob("index", source, source, "prior", "initial", phase=SwapPhase.COMMITTED)
+    stale = SwapJob("old", source, target, "prior", "retired", phase=SwapPhase.COMMITTED, paused=True)
+    for job in (generation, index, stale):
+        store.save(job)
+
+    def invoke(value):
+        command = [str(driver), str(tmp_path), "13", json.dumps(value), "fixture-cross-cold", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode in (0,1), result.stderr
+        header, *rows = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(row) for row in rows]
+
+    scope = {"provider": source, "generation": "initial", "allow_prepublication": True, "notice_free": True,
+             "allow_index": False, "generation_targets": [target]}
+    for invalid in ({**scope, "generation_targets": [target, target]}, {**scope, "generation_targets": ["invalid provider"]}):
+        receipt, rows = invoke(invalid)
+        assert receipt[0] == SwapStage.INPUT and not rows
+    receipt, rows = invoke({**scope, "allow_index": True})
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_CONSTRAINT and receipt[4] == 0 and not rows
+    assert all(store.load(job.job_id) == job for job in (generation,index,stale))
+    receipt, (plan,) = invoke(scope)
+    assert receipt == (0,0,0,0,1) and plan["selected"]["id"] == generation.job_id
+    assert plan["superseded"] == [stale.job_id] and plan["deferred"] == [{"id": index.job_id, "reason":4}]
+    assert plan["selected"]["needs_source"] and json.loads(plan["selected"]["row"]) == asdict(generation)
+    receipt, (plan,) = invoke({**scope, "notice_free": False})
+    assert receipt == (0,0,0,0,0) and plan["selected"] is None
+    assert {item["id"]:item["reason"] for item in plan["deferred"]} == {generation.job_id:3, index.job_id:4}
+    receipt, (plan,) = invoke({**scope, "generation_targets": []})
+    assert receipt == (0,0,0,0,0) and plan["selected"] is None
+    assert {item["id"]:item["reason"] for item in plan["deferred"]} == {generation.job_id:0, index.job_id:4}

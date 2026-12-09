@@ -36,8 +36,10 @@ struct RecoveryScope {
   bool notice_free = false;
   std::optional<std::string> generation{};
   bool allow_prepublication = true;
+  bool allow_index = true;
+  std::optional<std::vector<std::string>> generation_targets{};
 };
-enum class RecoveryReason { prepublication, foreign_owner, target_binding, notice_required };
+enum class RecoveryReason { prepublication, foreign_owner, target_binding, notice_required, index_unmounted };
 struct RecoveryDeferral {
   std::string id;
   RecoveryReason reason;
@@ -499,8 +501,10 @@ inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, s
       continue;
     }
     if(needs_source) {
-      if(!scope || !scope->allow_prepublication || scope->provider != job->target_provider || target->provider != job->source_provider ||
-         scope->provider != target->provider) {
+      bool target_allowed =
+          scope && (scope->generation_targets ? std::ranges::find(*scope->generation_targets, job->target_provider) != scope->generation_targets->end()
+                                              : scope->provider == job->target_provider);
+      if(!scope || !scope->allow_prepublication || !target_allowed || target->provider != job->source_provider || scope->provider != target->provider) {
         plan.deferred.push_back({std::move(job->id), RecoveryReason::prepublication});
         continue;
       }
@@ -508,6 +512,9 @@ inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, s
         plan.deferred.push_back({std::move(job->id), RecoveryReason::notice_required});
         continue;
       }
+    } else if(scope && !scope->allow_index) {
+      plan.deferred.push_back({std::move(job->id), RecoveryReason::index_unmounted});
+      continue;
     } else if(!facts.published || (scope && scope->provider != target->provider) || target->provider != job->target_provider ||
               profile != job->value["profile"]) {
       plan.deferred.push_back({std::move(job->id), RecoveryReason::target_binding});
@@ -757,17 +764,32 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
   std::optional<RecoveryScope> recovery_scope;
   if(op == Operation::recovery_prepare && !payload.empty()) {
     auto scope = Json::parse(payload, nullptr, false);
-    if(!scope.is_object() || (scope.size() != 2 && scope.size() != 4) || !scope.contains("notice_free") || !scope["notice_free"].is_boolean())
+    if(!scope.is_object() || (scope.size() != 2 && scope.size() != 4 && scope.size() != 6) || !scope.contains("notice_free") ||
+       !scope["notice_free"].is_boolean())
       return finish(Stage::input, SQLITE_MISUSE);
     auto provider = string(scope, "provider");
     if(!provider || !valid_provider_id(*provider)) return finish(Stage::input, SQLITE_MISUSE);
     recovery_scope = RecoveryScope{std::move(*provider), scope["notice_free"].get<bool>()};
-    if(scope.size() == 4) {
+    if(scope.size() >= 4) {
       auto generation = string(scope, "generation");
       if(!generation || !identifier(*generation) || !scope.contains("allow_prepublication") || !scope["allow_prepublication"].is_boolean())
         return finish(Stage::input, SQLITE_MISUSE);
       recovery_scope->generation = std::move(*generation);
       recovery_scope->allow_prepublication = scope["allow_prepublication"].get<bool>();
+    }
+    if(scope.size() == 6) {
+      if(!scope.contains("allow_index") || !scope["allow_index"].is_boolean() || !scope.contains("generation_targets") ||
+         !scope["generation_targets"].is_array() || scope["generation_targets"].size() > 64)
+        return finish(Stage::input, SQLITE_MISUSE);
+      recovery_scope->allow_index = scope["allow_index"].get<bool>();
+      recovery_scope->generation_targets.emplace();
+      for(auto const& item : scope["generation_targets"]) {
+        if(!item.is_string()) return finish(Stage::input, SQLITE_MISUSE);
+        auto id = item.get<std::string>();
+        if(!valid_provider_id(id) || std::ranges::find(*recovery_scope->generation_targets, id) != recovery_scope->generation_targets->end())
+          return finish(Stage::input, SQLITE_MISUSE);
+        recovery_scope->generation_targets->push_back(std::move(id));
+      }
     }
   }
   if(!connection.open(root, writable)) return finish(Stage::open, connection.code);

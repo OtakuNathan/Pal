@@ -497,22 +497,74 @@ class CommonTextService final : public LoopService {
     lifecycle_refused(std::move(provider), "Exact Memory provider retirement unconfirmed", ProviderLifecycleCode::unconfirmed);
     if(stop_) stop_();
   }
-  void finish_detached_attach(swap_work::Receipt receipt) {
-    if(!pending_review_mount_) return failed_review_retirement({});
+  using DetachedMountAdmission = std::variant<swap_work::BindReview, ProviderLifecycleReceipt>;
+  DetachedMountAdmission begin_detached_mount(std::string provider, memory::index_refresh::Binding anchor) {
+    auto registration = language_ ? language_->review(provider) : std::nullopt;
+    if(!registration || !review_bound() || pending_review_mount_ || provider == anchor.provider)
+      return ProviderLifecycleReceipt{ProviderLifecycleCode::refused, std::move(provider), false, "Unknown or unavailable Memory provider declaration"};
+    auto selection = *review_selection_;
+    selection.provider = provider;
+    selection.generation.clear();
+    auto factory = language_->ports->create_review(registration->module, selection, registration->index_refresh);
+    if(!factory) return ProviderLifecycleReceipt{ProviderLifecycleCode::refused, std::move(provider), false, "Native Memory provider declaration open refused"};
+    auto membership = claim_review_mount(provider);
+    if(membership.code != memory::ModuleCode::ok)
+      return ProviderLifecycleReceipt{ProviderLifecycleCode::refused, std::move(provider), false, "Native Memory provider claim refused"};
+    auto operation = factory->make_binding();
+    pending_review_mount_.emplace(DetachedReviewMount{std::move(provider), membership, std::move(factory)});
+    return swap_work::BindReview{std::move(selection), std::move(operation), std::move(anchor)};
+  }
+  bool valid_detached_mount(swap_work::Receipt const& receipt) const {
+    if(!pending_review_mount_) return false;
+    return !receipt.work_error && receipt.binding && receipt.binding->code == ReviewBindingCode::complete &&
+           receipt.binding->provider == pending_review_mount_->provider && receipt.binding->generation.empty() &&
+           receipt.binding->repository_generation.empty() && !receipt.binding->ready && receipt.binding->diagnostic.empty() &&
+           exact_review_mount(pending_review_mount_->provider, pending_review_mount_->membership);
+  }
+  ProviderLifecycleReceipt settle_detached_mount(swap_work::Receipt receipt) {
+    auto unconfirmed = [this](std::string provider) {
+      review_retirement_failed_ = true;
+      return ProviderLifecycleReceipt{ProviderLifecycleCode::unconfirmed, std::move(provider), false, "Exact Memory provider retirement unconfirmed"};
+    };
+    if(!pending_review_mount_) return unconfirmed({});
     auto provider = pending_review_mount_->provider;
     auto membership = pending_review_mount_->membership;
-    auto valid = !receipt.work_error && receipt.binding && receipt.binding->code == ReviewBindingCode::complete && receipt.binding->provider == provider &&
-                 receipt.binding->generation.empty() && receipt.binding->repository_generation.empty() && !receipt.binding->ready &&
-                 receipt.binding->diagnostic.empty() && exact_review_mount(provider, membership);
-    if(!valid) {
-      if(!retire_review_mount(provider, membership)) return failed_review_retirement(std::move(provider));
+    if(!valid_detached_mount(receipt)) {
+      if(!retire_review_mount(provider, membership)) return unconfirmed(std::move(provider));
       pending_review_mount_.reset();
       auto diagnostic = receipt.binding ? std::move(receipt.binding->diagnostic) : std::string{};
-      return lifecycle_refused(std::move(provider), diagnostic.empty() ? "Native Memory provider attachment refused" : std::move(diagnostic));
+      return {ProviderLifecycleCode::refused, std::move(provider), false,
+              diagnostic.empty() ? "Native Memory provider attachment refused" : std::move(diagnostic)};
     }
     detached_review_mounts_.push_back(std::move(*pending_review_mount_));
     pending_review_mount_.reset();
-    lifecycle_reply({ProviderLifecycleCode::complete, std::move(provider), true});
+    return {ProviderLifecycleCode::complete, std::move(provider), true};
+  }
+  void finish_detached_attach(swap_work::Receipt receipt) {
+    auto result = settle_detached_mount(std::move(receipt));
+    auto fatal = result.code == ProviderLifecycleCode::unconfirmed;
+    lifecycle_reply(std::move(result));
+    if(fatal && stop_) stop_();
+  }
+  struct ColdTargetRestoration {
+    std::unique_ptr<memory::swap_facet::Operation> facet;
+    std::string diagnostic;
+  };
+  ColdTargetRestoration restore_cold_target(ColdDialogueJoiner& cold, std::string provider) {
+    auto anchor = memory::index_refresh::Binding{root_, review_selection_->provider, review_selection_->generation};
+    auto admission = begin_detached_mount(std::move(provider), anchor);
+    if(auto* refused = std::get_if<ProviderLifecycleReceipt>(&admission)) { return {{}, std::move(refused->diagnostic)}; }
+    auto joined = cold.memory_work(std::get<swap_work::BindReview>(std::move(admission)));
+    auto receipt = joined ? std::move(*joined) : swap_work::Receipt{};
+    std::unique_ptr<memory::swap_facet::Operation> facet;
+    if(valid_detached_mount(receipt)) {
+      facet = pending_review_mount_->factory->make_swap_generation({anchor.root, anchor.provider, anchor.generation});
+      if(!facet)
+        receipt.binding = ReviewBindingProof{ReviewBindingCode::refused, {}, {}, {}, false, "Native cold target generation/index capability unavailable"};
+    }
+    auto result = settle_detached_mount(std::move(receipt));
+    if(result.code != ProviderLifecycleCode::complete) { return {{}, std::move(result.diagnostic)}; }
+    return {std::move(facet), {}};
   }
   void provider_lifecycle(ConfigurationQuery query, ProviderLifecycleRequest request, bool cache_idle) {
     const bool idle = cache_idle && !review_active_ && !side_active_ && !continuation_ && !swap_busy() && !pending_review_mount_;
@@ -570,16 +622,9 @@ class CommonTextService final : public LoopService {
       if(admitted != Enqueue::queued) finish({{}, {}, UV_EBUSY});
       return;
     }
-    auto selection = *review_selection_;
-    selection.provider = request.provider;
-    selection.generation.clear();
-    auto factory = language_->ports->create_review(registration->module, selection, registration->index_refresh);
-    if(!factory) return lifecycle_refused(std::move(request.provider), "Native Memory provider declaration open refused");
-    auto membership = claim_review_mount(request.provider);
-    if(membership.code != memory::ModuleCode::ok) return lifecycle_refused(std::move(request.provider), "Native Memory provider claim refused");
-    auto operation = factory->make_binding();
-    pending_review_mount_.emplace(DetachedReviewMount{std::move(request.provider), membership, std::move(factory)});
-    auto admitted = swap_work::submit(*configuration_loop_, swap_work::BindReview{std::move(selection), std::move(operation), std::move(anchor)},
+    auto admission = begin_detached_mount(std::move(request.provider), std::move(anchor));
+    if(auto* refused = std::get_if<ProviderLifecycleReceipt>(&admission)) return lifecycle_reply(std::move(*refused));
+    auto admitted = swap_work::submit(*configuration_loop_, std::get<swap_work::BindReview>(std::move(admission)),
                                       [this](swap_work::Receipt receipt) { finish_detached_attach(std::move(receipt)); });
     if(admitted != Enqueue::queued) finish_detached_attach({{}, {}, UV_EBUSY});
   }
@@ -672,14 +717,10 @@ class CommonTextService final : public LoopService {
   }
 
   void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet,
-                           std::unique_ptr<memory::swap_facet::Operation> generation_facet) {
-    if(!facet) return;
+                           std::unique_ptr<memory::swap_facet::Operation> generation_facet, std::string unavailable) {
+    if(!observed || !observed->scanned_jobs) return;
     namespace swap = memory::swap;
     namespace runner = memory::swap_runner;
-    if(!observed) {
-      report({{"event", "memory_swap_recovery_refused"}, {"diagnostic", "Native cold recovery work admission unavailable"}});
-      return;
-    }
     auto& storage = observed->result.storage;
     if(observed->work_error || storage.stage != swap::Stage::complete || storage.system || storage.sqlite || storage.cleanup ||
        storage.extent == swap::Extent::unknown || !storage.recovery) {
@@ -699,6 +740,7 @@ class CommonTextService final : public LoopService {
         auto reason = entry.reason == swap::RecoveryReason::prepublication    ? "prepublication_not_mounted"
                       : entry.reason == swap::RecoveryReason::foreign_owner   ? "foreign_prepublication_owner"
                       : entry.reason == swap::RecoveryReason::notice_required ? "prepublication_notice_required"
+                      : entry.reason == swap::RecoveryReason::index_unmounted ? "committed_index_not_mounted"
                                                                               : "target_binding_changed";
         deferred.push_back({{"job_id", std::move(entry.id)}, {"reason", reason}});
       }
@@ -712,7 +754,7 @@ class CommonTextService final : public LoopService {
     auto id = plan.selected->id;
     if(plan.selected->needs_source) {
       auto admitted = generation_background_->start(
-          swap_work::AdmitGeneration{{root_, id, std::move(generation_facet), false, std::move(plan.selected)}}, id,
+          swap_work::AdmitGeneration{{root_, id, std::move(generation_facet), false, std::move(plan.selected), std::move(unavailable)}}, id,
           [this, id](swap_work::Receipt receipt, swap_work::GenerationBackground::Notice notice) {
             auto const* result = receipt.generation ? &*receipt.generation : nullptr;
             if(receipt.work_error || !result || result->stage != memory::swap_generation::Stage::admitted ||
@@ -839,12 +881,25 @@ public:
       review_provider_ = std::move(factory);
     }
     auto recovery_facet = review_bound() ? review_provider_->make_swap_index() : nullptr;
-    auto generation_recovery_facet = recovery_facet && review_bound() ? generation_facet(review_selection_->provider) : nullptr;
-    auto recovery_scan =
-        review_provider_
-            ? cold.memory_work(swap_work::Scan{root_, recovery_facet ? std::optional<memory::index_refresh::Binding>(recovery_facet->binding()) : std::nullopt,
-                                               bool(generation_recovery_facet)})
-            : std::optional<swap_work::Receipt>{};
+    auto generation_recovery_facet = review_bound() ? generation_facet(review_selection_->provider) : nullptr;
+    std::optional<memory::index_refresh::Binding> recovery_anchor;
+    std::vector<std::string> generation_targets;
+    if(review_bound()) {
+      recovery_anchor = memory::index_refresh::Binding{root_, review_selection_->provider, review_selection_->generation};
+      if(recovery_facet && recovery_facet->binding() != *recovery_anchor) {
+        report({{"event", "error"}, {"stage", "memory_recovery_binding"}});
+        return false;
+      }
+      if(generation_recovery_facet) generation_targets.push_back(review_selection_->provider);
+      // A unique durable job may authorize restoration of an inactive
+      // declared target. This is not a claim that its physical capability
+      // is mounted; import and binding occur only after selection.
+      for(auto const& declaration : language_->reviews)
+        if(declaration.provider != review_selection_->provider && declaration.index_refresh) generation_targets.push_back(declaration.provider);
+    }
+    auto recovery_scan = review_provider_
+                             ? cold.memory_work(swap_work::Scan{root_, std::move(recovery_anchor), bool(recovery_facet), std::move(generation_targets)})
+                             : std::optional<swap_work::Receipt>{};
     // The root lease precedes abandoned fence recovery. An uncertain
     // physical guard cannot be treated as a ready Memory provider.
     if(review_provider_ && (!recovery_scan || !recovery_scan->recovered_fence || recovery_scan->recovered_fence->stage != memory::fence::Stage::complete ||
@@ -863,6 +918,24 @@ public:
       }
       report(std::move(diagnostic));
       return false;
+    }
+    std::string recovery_target_refusal;
+    if(recovery_scan && recovery_scan->result.storage.recovery && recovery_scan->result.storage.recovery->selected &&
+       recovery_scan->result.storage.recovery->selected->needs_source) {
+      auto const& selection = *recovery_scan->result.storage.recovery->selected;
+      auto job = memory::swap::detail::decode_job(selection.row);
+      if(!job || !review_bound() || job->source_provider != review_selection_->provider || job->source != review_selection_->generation) {
+        generation_recovery_facet.reset();
+        recovery_target_refusal = "Native cold generation source binding unavailable";
+      } else if(job->target_provider != review_selection_->provider) {
+        auto restored = restore_cold_target(cold, std::move(job->target_provider));
+        generation_recovery_facet = std::move(restored.facet);
+        recovery_target_refusal = std::move(restored.diagnostic);
+        if(review_retirement_failed_) {
+          report({{"event", "error"}, {"stage", "memory_recovery_target_retirement"}, {"diagnostic", recovery_target_refusal}});
+          return false;
+        }
+      }
     }
     if(language_ && !language_->registrations.empty()) {
       external_factory_.port = make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports));
@@ -985,7 +1058,7 @@ public:
                 {"passive_channel_endpoints", std::move(sink_ids)},
                 {"unmounted_channels", unmounted}}))
       return false;
-    start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet), std::move(generation_recovery_facet));
+    start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet), std::move(generation_recovery_facet), std::move(recovery_target_refusal));
     return true;
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {

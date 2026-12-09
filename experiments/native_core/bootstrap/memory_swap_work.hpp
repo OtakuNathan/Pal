@@ -28,8 +28,9 @@ struct Probe {
 };
 struct Scan {
   std::string root;
-  std::optional<memory::index_refresh::Binding> index;
-  bool allow_prepublication = false;
+  std::optional<memory::index_refresh::Binding> committed;
+  bool allow_index = false;
+  std::vector<std::string> generation_targets{};
 };
 struct Next {
   memory::swap_runner::Batch batch;
@@ -45,6 +46,7 @@ struct PrepareGeneration {
   std::unique_ptr<memory::swap_facet::Operation> facet;
   bool resume = true;
   std::optional<memory::swap::RecoverySelection> recovery{};
+  std::string unavailable{};
 };
 struct CreateGeneration {
   std::string root, source, source_provider, target_provider;
@@ -79,6 +81,7 @@ struct Receipt {
   std::optional<memory::fence::Receipt> recovered_fence{};
   std::optional<ReviewBindingProof> binding{};
   std::optional<memory::index_refresh::Binding> catalogue_binding{};
+  bool scanned_jobs = false;
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot

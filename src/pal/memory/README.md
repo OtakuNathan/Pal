@@ -1081,7 +1081,19 @@ The canonical storage format still needs to be supported by the
 physical facet: this does not admit arbitrary unrelated databases.
 The cross-provider physical fixture uses the real SQLite repository
 implementation with a second provider identity and actual generation
-contents, not a simulated journal completion. On cold restart an
-unpublished cross-provider job whose target is not mounted is deferred;
-a human can attach the declared target and resume the exact job.
-Automatic cold restoration of that target remains separate work.
+contents, not a simulated journal completion. On cold restart, the scan separately observes the actual committed
+index capability and the generation-target declarations. A unique
+unpaused cross-provider job with an unchanged source binding and no
+persisted human notice route can authorize restoration of its one
+declared target. Only that selected module is imported; the same
+native attach claim/physical proof/rollback code used by human
+lifecycle controls obtains its unbound target factory. Both migration
+and subsequent index capabilities must resolve before publication of
+the mount. Target failure records the diagnostic only on the exact
+unpaused durable row, with no copy or guessed head change. A paused,
+foreign, ambiguous or notice-requiring job does not automatically
+restore a target. A source without its own index capability can still
+migrate to an authorized target. The admitted raw job/head and route
+are rechecked before actual copy and freeze by the existing execution
+path. A committed target is recovered as the current provider and
+only its indexing continuation is resumed, not publication.
