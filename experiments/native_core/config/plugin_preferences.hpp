@@ -69,6 +69,31 @@ inline std::optional<bool> boolean_text(std::string_view value, bool& valid) {
 }
 }
 
+using PreferenceRead = std::variant<Preference, Fault>;
+// Narrow projection inside a caller-owned coherent configuration
+// transaction. Missing and JSON null both mean manifest default.
+[[nodiscard]] inline PreferenceRead first_party_preference(sqlite3* db, std::string plugin_id) {
+  if(!detail::text_valid(plugin_id)) return Fault{Stage::preferences, SQLITE_MISMATCH};
+  auto key = "plugin.enabled:" + plugin_id;
+  sqlite3_stmt* raw = nullptr;
+  auto code = sqlite3_prepare_v2(db, "SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?1", -1, &raw, nullptr);
+  sqlite::Statement query(raw);
+  if(code != SQLITE_OK || (code = sqlite::bind_text(raw, 1, key)) != SQLITE_OK) return Fault{Stage::preferences, code};
+  Preference result{std::move(plugin_id), {}};
+  code = sqlite3_step(raw);
+  if(code == SQLITE_ROW) {
+    auto value = sqlite::column_text(raw, 0);
+    if(!value.valid || !value.value) return Fault{Stage::preferences, SQLITE_MISMATCH};
+    bool valid = true;
+    result.enabled = detail::boolean_text(*value.value, valid);
+    if(!valid) return Fault{Stage::preferences, SQLITE_MISMATCH};
+    code = sqlite3_step(raw);
+  }
+  if(code != SQLITE_DONE) return Fault{Stage::preferences, code};
+  if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return Fault{Stage::preferences, code};
+  return result;
+}
+
 [[nodiscard]] inline Read read(std::string path, bool observe_retained = false) {
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);

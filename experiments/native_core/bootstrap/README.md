@@ -2202,3 +2202,19 @@ not replace the archive policy during the current process; an actual
 restart reads the latest configured zone. This matches the legacy
 ResidentHistory calendar lifetime while leaving the committed prompt
 preamble and the archived UTC instants independently owned.
+
+### Configured socket plus passive discard provider
+
+The actual configured common resident additionally admits the built-in
+`null` provider when an enabled, non-detached endpoint is explicitly
+persisted with its canonical discard binding. It uses the same native
+plugin preference and HubDirectory owners as the physical local
+provider group. The ready record includes the full mounted
+`channel_endpoints` roster and `passive_channel_endpoints`; a discard
+endpoint is never allocated a human peer/request scope. A disabled
+provider retains its configuration without being attached. Normal
+configured startup and restore do not repair or write the roster, or
+create an implicit default null declaration. See
+[physical provider group](../channel/README.md#configured-physical-provider-group)
+for the ownership and bounded verification contract. External provider
+and production composition gates remain separate and unadmitted.

@@ -12387,3 +12387,52 @@ legacy construction/effect sites. No production activation, push or
 remote CI. Prioritize the actual independent composition and remaining
 legacy Owner paths rather than further splitting individual lifecycle
 effects.
+
+### Actual configured socket and passive provider composition
+
+The independent common Resident now mounts a persisted built-in null
+discard endpoint alongside the configured socket group on the actual
+resident owner loop, without Python plugin composition. The common
+PhysicalHubMount owns exact pin/registration/publication/retirement
+receipts; each transport only produces physical readiness, drain and
+join evidence. Socket and null slots use the same generated HubOwner and
+one stable HubDirectory with a single exclusive Lease. The null slot
+does not open /dev/null or manufacture an ingress/reply route. Existing
+endpoint identity may not be rebound by a failed mount. Configured
+startup admits the canonical discard binding, observes its first-party
+enable preference through the native config owner in the same read
+transaction, and refuses malformed preference/binding facts. A disabled
+provider remains unmounted. The ready roster names the exact planned,
+successfully published providers, distinguishing passive ones. The
+existing explicit recovery mode is unchanged.
+
+Rebuilt actual independent CLI and native local hub driver. First
+focused run: seven passed. After moving the narrow enable projection
+into the owning plugin config contract, seven final ordinary/dialogue,
+configured-null and disabled-provider tests passed, including full
+actual multi-peer dialogue/controls/failed bind, startup/restore and
+read-only roster triggers. All 11 selected recovery cases passed with
+the pinned legacy checkout; five CTests passed. The actual native hub
+fixture now mounts three real hub generations and verifies passive
+membership, human route fencing, partial startup cleanup and an
+existing identity that must not be rebound.
+
+Updated bounded two-socket/one-passive-provider LocalSocketGroupSafety
+and actual generated relation conformance: two positive TLC checks and
+eight expected mutants, including fabricated passive human ingress.
+Rechecked the existing HubPhase/publication/directory/composition
+models: five positives and 12 expected mutants. The relation topology
+is unchanged; these are bounded logical/receipt checks, not a proof of
+arbitrary external provider effects.
+
+Valgrind on the native local hub driver and actual configured-null
+resident startup, multi-round dialogue, shutdown and restored
+successor: zero definite/indirect/possible loss, zero errors, no
+suppressions. Reachable blocks were recorded (driver 200 bytes; restored
+process 2667 bytes), not claimed as freed memory. Logs all in
+`build/native-resident-cutover-direct/configured-provider-*`.
+
+This advances the independent provider graph, not full Null plugin
+default provisioning or proactive delivery. The external provider
+language adapter and full independent Bootstrap/extension graph are
+still open. No production activation, push or remote CI.

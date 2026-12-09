@@ -56,9 +56,11 @@ def assert_native_control_panel(panel):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
-    configured_channel = mode in ("cli-common-configured", "cli-common-configured-side")
+    configured_sink = mode in ("cli-common-configured-null", "cli-common-configured-null-disabled")
+    sink_disabled = mode == "cli-common-configured-null-disabled"
+    configured_channel = configured_sink or mode in ("cli-common-configured", "cli-common-configured-side")
     if configured_channel:
         # Exercise the same real turn/control/restart scenario through the
         # non-mutating configured startup path.
@@ -551,8 +553,11 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     secondary = ("configured-secondary", "socket", str(secondary_path), 1, None)
                     dormant = ("unrelated-disabled", "fixture-provider", "opaque-private-binding", 0, None)
                     detached = ("unrelated-detached", "fixture-provider", "other-private-binding", 1, "detached")
+                    sink = ("null", "null", "/dev/null", 1, None)
                     refusals = [
                         ([dormant, detached], 1),
+                        ([sink], 1),
+                        ([exact, ("null", "null", str(tmp_path / "not-a-discard-sink"), 1, None)], 4),
                         ([exact, ("other", "fixture-provider", "different", 1, None)], 2),
                         ([exact, ("second", "socket", "unmounted-socket", 1, None)], 4),
                         ([(f"many-{i:02}", "socket", str(tmp_path / f"socket-{i}"), 1, None) for i in range(65)], 3),
@@ -569,8 +574,27 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         failure = json.loads(denied.stdout.splitlines()[0])
                         assert failure["stage"] == "configured_channel" and failure["channel_code"] == code, failure
                         assert channel_rows() == before and not seen and not socket_path.exists()
-                    declare([exact, secondary, dormant, detached])
+                    configured_rows = [exact, secondary, dormant, detached]
+                    if configured_sink:
+                        configured_rows.append(sink)
+                        # An invalid first-party enable preference is typed
+                        # refusal, never interpreted as default or ignored.
+                        declare(configured_rows)
+                        with sqlite3.connect(db) as connection:
+                            connection.execute("INSERT INTO pal_runtime_settings VALUES('plugin.enabled:null_channel','[]','fixture')")
+                        denied = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+                        assert denied.returncode != 0 and not socket_path.exists()
+                        failure = json.loads(denied.stdout.splitlines()[0])
+                        assert failure["stage"] == "configured_channel" and failure["channel_code"] == 0, failure
+                        with sqlite3.connect(db) as connection:
+                            if sink_disabled:
+                                connection.execute("UPDATE pal_runtime_settings SET setting_value='false' WHERE setting_key='plugin.enabled:null_channel'")
+                            else:
+                                connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key='plugin.enabled:null_channel'")
+                    declare(configured_rows)
                     configured_before = channel_rows()
+                    expected_sinks = ["null"] if configured_sink and not sink_disabled else []
+                    expected_channel_ids = ["configured-fixture-endpoint", "configured-secondary", *expected_sinks]
                     # The second physical bind refuses. The already mounted
                     # first listener must be joined before reporting startup
                     # failure, with no replacement or file deletion.
@@ -750,8 +774,10 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert ready["common_resident"] and ready["checkpoint"] == 0
                             assert ready["configured_channel"] == configured_channel
                             if configured_channel:
-                                assert ready["channel_endpoint"] == "configured-fixture-endpoint" and ready["unmounted_channels"] == 0
-                                assert ready["channel_endpoints"] == ["configured-fixture-endpoint", "configured-secondary"]
+                                assert ready["channel_endpoint"] == "configured-fixture-endpoint"
+                                assert ready["unmounted_channels"] == int(sink_disabled)
+                                assert ready["channel_endpoints"] == expected_channel_ids
+                                assert ready["passive_channel_endpoints"] == expected_sinks
                                 assert channel_rows() == configured_before
                             second = await connect(secondary_path) if configured_channel else await connect()
                             from pal.channel.user_route import load_user_route
@@ -909,6 +935,10 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             again_stderr = asyncio.create_task(again.stderr.read())
                             try:
                                 recovered = json.loads(await asyncio.wait_for(again.stdout.readline(), 30))
+                                if configured_channel:
+                                    assert recovered["channel_endpoints"] == expected_channel_ids
+                                    assert recovered["passive_channel_endpoints"] == expected_sinks
+                                    assert recovered["unmounted_channels"] == int(sink_disabled)
                                 assert recovered["event"] == "ready" and recovered["common_resident"] and recovered["restored"]
                                 assert recovered["checkpoint"] == 10 and recovered["effort"] == "low"
                                 assert recovered["endpoint"] == "mirror-offline"

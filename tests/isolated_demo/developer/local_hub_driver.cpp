@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -273,10 +274,19 @@ void multiple_hubs() {
   auto second = root.path() + "/second.sock";
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    assert(!owner.start_group(root.path(), {{root.path(), "first", root.socket()}, {root.path(), "second", second}}));
+    assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard"}}}));
+    auto published = owner.hub_view();
+    assert(published.code == c::HubCode::ok && published.rows.size() == 3);
+    auto sink = std::ranges::find_if(published.rows, [](auto const& row) { return row.identity.endpoint == "discard"; });
+    assert(sink != published.rows.end() && sink->identity.provider == "null_channel" && sink->identity.kind == "null");
+    assert(sink->lifecycle.value.published && sink->lifecycle.value.transport);
     auto fd1 = send_human(root.socket());
     auto one = opening(&loop.loop, owner);
     assert(owner.endpoint(one.envelope.route) == "first");
+    auto invalid = one.envelope.route;
+    invalid.scope = std::numeric_limits<std::uint64_t>::max();
+    assert(!owner.endpoint(invalid));
+    assert(owner.deliver(invalid, one.request_id, {{{"type", "message_end"}}}).code == b::LocalDeliveryCode::wrong_route);
     assert(owner.deliver(one.envelope.route, one.request_id, {{{"type", "message_end"}}}).accepted());
     for(unsigned trial = 0; trial < 1000 && owner.output_pending(); ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
@@ -314,7 +324,7 @@ void partial_group_setup_unwinds() {
   assert(file && std::fputs("not a socket", file) >= 0 && !std::fclose(file));
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    auto fault = owner.start_group(root.path(), {{root.path(), "first", root.socket()}, {root.path(), "second", second}});
+    auto fault = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard"}}});
     assert(fault && fault->stage == b::LocalHubStage::transport_setup);
     assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
     auto closed = owner.begin_close();
@@ -328,6 +338,22 @@ void partial_group_setup_unwinds() {
   assert(lease::access::make_ro(std::as_const(directory))->list(false).rows.empty());
 }
 
+void existing_hub_is_not_rebound() {
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  auto existing = directory.ensure({"discard", "other", "private", "fixture"});
+  assert(existing.created && existing.row);
+  {
+    b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
+    auto fault = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}}, {{"discard"}}});
+    assert(fault && fault->stage == b::LocalHubStage::discover && fault->hub == c::HubCode::busy);
+    assert(!owner.close() && !std::filesystem::exists(root.socket()));
+  }
+  auto retained = lease::access::make_ro(std::as_const(directory))->lookup("discard");
+  assert(retained.row && retained.row->pin == existing.row->pin && retained.row->identity.kind == "private");
+}
+
 }
 int main() {
   attached_and_retired();
@@ -337,4 +363,5 @@ int main() {
   unresolved_delivery();
   multiple_hubs();
   partial_group_setup_unwinds();
+  existing_hub_is_not_rebound();
 }

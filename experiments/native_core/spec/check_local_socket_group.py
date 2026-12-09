@@ -58,6 +58,7 @@ def main() -> int:
             ("premature_join", 'joined=attempted /\\ Next /\\ event\'="Joined"', 'Next /\\ event\'="Joined"', "JoinedAll"),
             ("hidden_debt", "success'=(debt={})", "success'=TRUE", "SuccessWithoutDebt"),
             ("admit_pending_close", 'main=NoRoute /\\ immediate=NoRoute /\\ Next /\\ event\'="Close"', 'Next /\\ event\'="Close"', "NoPendingAfterClose"),
+            ("passive_ingress", r"main' \in Routes", r"main' \in Endpoints \X (1..2) \X (1..2)", "HumanRoutesOnly"),
             ("namespace_collision", "r[1]*4+r[2]", "r[2]", "NamespaceDisjoint"),
         ):
             if before not in source:

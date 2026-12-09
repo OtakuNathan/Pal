@@ -1,10 +1,12 @@
 ---- MODULE LocalSocketGroupSafety ----
 EXTENDS LocalResidentTextPhase, Naturals
-\* Two slots, separate local peer/request domains, one common outer
-\* phase. Individual hub/physical guards have their own existing models.
-Endpoints == 0..1
-Routes == Endpoints \X (1..2) \X (1..2)
-NoRoute == <<2,0,0>>
+\* Two human sockets and one passive discard provider, on one common
+\* lifecycle. The passive provider participates in mount/retirement,
+\* but cannot manufacture a human input or reply route.
+Endpoints == 0..2
+HumanEndpoints == 0..1
+Routes == HumanEndpoints \X (1..2) \X (1..2)
+NoRoute == <<3,0,0>>
 Scope(r) == r[1]*4+r[2]
 VARIABLES attempted, mounted, joined, debt, main, immediate, delivered, expected, last, success
 vars == <<state,event,attempted,mounted,joined,debt,main,immediate,delivered,expected,last,success>>
@@ -71,5 +73,6 @@ JoinedAll == state="Closed" => joined=attempted
 SuccessWithoutDebt == success => state="Closed" /\ debt={}
 NoUnjoinedRelease == joined \subseteq attempted /\ debt \subseteq joined
 NoPendingAfterClose == state \in {"Closing","Closed"} => main=NoRoute /\ immediate=NoRoute
+HumanRoutesOnly == (main=NoRoute \/ main \in Routes) /\ (immediate=NoRoute \/ immediate \in Routes)
 NamespaceDisjoint == state="Serving" => \A a,b \in Routes: a[1]#b[1] => Scope(a)#Scope(b)
 ====

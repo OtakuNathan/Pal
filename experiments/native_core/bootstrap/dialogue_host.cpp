@@ -465,11 +465,11 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
-  std::optional<channel::LocalSocketPlan> configured;
+  std::optional<channel::ConfiguredChannelPlan> configured;
   if(mode == channel::LocalMountMode::configured) {
     auto selection = channel::configured_local_endpoint(root);
     if(auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection)) return fail(Stage::configured_channel, *refusal);
-    configured.emplace(std::get<channel::LocalSocketPlan>(std::move(selection)));
+    configured.emplace(std::get<channel::ConfiguredChannelPlan>(std::move(selection)));
   }
   std::optional<Deployment> spec;
   if(manifest) {

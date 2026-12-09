@@ -1,7 +1,7 @@
 #pragma once
 #include "dialogue_host.hpp"
 #include "../channel/recovery_endpoint.hpp"
-#include "../channel/hub_access.hpp"
+#include "../channel/hub_mount.hpp"
 #include <functional>
 #include <uv.h>
 
@@ -39,16 +39,9 @@ struct LocalDeliveryReceipt {
   std::size_t preview_bytes{};
 };
 using LocalSocketInput = std::variant<LocalSocketMessage, LocalSocketError, LocalDeliveryAdmission, LocalDeliveryReceipt>;
-enum class LocalHubStage { discover, transition, transport_setup, register_transport, publish, withdraw, transport_cleanup, retire };
-struct LocalHubFailure {
-  LocalHubStage stage;
-  std::optional<channel::HubCode> hub{}, compensation{};
-};
-// A pending physical close is not a successful hub retirement.
-struct LocalHubCloseReceipt {
-  bool ready = false;
-  std::optional<LocalHubFailure> failure;
-};
+using LocalHubStage = channel::MountStage;
+using LocalHubFailure = channel::MountFailure;
+using LocalHubCloseReceipt = channel::MountCloseReceipt;
 using HumanImmediateResolver = std::function<std::optional<HumanImmediateControl>(std::string)>;
 class LocalFramedSocket;
 class LocalHumanSocket final {
@@ -62,8 +55,10 @@ public:
   LocalHumanSocket(LocalHumanSocket const&) = delete;
   [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured = {});
   [[nodiscard]] std::optional<LocalHubFailure> start_group(std::string root, channel::LocalSocketPlan declarations);
+  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations);
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
+  [[nodiscard]] channel::HubDirectoryView hub_view() const;
   [[nodiscard]] LocalSocketInput take();
   [[nodiscard]] bool ready() const noexcept;
   // Explicit human controls and one independent side question may use

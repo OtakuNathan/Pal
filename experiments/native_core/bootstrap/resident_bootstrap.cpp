@@ -293,7 +293,7 @@ public:
     host_ = std::move(ready.host);
     // Normal configured startup never writes the endpoint roster. The
     // explicit recovery path keeps its existing wizard transaction.
-    channel::LocalSocketPlan declarations;
+    channel::ConfiguredChannelPlan declarations;
     if(mount_mode_ == channel::LocalMountMode::configured) {
       if(!ready.configured_channel) return false;
       declarations = std::move(*ready.configured_channel);
@@ -308,14 +308,18 @@ public:
                 {"extent", static_cast<int>(failure->extent)}});
         return false;
       }
-      declarations.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
+      declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
-    if(declarations.empty()) return false;
-    root_ = declarations.front().root;
-    auto channel_id = declarations.front().endpoint;
-    auto unmounted = declarations.front().unmounted;
-    std::vector<std::string> channel_ids;
-    for(auto const& declaration : declarations) channel_ids.push_back(declaration.endpoint);
+    if(declarations.sockets.empty()) return false;
+    root_ = declarations.sockets.front().root;
+    auto channel_id = declarations.sockets.front().endpoint;
+    auto unmounted = declarations.sockets.front().unmounted + declarations.unmounted;
+    std::vector<std::string> channel_ids, sink_ids;
+    for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
+    for(auto const& declaration : declarations.sinks) {
+      channel_ids.push_back(declaration.endpoint);
+      sink_ids.push_back(declaration.endpoint);
+    }
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -367,6 +371,7 @@ public:
                    {"configured_channel", mount_mode_ == channel::LocalMountMode::configured},
                    {"channel_endpoint", std::move(channel_id)},
                    {"channel_endpoints", std::move(channel_ids)},
+                   {"passive_channel_endpoints", std::move(sink_ids)},
                    {"unmounted_channels", unmounted}});
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {

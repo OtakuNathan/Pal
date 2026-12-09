@@ -19,11 +19,20 @@ inline bool local_binding(std::string_view root, std::string_view binding) noexc
 }
 constexpr std::size_t max_local_endpoints = 64;
 using LocalSocketPlan = std::vector<LocalSocketDeclaration>;
+// Detached cold declarations, before any adapter acquires authority.
+struct NullSinkDeclaration {
+  std::string endpoint;
+};
+struct ConfiguredChannelPlan {
+  LocalSocketPlan sockets;
+  std::vector<NullSinkDeclaration> sinks;
+  std::uint64_t unmounted = 0;
+};
 enum class LocalMountMode { recovery, configured };
 enum class LocalSelectionCode { storage, missing, unsupported, ambiguous, binding };
 struct LocalSelectionFailure {
   LocalSelectionCode code;
   int sqlite_code{};
 };
-using LocalSelection = std::variant<LocalSocketPlan, LocalSelectionFailure>;
+using LocalSelection = std::variant<ConfiguredChannelPlan, LocalSelectionFailure>;
 }

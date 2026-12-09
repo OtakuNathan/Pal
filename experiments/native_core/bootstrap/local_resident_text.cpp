@@ -563,7 +563,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool start(uv_loop_t& loop, std::string root, channel::LocalSocketPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
+  bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
              LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
@@ -613,7 +613,7 @@ public:
     }
     socket_ = std::make_unique<LocalHumanSocket>(&loop, std::move(directory));
     if(!socket_->close_wakeup([this] { wake(); })) return false;
-    if(auto failure = socket_->start_group(root, std::move(configured))) {
+    if(auto failure = socket_->start_provider_group(root, std::move(configured))) {
       report_.failure = failure;
       return false;
     }
@@ -719,7 +719,7 @@ public:
 };
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::LocalSocketPlan configured, channel::HubDirectoryAccess directory,
+bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalControlResolver classify, LocalHumanBoundary retire_advice,
                                      LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port,
                                      LocalTurnSettlementRender terminal_render) noexcept {

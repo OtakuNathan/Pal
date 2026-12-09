@@ -249,3 +249,38 @@ plan and actual group route are covered by `check_local_socket_group.py`
 and the native hub driver. This mounts the entire configured local
 socket group, not the still-incomplete independent dynamic provider
 graph.
+
+### Configured physical provider group
+
+The common independent Resident can mount the persisted local socket
+roster together with the built-in passive `null` declaration, without
+initializing a Python plugin host. The cold configuration projection
+uses the exact endpoint identity, the canonical discard binding
+`/dev/null`, and the native first-party preference reader inside the same
+SQLite read transaction. An explicitly disabled null provider is not
+mounted and is counted as unmounted; malformed preferences are refused.
+The built-in preference default is enabled. There must still be a human
+socket, and unsupported active provider kinds remain explicit refusals.
+No endpoint or plugin preference is written by configured startup.
+
+`PhysicalHubMount` owns the common mount pin and joined trace through the
+existing Jacquard HubOwner. The local physical group holds one exclusive
+HubDirectory Lease. Socket slots supply their actual asynchronous
+transport and delivery receipts; the discard slot supplies immediate
+physical readiness/join (there is no listener or file open). Only the
+socket slots allocate peer scopes, parse requests and own reply routes.
+All attempted providers must publish before ingress starts, and a
+failure joins and retires the exact attempted group. Attempted discovery
+of a pre-existing endpoint refuses without rebinding it. On successful
+shutdown the stable directory is empty. The passive provider is included
+in the actual configured roster diagnostics, not the human or model route.
+
+This implements passive mounted-provider ownership for the existing
+ordinary-human graph. It does not yet implement plugin-created default
+row provisioning, proactive output dispatch to arbitrary providers,
+external provider callbacks or the complete production plugin graph.
+The user-facing recovery workflow remains separate. The updated bounded
+LocalSocketGroupSafety model covers two socket slots and one passive
+provider with the generated LocalResidentTextPhase and receipt guards;
+the original HubPhase/Publication/Directory models verify individual
+pin and lifecycle authority.
