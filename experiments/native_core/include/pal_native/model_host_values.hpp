@@ -245,6 +245,12 @@ struct HostCatalogueReminderReceipt {
   HostCatalogueReminderReason reason = HostCatalogueReminderReason::observed;
   reminder::Receipt observation;
 };
+// One lane receipt: persisted cache settings and the current committed
+// observer. The latter is detached evidence, not timer admission.
+struct HostCacheConfigurationObservation {
+  cache_configuration::Receipt configuration;
+  std::optional<HostCatalogueReminderReceipt> reminder;
+};
 struct HostCatalogueSettingsQuery {
   std::uint64_t generation;
   bool inventory;
@@ -1191,7 +1197,7 @@ using ModelControlInput = std::variant<settings::Configure, HostCatalogueSetting
                                        HostCatalogueRouteQuery, HostCatalogueRefreshQuery, cache_configuration::Command>;
 using ModelControlResult =
     std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
-                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, cache_configuration::Receipt>;
+                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, HostCacheConfigurationObservation>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
                                      BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,

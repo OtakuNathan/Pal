@@ -370,7 +370,7 @@ ConfigurationReply HumanDialogueHost::finish_text_cache(std::uint64_t ticket, Ca
   auto receipt = [&]() -> ConfigurationReply {
     if(auto* step = std::get_if<DialogueStep>(&result)) {
       if(auto* control = std::get_if<DialogueControlReceipt>(step))
-        if(auto* value = std::get_if<m::cache_configuration::Receipt>(&control->value)) return std::move(*value);
+        if(auto* value = std::get_if<m::HostCacheConfigurationObservation>(&control->value)) return std::move(*value);
       if(auto* fault = std::get_if<DialogueFault>(step))
         return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
     }
@@ -439,7 +439,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
     auto step = joiner.finish(*impl_->owner, std::move(admission));
     if(step)
       if(auto* result = std::get_if<DialogueControlReceipt>(&*step))
-        if(auto* value = std::get_if<m::cache_configuration::Receipt>(&result->value)) return std::move(*value);
+        if(auto* value = std::get_if<m::HostCacheConfigurationObservation>(&result->value)) return std::move(*value);
     return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, m::settings::Extent::unknown}};
   };
   auto result = invoke();

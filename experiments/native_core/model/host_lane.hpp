@@ -1086,6 +1086,12 @@ public:
     if(!request) return {{settings::Code::invalid}};
     return cache_configuration::complete(settings_.snapshot(std::move(*request)), writing);
   }
+  HostCacheConfigurationObservation configure_cache_observed(cache_configuration::Command value) noexcept {
+    auto configured = configure_cache(std::move(value));
+    std::optional<HostCatalogueReminderReceipt> observed;
+    if(configured.storage && configured.current) observed = read_catalogue_reminder({endpoint_configuration_.generation(), reminder::clock_now()});
+    return {std::move(configured), std::move(observed)};
+  }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(pending_catalog_) return {};
@@ -3912,7 +3918,7 @@ private:
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortRead>) done(ModelControlResult(state.read_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortCommit>) done(ModelControlResult(state.write_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, ::pal::native_v1::model::cache_configuration::Command>)
-            done(ModelControlResult(state.configure_cache(std::move(value))));
+            done(ModelControlResult(state.configure_cache_observed(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueSwitchQuery>)
             assess_catalogue_switch_on_lane(
                 state, std::move(value), [done = std::move(done)](HostCatalogueSwitchReceipt result) mutable { done(ModelControlResult(std::move(result))); });

@@ -188,7 +188,9 @@ Json configuration_response(ConfigurationReply reply) {
             {"ok", false},
             {"error", {{"kind", "sidecar"}, {"message", "Native identity lane receipt failed"}, {"details", std::move(details)}}}};
   }
-  if(auto* cache = std::get_if<m::cache_configuration::Receipt>(&reply)) {
+  auto* cache_observed = std::get_if<m::HostCacheConfigurationObservation>(&reply);
+  auto* cache_configuration = cache_observed ? &cache_observed->configuration : std::get_if<m::cache_configuration::Receipt>(&reply);
+  if(auto* cache = cache_configuration) {
     auto failure = [&](std::string_view message) -> Json {
       return {{"type", "response"},
               {"ok", false},
@@ -211,17 +213,44 @@ Json configuration_response(ConfigurationReply reply) {
     };
     auto lead = number(std::move(view.lead_seconds)), minimum = number(std::move(view.min_prefix_tokens));
     if(!lead || !minimum) return failure("Cache configuration values exceed local presentation range");
+    Json state{{"mode", view.mode == m::cache_configuration::Mode::keep_alive ? "keep-alive" : "reminder"},
+               {"enabled", view.enabled},
+               {"lead_seconds", *lead},
+               {"min_prefix_tokens", *minimum}};
+    if(cache_observed && cache_observed->reminder) {
+      auto& value = *cache_observed->reminder;
+      if(value.code != m::HostCatalogCode::ok) {
+        // Settings may already be committed. Preserve that receipt and
+        // distinguish a refused observation from known ineligibility.
+        state["cache"] = nullptr;
+        state["cache_observation_code"] = static_cast<int>(value.code);
+      } else {
+        auto reason = value.reason;
+        auto& observed = value.observation;
+        std::string_view why = "no_successful_response";
+        if(reason == m::HostCatalogueReminderReason::no_active_endpoint) why = "no_active_endpoint";
+        else if(reason == m::HostCatalogueReminderReason::cache_disabled) why = "cache_disabled";
+        else if(observed.present) why = observed.eligible ? "estimated_response_lifetime" : "estimated_lifetime_elapsed";
+        Json snapshot{{"eligible", observed.present && observed.eligible}, {"estimated", true}, {"reason", why}};
+        if(reason == m::HostCatalogueReminderReason::observed && observed.present) {
+          snapshot["anchor_epoch"] = std::move(observed.basis.epoch);
+          snapshot["anchor_ttl_seconds"] = observed.basis.ttl;
+          snapshot["anchor_remaining_ttl_seconds"] = observed.remaining;
+          snapshot["context_tokens"] = observed.context_tokens;
+          snapshot["prefix_tokens"] = observed.context_tokens;
+          snapshot["tokens_source"] = observed.provider_tokens ? "provider_usage" : "local_estimate";
+          snapshot["ttl_source"] = std::move(observed.basis.source);
+          snapshot["endpoint_id"] = std::move(observed.basis.endpoint);
+          snapshot["model_id"] = std::move(observed.basis.model);
+          snapshot["provider_id"] = std::move(observed.basis.provider);
+          snapshot["response_returned_at"] = std::move(observed.utc);
+        }
+        state["cache"] = std::move(snapshot);
+      }
+    }
     return {{"type", "response"},
             {"ok", true},
-            {"result",
-             {{"status", "ok"},
-              {"activation", "on_start"},
-              {"state",
-               {{"mode", view.mode == m::cache_configuration::Mode::keep_alive ? "keep-alive" : "reminder"},
-                {"enabled", view.enabled},
-                {"lead_seconds", *lead},
-                {"min_prefix_tokens", *minimum}}},
-              {"timer_owner", "not_mounted"}}}};
+            {"result", {{"status", "ok"}, {"activation", "on_start"}, {"state", std::move(state)}, {"timer_owner", "not_mounted"}}}};
   }
   if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply)) {
     namespace l3 = memory::l3_inventory;

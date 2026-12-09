@@ -1301,7 +1301,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             cache = await config.request("cache_reminder.inspect", {})
                             assert cache == {"status": "ok", "activation": "on_start", "timer_owner": "not_mounted",
                                              "state": {"mode": "reminder", "enabled": True, "lead_seconds": 300,
-                                                       "min_prefix_tokens": 32768}}
+                                                       "min_prefix_tokens": 32768, "cache": {
+                                                           "eligible": False, "estimated": True, "reason": "no_successful_response"}}}
                             assert await native_command("cache-reminder", "core", extra=("show",)) == cache
                             assert await legacy_command("cache-reminder", "core", extra=("show",)) == cache
                             with pytest.raises(SidecarRpcError, match="Invalid cache configuration field"):
@@ -1477,6 +1478,25 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                         break
                                     assert time.monotonic() < deadline, activity
                                     await asyncio.sleep(0.02)
+                                # Read the actual joined native observation, not
+                                # just the persisted reminder configuration.
+                                live_cache = await config.request("cache_reminder.inspect", {})
+                                assert live_cache["activation"] == "on_start" and live_cache["timer_owner"] == "not_mounted"
+                                assert live_cache["state"]["enabled"] is False
+                                observation = live_cache["state"]["cache"]
+                                assert observation["eligible"] and observation["estimated"]
+                                assert observation["reason"] == "estimated_response_lifetime"
+                                assert observation["endpoint_id"] == "fixture-offline" and observation["model_id"] == "offline"
+                                assert observation["context_tokens"] == observation["prefix_tokens"] == 20
+                                assert observation["tokens_source"] == "provider_usage"
+                                assert observation["anchor_epoch"] and observation["response_returned_at"]
+                                assert 0 < observation["anchor_remaining_ttl_seconds"] <= observation["anchor_ttl_seconds"]
+                                for command in (native_command, legacy_command):
+                                    shown = await command("cache-reminder", "core", extra=("show",))
+                                    assert shown["state"]["cache"]["anchor_epoch"] == observation["anchor_epoch"]
+                                    assert shown["state"]["cache"]["context_tokens"] == 20
+                                    assert shown["state"]["cache"]["anchor_remaining_ttl_seconds"] <= observation["anchor_remaining_ttl_seconds"]
+                                assert len(seen) == 4
                                 # The model settings writer is a real native lane.
                                 # SIGTERM must retain the exact configuration route
                                 # and finish its receipt before either listener closes.
@@ -1491,6 +1511,9 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                     external.rollback()
                                 committed = await asyncio.wait_for(configuring, 15)
                                 assert committed["state"]["enabled"] is True
+                                assert committed["state"]["cache"]["anchor_epoch"] == observation["anchor_epoch"]
+                                assert committed["state"]["cache"]["anchor_remaining_ttl_seconds"] <= observation["anchor_remaining_ttl_seconds"]
+                                assert len(seen) == 4
                                 closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                                 assert closed["event"] == "closed" and closed["configuration_closed"], closed
                                 assert closed["configuration_accepted"] == closed["configuration_delivered"] and not closed["configuration_failed"]

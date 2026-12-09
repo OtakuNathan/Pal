@@ -11559,3 +11559,37 @@ checks and 261 expected mutant counterexamples. The new descriptor
 read consumes the already-admitted image pin; these are conformance
 and lifecycle checks, not a formal proof of arbitrary SO payload policy.
 Log: `build/native-resident-cutover-direct/human-reminder-registry-tlc.log`.
+
+### Committed cache configuration includes the live native observation
+
+The independent resident's actual configuration socket and both CLI
+frontends now expose the bounded cache observation together with
+the four persisted cache settings. One Model FF lane command
+returns the configuration receipt and observes the committed
+endpoint at the same owner boundary. A refused observer is reported
+separately from settings transaction extent; it cannot masquerade
+as an ineligible cache or roll back a successful configuration.
+The direct existing Python plugin settings contract is unchanged.
+Model host SONAME advances to 156 for the changed asynchronous
+receipt layout. No new state transition or provider call is added.
+
+The actual common configuration socket fixture checks no-success
+state, joined provider usage, stable observation epoch, monotonic
+remaining TTL, both public CLI frontends and a physically joined
+settings transaction during shutdown. Provider request count remains
+unchanged. The independent human-host fixture checks the typed
+receipt; its stale command roster now includes the existing /log
+route. Independent and rich Portal builds both link SONAME 156.
+The focused native checks passed 17 pytest cases and three CTests;
+122 rich settings/selection/cache tests passed with one skip.
+Actual common configuration socket dogfood under Valgrind passed,
+with zero definite/indirect/possible loss and zero access errors
+without suppressions (3523 bytes reachable). Log:
+`build/native-resident-cutover-direct/cache-observed-control-memcheck.log`.
+
+Timer/card/keepalive ownership is still not mounted by the
+independent resident. The configuration response explicitly retains
+`activation=on_start` and `timer_owner=not_mounted`; live
+observation is not a claim of live timer activation. The source
+gate still refuses 18 transitional construction/effect sites.
+No production activation, push or remote CI.

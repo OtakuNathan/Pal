@@ -1484,11 +1484,13 @@ void composed_human_host(std::string root, std::string manifest) {
   check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
   auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner));
   check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && status.alias_count == 2 &&
-        status.commands == std::vector<std::string>(
-                               {"btw", "compact", "confirm", "control", "interrupt", "model", "quit", "refresh_llm_endpoint", "reset", "status", "think"}));
+        status.commands == std::vector<std::string>({"btw", "compact", "confirm", "control", "interrupt", "log", "model", "quit", "refresh_llm_endpoint",
+                                                     "reset", "status", "think"}));
   joiner.host = first.host.get();
   joiner.probe_configuration = true;
-  auto cache = take<m::cache_configuration::Receipt>(first.host->cache_configuration({}, joiner));
+  auto observation = take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, joiner));
+  auto cache = std::move(observation.configuration);
+  check(observation.reminder && observation.reminder->code == m::HostCatalogCode::ok && !observation.reminder->observation.present);
   joiner.probe_configuration = false;
   check(joiner.configuration_tested);
   check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied && cache.current && cache.current->enabled &&
