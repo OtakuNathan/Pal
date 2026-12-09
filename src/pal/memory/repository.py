@@ -25,6 +25,7 @@ from pal.memory.models import (
 from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
 from pal.memory.embedding_space import read_space, require_vector
 from pal.memory.native_generation_lifecycle import NativeGenerationFenceToken
+from pal.memory.native_swap_precommit import PrecommitReceipt
 
 from pal.memory.contracts import L3BatchReceipt, L3ProviderPort, L3ProviderResolver
 from pal.memory.swap_state import binding_ready
@@ -149,6 +150,12 @@ class MemoryDurableRepository:
                 if self._frozen_writer is not None:
                     self._frozen_writer.close()
                     self._frozen_writer = None
+
+    def verify_native_swap(self, job_id: str, candidate: str) -> PrecommitReceipt:
+        with self.write_lock:
+            if not self._frozen or self._native_fence is None:
+                raise RuntimeError("Memory verification requires the exact native source write fence")
+            return self._native_fence.verify_swap(job_id, candidate)
 
     @property
     def owns_write_fence(self) -> bool:

@@ -9,6 +9,7 @@ from typing import Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.native_swap_store import NativeMemorySwapStore
+from pal.memory.native_swap_precommit import NativeSwapPrecommit
 from pal.memory.native_generation_data import NativeGenerationData
 from pal.memory.native_generation_lifecycle import NativeGenerationLifecycle
 from pal.memory.native_generation_retention import NativeGenerationRetention
@@ -139,6 +140,7 @@ class NativeMemoryCatalogueInitialization:
             lambda: ((declared.MEMORY_CATALOGUE_METADATA_ENABLED,), declared.claim_memory_generation_profile),
             (1,), metadata_diagnostic)
         self.swap_store = NativeMemorySwapStore(module)
+        self.precommit = NativeSwapPrecommit(module)
         self.data_owner = NativeGenerationData(module)
         self.lifecycle = NativeGenerationLifecycle(module)
         self.retention = NativeGenerationRetention(module)

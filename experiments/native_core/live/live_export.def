@@ -1537,6 +1537,9 @@ BEGIN_CLASS(pal_live, GenerationFenceOwner)
     BEGIN_MEMBER_CALLABLE_GROUP(acquire)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::active_fence::Receipt, std::string, std::string)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(verify_swap)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::precommit::Receipt, std::string, std::string, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(release)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::active_fence::Receipt)
     END_MEMBER_CALLABLE_GROUP
@@ -1564,6 +1567,10 @@ END_CALLABLE_GROUP
 
 BEGIN_CALLABLE_GROUP(memory_swap_store)
     DECL_CALLABLE(::pal::native_v1::memory::swap::Receipt, std::string, unsigned, std::string, std::string, unsigned, unsigned)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_swap_precommit)
+    DECL_CALLABLE(::pal::native_v1::memory::precommit::Receipt, std::string, unsigned, std::string, std::string, std::string, std::string)
 END_CALLABLE_GROUP
 
 BEGIN_CALLABLE_GROUP(memory_swap_policy)

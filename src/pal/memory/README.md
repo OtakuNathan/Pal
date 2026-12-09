@@ -874,3 +874,17 @@ remain unchanged, and a paused current job is not auto-resumed. Restart
 after a joined interruption continues remaining physical batches. General
 prepublication copy/fence/provider lifecycle and hot provider generation
 registration remain separate.
+
+For the selected Native migration adapter, prepublication ABI 1 now owns
+ordinary candidate reservation, physical snapshot and its cursor receipt,
+candidate preparation confirmation, incremental replay and cursor
+settlement. Admission and settlement compare the exact job and current
+head; a committed data effect can therefore be distinguished from an
+unconfirmed catalogue receipt. Verification is a member of the exact
+live source fence token (generation lifecycle ABI 2), not a caller-supplied
+frozen flag. It observes the real target profile, holds the candidate
+writer lease, checks the frozen source cursor and both content digests,
+and settles the generated Verified transition. The physical provider still
+owns preparation and the reviewed Dreaming path is unchanged. General
+independent prepublication orchestration, final publication and dynamic
+provider lifecycle remain separate work.

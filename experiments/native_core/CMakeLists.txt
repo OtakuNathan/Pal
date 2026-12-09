@@ -1847,6 +1847,13 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_compile_options(native_memory_swap_store_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_memory_swap_store_driver PRIVATE JSON_NOEXCEPTION)
             target_link_libraries(native_memory_swap_store_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json)
+            add_executable(native_memory_swap_precommit_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_swap_precommit_driver.cpp)
+            target_include_directories(native_memory_swap_precommit_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/history "${CMAKE_CURRENT_BINARY_DIR}/generated" ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_compile_options(native_memory_swap_precommit_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_memory_swap_precommit_driver PRIVATE JSON_NOEXCEPTION)
+            target_link_libraries(native_memory_swap_precommit_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json OpenSSL::Crypto)
+
             add_executable(native_generation_data_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/generation_data_driver.cpp)
             target_include_directories(native_generation_data_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")

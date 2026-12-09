@@ -162,6 +162,27 @@ def main() -> int:
             module.write_text(source.replace(guard, replacement, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        precommit = SPEC / "MemorySwapPrecommitCustody.tla"
+        phase = SPEC / "MemorySwapPhase.tla"
+        check(precommit, "precommit_custody", support=phase)
+        source = precommit.read_text()
+        for name, action, guard, invariant in (
+            ("precommit_stale_row", "ReplaySettlement", r"/\ row=ticket", "ExactRow"),
+            ("precommit_changed_head", "ReplaySettlement", r"/\ head=0", "ExactHead"),
+            ("precommit_unacknowledged", "ReplaySettlement", r"/\ ack", "PhysicalAck"),
+            ("precommit_wrong_profile", "Copied", r"/\ profile", "ProfileProof"),
+            ("precommit_missing_fence", "Verify", r"/\ fence", "FenceProof"),
+            ("precommit_wrong_digest", "Verify", r"/\ digest", "DigestProof"),
+        ):
+            start = source.index(action + " ==")
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing precommit mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / precommit.name
+            module.write_text(source[:start] + source[start:].replace(guard, "", 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant, support=phase)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

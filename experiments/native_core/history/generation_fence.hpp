@@ -204,6 +204,9 @@ public:
     }
     return operation(true);
   }
+  [[nodiscard]] bool owns(std::string_view root, std::string_view generation) const noexcept {
+    return phase_.state() == Phase::State::Held && files_.writer.valid() && files_.reader.valid() && root_ == root && id_ == generation;
+  }
   Receipt release() {
     if(phase_.state() != Phase::State::Held) return {Stage::input, EINVAL, 0, 0, 0, Extent::not_applied, Extent::not_applied, Extent::not_applied, false, id_};
     return operation(false);

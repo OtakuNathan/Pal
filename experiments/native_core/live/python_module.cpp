@@ -19,6 +19,7 @@
 #include "../history/catalogue_init.hpp"
 #include "../history/catalogue_metadata.hpp"
 #include "../history/memory_swap_store.hpp"
+#include "../history/memory_swap_precommit.hpp"
 #include "../history/generation_import.hpp"
 #include "../history/generation_data.hpp"
 #include "../history/generation_seal.hpp"
@@ -549,6 +550,12 @@ struct WithoutGil {
   WithoutGil unlock;
   return ::pal::native_v1::memory::swap::run(std::move(root), op, std::move(payload), std::move(stamp), event, facts);
 }
+::pal::native_v1::memory::precommit::Receipt memory_swap_precommit(std::string root, unsigned action, std::string id, std::string source, std::string candidate,
+                                                                   std::string stamp) {
+  WithoutGil unlock;
+  return ::pal::native_v1::memory::precommit::run(std::move(root), static_cast<::pal::native_v1::memory::precommit::Action>(action), std::move(id),
+                                                  std::move(source), std::move(candidate), std::move(stamp));
+}
 int memory_swap_policy(unsigned operation, unsigned phase, unsigned mask) { return ::pal::native_v1::memory::swap::policy(operation, phase, mask); }
 ::pal::native_v1::memory::catalogue::Receipt initialize_memory_catalogue(std::string root) {
   WithoutGil unlock;
@@ -621,6 +628,14 @@ public:
   ::pal::native_v1::memory::active_fence::Receipt acquire(std::string root, std::string generation) {
     WithoutGil unlock;
     return owner_.acquire(std::move(root), std::move(generation));
+  }
+  ::pal::native_v1::memory::precommit::Receipt verify_swap(std::string root, std::string generation, std::string id, std::string candidate, std::string stamp) {
+    // The unique physical fence token stays alive across this exact
+    // synchronous read authority. The enclosing repository write lock
+    // excludes release while the worker is joined.
+    WithoutGil unlock;
+    return ::pal::native_v1::memory::precommit::run(std::move(root), ::pal::native_v1::memory::precommit::Action::verify, std::move(id), std::move(generation),
+                                                    std::move(candidate), std::move(stamp), lease::access::make_ro(std::as_const(owner_)));
   }
   ::pal::native_v1::memory::active_fence::Receipt release() {
     WithoutGil unlock;
@@ -1017,6 +1032,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "memory_swap_store_converters.hpp"
 #include "memory_generation_converters.hpp"
 #include "generation_data_converters.hpp"
+#include "memory_swap_precommit_converters.hpp"
 #include "revision_archive_converters.hpp"
 #include "generation_retention_converters.hpp"
 #include "generation_fence_converters.hpp"
@@ -1595,6 +1611,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_recover_memory_fence(*state->context, module, portal::pal_live::recover_memory_fence);
     portal::export_initialize_memory_catalogue(*state->context, module, portal::pal_live::initialize_memory_catalogue);
     portal::export_memory_swap_store(*state->context, module, portal::pal_live::memory_swap_store);
+    portal::export_memory_swap_precommit(*state->context, module, portal::pal_live::memory_swap_precommit);
     portal::export_memory_swap_policy(*state->context, module, portal::pal_live::memory_swap_policy);
     portal::export_query_memory_catalogue(*state->context, module, portal::pal_live::query_memory_catalogue);
     portal::export_claim_memory_generation_profile(*state->context, module, portal::pal_live::claim_memory_generation_profile);
@@ -1758,6 +1775,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_FENCE_RECOVERY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_INIT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_METADATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_SWAP_STORE_ENABLED", 4) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_SWAP_PRECOMMIT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_IMPORT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_DATA_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_REINDEX_ENABLED", 1) != 0 ||
@@ -1766,7 +1784,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_RESUME_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVISION_ARCHIVE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_RETENTION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 7) != 0 ||

@@ -13792,3 +13792,41 @@ trigger refusal separately from stale/guard in cold error recording; final
 seven real cold recovery cases, two direct Memcheck cases and 87 focused
 selected bridge/portable/native store and binding tests passed (19
 deselected on the selected suite).
+
+### Native prepublication data and exact fence custody (selected manager)
+
+The ordinary selected swap manager now reserves a fresh candidate identity
+and generated Retry/Snapshot transition in the native catalogue owner.
+Native snapshot/cursor settlement, prepared candidate confirmation,
+incremental replay and verification use separate typed admission,
+physical and journal receipts with exact current head/raw row checks.
+The physical provider remains responsible for its own preparation.
+The candidate's actual profile and snapshot cursor are checked under
+its writer lease. Verification receives read authority to the actual
+live source fence token, checks source cursor, frozen marker and both
+physical digests, and settles generated Verified; neither a boolean
+from Python nor caller-supplied content proof can authorize this.
+Recapture invalidates stale proof, and opaque journal data is preserved.
+Reviewed Dreaming and the independent prepublication orchestration
+remain unchanged.
+
+The direct no-exception fixture exercises real SQLiteVec storage,
+snapshot and replay commits with subsequent cursor settlement failure,
+recapture, mismatched profile, missing fence, stale source and tampered
+candidate digest, followed by repair and successful verification. It
+passed unsuppressed Valgrind Memcheck. TLC checked the precommit payload
+model extending the generated phase and all six guard-removal mutants
+(exact row/head, physical acknowledgement, profile, fence, digest).
+All prior swap custody and business checks passed, and 2816 phase/guard
+observations matched the portable relation.
+
+Rebuilt the full selected extension; 90 focused selected/portable/store
+and binding tests passed (19 deselected), including the actual selected
+manager's refusal to use the previous Python precommit phase reducer.
+The independent common resident's existing recovery/background/worker
+and ordinary dialogue fixtures passed (24, using the existing unchanged
+common resident image). Native contract mypy (128 files), targeted
+adapter mypy and formal inventory passed. Source gate remains refused
+at 18 legacy construction/effect sites; final publication proof custody,
+independent prepublication provider lifecycle and composition still
+remain. No production activation or remote CI.

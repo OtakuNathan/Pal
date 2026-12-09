@@ -560,7 +560,7 @@ def test_index_worker_batches_preserve_provider_and_native_transition_authority(
     advance = SwapStore.advance
     def checked_advance(store, job, event, *args, **kwargs):
         if store.native is not None:
-            assert event not in (SwapEvent.INDEX, SwapEvent.INDEXED), "native index worker returned to portable continuation"
+            assert event not in (SwapEvent.RETRY, SwapEvent.SNAPSHOT, SwapEvent.COPIED, SwapEvent.VERIFIED, SwapEvent.INDEX, SwapEvent.INDEXED), "native swap returned to portable continuation"
         return advance(store, job, event, *args, **kwargs)
     monkeypatch.setattr(SwapStore, "advance", checked_advance)
     async def scenario():

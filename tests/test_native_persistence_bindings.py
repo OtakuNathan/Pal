@@ -185,6 +185,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("MEMORY_GENERATION_IMPORT_ENABLED", "native memory generation import contract unavailable"),
     ("MEMORY_GENERATION_DATA_ENABLED", "native memory generation data contract unavailable"),
     ("MEMORY_GENERATION_LIFECYCLE_ENABLED", "native memory generation lifecycle contract unavailable"),
+    ("MEMORY_SWAP_PRECOMMIT_ENABLED", "native memory swap prepublication contract unavailable"),
     ("MEMORY_GENERATION_RETENTION_ENABLED", "native memory generation retention contract unavailable"),
     ("MEMORY_REVISION_ARCHIVE_ENABLED", "native memory revision archive contract unavailable"),
     ("MEMORY_GENERATION_REINDEX_ENABLED", "native memory generation reindex contract unavailable"),

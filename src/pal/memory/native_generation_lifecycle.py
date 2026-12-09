@@ -6,7 +6,9 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Protocol, cast
 
+from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
+from pal.memory.native_swap_precommit import PrecommitAction, PrecommitReceipt, PrecommitWire, require_precommit
 from pal.memory.native_fence import FenceExtent
 from pal.memory.native_generation import GenerationExtent, GenerationReceipt, require_receipt
 
@@ -55,6 +57,7 @@ _SealWire = tuple[int, int, int, int, int, int, str, str]
 class _Owner(Protocol):
     def acquire(self, root: str, generation: str) -> _FenceWire: ...
     def release(self) -> _FenceWire: ...
+    def verify_swap(self, root: str, generation: str, job_id: str, candidate: str, stamp: str) -> PrecommitWire: ...
 
 
 class _Module(Protocol):
@@ -81,8 +84,9 @@ class NativeGenerationFenceToken:
     def __init__(self, owner: _Owner, root: Path, generation: str) -> None:
         self._owner = owner
         self._generation = generation
+        self._root = str(root.resolve())
         try:
-            _receipt(owner.acquire(str(root.resolve()), generation), generation, held=True)
+            _receipt(owner.acquire(self._root, generation), generation, held=True)
         except BaseException:
             # An invalid receipt must not retain a writer through the
             # exception traceback. Native abandonment leaves durable
@@ -90,6 +94,9 @@ class NativeGenerationFenceToken:
             del self._owner
             del owner
             raise
+
+    def verify_swap(self, job_id: str, candidate: str) -> PrecommitReceipt:
+        return require_precommit(self._owner.verify_swap(self._root, self._generation, job_id, candidate, utc_now()), PrecommitAction.VERIFY)
 
     def release(self) -> ActiveFenceReceipt:
         return _receipt(self._owner.release(), self._generation, held=False)
@@ -100,9 +107,9 @@ class NativeGenerationLifecycle:
         declared = cast(_Module, module)
         diagnostic = "native memory generation lifecycle contract unavailable"
         self._factory = bind_native_factory(
-            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.GenerationFenceOwner), (1,), diagnostic)
+            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.GenerationFenceOwner), (2,), diagnostic)
         self._seal = bind_native_factory(
-            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.seal_memory_generation), (1,), diagnostic)
+            lambda: ((declared.MEMORY_GENERATION_LIFECYCLE_ENABLED,), declared.seal_memory_generation), (2,), diagnostic)
 
     def acquire(self, root: Path, generation: str) -> NativeGenerationFenceToken:
         return NativeGenerationFenceToken(self._factory(1), root, generation)

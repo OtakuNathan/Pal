@@ -15,6 +15,7 @@ from pal.memory.embedding_space import read_space
 from pal.memory.storage import MemoryStorage
 from pal.memory.swap_state import SwapEvent, SwapFacts, SwapPhase, SwapLaunch, can_publish, decide_launch, reduce_swap
 from pal.memory.native_swap_store import NativeLaunchPlan, SwapOperation
+from pal.memory.native_swap_precommit import PrecommitAction, PrecommitReceipt
 
 
 @dataclass
@@ -44,6 +45,7 @@ class SwapStore:
     def __init__(self, storage: MemoryStorage):
         self.storage = storage
         self.native = storage.catalogue_initializer.swap_store if storage.catalogue_initializer is not None else None
+        self.precommit = storage.catalogue_initializer.precommit if storage.catalogue_initializer is not None else None
         self.data = storage.catalogue_initializer.data_owner if storage.catalogue_initializer is not None else None
         self.archive = storage.catalogue_initializer.archive if storage.catalogue_initializer is not None else None
         if self.native is not None:
@@ -172,7 +174,29 @@ class SwapStore:
         job.error = ""
         self.save(job)
 
+    def _adopt_precommit(self, job: SwapJob, receipt: PrecommitReceipt) -> None:
+        observed = self._job(json.loads(receipt.job))
+        if (observed.job_id != job.job_id or observed.source_generation != job.source_generation
+                or observed.source_provider != job.source_provider or observed.target_provider != job.target_provider
+                or observed.profile != job.profile or observed.dreaming_run_id != job.dreaming_run_id):
+            raise RuntimeError("Native prepublication receipt differs from retained provider identity")
+        job.phase, job.candidate_generation, job.cursor = observed.phase, observed.candidate_generation, observed.cursor
+        job.source_digest, job.verified_digest = observed.source_digest, observed.verified_digest
+        job.indexes_ready, job.error, job.paused = observed.indexes_ready, observed.error, observed.paused
+
+    def accept_copy(self, job: SwapJob, candidate: MemoryDurableRepository) -> None:
+        if self.precommit is not None and not job.dreaming_run_id:
+            identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
+            receipt = self.precommit.perform(self.storage.root.parent, PrecommitAction.COPIED, job.job_id, job.source_generation, identity)
+            self._adopt_precommit(job, receipt)
+        else:
+            self.advance(job, SwapEvent.COPIED)
+
     def capture(self, job: SwapJob) -> MemoryDurableRepository:
+        if self.precommit is not None and not job.dreaming_run_id:
+            receipt = self.precommit.perform(self.storage.root.parent, PrecommitAction.CAPTURE, job.job_id, job.source_generation)
+            self._adopt_precommit(job, receipt)
+            return self.storage.open(job.candidate_generation)
         job.candidate_generation = f"gen_{uuid4().hex}"
         path = self.storage.path(job.candidate_generation)
         if self.native is not None:
@@ -193,12 +217,21 @@ class SwapStore:
         return self.storage.open(job.candidate_generation)
 
     def catch_up(self, job: SwapJob, candidate: MemoryDurableRepository) -> set[str]:
+        if self.precommit is not None and not job.dreaming_run_id:
+            if candidate.read_only:
+                raise PermissionError("memory generation is read-only")
+            identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
+            receipt = self.precommit.perform(self.storage.root.parent, PrecommitAction.REPLAY, job.job_id, job.source_generation, identity)
+            self._adopt_precommit(job, receipt)
+            if receipt.effect is None:
+                raise RuntimeError("Native prepublication replay receipt unavailable")
+            return set(receipt.effect.documents)
         if self.data is not None:
             if candidate.read_only:
                 raise PermissionError("memory generation is read-only")
             identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
-            receipt = self.data.replay(self.storage.root.parent, job.source_generation, identity, job.cursor)
-            job.cursor, documents = receipt.cursor, set(receipt.documents)
+            data_receipt = self.data.replay(self.storage.root.parent, job.source_generation, identity, job.cursor)
+            job.cursor, documents = data_receipt.cursor, set(data_receipt.documents)
         else:
             with candidate.write_transaction():
                 job.cursor, documents = change_capture.replay(
@@ -212,6 +245,12 @@ class SwapStore:
             raise RuntimeError("Memory verification requires the source write fence")
         if approved_digest is not None and not job.dreaming_run_id:
             raise RuntimeError("Transformed content requires a reviewed Dreaming run")
+        if self.precommit is not None and not job.dreaming_run_id and approved_digest is None:
+            self.storage.native_repository_identity(source, job.source_generation)
+            identity = self.storage.native_repository_identity(candidate, job.candidate_generation)
+            receipt = source.verify_native_swap(job.job_id, identity)
+            self._adopt_precommit(job, receipt)
+            return
         self._verify_space(job, candidate)
         job.source_digest = self._digest(source, job.source_generation)
         expected = approved_digest if approved_digest is not None else job.source_digest

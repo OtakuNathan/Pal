@@ -208,15 +208,16 @@ class MemorySwapManager:
             bound=lambda: self.service.is_l3_generation_bound(store.storage.active_provider_id(), store.storage.current()),
             component=job.component, announce=True)
         try:
-            if job.phase is not SwapPhase.PREPARING:
-                store.advance(job, SwapEvent.RETRY)
-            store.advance(job, SwapEvent.SNAPSHOT)
+            if store.precommit is None or job.dreaming_run_id:
+                if job.phase is not SwapPhase.PREPARING:
+                    store.advance(job, SwapEvent.RETRY)
+                store.advance(job, SwapEvent.SNAPSHOT)
             def capture() -> None:
                 acquired.append(store.capture(job))
             await run_worker(capture)
             candidate = acquired[0]
             await run_worker(lambda: target_port.prepare_generation(candidate))
-            store.advance(job, SwapEvent.COPIED)
+            store.accept_copy(job, candidate)
             documents = await run_worker(lambda: store.catch_up(job, candidate))
             await run_worker(lambda: target_port.prepare_generation(candidate, tuple(documents)))
             await maintenance.enter()
