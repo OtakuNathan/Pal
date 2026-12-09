@@ -22,7 +22,7 @@ struct Receipt {
   std::vector<std::string> errors;
 };
 inline constexpr std::optional<State> target(State from, Event event) noexcept {
-  auto edges = Phase::edges();
+  auto edges = Phase::Tab::kEdges;
   for(std::size_t i = 0; i < Phase::kNumEdges; ++i)
     if(edges[i].from == from && edges[i].event == event) return edges[i].to;
   return {};

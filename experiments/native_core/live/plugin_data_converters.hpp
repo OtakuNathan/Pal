@@ -1,6 +1,88 @@
 #pragma once
 namespace portal {
 namespace plugin_data = ::pal::native_v1::config::plugin_data;
+namespace plugin_attach = ::pal::native_v1::config::plugin_attach;
+template <> struct py_backend::converter<plugin_attach::Number> {
+  static optional<plugin_attach::Number> from(context_t&, PyObject* raw) {
+    auto value = history_py_detail::integer(raw);
+    if(!value) return {};
+    return plugin_attach::Number{*value};
+  }
+  static PyObject* to(context_t&, plugin_attach::Number value) {
+    return history_py_detail::checked(PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(value.value)));
+  }
+};
+
+inline optional<std::vector<std::string>> plugin_attach_names(py_backend::context_t& ctx, PyObject* raw) {
+  if(!PyTuple_CheckExact(raw)) return {};
+  std::vector<std::string> result;
+  result.reserve(PyTuple_GET_SIZE(raw));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw); ++i) {
+    auto item = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, i));
+    if(!item) return {};
+    result.push_back(std::move(*item));
+  }
+  return result;
+}
+template <> struct py_backend::converter<plugin_attach::Begin> {
+  static optional<plugin_attach::Begin> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    auto correlation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    for(int i = 2; i <= 4; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(raw, i))) return {};
+    auto names = plugin_attach_names(ctx, PyTuple_GET_ITEM(raw, 5));
+    if(!correlation || !id || !names) return {};
+    return plugin_attach::Begin{
+        *correlation,     std::move(*id), PyTuple_GET_ITEM(raw, 2) == Py_True, PyTuple_GET_ITEM(raw, 3) == Py_True, PyTuple_GET_ITEM(raw, 4) == Py_True,
+        std::move(*names)};
+  }
+};
+template <> struct py_backend::converter<plugin_attach::Settle> {
+  static optional<plugin_attach::Settle> from(context_t& ctx, PyObject* raw) {
+    using namespace plugin_attach;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), sequence = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!ticket || !sequence || !action || !name || *action == 0 || *action > 8) return {};
+    auto kind = static_cast<Action>(*action);
+    auto* facts = PyTuple_GET_ITEM(raw, 4);
+    Payload payload;
+    if(kind == Action::probe_dependency || kind == Action::probe_restore) {
+      int n = kind == Action::probe_dependency ? 4 : 2;
+      if(!catalog_py_detail::tuple(facts, n)) return {};
+      for(int i = 0; i < n; ++i)
+        if(!PyBool_Check(PyTuple_GET_ITEM(facts, i))) return {};
+      bool exists = PyTuple_GET_ITEM(facts, 0) == Py_True, enabled = PyTuple_GET_ITEM(facts, 1) == Py_True;
+      if(n == 4) payload = DependencyFacts{exists, enabled, PyTuple_GET_ITEM(facts, 2) == Py_True, PyTuple_GET_ITEM(facts, 3) == Py_True};
+      else payload = RestoreFacts{exists, enabled};
+    } else if(kind == Action::blockers || kind == Action::list_restore) {
+      auto names = plugin_attach_names(ctx, facts);
+      if(!names) return {};
+      payload = Names{std::move(*names)};
+    } else if(kind == Action::clear_suspension) {
+      if(!PyBool_Check(facts)) return {};
+      payload = Cleared{facts == Py_True};
+    } else {
+      if(!catalog_py_detail::tuple(facts, 2)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!status || *status > 8 || !detail) return {};
+      payload = CallbackReceipt{static_cast<Status>(*status), std::move(*detail)};
+    }
+    return Settle{*ticket, *sequence, kind, std::move(*name), std::move(payload)};
+  }
+};
+template <> struct py_backend::converter<plugin_attach::Step> {
+  static PyObject* to(context_t& ctx, plugin_attach::Step value) {
+    return history_py_detail::checked(Py_BuildValue("(iKKiNiiN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket),
+                                                    static_cast<unsigned long long>(value.sequence), static_cast<int>(value.action),
+                                                    converter<std::string>::to(ctx, std::move(value.target)), static_cast<int>(value.status),
+                                                    static_cast<int>(value.update), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
+
 namespace plugin_cleanup = ::pal::native_v1::config::plugin_cleanup;
 template <> struct py_backend::converter<plugin_cleanup::Command> {
   static optional<plugin_cleanup::Command> from(context_t& ctx, PyObject* raw) {

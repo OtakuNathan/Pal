@@ -9,6 +9,7 @@ from typing import Any, Callable, Protocol, cast
 from pal.core.registration_state import RegistrationEvent, RegistrationPhase
 from pal.plugins.native_membership import MembershipOwner, NativePluginMembership
 from pal.plugins.native_cleanup import CleanupOwner
+from pal.plugins.native_attach import AttachOwner, NativeAttachCoordinator
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -83,6 +84,8 @@ class _Module(Protocol):
     PLUGIN_REGISTRATION_ENABLED: int
     PLUGIN_MEMBERSHIP_ENABLED: int
     PLUGIN_CLEANUP_ENABLED: int
+    PLUGIN_ATTACH_ENABLED: int
+    def PluginAttach(self, version: int) -> AttachOwner: ...
     def PluginCleanup(self, version: int) -> CleanupOwner: ...
     def PluginMembership(self, version: int) -> MembershipOwner: ...
     def PluginRegistration(self, version: int) -> _RegistrationOwner: ...
@@ -121,12 +124,18 @@ def _check(status: Status, *, write: bool = False) -> None:
 class NativePluginData:
     def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner],
                  membership_factory: Callable[[int], MembershipOwner],
-                 cleanup_factory: Callable[[int], CleanupOwner]) -> None:
+                 cleanup_factory: Callable[[int], CleanupOwner], attach_factory: Callable[[int], AttachOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
         self._registration_factory = registration_factory
         self._membership_factory = membership_factory
         self._cleanup_factory = cleanup_factory
+        self._attach_factory = attach_factory
+
+    def attach_coordinator(self) -> NativeAttachCoordinator:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativeAttachCoordinator(self._attach_factory(1))
 
     def membership(self) -> NativePluginMembership:
         if self.closed:
@@ -261,6 +270,10 @@ class NativePluginDataFactory:
             lambda: ((native.PLUGIN_CLEANUP_ENABLED,), native.PluginCleanup),
             (1,), "native plugin cleanup contract unavailable")
 
+        self._attach_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_ATTACH_ENABLED,), native.PluginAttach),
+            (1,), "native plugin attach contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
         return NativePluginData(self._factory(str(database.resolve())), self._registration_factory,
-                                self._membership_factory, self._cleanup_factory)
+                                self._membership_factory, self._cleanup_factory, self._attach_factory)

@@ -35,6 +35,7 @@ from pal.plugins.lifecycle import PluginGeneration, PluginScope, _run_awaitable
 from pal.plugins.repository import PluginBundleRepository
 from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings, GraphNode
 from pal.plugins.native_membership import NativePluginMembership, Rollback
+from pal.plugins.native_attach import NativeAttachCoordinator, AttachAction, AttachUpdate, Payload, callback_receipt
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -125,6 +126,7 @@ class PluginHost:
     _attaching: set[str] = field(default_factory=set)
     native_data: NativePluginData | None = field(default=None, repr=False)
     _membership: NativePluginMembership | None = field(default=None, init=False, repr=False)
+    _attachment: NativeAttachCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -137,6 +139,7 @@ class PluginHost:
             if self.generations or self._pending_rollbacks:
                 raise RuntimeError("native plugin membership requires an empty initial host")
             self._membership = self.native_data.membership()
+            self._attachment = self.native_data.attach_coordinator()
             self.generations = self._membership.generations
             self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
@@ -868,6 +871,8 @@ class PluginHost:
         return was_suspended and not suspended
 
     def _attach_with_dependencies(self, plugin_id: str) -> str:
+        if self._attachment is not None:
+            return self._attach_native(plugin_id)
         if plugin_id in self._pending_rollbacks:
             return RuntimeStatus.ERROR
         from pal.packages.uninstall import removal_record
@@ -924,6 +929,47 @@ class PluginHost:
             return status
         finally:
             self._attaching.discard(plugin_id)
+
+    def _attach_native(self, plugin_id: str) -> str:
+        coordinator = self._attachment
+        assert coordinator is not None
+        from pal.packages.uninstall import removal_record
+        rollback = plugin_id in self._pending_rollbacks
+        removal = not rollback and bool(removal_record(self.runtime_root, plugin_id))
+        manifest = self.manifests.get(plugin_id)
+        with coordinator.attempt(plugin_id, rollback, removal, manifest is not None,
+                                 tuple(manifest.requires_plugins) if manifest is not None else ()) as step:
+            while step.action is not AttachAction.DONE:
+                action, target = step.action, step.target
+                payload: Payload
+                if action is AttachAction.PROBE_DEPENDENCY:
+                    record = self._record(target)
+                    payload = (record is not None, bool(record and record.enabled),
+                               target in self.generations, target in self._pending_rollbacks)
+                elif action in (AttachAction.ATTACH_DEPENDENCY, AttachAction.ATTACH_RESTORE):
+                    status = self._attach_with_dependencies(target)
+                    failed = self._record(target) if status != RuntimeStatus.OK else None
+                    payload = callback_receipt(status, str(failed.last_error if failed is not None else status))
+                elif action is AttachAction.BLOCKERS:
+                    payload = self._blocked_by(target)
+                elif action is AttachAction.ATTACH_SELF:
+                    payload = callback_receipt(self._attach_plugin(target))
+                elif action is AttachAction.LIST_RESTORE:
+                    payload = tuple(self._dependents_of(target, transitive=True, attached_only=False))
+                elif action is AttachAction.PROBE_RESTORE:
+                    record = self._record(target)
+                    payload = (record is not None, bool(record and record.enabled))
+                elif action is AttachAction.CLEAR_SUSPENSION:
+                    payload = self._clear_suspended(target, plugin_id)
+                else:
+                    raise RuntimeError("unknown native plugin attach effect")
+                step = coordinator.settle(step, payload)
+            if step.update is not AttachUpdate.NONE:
+                attached = step.update is AttachUpdate.ATTACHED
+                self._set_state(plugin_id, attached=attached,
+                                status=PLUGIN_STATUS_ATTACHED if attached else PLUGIN_STATUS_LOAD_FAILED,
+                                error=step.diagnostic)
+            return step.status
 
     def _bind_generation(self, plugin_id: str, instance: object, scope: PluginScope,
                          handle: ModuleHandle) -> PluginGeneration:

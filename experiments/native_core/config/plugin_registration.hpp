@@ -25,7 +25,7 @@ inline constexpr std::optional<State> target(State phase, Event event, bool owns
   bool requires_ownership = event == Event::Claim || event == Event::Publish || event == Event::Commit || event == Event::Retire ||
                             (event == Event::Retry && phase == State::Withdrawing);
   if(owns != requires_ownership) return {};
-  auto edges = Phase::edges();
+  auto edges = Phase::Tab::kEdges;
   for(std::size_t i = 0; i < Phase::kNumEdges; ++i)
     if(edges[i].from == phase && edges[i].event == event) return edges[i].to;
   return {};

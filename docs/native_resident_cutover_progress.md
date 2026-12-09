@@ -11933,3 +11933,55 @@ Logs: `build/native-resident-cutover-direct/plugin-cleanup-memcheck.log`,
 No production activation, push or remote CI. General plugin callback
 orchestration and complete independent Resident composition are not
 claimed complete.
+
+### Native exact plugin dependency attachment continuation
+
+The selected live PluginHost now requires plugin-attach ABI 1. One
+Native owner holds every active attach attempt, non-reused ticket and
+correlation, ordered dependency/restoration positions, exact awaited
+observation or callback, and aggregate terminal result. Native makes
+the cycle, missing/disabled dependency, blocked, self-attachment and
+restoration decisions. The Python adapter performs only the indicated
+existing facts, extension callbacks and persistence effects and settles
+their typed receipts. The old Python recursion set remains empty in
+this selected path. An unconfirmed receipt does not replay an extension
+callback; it reconciles only the exact correlation or next sequence.
+An exceptional effect unwinds the exact attempt, preserving the
+primary failure. No new execution capability or provider access.
+
+Jacquard supplies PluginAttachPhase. Generated-relation conformance
+and actual TLC passed two positive checks and six expected mutant
+counterexamples for stale sequence, dependency/blocker order, successful
+self attach, suspension clearance and early close. This bounded model
+covers one dependency and one restoration, not arbitrary extension
+effects. The independent driver also exercises multiple dependencies
+and restorations, nested attempts, cycles, malformed/wrong receipts,
+exact abort and non-reused tickets.
+Log: `build/native-resident-cutover-direct/plugin-attach-tlc.log`.
+
+The selected Bootstrap and real local plugin lifecycle tests observe
+the same live owner; portable/native failure comparisons preserve exact
+cycle and missing/disabled dependency diagnostics. Lost or malformed
+admission, continuation and close receipts have real Portal tests.
+309 focused regressions passed; after correcting the four plugin
+phase lookups to read the already-generated constexpr edge table
+rather than the non-constexpr accessor, the actual GCC extension
+rebuilt and 179 related regressions passed again. All four exception-
+disabled native plugin CTests passed, and the corresponding standalone
+Clang C++20 builds and drivers passed. Fifteen architecture/port tests
+and contract mypy (128 files plus direct adapters) passed. The lookup
+correction does not alter generated relations.
+
+Valgrind: the independent attach driver freed every allocation,
+with zero access errors. The final actual Portal extension adapter
+exercised 32 owners and 1024 exact attach/restoration attempts, zero
+definite/indirect/possible loss and zero access errors (566561 reachable
+bytes, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-attach-memcheck.log`,
+`build/native-resident-cutover-full/plugin-attach-portal-memcheck.log`.
+
+The independent production graph still needs full extension composition
+and retirement of the old Python Owner construction/effect sites.
+This change is the actual selected attachment path, not a declaration
+that the remaining Python physical lifecycle orchestration is gone.
+No production activation, push or remote CI.

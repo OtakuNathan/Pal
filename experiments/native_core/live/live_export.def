@@ -1143,6 +1143,29 @@ BEGIN_CLASS(pal_live, RuntimeConfiguration)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// One explicit attach continuation; detached facts/effect receipts only.
+BEGIN_CLASS(pal_live, PluginAttach)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Exact per-generation logical cleanup phase and diagnostics.
 BEGIN_CLASS(pal_live, PluginCleanup)
     DECL_CONSTRUCTOR(unsigned)

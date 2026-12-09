@@ -78,6 +78,19 @@ without retaining a live roster slot or affecting a replacement.
 The generated cleanup relation is checked by
 `check_plugin_cleanup.py`.
 
+Native Host attachment also requires attach continuation ABI 1. Native
+owns the active attempt identity, dependency and restoration positions,
+exact next observation/callback, and aggregate terminal result. The
+Python adapter reads the requested declaration facts and executes only
+the indicated existing extension or persistence callback. It returns
+that callback's exact typed receipt; it does not maintain a second
+recursion guard or decide the next continuation. A stale receipt cannot
+advance another attempt. Missing conversion receipts reconcile by exact
+correlation or ticket/sequence observation, never by rerunning a physical
+callback. The generated phase and bounded ordering/receipt guards are
+checked by `check_plugin_attach.py`; the independent native driver also
+exercises multiple dependencies and restorations.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

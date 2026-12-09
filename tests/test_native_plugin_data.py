@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_ATTACH_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="attach contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_ATTACH_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_CLEANUP_ENABLED", 0)
     with pytest.raises(RuntimeError, match="cleanup contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -239,6 +243,8 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert host.attach("fixture_base")["status"] == RuntimeStatus.OK
         assert [entry[:2] for entry in ledger][-2:] == [("fixture_base", "start"), ("fixture_leaf", "start")]
         assert set(calls) == {0, 1, 2}
+        assert host._attachment is not None and host._attachment._owner.active() == 0
+        assert host._attaching == set()
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -464,3 +470,169 @@ def test_native_cleanup_owner_preserves_terminal_evidence(native_module, caplog)
     owner.release()
     assert owner.started and owner.released and owner.errors == ("failure",)
     assert "Recovered exact native plugin cleanup receipt" in caplog.text
+
+def test_native_attach_exact_continuation_and_lost_receipts(native_module, caplog):
+    from pal.plugins.native_attach import AttachAction as A, AttachUpdate, NativeAttachCoordinator, callback_receipt
+    from pal.shared import RuntimeStatus
+
+    owner = native_module.PluginAttach(1)
+
+    class LostReceipts:
+        def __init__(self):
+            self.lost_begin = self.lost_settle = self.lost_close = True
+
+        def active(self):
+            return owner.active()
+
+        def begin(self, value):
+            result = owner.begin(value)
+            if self.lost_begin:
+                self.lost_begin = False
+                raise RuntimeError("fixture lost begin")
+            return result
+
+        def settle(self, value):
+            result = owner.settle(value)
+            if self.lost_settle:
+                self.lost_settle = False
+                raise RuntimeError("fixture lost settle")
+            return result
+
+        def close(self, value):
+            result = owner.close(value)
+            if self.lost_close:
+                self.lost_close = False
+                raise RuntimeError("fixture lost close")
+            return result
+
+        def lookup(self, value):
+            return owner.lookup(value)
+
+        def observe(self, value):
+            return owner.observe(value)
+
+    coordinator = NativeAttachCoordinator(LostReceipts())
+    with coordinator.attempt("parent", False, False, True, ("dep",)) as step:
+        assert step.target == "dep" and step.action is A.PROBE_DEPENDENCY
+        ticket = step.ticket
+        with coordinator.attempt("parent", False, False, True, ()) as duplicate:
+            assert duplicate.ticket == 0 and duplicate.action is A.DONE
+            assert duplicate.status is RuntimeStatus.ERROR and duplicate.update is AttachUpdate.LOAD_FAILED
+            assert duplicate.diagnostic == "plugin dependency cycle at parent"
+        assert owner.active() == 1
+        step = coordinator.settle(step, (True, True, False, False))
+        assert step.action is A.ATTACH_DEPENDENCY
+        assert owner.settle((ticket, step.sequence - 1, int(A.PROBE_DEPENDENCY), "dep", (True, True, True, False)))[0] == 2
+        step = coordinator.settle(step, callback_receipt(RuntimeStatus.OK))
+        assert step.action is A.BLOCKERS
+        step = coordinator.settle(step, ())
+        step = coordinator.settle(step, callback_receipt(RuntimeStatus.OK))
+        step = coordinator.settle(step, ("restored",))
+        step = coordinator.settle(step, (True, True))
+        step = coordinator.settle(step, True)
+        step = coordinator.settle(step, callback_receipt(RuntimeStatus.ERROR, "fixture"))
+        assert step.action is A.DONE and step.update is AttachUpdate.ATTACHED
+        assert step.status is RuntimeStatus.ERROR and step.diagnostic == "Dependent restoration failed:\nrestored: fixture"
+        assert owner.active() == 1
+    assert owner.active() == 0 and owner.observe(ticket)[0] == 2
+    assert "admission receipt" in caplog.text and "continuation receipt" in caplog.text and "close receipt" in caplog.text
+    with pytest.raises(ValueError, match="effect failed"):
+        with coordinator.attempt("parent", False, False, True, ()) as step:
+            assert step.ticket != ticket
+            raise ValueError("effect failed")
+    assert owner.active() == 0
+    with coordinator.attempt("missing", False, False, False, ()) as step:
+        assert step.status is RuntimeStatus.NOT_FOUND and not step.ticket
+
+
+def test_native_attach_raw_wrong_payload_and_receipt(native_module):
+    owner = native_module.PluginAttach(1)
+    assert native_module.PluginAttach(0).begin((1, "p", False, False, True, ()))[0] == 4
+    initial = owner.begin((1, "p", False, False, True, ("d",)))
+    _, ticket, sequence, action, target, *_ = initial
+    assert owner.begin((1, "another", False, False, True, ()))[0] == 1
+    assert owner.settle((ticket, sequence, action, "different", (True, True, True, False)))[0] == 2
+    with pytest.raises(TypeError, match="argument conversion failed"):
+        owner.settle((ticket, sequence, action, target, True))
+    assert owner.observe(ticket) == initial
+    assert owner.close(ticket) == 0 and owner.close(ticket) == 2
+    newer = owner.begin((2, "p", False, False, True, ()))
+    assert newer[1] != ticket and owner.observe(ticket)[0] == 2
+    assert owner.close(newer[1]) == 0
+
+
+def test_native_attach_dependency_refusals_match_portable(factory, tmp_path):
+    from pal.plugins.host import PluginHost
+    from pal.shared import RuntimeStatus
+    from tests.core_factory import build_core
+    from tests.test_plugin_raii import _write_plugin
+
+    outcomes = []
+    for native in (False, True):
+        runtime = tmp_path / str(native)
+        root = runtime / "builtin"
+        _write_plugin(root, "cycle_a", requires=("cycle_b",))
+        _write_plugin(root, "cycle_b", requires=("cycle_a",))
+        _write_plugin(root, "disabled", enabled=False)
+        _write_plugin(root, "needs_disabled", requires=("disabled",))
+        _write_plugin(root, "needs_missing", requires=("unknown",))
+        db = setup_db(runtime)
+        data = factory(db.db_path) if native else None
+        ledger = []
+        host = PluginHost(context=build_core().context, runtime_root=runtime, builtin_root=root,
+                          services={"ledger": ledger}, native_data=data)
+        try:
+            host.rescan()
+            statuses = [host._attach_with_dependencies(name)
+                        for name in ("cycle_a", "needs_disabled", "needs_missing", "unknown")]
+            assert statuses == [RuntimeStatus.ERROR] * 3 + [RuntimeStatus.NOT_FOUND]
+            assert not ledger and not host.generations and not host._attaching
+            if native:
+                assert host._attachment is not None and host._attachment._owner.active() == 0
+            outcomes.append((statuses, [(name, host._record(name).last_error)
+                                        for name in ("cycle_a", "cycle_b", "needs_disabled", "needs_missing")]))
+        finally:
+            host.shutdown()
+            if data is not None:
+                data.close()
+            db.close()
+    assert outcomes[0] == outcomes[1]
+
+
+def test_native_attach_recovers_malformed_admission_and_refuses_unknown(native_module):
+    from pal.plugins.native_attach import NativeAttachCoordinator
+    owner = native_module.PluginAttach(1)
+
+    class MalformedAdmission:
+        def __init__(self):
+            self.fail_observation = False
+
+        def begin(self, value):
+            owner.begin(value)
+            return (0, 0, 0, 0, "", 0, 0, "")
+
+        def lookup(self, value):
+            if self.fail_observation:
+                raise RuntimeError("observation unavailable")
+            return owner.lookup(value)
+
+        def active(self):
+            return owner.active()
+
+        def close(self, value):
+            return owner.close(value)
+
+    adapter = MalformedAdmission()
+    coordinator = NativeAttachCoordinator(adapter)
+    with coordinator.attempt("first", False, False, True, ()) as step:
+        assert step.ticket and owner.active() == 1
+    assert owner.active() == 0
+    adapter.fail_observation = True
+    with pytest.raises(RuntimeError, match="terminal receipt mismatch"):
+        with coordinator.attempt("second", False, False, True, ()):
+            pytest.fail("unconfirmed ownership admitted")
+    assert owner.active() == 1
+    with pytest.raises(RuntimeError, match="admission remains unconfirmed"):
+        with coordinator.attempt("other", False, False, True, ()):
+            pytest.fail("new attempt admitted while ownership unknown")
+    assert owner.close(owner.lookup(2)[1]) == 0

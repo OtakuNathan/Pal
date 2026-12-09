@@ -219,6 +219,9 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert membership is not None and handle.plugin_host.generations is membership.generations
             assert handle.plugin_host._pending_rollbacks is membership.rollbacks
             assert handle.plugin_host._generation_counter == 0
+            assert handle.plugin_host._attachment is not None
+            assert handle.plugin_host._attachment._owner.active() == 0
+            assert handle.plugin_host._attaching == set()
             code, members = membership._owner.read()
             assert code == 0
             assert {name: number for name, kind, _, number, _ in members if kind == 1} == {

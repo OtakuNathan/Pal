@@ -39,7 +39,7 @@ struct View {
   std::vector<Entry> rows;
 };
 inline constexpr std::optional<Kind> target(Kind from, Event event) noexcept {
-  auto edges = Phase::edges();
+  auto edges = Phase::Tab::kEdges;
   for(std::size_t i = 0; i < Phase::kNumEdges; ++i)
     if(edges[i].from == from && edges[i].event == event) return edges[i].to;
   return {};
