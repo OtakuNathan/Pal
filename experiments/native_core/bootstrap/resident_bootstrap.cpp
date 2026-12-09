@@ -144,10 +144,14 @@ class CommonTextService final : public LoopService {
     return {};
   }
   static void cache_presentation(Json& value, bool mounted) {
-    if(mounted && value.is_object() && value.contains("state") && value["state"].is_object() && value["state"].value("mode", std::string{}) == "reminder" &&
-       value.contains("timer_owner")) {
+    if(!mounted || !value.is_object() || !value.contains("state") || !value["state"].is_object() || !value.contains("timer_owner")) return;
+    auto mode = value["state"].value("mode", std::string{});
+    if(mode == "reminder") {
       value["activation"] = "live";
       value["timer_owner"] = "estimated_reminder";
+    } else if(mode == "keep-alive") {
+      value["activation"] = "partial";
+      value["timer_owner"] = "paid_heartbeat";
     }
   }
   static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool cache_mounted = false) {
@@ -833,9 +837,22 @@ class CommonTextService final : public LoopService {
                                     }};
                               });
   }
-  void cache_tick(bool idle) {
+  Enqueue cache_heartbeat(m::PaidHeartbeat input, cache_paid::Owner::Done done) {
+    if(!cache_ready() || !done) return Enqueue::full;
+    return effects_.catalogue(std::move(input),
+                              [done = std::move(done)](CatalogueControlResult result, DialogueEpochResult) mutable -> CatalogueControlProgress {
+                                std::optional<m::PaidHeartbeatReceipt> value;
+                                if(auto* step = std::get_if<DialogueStep>(&result))
+                                  if(auto* receipt = std::get_if<m::PaidHeartbeatReceipt>(step)) value.emplace(std::move(*receipt));
+                                return DialogueControlPublication{
+                                    KeepDialogueRecipe{}, {}, [done = std::move(done), value = std::move(value)](std::optional<DialogueCode> failed) mutable {
+                                      done(failed ? std::nullopt : std::move(value));
+                                    }};
+                              });
+  }
+  void cache_tick(bool idle, bool demand = false) {
     if(!cache_owner_) return;
-    cache_owner_->pump(idle && cache_ready());
+    cache_owner_->pump(idle && cache_ready(), demand);
     if(cache_stop_wait_ && cache_owner_->drained()) {
       cache_stop_wait_ = false;
       cache_owner_clean = cache_owner_->clean();
@@ -1215,15 +1232,17 @@ public:
           [this](channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) {
             return effects_.cache_notice(std::move(route), std::move(value), std::move(done));
           },
-          [this](std::string diagnostic) { report({{"event", "cache_reminder_diagnostic"}, {"diagnostic", std::move(diagnostic)}}); });
-      cache_port = LocalCacheReminderPort{[this](bool idle) { cache_tick(idle); },
+          [this](std::string diagnostic) { report({{"event", "cache_reminder_diagnostic"}, {"diagnostic", std::move(diagnostic)}}); },
+          [this](m::PaidHeartbeat input, cache_paid::Owner::Done done) { return cache_heartbeat(std::move(input), std::move(done)); },
+          [this](m::PaidHeartbeatCancel input, cache_paid::Owner::CancelDone done) { return effects_.cancel_paid(std::move(input), std::move(done)); });
+      cache_port = LocalCacheReminderPort{[this](bool idle, bool demand) { cache_tick(idle, demand); },
                                           [this] { return cache_owner_ && cache_owner_->observing(); },
                                           [this] { return cache_owner_ && cache_owner_->stopping(); },
                                           [this] {
                                             if(cache_owner_) cache_owner_->activity();
                                           },
-                                          [this](channel::UserRoute route) {
-                                            if(cache_owner_) cache_owner_->settled(std::move(route));
+                                          [this](channel::UserRoute route, std::string turn) {
+                                            if(cache_owner_) cache_owner_->settled(std::move(route), std::move(turn));
                                           },
                                           [this](HumanInteractionSelection selection, channel::UserRoute route, std::uint64_t scope, LocalCatalogueDone done) {
                                             return cache_selection(std::move(selection), std::move(route), scope, std::move(done));

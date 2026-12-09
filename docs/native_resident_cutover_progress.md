@@ -15362,3 +15362,61 @@ lifecycle owns no real provider request in its independent driver;
 the actual fixed Model transaction and FF resident timer ports
 must next be composed on the real resident loop. Release source
 gate remains refused; no activation.
+
+### Actual Resident paid heartbeat schedule, cancellation and usage
+
+The installed Cache Reminder owner now takes the exact saved ordinary
+turn identity from the physical Channel settlement. An actionable
+paid deadline must match that turn and the same estimated catalogue,
+binding and epoch. The existing FF timer port drives the generated
+paid lifecycle. Model heartbeat admission uses the already generated
+Dialogue Control relation, not a user slash, generic model prompt or
+new execution path. Exact cancellation intent has its own model-lane
+ticket and libuv receipt watch. The ordinary admission loop prioritizes
+buffered human/configuration demand before the paid timer and retains
+an in-flight action until the actual action and cancellation receipts
+join. Shutdown also retains that custody. Confirmed renewal verifies
+account identity, accounting receipt, renewals and expiry before
+requesting a fresh coherent observation. No automatic re-send after
+unconfirmed submission; actual hot Compact is explicitly unmounted.
+
+ModelHost SONAME 164 carries the exact committed usage snapshot after
+the paid accounting attempt, so the Resident's existing revision
+observer sees paid costs and attempts without a synchronous Model
+call. The status JSON and human presentation distinguish the paid
+bucket from the human submission bucket. On a selected graph the
+configuration status honestly reports partial activation and
+paid_heartbeat timer owner, not full economic keep-alive parity.
+
+Checked Release/no-exceptions rebuilt, actual pal-native linkage
+resolves SONAME 164. Two actual installed Telegram private-loopback
+Responses cases use a separate explicitly selected test-only assembly,
+never a production policy relaxation: two successive timer-driven
+renewals with real /status reporting two paid successes; and an
+in-flight privately held heartbeat, followed by human /status which
+waits for cancellation and reports one failed paid attempt. Both
+assert exactly the expected number of provider requests, no tools
+and no heartbeat output to the human. Eight installed reminder
+scenarios, six ModelHost transaction fixtures and two legacy deadline
+oracles also passed (18/18). The installed pure-Native cache policy
+selection test initially used the stale 163-linked bootstrap driver
+and refused its images; after rebuilding the actual driver, it passed
+1/1. Focused native CTest 4/4. Actual common human-control TLC check:
+5 positive models and 20 expected mutant failures. Generated paid
+deadline relation and separate safety model were already verified at
+4d363465, unchanged here.
+
+Unsuppressed ModelHost success and cancel fixtures under Memcheck:
+2/2, zero definite/indirect/possible loss and zero memory-access
+errors, 528 still-reachable bytes in each. Actual installed Telegram
+cancel case also passed under Valgrind using a short private runtime
+path; the first attempt's long path exceeded Unix socket startup
+limits. Final full process retains 240 definite bytes (pydantic_core),
+1584 possible bytes (pydantic_core/rpds), zero indirect bytes and six
+loss contexts, no invalid memory-access context. These allocations
+are within the independently recorded physical import baseline
+(240/1696 bytes, eight contexts), not a clean whole-process gate.
+Unsuppressed final log: build/native-resident-cutover-direct/
+paid-installed-memcheck-cancel.log. No external provider request or
+production activation. Post-failed-renewal fallback and paid hot
+Compact remain open; source release gate remains refused.

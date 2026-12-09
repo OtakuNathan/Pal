@@ -391,6 +391,8 @@ class DialogueOwner::Impl {
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_, observed_effort_;
   m::usage::Observation usage_observed_;
+  std::optional<m::keepalive::DeadlineKey> paid_key_;
+  std::optional<m::ModelAsyncTicket> paid_cancel_;
   struct SwitchIntent {
     DialogueSwitchRequest request;
     std::optional<std::string> expected_active;
@@ -1495,7 +1497,7 @@ public:
   }
   std::variant<m::HostCatalogReceipt, DialogueFault> configure(m::HostCatalogUpdate input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
     reset_offer_.reset();
     // The independent owner only accepts fully bound catalogue entries.
     // A turn cannot supply or replace its endpoint configuration.
@@ -1507,7 +1509,7 @@ public:
   }
   std::variant<m::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(m::HostPersistedCatalogueQuery input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
     reset_offer_.reset();
     advice_.reset();
     auto receipt = model_->configure_persisted_catalogue(std::move(input));
@@ -1516,13 +1518,13 @@ public:
   }
   std::variant<m::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
     reset_offer_.reset();
     return model_->configure_secrets(std::move(input));
   }
   std::variant<pr::EpochObservation, DialogueFault> epoch() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    if(phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
     auto value = memory_->read([](ColdMemory const& memory) { return pr::observe_epoch(*memory.records, *memory.cut); });
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
     return std::get<pr::EpochObservation>(std::move(value));
@@ -1536,7 +1538,7 @@ public:
   }
   std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors = {}) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || paid_cancel_) return fault(DialogueCode::busy);
     auto captured = memory_->read([next_authors = std::move(next_authors)](ColdMemory const& state) mutable {
       return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_authors));
     });
@@ -1546,7 +1548,8 @@ public:
   }
   std::variant<DialogueResetOffer, DialogueFault> offer_reset() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || compact_ || handoff_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || compact_ || handoff_)
+      return fault(DialogueCode::busy);
     auto current = journal_->view();
     if(current.code != MemoryCheckpointCode::ok || !current.sequence) return fault(DialogueCode::storage);
     auto observed = epoch();
@@ -1570,7 +1573,7 @@ public:
   }
   DialogueStep reset(DialogueResetInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || compact_ || handoff_ || reset_candidate_)
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || compact_ || handoff_ || reset_candidate_)
       return fault(DialogueCode::busy);
     if(!reset_offer_ || reset_offer_->offer.ticket != input.offer) return fault(DialogueCode::advice_required);
     auto permit = std::move(*reset_offer_);
@@ -1625,7 +1628,7 @@ public:
   }
   DialogueStep compact(DialogueCompactInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || compact_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || compact_) return fault(DialogueCode::busy);
     reset_offer_.reset();
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
@@ -1680,7 +1683,7 @@ public:
   }
   [[nodiscard]] bool side_available() const noexcept {
     auto phase = phase_.state();
-    return model_ && memory_ && !side_.faulted() &&
+    return model_ && memory_ && !paid_cancel_ && !side_.faulted() &&
            (phase == S::Ready || phase == S::OpenedRecord || phase == S::SavingOpening || phase == S::OpeningSettled || phase == S::Preparing ||
             phase == S::CountOpening || phase == S::CountObserving || phase == S::CountJoining || phase == S::Prepared || phase == S::Opening ||
             phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord || phase == S::SealingRound ||
@@ -1722,14 +1725,14 @@ public:
                                    input.timeout_ms, input.stream, prompt_debug_));
   }
   std::optional<bool> prompt_log(std::optional<bool> setting) {
-    if(!on_owner() || phase_.state() != S::Ready || pending_ || turn_ || side_.busy()) return {};
+    if(!on_owner() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || side_.busy()) return {};
     if(setting) prompt_debug_ = *setting;
     return prompt_debug_;
   }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(input.transient) return begin_side(std::move(input));
-    if(side_.faulted() || phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    if(side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_) return fault(DialogueCode::busy);
     reset_offer_.reset();
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(settings_bound_ && !settings_observed_) return fault(DialogueCode::settings_unobserved);
@@ -1906,9 +1909,37 @@ public:
     turn_->stop = true;
     return {};
   }
+  DialogueStep paid_heartbeat(m::PaidHeartbeat input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || paid_key_ || paid_cancel_) return fault(DialogueCode::busy);
+    if(!model_ || !settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
+    auto key = input.key;
+    auto operation = model_operation<E::Control>(DialogueOperation::paid_heartbeat, std::move(input));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
+    paid_key_.emplace(std::move(key));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  m::ModelAsyncOpened begin_paid_cancel(m::PaidHeartbeatCancel input) {
+    if(!on_owner()) return {{m::PollCode::wrong_owner}};
+    if(paid_cancel_) return {{m::PollCode::busy}};
+    if(!model_ || !paid_key_ || *paid_key_ != input.key || !pending_ || pending_->wait.ticket.operation != DialogueOperation::paid_heartbeat)
+      return {{m::PollCode::stale}};
+    auto opened = model_->begin_native_async(m::ModelAsyncInput(std::move(input)));
+    if(opened.status) paid_cancel_ = opened.ticket;
+    return opened;
+  }
+  DialoguePaidCancelTaken take_paid_cancel(m::ModelAsyncTicket ticket) {
+    if(!on_owner()) return {{m::PollCode::wrong_owner}};
+    if(!paid_cancel_ || *paid_cancel_ != ticket || !model_) return {{m::PollCode::stale}};
+    auto taken = model_->take_native_async(ticket);
+    if(!taken.status || !taken.value) return {taken.status};
+    paid_cancel_.reset();
+    if(auto* value = std::get_if<m::PaidHeartbeatCancelReceipt>(&*taken.value)) return {taken.status, std::move(*value)};
+    return {{m::PollCode::refused}};
+  }
   DialogueStep control(DialogueControlInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || paid_cancel_) return fault(DialogueCode::busy);
     if(auto* cache = std::get_if<m::cache_configuration::Command>(&input)) {
       if(!settings_bound_) return fault(DialogueCode::settings_unobserved);
       auto operation = model_operation<E::Control>(DialogueOperation::control, m::ModelControlInput(std::move(*cache)));
@@ -2312,6 +2343,18 @@ public:
     case DialogueOperation::join:
       if(auto* item = std::get_if<m::HumanCloseReceipt>(&result)) return joined(std::move(*item));
       break;
+    case DialogueOperation::paid_heartbeat:
+      paid_key_.reset();
+      if(auto* item = std::get_if<m::PaidHeartbeatReceipt>(&result)) {
+        if(item->accounting_observation) {
+          auto code = usage_observed_.accept(std::move(*item->accounting_observation));
+          item->accounting_observation.reset();
+          if(code != m::usage::Code::ok) std::fputs("native paid cache usage observation unconfirmed\n", stderr);
+        }
+        if(!phase_.dispatch<E::Finish>()) return fault(DialogueCode::invariant);
+        return std::move(*item);
+      }
+      break;
     case DialogueOperation::control:
       if(auto* item = std::get_if<m::ModelControlResult>(&result)) return controlled(ticket, std::move(*item));
       break;
@@ -2340,7 +2383,7 @@ public:
   std::optional<DialogueFault> close_refusal() const {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() == S::Closed) return {};
-    if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ ||
+    if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ || paid_key_ || paid_cancel_ ||
        (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
       return fault(DialogueCode::busy);
     return {};
@@ -2404,6 +2447,9 @@ DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->se
 bool DialogueOwner::observe_reply_debug(DialogueTicket ticket, m::PromptDebugCode code) noexcept { return impl_->observe_reply_debug(ticket, code); }
 DialogueStep DialogueOwner::close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return impl_->close_turn(ticket, intent); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
+DialogueStep DialogueOwner::paid_heartbeat(m::PaidHeartbeat value) { return impl_->paid_heartbeat(std::move(value)); }
+m::ModelAsyncOpened DialogueOwner::begin_paid_cancel(m::PaidHeartbeatCancel value) { return impl_->begin_paid_cancel(std::move(value)); }
+DialoguePaidCancelTaken DialogueOwner::take_paid_cancel(m::ModelAsyncTicket ticket) { return impl_->take_paid_cancel(ticket); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
 bool DialogueOwner::side_waiting(DialogueTicket ticket, int fd) const noexcept { return impl_->side_waiting(ticket, fd); }
 std::variant<DialogueClarified, DialogueFault> DialogueOwner::clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {

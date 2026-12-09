@@ -34,7 +34,7 @@ def _endpoint_row(db):
         return connection.execute("SELECT * FROM channel_endpoints").fetchall()
 
 
-def _installed_run(tmp_path, root, mode, *, derived=False):
+def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     checkout = Path(__file__).resolve().parents[3]
     installed = root / "channel/providers/telegram"
     shutil.copytree(checkout / "providers/telegram", installed, ignore=shutil.ignore_patterns("__pycache__"))
@@ -53,7 +53,11 @@ def _installed_run(tmp_path, root, mode, *, derived=False):
     }))
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
+    if mode == "cache-owner-paid-cancel":
+        env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
+    if deployment is not None:
+        args.extend(("--deployment", str(deployment)))
     if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1":
         # The physical Python image has known import-only third-party
         # loss records; retain unsuppressed logs for exact comparison,
@@ -505,3 +509,42 @@ def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
     if mode.endswith("disable"):
         with sqlite3.connect(db) as connection:
             assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_enabled'").fetchone() == ("false",)
+
+
+@pytest.mark.parametrize("provider", ["cache_paid", "cache_paid_cancel"], indirect=True)
+def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_paid_assembly"},
+                   "prompt_cache": {"protocol": "openai_responses_explicit", "mode": "explicit", "reminder_ttl_seconds": 10}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture"),
+             ("cache_policy_mode", "keep-alive", "fixture")])
+    build = _build()
+    def artifact(identity):
+        image = next(build.glob(f"pal_model_{identity}.*"))
+        return {"identity": identity, "path": str(image), "revision": "paid-cache-private-fixture"}
+    deployment = root / "explicit.json"
+    deployment.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "execution"],
+        "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_paid_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+    cancelled = request.node.callspec.params["provider"] == "cache_paid_cancel"
+    result = _installed_run(tmp_path, root, "cache-owner-paid-cancel" if cancelled else "cache-owner-paid", derived=True, deployment=deployment)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (events, result.stderr)
+    assert len(seen) == (2 if cancelled else 3), (seen, events, result.stderr)
+    assert seen[0]["max_output_tokens"] == 64 and all(body["max_output_tokens"] == 16 for body in seen[1:])
+    expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)" if cancelled else "Cache keepalive: 2 attempts (2 successful, 0 failed)"
+    assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
+    assert not any(e["event"] == "telegram_keyboard" for e in events)
+    assert not any(e["event"] == "telegram_send" and "PING" in e["text"] for e in events)

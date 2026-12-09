@@ -212,6 +212,12 @@ class DialogueTextEffects::Impl {
   std::optional<Side> side_;
   std::optional<DialogueWait> side_wait_;
   bool side_watch_failed_ = false;
+  struct PaidCancelWatch {
+    model::ModelAsyncTicket ticket;
+    int fd;
+    std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)> done;
+  };
+  std::optional<PaidCancelWatch> paid_cancel_;
   CatalogueControlDone catalogue_done_;
   std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
@@ -307,7 +313,21 @@ class DialogueTextEffects::Impl {
       joined();
     }
   }
+  void finish_paid_cancel(std::optional<model::PaidHeartbeatCancelReceipt> receipt) {
+    auto pending = std::exchange(paid_cancel_, {});
+    if(!pending) return;
+    if(!receipt) poisoned_ = true;
+    pending->done(std::move(receipt));
+  }
+  void consume_paid_cancel() {
+    if(!paid_cancel_) return;
+    auto taken = owner_->take_paid_cancel(paid_cancel_->ticket);
+    if(!taken.status) return finish_paid_cancel({});
+    if(!taken.receipt) return watch_fd(paid_cancel_->fd);
+    finish_paid_cancel(std::move(taken.receipt));
+  }
   void watch_failed(int fd, int status) {
+    if(paid_cancel_ && paid_cancel_->fd == fd) return finish_paid_cancel({});
     if(side_wait_ && side_wait_->fd == fd) {
       // No fabricated join. A failed receipt watch leaves the domain
       // logically unresolved and its producer joins during owner retirement.
@@ -361,6 +381,7 @@ class DialogueTextEffects::Impl {
       const auto fd = watch->fd;
       if(auto stopped = uv_poll_stop(handle); stopped) return self.watch_failed(fd, stopped);
       if(status) return self.watch_failed(fd, status);
+      if(self.paid_cancel_ && self.paid_cancel_->fd == fd) return self.consume_paid_cancel();
       if(self.identity_wait_ && self.identity_wait_->fd == fd) {
         auto wait = std::exchange(self.identity_wait_, {});
         return self.profile_wake(IdentityPromptWake{*wait});
@@ -743,6 +764,7 @@ public:
           if constexpr(std::is_same_v<T, CatalogueControlInput>)
             consume(std::visit([this](auto request) { return owner_->control(std::move(request)); }, std::move(value)));
           else if constexpr(std::is_same_v<T, DialogueCompactInput>) consume(owner_->compact(std::move(value)));
+          else if constexpr(std::is_same_v<T, model::PaidHeartbeat>) consume(owner_->paid_heartbeat(std::move(value)));
           else if constexpr(std::is_same_v<T, IdentityPromptRead>) control_result(value);
           else if constexpr(std::is_same_v<T, IdentityPromptWait>) {
             identity_wait_ = value;
@@ -763,7 +785,7 @@ public:
   }
   Enqueue catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
-    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_) return Enqueue::full;
+    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
     if(!done || !std::visit(
                     [this](auto const& value) {
                       using T = std::decay_t<decltype(value)>;
@@ -777,6 +799,7 @@ public:
                             },
                             value);
                       else if constexpr(std::is_same_v<T, DialogueCompactInput>) return value.generation == catalogue_generation_;
+                      else if constexpr(std::is_same_v<T, model::PaidHeartbeat>) return value.key.anchor.catalogue == catalogue_generation_;
                       else
                         return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest> ||
                                std::is_same_v<T, RefreshSourceReadRequest>; // other actions are continuations
@@ -787,6 +810,17 @@ public:
     // waits for the whole admitted transaction, not the first receipt.
     catalogue_done_ = std::move(done);
     run_control(std::move(input));
+    return Enqueue::queued;
+  }
+  Enqueue cancel_paid(model::PaidHeartbeatCancel value, std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)> done) noexcept {
+    if(!on_owner() || poisoned_) return Enqueue::closed;
+    if(paid_cancel_) return Enqueue::full;
+    if(!done || !catalogue_done_ || !waiting_ || waiting_->ticket.operation != DialogueOperation::paid_heartbeat) return Enqueue::invalid;
+    auto opened = owner_->begin_paid_cancel(std::move(value));
+    if(!opened.status) return opened.status.code == model::PollCode::busy ? Enqueue::full : Enqueue::invalid;
+    paid_cancel_.emplace(PaidCancelWatch{opened.ticket, opened.fd, std::move(done)});
+    if(opened.fd == waiting_->fd || (identity_wait_ && opened.fd == identity_wait_->fd) || (side_wait_ && opened.fd == side_wait_->fd)) finish_paid_cancel({});
+    else watch_fd(opened.fd);
     return Enqueue::queued;
   }
   std::variant<DialogueStatus, DialogueFault> status() const {
@@ -857,7 +891,7 @@ public:
   }
   Enqueue submit(Effect effect) noexcept {
     if(!on_owner()) return Enqueue::closed;
-    if(catalogue_done_ || identity_wait_ || pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
+    if(catalogue_done_ || identity_wait_ || pending_ || paid_cancel_ || (waiting_ && !poisoned_)) return Enqueue::full;
     auto ticket = std::visit([](auto const& request) { return request.ticket; }, effect);
     if(!ticket.sequence || !ticket.owner.generation || ticket.sequence <= last_sequence_) return Enqueue::duplicate;
     if(active_ && !same(active_->lease, ticket.owner)) return Enqueue::invalid;
@@ -938,7 +972,8 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
+    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || paid_cancel_ ||
+       (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
       return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
@@ -982,6 +1017,10 @@ bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner>
 }
 Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
   return impl_->catalogue(std::move(input), std::move(done));
+}
+Enqueue DialogueTextEffects::cancel_paid(model::PaidHeartbeatCancel value,
+                                         std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)> done) noexcept {
+  return impl_->cancel_paid(std::move(value), std::move(done));
 }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }

@@ -109,7 +109,7 @@ struct ResetAdmissionRefused {
   DialogueFault failure;
 };
 using ResidentControlWork = std::variant<CatalogueControlInput, DialogueCompactInput, IdentityPromptRead, IdentityPromptWait, ResetOfferRequest,
-                                         ResetDiscardRequest, DialogueResetInput, RefreshSourceReadRequest>;
+                                         ResetDiscardRequest, DialogueResetInput, RefreshSourceReadRequest, model::PaidHeartbeat>;
 using CatalogueControlResult =
     std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake, ResetOfferObserved, ResetDiscarded, ResetAdmissionRefused, RefreshSourceObserved>;
 using DialogueEpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
@@ -150,6 +150,7 @@ public:
   [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
+  [[nodiscard]] Enqueue cancel_paid(model::PaidHeartbeatCancel, std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)>) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>) noexcept;
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;

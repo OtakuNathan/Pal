@@ -71,10 +71,10 @@ struct LocalSidePort {
   std::function<bool(std::string, std::string)> interrupt;
 };
 struct LocalCacheReminderPort {
-  std::function<void(bool)> pump;
+  std::function<void(bool, bool)> pump;
   std::function<bool()> observing, stopping;
   std::function<void()> activity;
-  std::function<void(channel::UserRoute)> settled;
+  std::function<void(channel::UserRoute, std::string)> settled;
   std::function<Enqueue(HumanInteractionSelection, channel::UserRoute, std::uint64_t, LocalCatalogueDone)> select;
 };
 class LocalResidentTextChannel final : public DialogueTextSink {

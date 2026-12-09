@@ -120,6 +120,9 @@ Json usage_json(std::optional<m::usage::Snapshot> value) {
   return {{"scope", std::move(value->scope)},
           {"started_at", std::move(value->started_at)},
           {"total", usage_report(std::move(value->total))},
+          {"keepalive", usage_report(std::move(value->keepalive))},
+          {"estimated_keepalive_cost", value->estimated_keepalive_cost},
+          {"known_cost", value->known_cost},
           {"by_endpoint", std::move(rows)}};
 }
 Json status_json(DialogueStatus value) {
@@ -216,6 +219,10 @@ channel::HumanFrame control_text(Json event) {
         if(total.value("cache_partition_reported", false)) human += "\nReported cached input: " + display_field(total, "cached_input_tokens") + " tokens.";
         if(total.value("reasoning_tokens_reported", false)) human += "\nReported reasoning: " + display_field(total, "reasoning_tokens") + " tokens.";
       }
+      auto const& keepalive = event["usage"]["keepalive"];
+      if(keepalive.value("provider_request_count", std::uint64_t{}) > 0)
+        human += "\nCache keepalive: " + display_field(keepalive, "provider_request_count") + " attempts (" +
+                 display_field(keepalive, "successful_request_count") + " successful, " + display_field(keepalive, "failed_request_count") + " failed).";
     }
   } else return channel::TextDelta{std::move(diagnostic)};
   return channel::ControlText{std::move(human), std::move(diagnostic)};

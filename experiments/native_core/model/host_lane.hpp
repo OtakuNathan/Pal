@@ -3294,6 +3294,8 @@ public:
                                            true, std::move(raw_usage), estimated});
     receipt.accounting = accounting.code;
     receipt.accounted = accounting.accepted;
+    receipt.accounting_observation.emplace(accounting.code == usage::Code::ok && accounting.accepted ? usage_ledger_.apply(usage::ReadSnapshot{})
+                                                                                                     : std::move(accounting));
     const bool clean = receipt.account.code == keepalive::Code::ok && receipt.accounting == usage::Code::ok && receipt.accounted && !receipt.physical_cleanup;
     receipt.code = !clean ? PaidHeartbeatCode::failed : receipt.account.accepted ? PaidHeartbeatCode::renewed : PaidHeartbeatCode::stopped;
     if(!clean && paid_carrier_ && paid_carrier_->account == key.account && paid_carrier_->token == key.carrier)

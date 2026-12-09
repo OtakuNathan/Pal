@@ -679,8 +679,10 @@ class LocalResidentTextChannel::Impl {
     constexpr unsigned budget = 16;
     collect_deliveries();
     collect_configuration();
-    if(cache_.pump)
-      cache_.pump(phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && !configuration_route_ && !socket_->ready());
+    if(cache_.pump) {
+      bool demand = socket_->ready() || socket_->buffered_messages() || (configuration_ && configuration_->ready());
+      cache_.pump(phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && !configuration_route_ && !demand, demand);
+    }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
       if(route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
@@ -932,7 +934,7 @@ public:
     auto cache_route = std::move(pending_->cache_route);
     pending_.reset();
     if(cache_route && cache_.settled && value.kind == ExitKind::completed && value.memory == MemoryStatus::closed && value.checkpoint == ClosePoint::saved)
-      cache_.settled(std::move(*cache_route));
+      cache_.settled(std::move(*cache_route), std::move(value.message));
     wake();
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {

@@ -190,6 +190,27 @@ class App:
                     found.add(kind)
 
             await emit("first cache-owner ordinary question", 20)
+            if mode in {"cache-owner-paid", "cache-owner-paid-cancel"}:
+                answer = await next_event()
+                assert answer[0] == "text" and "answer 1" in answer[2], answer
+                if mode == "cache-owner-paid-cancel":
+                    from pathlib import Path
+                    marker = Path(os.environ["PAL_NATIVE_PAID_FIXTURE_MARKER"])
+                    async def wait_started():
+                        while not marker.exists():
+                            await asyncio.sleep(.02)
+                    await asyncio.wait_for(wait_started(), 12)
+                    expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)"
+                else:
+                    await asyncio.sleep(17.3)
+                    expected = "Cache keepalive: 2 attempts (2 successful, 0 failed)"
+                await emit("/status", 21)
+                status = await next_event()
+                assert status[0] == "text" and expected in status[2].replace("\\", ""), status
+                await emit("/quit", 22)
+                closing = await next_event()
+                assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
+                return
             card_id, buttons = await notice("answer 1")
             if mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
                 # Signal only this isolated fixture subprocess; a real

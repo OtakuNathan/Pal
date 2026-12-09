@@ -2847,3 +2847,20 @@ CachePaidDeadlinePhase and the separate payload model are checked
 with `spec/check_cache_paid_deadline.py`. The driver currently tests
 the scheduler's typed ports; actual Resident composition must still
 connect those ports to the Model lane before claiming live scheduling.
+
+The common Resident now mounts that paid owner using the same FF
+timer port as the notice owner. The exact saved ordinary turn ID is
+required to open a paid deadline. The fixed action occupies the
+already generated Dialogue control phase; the separate cancel-intent
+watch consumes its own model receipt and never releases the action
+reservation. Buffered human/configuration demand retires the paid
+plan before that input is admitted, including while a heartbeat is
+in flight. A confirmed Book renewal with matching account and
+advancing expiry requests a new coherent Model observation. The
+Model receipt includes its committed usage snapshot, so status can
+present paid attempts separately from human request usage.
+
+Keep-alive configuration now reports `activation: partial`,
+`timer_owner: paid_heartbeat` on the actual selected Native graph.
+Automatic hot Compact and post-failed-renewal fallback remain
+unmounted obligations; no claim of full keep-alive equivalence.

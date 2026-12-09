@@ -1220,6 +1220,7 @@ struct PaidHeartbeatReceipt {
   usage::Code accounting = usage::Code::unavailable;
   bool accounted = false;
   std::optional<Failure> failure, physical_cleanup, carrier_cleanup;
+  std::optional<usage::Reply> accounting_observation;
 };
 struct PaidHeartbeatCancel {
   keepalive::DeadlineKey key;

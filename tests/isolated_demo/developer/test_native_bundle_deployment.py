@@ -67,7 +67,7 @@ def compact_gate():
 
 
 @pytest.fixture
-def provider(request, compact_gate):
+def provider(request, compact_gate, tmp_path):
     seen = []
     mode = getattr(request, "param", None)
 
@@ -75,6 +75,26 @@ def provider(request, compact_gate):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
+            if mode in {"cache_paid", "cache_paid_cancel"}:
+                assert self.path.endswith("/responses") and not body.get("tools")
+                heartbeat = len(seen) > 1
+                if heartbeat and mode == "cache_paid_cancel":
+                    import time
+                    (tmp_path / "paid-start").touch()
+                    time.sleep(1.0)
+                answer = {"id": f"resp_{len(seen)}", "object": "response", "model": body["model"], "status": "completed",
+                          "output": [{"type": "message", "id": f"msg_{len(seen)}", "role": "assistant", "status": "completed",
+                                      "content": [{"type": "output_text", "text": "PING" if heartbeat else "answer 1", "annotations": []}]}],
+                          "usage": {"input_tokens": 50000, "output_tokens": 1 if heartbeat else 3,
+                                    "input_tokens_details": {"cached_tokens": 49000 if heartbeat else 40000,
+                                                             "cache_write_tokens": 0 if heartbeat else 9000}}}
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if mode and mode.startswith("opaque_"):
                 # Only the loopback fixture implements provider opaque compact.
                 # Preserve the request path separately from the actual wire.

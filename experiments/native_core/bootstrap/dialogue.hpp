@@ -85,7 +85,8 @@ enum class DialogueOperation {
   auto_compact,
   count_open,
   count_observe,
-  count_join
+  count_join,
+  paid_heartbeat
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -271,9 +272,13 @@ struct DialogueActiveCompact {
   DialogueCompactReport report;
   std::variant<DialogueOpened, DialogueCloseReady, DialogueTurn, DialogueFault> next;
 };
-using DialogueStep =
-    std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport, DialogueHandoffReport,
-                 DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened, DialogueNeedsCompact, DialogueActiveCompact>;
+using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
+                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened,
+                                  DialogueNeedsCompact, DialogueActiveCompact, model::PaidHeartbeatReceipt>;
+struct DialoguePaidCancelTaken {
+  model::PollStatus status;
+  std::optional<model::PaidHeartbeatCancelReceipt> receipt;
+};
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -341,6 +346,10 @@ public:
   // This separate explicit user entry cannot be reached through model
   // output. The existing native host executes the actual settings CAS.
   [[nodiscard]] DialogueStep control(DialogueControlInput);
+  // Fixed cache-owner operation, not a slash or model-generated invocation.
+  [[nodiscard]] DialogueStep paid_heartbeat(model::PaidHeartbeat);
+  [[nodiscard]] model::ModelAsyncOpened begin_paid_cancel(model::PaidHeartbeatCancel);
+  [[nodiscard]] DialoguePaidCancelTaken take_paid_cancel(model::ModelAsyncTicket);
   [[nodiscard]] DialogueStep advance(DialogueTicket);
   [[nodiscard]] bool side_waiting(DialogueTicket, int fd) const noexcept;
   // Explicit user clarification while preparation or its receipt is

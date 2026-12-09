@@ -1,6 +1,7 @@
 #pragma once
 #include "cache_notice_lifetime.hpp"
 #include "cache_notice_projection.hpp"
+#include "cache_paid_deadline_owner.hpp"
 #include "../channel/user_route.hpp"
 #include "pal_native/model_host_values.hpp"
 #include <array>
@@ -46,6 +47,8 @@ private:
   Report report_;
   const std::thread::id owner_ = std::this_thread::get_id();
   std::optional<channel::UserRoute> latest_;
+  std::string latest_turn_;
+  std::optional<cache_paid::Owner> paid_;
   std::unique_ptr<Entry> entry_;
   std::optional<Probe> query_;
   std::optional<std::optional<Observation>> query_receipt_;
@@ -99,7 +102,11 @@ private:
       stopping_ = true;
       warn("Cache reminder generation exhausted.", true);
     } else ++revision_;
-    if(forget) latest_.reset();
+    if(forget) {
+      latest_.reset();
+      latest_turn_.clear();
+    }
+    if(paid_) paid_->retire();
     requested_ = !forget && latest_.has_value() && !stopping_;
     retire();
   }
@@ -237,6 +244,24 @@ private:
       return;
     }
     auto* fresh = receipt && receipt->deadline ? std::get_if<model::reminder::DeadlinePlan>(&*receipt->deadline) : nullptr;
+    if(request.initial && fresh && fresh->mode == model::cache_configuration::Mode::keep_alive && receipt->paid_deadline) {
+      if(auto* paid = std::get_if<model::keepalive::DeadlinePlan>(&*receipt->paid_deadline)) {
+        if(!idle) {
+          requested_ = true;
+          return;
+        }
+        if(paid->key.anchor != fresh->key || latest_turn_.empty() || paid->key.turn != latest_turn_) {
+          warn("Paid cache deadline identity mismatch.");
+          return;
+        }
+        if(paid->action != model::keepalive::Decision::heartbeat) {
+          warn("Paid cache hot compact is not mounted.");
+          return;
+        }
+        if(!paid_ || !paid_->open(std::move(*paid))) warn("Paid cache deadline admission refused.");
+        return;
+      }
+    }
     auto policy = fresh ? notice_policy(fresh->mode, std::move(receipt->paid_deadline)) : std::nullopt;
     if(request.initial) {
       if(fresh && policy && idle && !entry_) open(std::move(request.route), std::move(*fresh), *policy);
@@ -280,23 +305,28 @@ private:
   }
 
 public:
-  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report)
-      : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)), present_(std::move(present)), report_(std::move(report)) {}
+  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report, cache_paid::Owner::Run run = {},
+        cache_paid::Owner::Cancel cancel_paid = {})
+      : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)), present_(std::move(present)), report_(std::move(report)) {
+    if(run && cancel_paid) paid_.emplace(schedule_, cancel_, std::move(run), std::move(cancel_paid), report_);
+  }
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
-  bool observing() const noexcept { return query_.has_value(); }
+  bool observing() const noexcept { return query_.has_value() || (paid_ && paid_->observing()); }
   bool stopping() const noexcept { return stopping_; }
   bool drained() const noexcept {
-    return stopping_ && !entry_ && !query_ && !query_receipt_ && orphan_.empty() && cancelling_.empty() && timers_.empty() && physical_.empty();
+    return stopping_ && (!paid_ || !paid_->busy()) && !entry_ && !query_ && !query_receipt_ && orphan_.empty() && cancelling_.empty() && timers_.empty() &&
+           physical_.empty();
   }
-  bool clean() const noexcept { return clean_; }
+  bool clean() const noexcept { return clean_ && (!paid_ || paid_->clean()); }
   void activity() {
     if(on_owner() && !stopping_) invalidate(true);
   }
-  void settled(channel::UserRoute route) {
+  void settled(channel::UserRoute route, std::string turn = {}) {
     if(!on_owner() || stopping_) return;
     invalidate(true);
     latest_ = std::move(route);
+    latest_turn_ = std::move(turn);
     requested_ = true;
   }
   void changed(model::cache_configuration::View previous, model::cache_configuration::View current) {
@@ -309,8 +339,23 @@ public:
     stopping_ = true;
     invalidate(true);
   }
-  void pump(bool idle) {
+  void pump(bool idle, bool demand = false) {
     if(!on_owner()) return;
+    if(paid_ && paid_->busy()) {
+      if(demand && latest_) invalidate(true);
+      paid_->pump(idle && !stopping_, demand || stopping_);
+      if(auto joined = paid_->take_joined(); joined && !joined->retired && latest_ && latest_turn_ == joined->plan.key.turn && !stopping_) {
+        if(joined->outcome) {
+          auto& receipt = *joined->outcome;
+          if(receipt.code == model::PaidHeartbeatCode::renewed && receipt.account.id == joined->plan.key.account && receipt.account.accepted &&
+             receipt.accounted && receipt.accounting == model::usage::Code::ok && !receipt.physical_cleanup && !receipt.carrier_cleanup &&
+             receipt.account.renewals > joined->plan.renewals && receipt.account.expires > joined->plan.expires_at)
+            requested_ = true;
+          else if(receipt.code == model::PaidHeartbeatCode::not_due && receipt.extent == model::Extent::not_submitted) requested_ = true;
+          else warn("Paid cache renewal did not confirm a new deadline.");
+        }
+      }
+    }
     while(!timers_.empty()) {
       auto receipt = timers_.front();
       timers_.pop_front();
@@ -323,7 +368,7 @@ public:
     }
     joined_query(idle);
     cleanup();
-    if(stopping_ || query_) return;
+    if(stopping_ || query_ || (paid_ && paid_->busy())) return;
     if(entry_ && entry_->life->state() == S::Due) {
       if(idle) request({revision_, false, entry_->route});
       else retry();
