@@ -77,7 +77,8 @@ inline std::optional<std::uint64_t> number(ir::Json const& value) noexcept {
 }
 inline std::optional<std::uint64_t> number(ir::Json const& obj, std::string_view key) noexcept { return number(field(obj, key)); }
 inline bool excludable(ir::Message const& message) noexcept {
-  return message.semantic_kind == context_kind && !truth(message.metadata, "history_fact") && message.instruction_scope != ir::Scope::next_user_message;
+  return message.semantic_kind == context_kind && !message.owner.context.truthy(ir::ContextField::history_fact) &&
+         message.instruction_scope != ir::Scope::next_user_message;
 }
 inline std::string escape(std::string_view title) {
   std::string out;
@@ -363,8 +364,8 @@ struct ChecklistView {
     active.reset();
   }
   void observe(ir::Message const& message, std::string_view turn_id) {
-    if(field(message.metadata, "history_fact") == "checklist") {
-      reminder_seen |= field(message.metadata, "scope_turn_id") == turn_id;
+    if(message.owner.context.text(ir::ContextField::history_fact) == "checklist") {
+      reminder_seen |= message.owner.context.text(ir::ContextField::scope_turn) == turn_id;
       active = truth(message.metadata, "checklist_active");
       if(message.metadata.contains("remaining")) remaining = remaining_fact(field(message.metadata, "remaining"));
       else if(!*active) remaining = std::vector<std::string>{};
@@ -621,9 +622,11 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
     if(auto* error = std::get_if<Failure>(&rendered)) return *error;
     auto message = std::get<ir::Message>(std::move(rendered));
     std::string_view action = item.withdrawn ? "withdraw" : item.kind == Kind::event ? "occurred" : !previous.is_null() && !changed ? "restore" : "replace";
-    message.metadata = {
-        {"pal_authored", true},        {"scope_turn_id", turn_id},    {"context_key", item.key}, {"context_kind", item.kind == Kind::event ? "event" : "state"},
-        {"source_revision", revision}, {"withdrawn", item.withdrawn}, {"context_title", title},  {"context_action", action}};
+    message.owner.context.fields = {{ir::ContextField::authored, true},
+                                    {ir::ContextField::scope_turn, std::string(turn_id)},
+                                    {ir::ContextField::key, item.key},
+                                    {ir::ContextField::kind, std::string(item.kind == Kind::event ? "event" : "state")}};
+    message.metadata = {{"source_revision", revision}, {"withdrawn", item.withdrawn}, {"context_title", title}, {"context_action", action}};
     if(item.kind == Kind::event) message.metadata["event_id"] = item.event_id;
     if(!previous.is_null()) message.metadata["replaces_revision"] = field(previous, "revision");
     plan.additions.push_back(std::move(message));
@@ -651,7 +654,7 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
     for(auto const& source : sources)
       if(!truth(source, "withdrawn") && !truth(source, "instruction") && field(source, "message_id").is_string()) retained.insert(text(source, "message_id"));
     for(auto const& message : plan.additions)
-      if(field(message.metadata, "context_kind") == "event") retained.insert(message.message_id);
+      if(message.owner.context.text(ir::ContextField::kind) == "event") retained.insert(message.message_id);
     auto exclude = [&](ir::Message const& message) {
       if(excludable(message) && !retained.contains(message.message_id)) excluded.insert(message.message_id);
     };
@@ -676,7 +679,10 @@ PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, Messa
       message.message_id = std::get<std::string>(std::move(identity));
       message.semantic_kind = std::string(context_kind);
       message.prompt_region = ir::Region::active_history;
-      message.metadata = {{"pal_authored", true}, {"history_fact", "checklist"}, {"scope_turn_id", turn_id}, {"context_kind", "fact"}};
+      message.owner.context.fields = {{ir::ContextField::authored, true},
+                                      {ir::ContextField::history_fact, std::string("checklist")},
+                                      {ir::ContextField::scope_turn, std::string(turn_id)},
+                                      {ir::ContextField::kind, std::string("fact")}};
       for(auto it = metadata.begin(); it != metadata.end(); ++it) message.metadata[it.key()] = std::move(*it);
       plan.additions.push_back(std::move(message));
       return {};

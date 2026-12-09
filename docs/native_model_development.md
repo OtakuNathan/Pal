@@ -109,7 +109,17 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 
 流式 item commitment 属于 Model/History 的提交回执，不是 Shape 请求字段。IR ABI 33 / Model Host SONAME 150 / image ABI 96 将它收进 `MessageOwnerRecord::committed_items`，已知 item kind 用 enum，保留 absent 与明确空列表的区别。Legacy converter 读写原 `committed_items` 键，不规范旧记录只保留原有数据，不据此授权恢复。Shape 和语义计数视图不再按这个键准入或物化它。修改 IR layout 必须一起重新构建 Host、Shape、策略及 assembly images；不可混装旧 image。
 
-当前 IR SONAME 34 / Model Host SONAME 151 / image ABI 97 将最后一个 wire metadata alias `preserve_replay_for_output_recovery` 迁为 `RecoveryReplay` 强类型策略事实（absent/preserve/malformed）；hook 的 `protocol_tool_inventory_adapted` 属于 owner 回执。旧 JSON 拼写仅留在兼容导入/导出，真实恢复仍需精确 endpoint/model/shape replay 绑定、允许的 response hook 及活动区间，非法恢复事实在提交前拒绝。Model MetadataView 不再枚举任何本地 key，Shape 不按无关 owner 字段准入；旧 detached all-record export 保留数据用于回归/持久化，不是模型投影。
+上一版 IR SONAME 34 / Model Host SONAME 151 / image ABI 97 将最后一个 wire metadata alias `preserve_replay_for_output_recovery` 迁为 `RecoveryReplay` 强类型策略事实（absent/preserve/malformed）；hook 的 `protocol_tool_inventory_adapted` 属于 owner 回执。旧 JSON 拼写仅留在兼容导入/导出，真实恢复仍需精确 endpoint/model/shape replay 绑定、允许的 response hook 及活动区间，非法恢复事实在提交前拒绝。Model MetadataView 不再枚举任何本地 key，Shape 不按无关 owner 字段准入；旧 detached all-record export 保留数据用于回归/持久化，不是模型投影。
+
+当前 IR SONAME 35 / Model Host SONAME 152 / image ABI 98：历史上下文身份
+（`pal_authored`、`scope_turn_id`、`context_key`、`context_kind`、
+`history_fact`、`source_tool_call_id`、`source_tool_name`）由稀疏的
+`MessageOwnerRecord::context` 持有。History visibility、Prompt 和缓存策略
+读取 typed facts；脱离原 History 的临时语义副本只保留必要的派生 facts，
+不复制或导出原始上下文身份。旧记录 converter 保留原 JSON 字段和值（包括
+不规范旧值）；正常 user 文本不能因附带这些本地字段而被 shape 准入拒绝。
+真正的 scoped context、replay 和记录身份完整性检查仍然有效。来源标识是历史
+provenance，不授予工具权限。所有 image 必须与新 ABI 一起重建。
 
 ## 6. JSON parse/DFA 到底怎样构建
 

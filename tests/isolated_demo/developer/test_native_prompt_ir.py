@@ -274,6 +274,27 @@ def test_prompt_provenance_detached_losslessly(driver, kind, owned, metadata):
     assert run(driver, "semantic_request", request) == expected
 
 
+@pytest.mark.parametrize("metadata", [
+    {"pal_authored": True, "scope_turn_id": "", "context_key": "fixture",
+     "context_kind": "note", "history_fact": "checklist",
+     "source_tool_call_id": "old-call", "source_tool_name": "old-source"},
+    {"pal_authored": "legacy", "scope_turn_id": None, "context_key": ["old"],
+     "context_kind": False, "history_fact": True,
+     "source_tool_call_id": 42, "source_tool_name": {"legacy": True}},
+    {"pal_authored": False, "scope_turn_id": "turn"},
+])
+def test_context_identity_owner_roundtrip(driver, metadata):
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary text"),), message_id="user")
+    record = message_to_payload(user)
+    request = request_to_payload(LLMRequestIR((user,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    record["metadata"] = metadata
+    request["messages"] = [record]
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

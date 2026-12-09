@@ -71,13 +71,12 @@ public:
     for(std::size_t i = 0; i < messages.size(); ++i) {
       auto const& message = messages.at(i);
       if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) continue;
-      auto const& metadata = message.metadata;
-      auto authored = metadata.find("pal_authored");
-      if(message.semantic_kind == "pal_prompt_context" && authored != metadata.end() && visibility::truthy(*authored)) {
-        auto key = metadata.find("context_key");
-        if(key != metadata.end() && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
-        auto scope = metadata.find("scope_turn_id");
-        if(message.role == ir::Role::developer && (scope == metadata.end() || *scope != "")) continue;
+      auto const& context = message.owner.context;
+      if(message.semantic_kind == "pal_prompt_context" && context.truthy(ir::ContextField::authored)) {
+        auto key = context.text(ir::ContextField::key);
+        if(key && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
+        auto scope = context.text(ir::ContextField::scope_turn);
+        if(message.role == ir::Role::developer && (!scope || *scope != "")) continue;
       }
       if((side == CompactSide::source && message.semantic_kind == "runtime_context_summary") || i >= messages.end - messages.begin) {
         std::variant<ir::Message, TableOutcome> projected = side == CompactSide::source && message.semantic_kind == "runtime_context_summary"

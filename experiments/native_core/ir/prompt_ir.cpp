@@ -415,6 +415,7 @@ Status validate_message(MessageView m) {
 std::optional<EffortUpdate> parse_effort_record(Json const& raw);
 std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
 Status validate_message_record(MessageView m) {
+  IR_REQUIRE(m.valid_owner_context(), "invalid owner context record");
   IR_REQUIRE(m.valid_owner_replay_controls(), "invalid owner replay control record");
   IR_REQUIRE(m.valid_owner_commitments(), "invalid owner commitment record");
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");

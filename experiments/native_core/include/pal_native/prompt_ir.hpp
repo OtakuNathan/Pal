@@ -20,6 +20,8 @@
 #include <string_view>
 #include <span>
 #include <set>
+#include <array>
+#include <algorithm>
 #include <ranges>
 #include <variant>
 #include <vector>
@@ -313,12 +315,84 @@ inline Json export_provider_commitments(ProviderCommitRecord const& record) {
     for(auto const& item : *items) rows.push_back({{"item_id", item.item_id}, {"item_kind", receipt_kind(item.kind)}});
   return rows;
 }
+// Context provenance is a sparse typed History owner record. Old
+// noncanonical spellings are retained as opaque evidence, not authority.
+enum class ContextField { authored, scope_turn, key, kind, history_fact, source_call, source_name };
+enum class ContextAuthor { absent, yes, no, malformed };
+struct ContextProjectionFacts {
+  ContextAuthor author;
+  bool scope_empty, tool_context, invalid;
+};
+using ContextValue = std::variant<bool, std::string, Json>;
+struct ContextEntry {
+  ContextField field;
+  ContextValue value;
+};
+inline constexpr char const* context_field_key(ContextField field) noexcept {
+  switch(field) {
+  case ContextField::authored:
+    return "pal_authored";
+  case ContextField::scope_turn:
+    return "scope_turn_id";
+  case ContextField::key:
+    return "context_key";
+  case ContextField::kind:
+    return "context_kind";
+  case ContextField::history_fact:
+    return "history_fact";
+  case ContextField::source_call:
+    return "source_tool_call_id";
+  case ContextField::source_name:
+    return "source_tool_name";
+  }
+  return nullptr;
+}
+inline constexpr std::array context_fields{ContextField::authored,     ContextField::scope_turn,  ContextField::key,        ContextField::kind,
+                                           ContextField::history_fact, ContextField::source_call, ContextField::source_name};
+struct ContextIdentityRecord {
+  std::vector<ContextEntry> fields;
+  [[nodiscard]] auto find(ContextField field) const noexcept {
+    return std::find_if(fields.begin(), fields.end(), [field](auto const& entry) { return entry.field == field; });
+  }
+  [[nodiscard]] bool contains(ContextField field) const noexcept { return find(field) != fields.end(); }
+  [[nodiscard]] ContextAuthor author() const noexcept {
+    auto entry = find(ContextField::authored);
+    if(entry == fields.end()) return ContextAuthor::absent;
+    if(auto* flag = std::get_if<bool>(&entry->value)) return *flag ? ContextAuthor::yes : ContextAuthor::no;
+    return ContextAuthor::malformed;
+  }
+  // Scoped synchronous use only; MessageView exposes owning facts below.
+  [[nodiscard]] std::optional<std::string_view> text(ContextField field) const noexcept {
+    auto entry = find(field);
+    if(entry != fields.end())
+      if(auto* text = std::get_if<std::string>(&entry->value)) return *text;
+    return {};
+  }
+  [[nodiscard]] bool truthy(ContextField field) const noexcept {
+    auto entry = find(field);
+    if(entry == fields.end()) return false;
+    if(auto* flag = std::get_if<bool>(&entry->value)) return *flag;
+    if(auto* text = std::get_if<std::string>(&entry->value)) return !text->empty();
+    auto* raw = std::get_if<Json>(&entry->value);
+    if(!raw || raw->is_null()) return false;
+    if(raw->is_boolean()) return raw->get<bool>();
+    if(raw->is_number()) return raw->get<double>() != 0;
+    if(raw->is_string()) return !raw->get_ref<std::string const&>().empty();
+    return !raw->empty();
+  }
+};
+inline void export_context_identity(Json& out, ContextIdentityRecord const& context) {
+  for(auto const& entry : context.fields)
+    if(auto key = context_field_key(entry.field)) std::visit([&](auto const& value) { out[key] = value; }, entry.value);
+}
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
   std::optional<Json> legacy_effort_record;
   std::optional<Json> legacy_continuity_record;
   ConversationRecord conversation;
+  ContextIdentityRecord context;
+  std::optional<ContextProjectionFacts> context_projection;
   ProviderCommitRecord committed_items;
   std::optional<Json> legacy_recovery_replay;
   // Adaptation is evidence of the response hook, not provider wire input.
@@ -347,8 +421,7 @@ inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
   // closed tool exchange. The author flag belongs only to that owner.
   if(message.role == Role::assistant && message.semantic_kind == "runtime_generated_closure" && !message.replay && message.parts.size() == 1 &&
      std::holds_alternative<Text>(message.parts.front())) {
-    auto authored = message.metadata.find("pal_authored");
-    if(authored != message.metadata.end() && authored->is_boolean() && authored->get<bool>()) return SemanticLocal::generated_closure;
+    if(message.owner.context.author() == ContextAuthor::yes) return SemanticLocal::generated_closure;
   }
   if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SemanticLocal::none;
   if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window : SemanticLocal::none;
@@ -362,8 +435,26 @@ inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
 inline bool prompt_provenance_kind(std::string_view kind) noexcept {
   return kind == "runtime_context_skill" || kind == "pal_prompt_context" || kind == "reference";
 }
+inline Status import_context_identity(Message& message) {
+  auto& context = message.owner.context;
+  for(auto field : context_fields) {
+    auto found = message.metadata.find(context_field_key(field));
+    if(found == message.metadata.end()) continue;
+    if(context.contains(field)) return Error{ErrorKind::schema, "duplicate context identity record"};
+    auto raw = std::move(*found);
+    message.metadata.erase(found);
+    ContextValue value;
+    if(field == ContextField::authored && raw.is_boolean()) value = raw.get<bool>();
+    else if(field != ContextField::authored && raw.is_string()) value = std::move(raw.get_ref<std::string&>());
+    else value = std::move(raw);
+    context.fields.push_back({field, std::move(value)});
+  }
+  std::sort(context.fields.begin(), context.fields.end(), [](auto const& a, auto const& b) { return a.field < b.field; });
+  return {};
+}
 // The legacy metadata map is the input of this converter only.
 inline Status import_conversation_record(Message& message) {
+  if(auto error = import_context_identity(message)) return error;
   auto import = [&](char const* key, ConversationAnnotation& destination) -> Status {
     auto found = message.metadata.find(key);
     if(found == message.metadata.end()) return {};
@@ -445,23 +536,29 @@ inline bool history_local_field(std::string_view key) noexcept {
          key == "control_payload"; // historical channel ingress fields; never provider data
 }
 // Authored context metadata controls local visibility, never provider grammar.
+inline ContextAuthor context_author(Message const& message) noexcept {
+  return message.owner.context_projection ? message.owner.context_projection->author : message.owner.context.author();
+}
+inline bool context_scope_empty(Message const& message) noexcept {
+  if(message.owner.context_projection) return message.owner.context_projection->scope_empty;
+  auto scope = message.owner.context.text(ContextField::scope_turn);
+  return scope && scope->empty();
+}
 inline bool authored_prompt_context(Message const& message) noexcept {
-  auto flag = message.metadata.find("pal_authored");
-  return (message.role == Role::user || message.role == Role::developer) && message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
-         flag->is_boolean() && flag->get<bool>();
+  return (message.role == Role::user || message.role == Role::developer) && message.semantic_kind == "pal_prompt_context" &&
+         context_author(message) == ContextAuthor::yes;
 }
 // Tool-authored user contexts carry arbitrary plugin satellites. Their
 // exact call-derived identity separates them from provider control fields.
+// This is historical provenance only, not tool or file-access authority.
 inline bool authored_tool_context(Message const& message) noexcept {
+  if(message.owner.context_projection) return message.owner.context_projection->tool_context;
   if(message.role != Role::user || message.replay) return false;
-  if(message.semantic_kind != "reference") {
-    auto flag = message.metadata.find("pal_authored");
-    if(message.semantic_kind != "runtime_context_skill" || flag == message.metadata.end() || !flag->is_boolean() || !flag->get<bool>()) return false;
-  }
-  auto call = message.metadata.find("source_tool_call_id"), name = message.metadata.find("source_tool_name");
-  if(call == message.metadata.end() || name == message.metadata.end() || !call->is_string() || !name->is_string()) return false;
-  auto source = std::string_view(call->get_ref<std::string const&>());
-  if(source.empty() || name->get_ref<std::string const&>().empty()) return false;
+  auto const& context = message.owner.context;
+  if(message.semantic_kind != "reference" && (message.semantic_kind != "runtime_context_skill" || context.author() != ContextAuthor::yes)) return false;
+  auto call = context.text(ContextField::source_call), name = context.text(ContextField::source_name);
+  if(!call || !name || call->empty() || name->empty()) return false;
+  auto source = *call;
   auto identity = std::string_view(message.message_id);
   constexpr std::string_view prefix = "tool-context:";
   if(!identity.starts_with(prefix)) return false;
@@ -478,15 +575,26 @@ inline bool authored_tool_context(Message const& message) noexcept {
 // Generic owner annotations are never protocol authority. The model
 // projection carries only the dedicated typed strategy controls.
 inline bool invalid_model_context(Message const& message) noexcept {
+  if(message.owner.context_projection) return message.owner.context_projection->invalid;
   if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
-     (message.metadata.contains("source_tool_call_id") || message.metadata.contains("source_tool_name")))
+     (message.owner.context.contains(ContextField::source_call) || message.owner.context.contains(ContextField::source_name)))
     return !authored_tool_context(message);
   if(message.semantic_kind == "runtime_generated_closure") {
-    auto flag = message.metadata.find("pal_authored");
+    auto author = message.owner.context.author();
     return message.role != Role::assistant || message.replay || message.parts.size() != 1 || !std::holds_alternative<Text>(message.parts[0]) ||
-           (flag != message.metadata.end() && (!flag->is_boolean() || !flag->get<bool>()));
+           (author != ContextAuthor::absent && author != ContextAuthor::yes);
   }
   return message.semantic_kind == "runtime_context_artifact" && (message.role != Role::user || message.replay);
+}
+// A detached model-value copy carries only the derived admission/cache
+// facts; it cannot accidentally export the original local context record.
+inline MessageOwnerRecord projected_context_owner(Message const& message) {
+  MessageOwnerRecord out;
+  if(message.owner.context_projection) out.context_projection = message.owner.context_projection;
+  else if(!message.owner.context.fields.empty())
+    out.context_projection =
+        ContextProjectionFacts{context_author(message), context_scope_empty(message), authored_tool_context(message), invalid_model_context(message)};
+  return out;
 }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
@@ -654,6 +762,29 @@ struct MessageView {
               message.controls.recovery_replay == RecoveryReplay::malformed);
     });
   }
+  [[nodiscard]] ContextAuthor context_author() const noexcept {
+    return metadata.read_message([](Message const& message) { return ir::context_author(message); });
+  }
+  [[nodiscard]] bool context_scope_empty() const noexcept {
+    return metadata.read_message([](Message const& message) { return ir::context_scope_empty(message); });
+  }
+  [[nodiscard]] bool valid_owner_context() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      if(message.owner.context_projection &&
+         (!message.owner.context.fields.empty() ||
+          std::any_of(context_fields.begin(), context_fields.end(), [&](auto field) { return message.metadata.contains(context_field_key(field)); })))
+        return false;
+      std::set<ContextField> seen;
+      for(auto const& entry : message.owner.context.fields) {
+        auto key = context_field_key(entry.field);
+        if(!key || !seen.insert(entry.field).second || message.metadata.contains(key) || entry.value.valueless_by_exception()) return false;
+        if((entry.field == ContextField::authored && std::holds_alternative<std::string>(entry.value)) ||
+           (entry.field != ContextField::authored && std::holds_alternative<bool>(entry.value)))
+          return false;
+      }
+      return true;
+    });
+  }
   [[nodiscard]] bool has_invalid_context_identity() const noexcept {
     return metadata.read_message([](Message const& message) { return invalid_model_context(message); });
   }
@@ -723,6 +854,7 @@ struct MessageView {
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         export_conversation_record(fields, message.owner.conversation);
+        export_context_identity(fields, message.owner.context);
         if(message.owner.legacy_recovery_replay) fields["preserve_replay_for_output_recovery"] = *message.owner.legacy_recovery_replay;
         if(auto* adapted = std::get_if<bool>(&message.owner.protocol_adaptation)) fields["protocol_tool_inventory_adapted"] = *adapted;
         else if(auto* raw = std::get_if<Json>(&message.owner.protocol_adaptation)) fields["protocol_tool_inventory_adapted"] = *raw;

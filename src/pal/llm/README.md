@@ -71,6 +71,16 @@ binding are still checked. The model metadata projection has constant
 empty visibility; the explicit legacy all-record envelope preserves
 local fields. All dynamic images must match the updated layout.
 
+Historical context identity now belongs to the sparse typed
+`MessageOwnerRecord::context` (IR SONAME 35 / Model Host SONAME 152 /
+image ABI 98). The old seven annotation keys retain their exact values at
+the durable record converter. History selects visible context and cache
+scope using typed facts. Detached semantic copies retain only necessary
+derived facts, not the original context record. Generic owner annotations
+on ordinary user messages cannot cause model admission failure. Context
+provenance and actual replay/semantic validity remain distinct concerns;
+the source identity does not grant tool authority.
+
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding
 policy, not a second model-name/URL preset table in Python. The facade

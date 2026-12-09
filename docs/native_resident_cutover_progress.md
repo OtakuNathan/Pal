@@ -10290,3 +10290,34 @@ actual route-selection guards separately exercised by runtime tests.
 Two common side-stream processes under unsuppressed Memcheck reported
 zero definite, indirect or possible losses and zero memory access
 errors. No production activation or push.
+
+### Historical context identity leaves the generic message metadata map
+
+The seven context identity annotations (author, turn scope, context key,
+kind, history fact, source call and source name) now reside in a sparse
+typed History owner record. The legacy record converter retains the
+original spelling and noncanonical values. History visibility, compact
+source selection, Checklist contributor, closure and cache anchor scope
+read typed facts instead of JSON keys; existing exact context identity
+guards remain in effect. Detached model values carry only the necessary
+derived context facts, not the underlying owner record. Arbitrary old
+annotations on an ordinary message no longer trigger the settled-history
+author-type rejection. Source identity remains provenance, not an access
+grant. Other context revision payloads and older durable extension fields
+remain a separate owner-record audit; no new tool authority or state
+machine topology was introduced.
+
+Coherent exception-disabled Lease-checked Release build with IR SONAME
+35 / Model Host SONAME 152 / image ABI 98, including the actual bundle,
+four shape images and affected drivers. The final executable's NEEDED
+entries identify the matching IR and model host libraries. The explicit
+record export and semantic export are exercised independently, including
+noncanonical old context records. All four actual Shape images send
+identical wire bytes with varied owner annotations and reuse frozen L.
+175 IR and L/R tests, 58 stream/cold History tests, seven targeted native
+CTests and the actual common Checklist versus independent pinned legacy
+fixture passed: 241 distinct focused checks, no skips. The Checklist
+fixture repeated under unsuppressed Valgrind error-exit gating; both
+common Resident processes reported zero definite/indirect/possible losses
+and zero memory access errors. No new formal topology, production
+activation or push. The full public composition gate remains open.

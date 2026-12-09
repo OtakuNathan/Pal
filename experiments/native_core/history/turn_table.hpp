@@ -931,8 +931,7 @@ inline TableRead read_frozen_compact_refs(FrozenSpanPin pin, bool scope_safe) {
   for(auto position : *pin.value->compact_reference_messages) {
     auto const& message = pin.value->turns[position.turn].messages.at(position.message);
     if(scope_safe && message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context") {
-      auto authored = message.metadata.find("pal_authored");
-      if(authored != message.metadata.end() && visibility::truthy(*authored)) continue;
+      if(message.owner.context.truthy(ir::ContextField::authored)) continue;
     }
     if(!append(message.metadata, "result_snapshots")) return {{TableCode::unsupported, "legacy compact result references"}, {}};
     auto result = std::find_if(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolResult>(part); });
@@ -1928,7 +1927,7 @@ public:
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // Active requests preserve authored control text. The compact/source
     // path still refuses developer context whose lifetime cannot be proved.
-    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.metadata.contains("pal_authored") &&
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.owner.context.contains(ir::ContextField::authored) &&
        message.instruction_scope != ir::Scope::next_user_message) {
       if(!active_generation || !ir::authored_prompt_context(message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       facts.control_exact = false;
@@ -1950,8 +1949,17 @@ public:
   static ir::Message normalized_message(ir::Message const& source) {
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);
     auto metadata = view.materialize();
-    return {source.role,   source.parts,        source.message_id,        source.state, source.semantic_kind, source.prompt_region,
-            source.replay, std::move(metadata), source.instruction_scope, {},           source.controls};
+    return {source.role,
+            source.parts,
+            source.message_id,
+            source.state,
+            source.semantic_kind,
+            source.prompt_region,
+            source.replay,
+            std::move(metadata),
+            source.instruction_scope,
+            ir::projected_context_owner(source),
+            source.controls};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
                                                                  bool active_generation = false) {
@@ -2052,14 +2060,12 @@ public:
     ids.reserve(record.turn.messages->size());
     for(auto const& message : *record.turn.messages) {
       if(message.semantic_kind == "runtime_context_summary" || excluded.contains(message.message_id)) continue;
-      bool authored = false;
-      if(auto flag = message.metadata.find("pal_authored"); flag != message.metadata.end()) {
-        if(!flag->is_boolean()) return {{TableCode::unsupported, "noncanonical authored context"}};
-        authored = flag->get<bool>();
-      }
-      if(message.semantic_kind == "pal_prompt_context" && authored) {
-        auto context_key = message.metadata.find("context_key");
-        if(context_key != message.metadata.end() && *context_key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
+      auto authored = message.owner.context.author();
+      if(message.semantic_kind == "pal_prompt_context" && authored == ir::ContextAuthor::malformed)
+        return {{TableCode::unsupported, "noncanonical authored context"}};
+      if(message.semantic_kind == "pal_prompt_context" && authored == ir::ContextAuthor::yes) {
+        auto context_key = message.owner.context.text(ir::ContextField::key);
+        if(context_key && *context_key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
         if(message.role == ir::Role::developer && message.instruction_scope != ir::Scope::next_user_message) continue;
       }
       if(message.instruction_scope == ir::Scope::next_user_message && scope == ProjectionScope::ordinary) {
@@ -2140,8 +2146,7 @@ public:
     visit_visible(record, [&](ir::Message const& message, std::size_t position) {
       facts.raw_ids.push_back(message.message_id);
       facts.last_role = message.role;
-      auto history = message.metadata.find("history_fact");
-      if(message.semantic_kind == "pal_prompt_context" && (history == message.metadata.end() || !visibility::truthy(*history)) &&
+      if(message.semantic_kind == "pal_prompt_context" && !message.owner.context.truthy(ir::ContextField::history_fact) &&
          message.instruction_scope != ir::Scope::next_user_message)
         facts.excludable.push_back(message.message_id);
       if(std::any_of(message.parts.begin(), message.parts.end(), [](ir::Part const& part) { return std::holds_alternative<ir::ToolResult>(part); }))
@@ -3927,13 +3932,16 @@ public:
           if(auto* error = std::get_if<ir::Error>(&parsed)) return table_error(*error);
           auto metadata = std::get<ir::Json>(std::move(parsed));
           if(!metadata.is_object()) return TableOutcome{TableCode::schema, "tool context metadata must be an object"};
-          metadata["source_tool_call_id"] = source.call_id;
-          metadata["source_tool_name"] = source.name;
+          // The actual accepted source supplies these identities; the
+          // body cannot override them with arbitrary satellites.
+          metadata.erase("source_tool_call_id");
+          metadata.erase("source_tool_name");
           ir::Message message;
           message.role = ir::Role::user;
           message.message_id = "tool-context:" + source.call_id + ':' + std::to_string(position++);
           message.semantic_kind = std::move(body.semantic_kind);
           message.metadata = std::move(metadata);
+          message.owner.context.fields = {{ir::ContextField::source_call, source.call_id}, {ir::ContextField::source_name, source.name}};
           message.parts.reserve(1 + body.artifacts.size());
           message.parts.emplace_back(ir::Text{std::move(body.content)});
           for(auto it = body.artifacts.begin(); it != body.artifacts.end(); ++it)
@@ -4065,7 +4073,7 @@ private:
     message.message_id = std::get<std::string>(std::move(id));
     message.semantic_kind = "runtime_generated_closure";
     message.parts.emplace_back(ir::Text{"Tool interaction closed without a further assistant reply."});
-    message.metadata["pal_authored"] = true;
+    message.owner.context.fields.push_back({ir::ContextField::authored, true});
     messages.push_back(std::move(message));
     return {};
   }
@@ -4208,9 +4216,9 @@ private:
       auto message = std::get<ir::Message>(std::move(decoded));
       if(message.role != ir::Role::user) return {{TableCode::schema, "only user messages can use append_user_once"}};
       if(action.filter_committed) {
-        auto call = message.metadata.find("source_tool_call_id");
-        if(call == message.metadata.end() || !call->is_string()) return {{TableCode::schema, "invalid completed tool context identity"}};
-        if(!committed.contains(call->get_ref<std::string const&>())) continue;
+        auto call = message.owner.context.text(ir::ContextField::source_call);
+        if(!call) return {{TableCode::schema, "invalid completed tool context identity"}};
+        if(!committed.contains(*call)) continue;
       }
       std::size_t count = 0;
       bool equal = true;

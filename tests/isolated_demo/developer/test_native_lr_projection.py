@@ -329,6 +329,21 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
     assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
     assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
 
+    # Historical context identity is owner-local for an ordinary message,
+    # even when old records use noncanonical annotation spellings.
+    context = replace(user, metadata={"pal_authored": "old", "scope_turn_id": "local",
+                                     "context_key": ["old"], "history_fact": True,
+                                     "source_tool_call_id": "old-call", "source_tool_name": "old-source"})
+    rows, bodies = exchange(build, shape, [
+        step((context,)), step(model=False), step(), step(),
+        step((replace(context, metadata={"pal_authored": False, "scope_turn_id": ""}),)),
+        step(model=False),
+    ])
+    assert [row["admissions"] for row in rows] == [1] * 6
+    assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
+    assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
+    assert rows[3]["reused"] >= 100_000 and rows[3]["sealed"] < 10_000
+
     # Typed conversation owner data is excluded independently of the
     # legacy metadata selection. Generic model-view annotations are local.
     conversation = replace(user, metadata={"conversation_timestamp": "local only", "continuity_id": "seed",
