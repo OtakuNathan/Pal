@@ -881,6 +881,13 @@ BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, MemoryRecall)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(recall)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::recall::Receipt, ::pal::native_v1::memory::recall::Input, CALLABLE(memory_recall_facet))
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, MemoryReviewStore)
     DECL_CONSTRUCTOR(::pal::native_v1::memory::review::Open)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

@@ -29,14 +29,11 @@ from pal.memory.mutations import mutation_id_from_call
 from pal.memory.review_models import CommitMemoryCandidatesInput
 from pal.memory.dreaming.tool_models import DreamingInput, MemoryHistoryInput
 from pal.memory.candidates import memory_star_from_args, star_text_fields
-from pal.memory.contracts import L3CommitRequest, L3CorrectRequest, L3DeleteRequest, MemoryQuery
+from pal.memory.contracts import L3CommitRequest, L3CorrectRequest, L3DeleteRequest
 from pal.memory.rendering import (
     build_mutation_structured_payload,
-    build_recall_structured_payload,
-    normalize_recall_view,
     render_mutation_result_for_llm,
     render_batch_result_for_llm,
-    render_recall_result_for_llm,
 )
 from pal.memory.service import MemoryService
 from pal.shared import (
@@ -63,10 +60,6 @@ def _read_mem_ref(args: dict[str, Any]) -> str:
 def _read_task_id(args: dict[str, Any]) -> str | None:
     task_id = str(args.get("task_id") or "").strip()
     return task_id or None
-
-
-def _recall_scope_for_task_id(task_id: str | None) -> str | None:
-    return "task" if task_id else None
 
 
 def _memory_title_from_summary(summary: str) -> str:
@@ -342,28 +335,10 @@ class MemoryIntrospectionProvider:
         aliases=("recall_memory",),
     )
     def recall(self, call: IntrospectionCall) -> IntrospectionResult:
-        provider_id = str(call.args.get("provider_id") or self.service.l3_selector.active_provider_id).strip()
-        provider = self.service.l3_selector.resolver(provider_id)
-        task_id = _read_task_id(call.args)
-        query = MemoryQuery(
-            mem_ref=str(call.args.get("mem_ref") or "").strip() or None,
-            level=str(call.args.get("level") or "warm"),
-            queries=[str(value) for value in list(call.args.get("queries") or [])],
-            topic_scope=[str(value) for value in list(call.args.get("topic_scope") or [])],
-            task_id=task_id,
-            limit=int(call.args.get("limit") or 5),
-            kind=str(call.args.get("kind")) if call.args.get("kind") is not None else None,
-            scope=_recall_scope_for_task_id(task_id),
-            view=normalize_recall_view(call.args.get("view")),
-        )
-        result = provider.recall(query)
-        payload = build_recall_structured_payload(provider_id=provider_id, query=query, result=result, view=query.view)
-        return IntrospectionResult(
-            status=RuntimeStatus.OK,
-            text="memory recall result",
-            structured=payload,
-            llm_text=render_recall_result_for_llm(provider_id=provider_id, query=query, result=result, view=query.view),
-        )
+        selector = self.service.l3_selector
+        if selector is None:
+            raise RuntimeError("memory recall provider selector unavailable")
+        return self.service.recall_policy.recall(call.args, selector.active_provider_id, selector.resolver)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,

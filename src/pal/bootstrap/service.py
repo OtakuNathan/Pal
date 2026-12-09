@@ -336,9 +336,11 @@ def compose_runtime(
     from pal.memory.metadata_state import PortableMemoryMetadataState
     from pal.memory.providers import L3PluginRegistry
     from pal.memory.proposals import normalize_memory_candidates
+    from pal.memory.recall import PortableRecallPolicy
     from pal.memory.review_store import PortableReviewStore
     from pal.memory.review_state import PortableReviewStatePolicy
     memory_service = MemoryService(
+        recall_policy=passive.memory_recall_policy if passive is not None else PortableRecallPolicy(),
         review_state_policy=passive.memory_review_policy if passive is not None else PortableReviewStatePolicy(),
         review_store_factory=passive.memory_review_store_factory if passive is not None else PortableReviewStore,
         memory_candidate_normalizer=passive.memory_candidates if passive is not None else normalize_memory_candidates,

@@ -2,6 +2,9 @@
 #include "embedding_resume_import.def"
 
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CALLABLE_GROUP(memory_recall_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::recall::FacetReply, ::pal::native_v1::memory::recall::Query)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(review_effect_facet)
     DECL_CALLABLE(::pal::native_v1::memory::review_coordinator::FacetReply, ::pal::native_v1::memory::review_coordinator::FacetRequest)
 END_CALLABLE_GROUP

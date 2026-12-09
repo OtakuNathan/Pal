@@ -77,6 +77,7 @@ from pal.memory.review_store import PortableReviewStore, ReviewStoreFactory
 from pal.memory.review_state import PortableReviewStatePolicy, ReviewStatePolicy
 from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3DirectoryRefusal, NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
+from pal.memory.recall import PortableRecallPolicy, RecallPolicy
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, RoundSafetyEvidence
@@ -372,6 +373,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     memory_candidate_normalizer: MemoryCandidateNormalizer = field(default=normalize_memory_candidates, repr=False)
     review_store_factory: ReviewStoreFactory = field(default=PortableReviewStore, repr=False)
     review_state_policy: ReviewStatePolicy = field(default_factory=PortableReviewStatePolicy, repr=False)
+    recall_policy: RecallPolicy = field(default_factory=PortableRecallPolicy, repr=False)
 
     @property
     def context_epoch(self) -> int:
@@ -441,6 +443,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                                 memory_candidate_normalizer=self.memory_candidate_normalizer,
                                 review_store_factory=self.review_store_factory,
                                 review_state_policy=self.review_state_policy,
+                                recall_policy=self.recall_policy,
                                 l2_store=InMemoryL2Store() if self.l2_store is not None else None)
         context.history_root.promote()
         return context

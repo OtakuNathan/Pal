@@ -13121,3 +13121,47 @@ retry lifetimes reported zero definite, indirect or possible loss
 and zero access errors, without suppressions. Logs:
 `build/native-resident-cutover-direct/compact-proposal-*`.
 The source gate still reports 18 legacy construction/effect sites.
+
+### Recall query and result ownership through the selected Memory facade
+
+The existing `recall_memory` capability now delegates to a cold-bound
+Recall policy. Default Native configuration requires ABI version 1 and
+uses the exact admitted native owner; the independent portable profile
+retains the old implementation. There is no per-query fallback.
+The declared tool name, schema and execution semantics are unchanged.
+
+The native value contract owns provider selection/defaults, exact
+reference and task-scope normalization, view selection, full hit
+projection, and model-facing partial-recall diagnostics. One typed
+Portal callable transfers the query to the exact physical provider.
+The facade checks its provider binding before performing retrieval,
+detaches the physical result, and refuses malformed/mismatched
+receipts rather than invoking another provider. The provider owns its
+FTS/vector/index/usage operations and existing recall ledger effects.
+No new state machine, worker or background task is introduced; the
+synchronous facet runs on the existing tool invocation lane.
+
+Opaque metadata remains in structured output, including arbitrary-width
+integers, without entering the displayed diagnostic or deciding query
+admission. The complete selected text (including whitespace and long
+records) reaches the existing output snapshot service unchanged.
+The old projection is not invoked by the selected Native profile.
+
+Focused validation on the rebuilt full Portal extension: 84 cases
+passed, including independent pinned legacy checkout comparison, actual
+SQLite provider exact and semantic queries (one retrieval per call),
+provider binding and receipt rejection, tool output snapshot paging,
+existing memory review/artifact cases and the actual transitional
+bootstrap binding. A separately rebuilt no-exceptions native CTest
+passed; unsuppressed direct driver Memcheck reported no outstanding
+heap allocations and zero errors. Contract mypy passed 128 files and the
+two new facade files. Architecture checks: 22 passed, one existing
+dynamic-access inventory failure in unchanged channel/execution/LLM/core
+files; not claimed clean.
+
+This closes the query/presentation part of Recall in the current
+selected hybrid composition, with a native contract reusable in the
+independent Resident. The independent general tool continuation and
+physical Memory provider routing still need actual Resident integration.
+No change to public run admission: 18 legacy production construction/
+effect sites remain. No production activation or remote CI.

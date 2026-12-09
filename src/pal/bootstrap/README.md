@@ -71,3 +71,13 @@ factory and consumes the same manifest, reply stream and archive
 owners; it does not load the extension or select persistence again.
 Only explicit experimental pilot profiles retain their requested
 portable journal selection.
+
+Native-profile composition also binds one versioned Memory Recall owner
+before provisioning and transfers it into the existing Memory facade.
+The original `recall_memory` tool registration is unchanged: the facade
+transfers typed arguments and invokes the exact selected provider facet;
+native code owns defaults, task scope, view, hit projection and incomplete
+recall presentation. The provider still owns retrieval/index/storage
+effects. The same owner is carried into borrowed Memory contexts.
+The independent resident's general tool-turn path is a separate cutover
+gate; this does not replace that path with a Python orchestration fallback.

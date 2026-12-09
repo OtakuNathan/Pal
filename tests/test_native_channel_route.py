@@ -204,6 +204,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             assert handle.memory_service.providers is bundle.memory_providers
             assert handle.memory_service.review_store_factory is bundle.memory_review_store_factory
             assert handle.memory_service.review_state_policy is bundle.memory_review_policy
+            assert handle.memory_service.recall_policy is bundle.memory_recall_policy
             from pal.plugins.native_data import NativePluginBundleRepository, NativePluginSettings
             plugin_data = handle.plugin_host.native_data
             assert plugin_data is not None and not plugin_data.closed
