@@ -1369,6 +1369,24 @@ attachment flags are read. It does not discover, import, attach or
 activate any plugin, imply a live registry, or certify the full
 production owner graph.
 
+### Offline plugin declaration inventory
+
+```sh
+pal-native check-plugin-roster --runtime-root <offline-directory>
+```
+
+The Native roster reader joins the persisted preference snapshot and
+bounded installed TOML declarations under the existing offline root
+lease. It observes first-party overrides, installed and retained
+third-party enabled preferences, removal records, required plugins and
+ports, and the deterministic dependency relation. Missing dependencies
+and persisted rows without a manifest remain explicit. Invalid files,
+duplicate identities, cycles and ambiguous retained enable declarations
+refuse. Entry points are checked for presence but are not returned,
+imported or invoked; no opaque plugin configuration is projected. The
+dependency order is observational only, not an activation plan or proof
+of a bound port. This command does not mount any extension.
+
 ### Explicit offline endpoint declaration insertion
 
 ```sh

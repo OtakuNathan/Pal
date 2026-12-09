@@ -1,6 +1,7 @@
 #include "runtime_root_lease.hpp"
 #include "../identity/service.hpp"
 #include "../config/plugin_preferences.hpp"
+#include "../config/plugin_roster.hpp"
 #include "../channel/endpoint_configuration.hpp"
 #include "../model/endpoint_inventory.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -244,6 +245,87 @@ int inspect_plugin_configuration(std::string root) {
                       {"bundle_table_present", snapshot.bundle_table_present},
                       {"preferences", std::move(preferences)},
                       {"bundles", std::move(bundles)}}
+                     .dump();
+  encoded += '\n';
+  return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 2;
+}
+
+int inspect_plugin_roster(std::string root) {
+  namespace plugins = config::plugins;
+  auto refusal = [](std::string_view stage, int system) {
+    auto diagnostic = Json{{"status", "error"}, {"stage", stage}, {"system", system}}.dump();
+    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    return 2;
+  };
+  std::error_code ec;
+  auto directory = std::filesystem::canonical(std::move(root), ec);
+  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return refusal("root", ec.value());
+  auto database = directory / database_name;
+  if(!std::filesystem::is_regular_file(database, ec) || ec) return refusal("database", ec.value());
+  auto acquired = RuntimeRootLease::acquire(directory.string());
+  if(auto* failure = std::get_if<RuntimeLeaseFailure>(&acquired)) {
+    auto diagnostic = Json{{"status", "error"}, {"stage", "root_lock"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}}.dump();
+    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    return 2;
+  }
+  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  auto read = plugins::read(database.string(), true);
+  if(auto* fault = std::get_if<plugins::Fault>(&read)) {
+    auto cleanup = lease.close();
+    auto diagnostic = Json{
+        {"status", "error"},
+        {"stage", "preferences"},
+        {"code", static_cast<int>(fault->stage)},
+        {"sqlite", fault->sqlite_code},
+        {"package_cleanup", cleanup.package},
+        {"root_cleanup",
+         cleanup.root}}.dump();
+    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    return 2;
+  }
+  auto outcome = plugins::observe_roster(std::move(directory), std::get<plugins::Snapshot>(std::move(read)));
+  auto cleanup = lease.close();
+  if(auto* fault = std::get_if<plugins::RosterFault>(&outcome)) {
+    auto diagnostic = Json{
+        {"status", "error"},
+        {"stage", "manifest"},
+        {"code", static_cast<int>(fault->stage)},
+        {"source", static_cast<int>(fault->source)},
+        {"identity", std::move(fault->identity)},
+        {"system", fault->system},
+        {"line", fault->line},
+        {"column", fault->column},
+        {"package_cleanup", cleanup.package},
+        {"root_cleanup",
+         cleanup.root}}.dump();
+    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    return 2;
+  }
+  if(!cleanup.ok()) {
+    std::fputs("pal-native plugin roster: lease close refused\n", stderr);
+    return 2;
+  }
+  auto roster = std::get<plugins::Roster>(std::move(outcome));
+  Json rows = Json::array(), missing = Json::array();
+  for(auto& row : roster.rows) {
+    auto& facts = row.manifest;
+    rows.push_back({{"id", std::move(facts.id)},
+                    {"module", std::move(facts.module)},
+                    {"version", std::move(facts.version)},
+                    {"source", facts.source == plugins::Source::first_party ? "first_party" : "third_party"},
+                    {"enabled", row.enabled},
+                    {"enabled_source", static_cast<int>(row.enabled_source)},
+                    {"removal_pending", row.removal_pending},
+                    {"requires_plugins", std::move(facts.requires_plugins)},
+                    {"requires_ports", std::move(facts.requires_ports)},
+                    {"channel_types", std::move(facts.channel_types)}});
+  }
+  for(auto& item : roster.missing) missing.push_back({{"plugin", std::move(item.plugin)}, {"dependency", std::move(item.dependency)}});
+  auto encoded = Json{{"status", "observed"},
+                      {"rows", std::move(rows)},
+                      {"dependency_order", std::move(roster.dependency_order)},
+                      {"missing", std::move(missing)},
+                      {"persisted_without_manifest", std::move(roster.persisted_without_manifest)}}
                      .dump();
   encoded += '\n';
   return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 2;

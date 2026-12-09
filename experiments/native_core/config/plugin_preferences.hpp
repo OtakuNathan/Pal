@@ -19,8 +19,9 @@ struct Snapshot {
   bool bundle_table_present{};
   std::vector<Preference> preferences;
   std::vector<Bundle> bundles;
+  std::vector<Preference> retained;
 };
-enum class Stage { open, begin, schema, preferences, bundles, commit, close };
+enum class Stage { open, begin, schema, preferences, bundles, commit, close, retained };
 struct Fault {
   Stage stage;
   int sqlite_code{};
@@ -68,7 +69,7 @@ inline std::optional<bool> boolean_text(std::string_view value, bool& valid) {
 }
 }
 
-[[nodiscard]] inline Read read(std::string path) {
+[[nodiscard]] inline Read read(std::string path, bool observe_retained = false) {
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database db(raw);
@@ -107,6 +108,27 @@ inline std::optional<bool> boolean_text(std::string_view value, bool& valid) {
            return true;
          }))
     return *fault;
+  if(observe_retained) {
+    // Only project the boolean preference; the opaque retained config
+    // may contain confidential provider settings and is not an input.
+    if(auto fault =
+           detail::rows(raw,
+                        "SELECT setting_key,json_type(setting_value),json_type(setting_value,'$.enabled'),"
+                        "(SELECT count(*) FROM json_each(setting_value) WHERE key='enabled') "
+                        "FROM pal_runtime_settings WHERE substr(setting_key,1,16)='plugin.retained:' ORDER BY setting_key COLLATE BINARY",
+                        Stage::retained, [&](sqlite3_stmt* statement) {
+                          auto key = sqlite::column_text(statement, 0), object = sqlite::column_text(statement, 1), enabled = sqlite::column_text(statement, 2);
+                          if(!key.valid || !key.value || !object.valid || !enabled.valid) return false;
+                          auto id = key.value->substr(16);
+                          if(!detail::text_valid(id) || (!result.retained.empty() && result.retained.back().id >= id)) return false;
+                          if(object.value == "null") return true;
+                          if(object.value != "object" || (enabled.value != "true" && enabled.value != "false") || sqlite3_column_int64(statement, 3) != 1)
+                            return false;
+                          result.retained.push_back({std::move(id), enabled.value == "true"});
+                          return true;
+                        }))
+      return *fault;
+  }
   if(result.bundle_table_present) {
     if(auto fault = detail::rows(
            raw, "SELECT plugin_id,version,enabled FROM plugin_bundles ORDER BY plugin_id COLLATE BINARY", Stage::bundles, [&](sqlite3_stmt* statement) {

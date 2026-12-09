@@ -10791,3 +10791,29 @@ restart. No production activation or push. General multi-provider
 composition and the remaining extension graph are still open; the
 one mounted adapter's exclusive loan is not a claim of multiple
 concurrent writer support.
+
+### Native cold declaration roster observation
+
+Added the standalone `pal_native_plugin_roster` library and offline
+`check-plugin-roster` command. The cold observer joins the existing
+coherent persisted preference snapshot and bounded/no-follow TOML
+declarations under the runtime-root lease, observes explicit enable
+preferences including the boolean from retained settings, and observes
+package removal status. It projects typed identity/version/module,
+required plugin/port/channel declaration facts and detached dependency
+order, with missing dependencies and persisted rows lacking manifests
+reported separately. Duplicate identities, invalid declarations,
+dependency cycles and ambiguous removal/retained status refuse.
+Executable entrypoints are never returned, imported or invoked; opaque
+configuration is not projected. This is a data observation, not plugin
+attachment, callback routing or production activation.
+
+The actual Release Native executable rebuilt. 61 focused cold storage,
+configuration, public launch and roster checks passed with no skips.
+Ten dedicated roster cases passed under Valgrind loss/error gating.
+Tests compare the declaration fields and dependency relation against
+the independently pinned Python manifest reader, observe all checkout
+builtin manifests without loading their implementations, preserve
+database bytes and refuse malformed declarations. No new runtime
+topology, no deployment or push. The full Native extension graph
+remains open.
