@@ -343,7 +343,7 @@ bool HumanDialogueHost::retire_text_advice(std::uint64_t ticket, std::uint64_t s
 std::optional<ConfigurationReply> HumanDialogueHost::begin_text_background_swap(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle) {
   namespace l3 = memory::l3_inventory;
   if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease ||
-     (query != ConfigurationQuery::memory_swap_cancel && query != ConfigurationQuery::memory_swap_resume))
+     (query != ConfigurationQuery::memory_swap_cancel && query != ConfigurationQuery::memory_swap_resume && query != ConfigurationQuery::memory_swap_start))
     return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(query);
   if(auto* fault = std::get_if<configuration::Fault>(&route)) return ConfigurationReply{*fault};
@@ -382,7 +382,8 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t tick
         // read of an already admitted resume. A fresh resume never
         // enters the ordinary inventory lane.
         const bool active_resume_read = query == ConfigurationQuery::memory_swap_resume && swap->action == memory::l3_inventory::SwapControl::inspect;
-        if(!active_resume_read && (query == ConfigurationQuery::memory_swap_resume || swap_method(swap->action) != query))
+        if(!active_resume_read &&
+           (query == ConfigurationQuery::memory_swap_resume || query == ConfigurationQuery::memory_swap_start || swap_method(swap->action) != query))
           return ConfigurationReply{ConfigurationUnavailable{}};
         if(pausing) {
           if(!cache_idle || impl_->human->consuming())
@@ -460,7 +461,7 @@ ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, Id
 ConfigurationReply HumanDialogueHost::memory_swap_status(memory::l3_inventory::SwapStatusQuery query, IdentityReceiptJoiner& joiner) {
   if(!impl_->admitted()) return ConfigurationUnavailable{};
   auto method = swap_method(query.action);
-  if(method == ConfigurationQuery::memory_swap_resume) return ConfigurationUnavailable{};
+  if(method == ConfigurationQuery::memory_swap_resume || method == ConfigurationQuery::memory_swap_start) return ConfigurationUnavailable{};
   if(method == ConfigurationQuery::memory_swap_cancel) {
     if(impl_->human->consuming()) return ConfigurationUnavailable{};
     auto now = dialogue_timestamp();
@@ -657,11 +658,12 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
   using Q = ConfigurationQuery;
   using D = configuration::Domain;
-  auto routes = configuration::Directory::build(
-      {{D::identity, {Q::identity_inspect, Q::identity_refresh}},
-       {D::control, {Q::control_inspect}},
-       {D::model, {Q::cache_inspect, Q::cache_configure}},
-       {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume}}});
+  auto routes = configuration::Directory::build({{D::identity, {Q::identity_inspect, Q::identity_refresh}},
+                                                 {D::control, {Q::control_inspect}},
+                                                 {D::model, {Q::cache_inspect, Q::cache_configure}},
+                                                 {D::memory,
+                                                  {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel,
+                                                   Q::memory_swap_resume, Q::memory_swap_start}}});
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};

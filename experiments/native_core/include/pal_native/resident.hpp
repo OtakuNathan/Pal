@@ -39,6 +39,7 @@ struct View {
   std::uint64_t admission_revision = 0;
   bool serving = true;
   bool compaction_active = false;
+  bool quiescing = false;
 };
 // Same priority of reasons as scheduling.admission_reason; a decision is not a
 // reservation. Only the native reducer accepts a background offer.
@@ -312,6 +313,9 @@ struct HumanLoopIngress {
   std::function<Enqueue(Lease)> interrupt;
   std::function<View()> view;
   std::function<void()> stop;
+  // Narrow loop-owner capability for the actual memory maintenance job.
+  std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)> claim_memory;
+  std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)> release_memory;
 };
 class LoopService {
 public:

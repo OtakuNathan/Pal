@@ -13922,3 +13922,69 @@ Final rebuilt common resident recovery/background/worker and ordinary
 dialogue regression: 24 passed. The next common workflow also needs
 exact durable prepublication failure recording (the standalone worker
 currently returns the typed refusal and known durable effect extents).
+
+### Common Resident generation workflow and exact maintenance lease
+
+Mounted the independent generation worker in the actual configured
+standalone Resident. Human `memory swap <provider>` and
+`memory swap-resume <job-id>` select the declared SQLiteVec provider
+generation path (committed jobs continue on the existing native index
+slot; unmounted target identities are refused). The public native CLI
+and installed Python argument launcher use the same closed human
+configuration contract. The new generated background phase owns
+the copy, local operator notice delivery receipt, prepared continuation,
+exclusive Resident maintenance claim, final worker, exact release,
+pause and retirement. The narrow owner-loop ingress can request only
+the Memory control lease. Ordinary dialogue stays live during copy;
+the real kernel admission excludes new model execution until final
+work and actual provider factory replacement join. Side/control
+operations cannot enter that maintenance window. A successful physical
+publication with failed binding, unknown publication/fence state or
+unconfirmed release fails closed rather than admitting a fresh turn.
+The known finalization error is recorded through an exact raw-row/head
+catalogue transaction; no failed publication is reissued. Shutdown
+joins the actual worker and root/image custody, and does not launch
+index work after its quiescence latch.
+
+Seven actual private common-runtime cases cover new native CLI start
+(with a real ordinary turn while copy is held and no model call while
+the final fence is held), resume, exact joined cancel then indexing
+resume, atomic publication refusal, external-notice refusal before
+fence, committed bind refusal/fail-closed shutdown and shutdown racing
+the final worker. The complete related actual common/independent
+generation/recovery/background/worker/dialogue group passed (38).
+Generated topology check and TLC passed the new background phase and
+payload custody model, including five expected mutants (hold, notice,
+joined pause, mount and stop), all earlier swap models and 2816
+generated durable relation observations. Contract mypy (128 files),
+typed CLI adapter, formal inventory and configuration directory
+driver passed.
+
+Actual standalone no-Python common dialogue/config lifecycle
+Memcheck: zero definite/indirect/possible loss and zero errors.
+Actual common generation migration plus indexing and dialogue with
+the physical image completed its business assertions and process
+shutdown, standard descriptors only, no invalid accesses. Its
+unsuppressed whole-process Memcheck exited 99 on pydantic-core/rpds
+allocation contexts (240 definite bytes in 3 blocks, zero indirect,
+1664 possible in 15 blocks, nine contexts), not a clean claim.
+Log: `build/native-resident-cutover-direct/swap-common-generation-memcheck.log`.
+
+Still open: actual generic provider hot registration and attach/detach,
+unsolicited external sleep notice, immediate start acknowledgement
+before the copy join, exact known failure recording on all early copy
+paths, automatic prepublication recovery and final independent Memory
+composition. The local route notice is acknowledged over the real
+configuration socket; external last-user route without a mounted
+unsolicited port is explicitly refused, not silently treated as
+notified. The original source gate remains refused at 18 old
+construction/effect sites. No deployment or remote CI.
+Final coherent standalone build and rerun of the seven generation
+cases passed after tightening uncertain-fence fail-closed admission.
+Full selected extension rebuilt: 91 focused selected/store/binding
+tests passed (19 deselected); native configuration roster, maintenance
+CLI and import-boundary regressions passed (43). Installed/public
+configuration handoff, including offline swap refusal, passed; the
+initial related run without the selected extension had 19 explicit
+skips, and the relevant maintenance/import fixtures were rerun with
+the coherent extension above. Production source admission still 18.

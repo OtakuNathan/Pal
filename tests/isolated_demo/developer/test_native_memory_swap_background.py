@@ -73,6 +73,7 @@ def test_actual_common_memory_swap_background(tmp_path, provider, mode):
         if mode == "precommit":
             job.source_generation = "initial"
             job.candidate_generation = "future"
+            job.target_provider = "unmounted-backend"
             job.phase = SwapPhase.COPYING
         store.save(job)
         other = SwapJob("other_job", "sqlite_vec_l3", "sqlite_vec_l3", "prior", "initial",

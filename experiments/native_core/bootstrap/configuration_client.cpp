@@ -271,7 +271,9 @@ int configuration_memory_swap_status_live(std::string root, memory::l3_inventory
   if(ec || !std::filesystem::is_directory(directory, ec))
     return error(Json{{"status", "error"}, {"error", "Runtime root unavailable"}, {"outcome", "not_submitted"}}, json);
   auto method = swap_method(query.action);
-  return render_exchange(exchange(directory.string(), method, timeout_ms, {{"job_id", std::move(query.job_id)}}), json, true);
+  Json params =
+      query.action == memory::l3_inventory::SwapControl::start ? Json{{"name", std::move(query.provider)}} : Json{{"job_id", std::move(query.job_id)}};
+  return render_exchange(exchange(directory.string(), method, timeout_ms, std::move(params)), json, true);
 }
 int configuration_memory_refresh_live(std::string root, memory::index_refresh::Request request, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;

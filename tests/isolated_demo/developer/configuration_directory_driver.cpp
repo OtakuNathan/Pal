@@ -10,10 +10,12 @@ namespace k = pal::native_v1::kernel;
 using Q = b::ConfigurationQuery;
 using D = c::Domain;
 std::vector<c::Declaration> declarations() {
-  return {{D::identity, {Q::identity_inspect, Q::identity_refresh}},
-          {D::control, {Q::control_inspect}},
-          {D::model, {Q::cache_inspect, Q::cache_configure}},
-          {D::memory, {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume}}};
+  return {
+      {D::identity, {Q::identity_inspect, Q::identity_refresh}},
+      {D::control, {Q::control_inspect}},
+      {D::model, {Q::cache_inspect, Q::cache_configure}},
+      {D::memory,
+       {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume, Q::memory_swap_start}}};
 }
 int main() {
   auto missing = declarations();

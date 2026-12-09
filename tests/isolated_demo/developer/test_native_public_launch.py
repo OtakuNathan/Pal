@@ -112,6 +112,7 @@ def test_public_configuration_handoff_without_python_owner(tmp_path):
         ("control", "status"),
         ("memory", "providers"),
         ("memory", "inspect", "sqlite_vec_l3"),
+        ("memory", "swap", "sqlite_vec_l3"),
         ("memory", "swap-status", "fixture-job"),
         ("memory", "swap-cancel", "fixture-job"),
         ("memory", "swap-resume", "fixture-job"),
@@ -129,7 +130,7 @@ def test_public_configuration_handoff_without_python_owner(tmp_path):
             value.split("=", 1) if value.startswith("--") and "=" in value else [value])]
         direct = subprocess.run(direct_args, capture_output=True, text=True, timeout=15)
         actual = public_configuration(binary, *args)
-        expected_code = 2 if route in {("identity", "refresh"), ("control", "status"), ("memory", "swap-status", "fixture-job"), ("memory", "swap-cancel", "fixture-job"), ("memory", "swap-resume", "fixture-job")} else 0
+        expected_code = 2 if route in {("identity", "refresh"), ("control", "status"), ("memory", "swap", "sqlite_vec_l3"), ("memory", "swap-status", "fixture-job"), ("memory", "swap-cancel", "fixture-job"), ("memory", "swap-resume", "fixture-job")} else 0
         assert actual.returncode == direct.returncode == expected_code, (route, actual, direct)
         assert json.loads(actual.stdout) == json.loads(direct.stdout), route
         assert (root / "pal.sqlite3").read_bytes() == before

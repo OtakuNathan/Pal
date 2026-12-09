@@ -176,6 +176,8 @@ class LocalResidentTextChannel::Impl {
   };
   std::optional<ControlRoute> control_route_, configuration_route_;
   LocalConfigurationPort configuration_port_;
+  bool configuration_background_copy_ = false;
+  std::optional<std::pair<HumanReplyRoute, std::function<void(bool)>>> configuration_notice_;
   LocalCataloguePort catalogue_;
   std::optional<channel::HumanFrames> catalogue_stage_;
   LocalReviewPort review_;
@@ -245,6 +247,10 @@ class LocalResidentTextChannel::Impl {
     else configuration_failure();
   }
   void configuration_delivery(LocalDeliveryReceipt value) noexcept {
+    if(configuration_notice_ && configuration_notice_->first == value.route) {
+      auto notice = std::exchange(configuration_notice_, {});
+      notice->second(value.code == LocalDeliveryCode::ok && value.written == value.total);
+    }
     if(value.code == LocalDeliveryCode::ok) ++report_.configuration_delivered;
     else configuration_failure();
   }
@@ -258,10 +264,19 @@ class LocalResidentTextChannel::Impl {
       if(i + 1 == budget) wake();
     }
   }
-  void configuration_reply(HumanReplyRoute route, Json response) {
-    if(!on_owner() || !configuration_ || !configuration_route_ || configuration_route_->route != route) return;
+  void configuration_reply(HumanReplyRoute route, Json response, std::function<void(bool)> notice = {}) {
+    if(!on_owner() || !configuration_ || !configuration_route_ || configuration_route_->route != route) {
+      if(notice) notice(false);
+      return;
+    }
     auto exact = std::exchange(configuration_route_, {});
-    configuration_admission(configuration_->deliver(route, std::move(exact->external), std::move(response)));
+    configuration_background_copy_ = false;
+    auto admitted = configuration_->deliver(route, std::move(exact->external), std::move(response));
+    if(notice) {
+      if(admitted.accepted() && !configuration_notice_) configuration_notice_.emplace(route, std::move(notice));
+      else notice(false);
+    }
+    configuration_admission(std::move(admitted));
     wake();
   }
   void pump_configuration() {
@@ -272,10 +287,12 @@ class LocalResidentTextChannel::Impl {
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
         auto route = request->route;
         configuration_route_.emplace(ControlRoute{route, std::move(request->request_id)});
+        configuration_background_copy_ = request->query == ConfigurationQuery::memory_swap_start || request->query == ConfigurationQuery::memory_swap_resume;
         auto facts = ingress_->view();
         bool cache_idle = !pending_ && !side_route_ && !control_route_ && facts.serving && std::holds_alternative<Idle>(facts.phase) && !facts.pending_users;
-        auto admitted = configuration_port_(request->query, std::move(request->cache), std::move(request->refresh), std::move(request->swap), cache_idle,
-                                            [this, route](Json response) { configuration_reply(route, std::move(response)); });
+        auto admitted = configuration_port_(
+            request->query, std::move(request->cache), std::move(request->refresh), std::move(request->swap), cache_idle,
+            [this, route](Json response, std::function<void(bool)> notice) { configuration_reply(route, std::move(response), std::move(notice)); });
         if(admitted != Enqueue::queued)
           configuration_reply(route,
                               {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", "Native configuration admission refused"}}}});
@@ -296,7 +313,7 @@ class LocalResidentTextChannel::Impl {
   channel::HumanFrames status() {
     auto facts = ingress_->view();
     return status_({std::holds_alternative<Running>(facts.phase), std::holds_alternative<Finalizing>(facts.phase), bool(control_route_),
-                    socket_->buffered_messages() + facts.pending_users});
+                    socket_->buffered_messages() + facts.pending_users, facts.barriers.contains("memory_maintenance")});
   }
   channel::HumanFrames interrupt(std::optional<InterruptClaim> claim = {}) {
     auto current = ingress_->current();
@@ -676,7 +693,7 @@ class LocalResidentTextChannel::Impl {
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
-    if(configuration_route_ || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
+    if((configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users) return;
     for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
       if(auto* request = std::get_if<LocalSocketMessage>(&item)) remember_route(RouteInput(std::move(*request)));

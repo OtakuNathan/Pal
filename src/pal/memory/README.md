@@ -922,3 +922,30 @@ it never updates a swap job or chooses the catalogue head. The common
 Resident still needs to own the prepared continuation, maintenance/sleep
 admission, live provider generation replacement, and background index
 handoff; the independent worker alone is not public runtime admission.
+
+The common Native Resident now mounts the generation worker for the
+declared SQLiteVec provider. Human `memory swap <provider>` and
+prepublication `swap-resume` enter the exact background slot;
+postpublication resume retains the committed-index slot. The copy
+configuration route permits ordinary turns until its join. A successful
+copy response includes the local operator sleep notice and its exact
+configuration delivery receipt gates the next step. The generated
+generation-background phase retains the prepared continuation, obtains
+a real `ControlWorkKind::memory_maintenance` lease from the Resident,
+joins final work, replaces the actual declared physical provider
+factory from the committed generation, and releases that exact lease
+before launching index continuation. Joined cancel wins over index
+handoff; shutdown retains the runtime root and provider image until
+in-flight final work and release join. Known finalization failures
+record their error only at the exact durable row. An unconfirmed
+fence/publication or failed committed binding fails closed.
+
+Current limits are explicit: this common path admits the registered
+SQLiteVec provider only, not arbitrary new provider registration.
+It uses the acknowledged local operator response for socket-only
+maintenance; a persisted external user route without unsolicited
+delivery capability refuses before the physical fence. Native start
+currently returns the joined copy status rather than an immediate
+creation-only acknowledgement. The external notice port, separate
+immediate creation receipt, prepublication automatic recovery and
+generic provider mount/attach/detach lifecycle remain migration work.

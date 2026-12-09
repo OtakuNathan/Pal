@@ -805,6 +805,7 @@ public:
     case ConfigurationQuery::memory_swap_status:
     case ConfigurationQuery::memory_swap_cancel:
     case ConfigurationQuery::memory_swap_resume:
+    case ConfigurationQuery::memory_swap_start:
     case ConfigurationQuery::memory_providers:
       return ConfigurationUnavailable{};
     }

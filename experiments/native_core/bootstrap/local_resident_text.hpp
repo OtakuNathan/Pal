@@ -50,6 +50,7 @@ using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {
   bool running, finalizing, control;
   std::size_t queued;
+  bool memory_maintenance = false;
 };
 using LocalStatusPort = std::function<channel::HumanFrames(LocalStatusFacts)>;
 // Only the unanswered-route settlement takes this path. Consume the
@@ -59,7 +60,7 @@ using LocalTurnSettlementRender = std::function<channel::HumanFrames(DialogueTur
 // preview prefix and returns detached wire frames, not a provider pin.
 // The configuration adapter owns only local route identity and typed
 // requests; the retained host/actual domain owns the operation.
-using LocalConfigurationDone = std::function<void(ir::Json)>;
+using LocalConfigurationDone = std::function<void(ir::Json, std::function<void(bool)>)>;
 using LocalConfigurationPort =
     std::function<Enqueue(ConfigurationQuery, std::optional<model::cache_configuration::Patch>, std::optional<memory::index_refresh::Request>,
                           std::optional<memory::l3_inventory::SwapStatusQuery>, bool, LocalConfigurationDone)>;

@@ -6,7 +6,8 @@ namespace pal::native_v1::memory::l3_inventory {
 // Local status uses the same durable job decoder and one read transaction
 // for the row, head and provider. No migration owner is started.
 inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatusQuery query) {
-  if(query.action == SwapControl::resume || !catalogue::detail::identifier(query.job_id)) return Fault{Stage::swap_job, SQLITE_MISUSE};
+  if((query.action != SwapControl::inspect && query.action != SwapControl::pause) || !catalogue::detail::identifier(query.job_id))
+    return Fault{Stage::swap_job, SQLITE_MISUSE};
   p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");

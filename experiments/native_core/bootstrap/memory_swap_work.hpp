@@ -14,6 +14,9 @@ struct Start {
   std::unique_ptr<memory::index_refresh::Operation> facet;
   std::optional<memory::swap::RecoverySelection> recovery{};
 };
+struct Probe {
+  std::string root, id;
+};
 struct Scan {
   std::string root;
 };
@@ -37,8 +40,9 @@ struct CreateGeneration {
 };
 struct FinishGeneration {
   memory::swap_generation::Prepared work;
+  bool operator_notified = false;
 };
-using Command = std::variant<Start, Next, Interrupt, Pause, Scan, PrepareGeneration, CreateGeneration, FinishGeneration>;
+using Command = std::variant<Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;

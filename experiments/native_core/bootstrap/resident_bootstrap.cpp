@@ -2,6 +2,7 @@
 #include "local_resident_text.hpp"
 #include "memory_review_control.hpp"
 #include "memory_swap_background.hpp"
+#include "memory_swap_generation_background.hpp"
 #include "receipt_watch.hpp"
 #include <atomic>
 #include <csignal>
@@ -72,6 +73,7 @@ class CommonTextService final : public LoopService {
   ExternalChannelFactory external_factory_;
   std::optional<LanguageComposition> language_;
   std::unique_ptr<ReviewProviderFactory> review_provider_;
+  std::optional<ReviewProviderSelection> review_selection_;
   std::unique_ptr<HumanDialogueHost> host_;
   // Construct and retire on the actual resident owner lane, outside the transport.
   std::optional<channel::HubDirectory> channel_directory_;
@@ -90,6 +92,10 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
   std::unique_ptr<swap_work::Background> swap_background_;
+  std::unique_ptr<swap_work::GenerationBackground> generation_background_;
+  std::function<View()> resident_view_;
+  bool side_active_ = false;
+
   std::optional<LocalResidentChannelReport> effect_close_deferred_;
 
   std::function<void()> stop_;
@@ -145,7 +151,8 @@ class CommonTextService final : public LoopService {
     // The dialogue observes native model/usage/record state. The common
     // Resident may already own an admitted turn whose domain Open has
     // not yet completed, or a file/profile control awaiting its lane.
-    if(value.activity == "idle") {
+    if(facts.memory_maintenance) value.activity = "memory_maintenance (sleeping)";
+    else if(value.activity == "idle") {
       if(facts.finalizing) value.activity = "finalizing (finishing a turn)";
       else if(facts.running) value.activity = "in_turn (processing a turn)";
       else if(facts.control) value.activity = "control";
@@ -155,8 +162,10 @@ class CommonTextService final : public LoopService {
     return {channel::TextDelta{status_json(std::move(value)).dump()}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}};
   }
   Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
-    if(!done) return Enqueue::invalid;
-    return effects_.begin_side(std::move(input), [done = std::move(done)](DialogueSideReceipt receipt) mutable {
+    if(!done || side_active_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::invalid;
+    side_active_ = true;
+    auto accepted = effects_.begin_side(std::move(input), [this, done = std::move(done)](DialogueSideReceipt receipt) mutable {
+      side_active_ = false;
       std::vector<DisplayEvent> events;
       DisplayResult shown;
       if(auto* fault = std::get_if<Fault>(&receipt)) {
@@ -179,6 +188,8 @@ class CommonTextService final : public LoopService {
       // channel applies its own accepted prefix to these detached events.
       done([events = std::move(events), shown](std::string prefix) mutable { return human_frames(std::move(events), shown, std::move(prefix)); });
     });
+    if(accepted != Enqueue::queued) side_active_ = false;
+    return accepted;
   }
   void finish_deferred_close() noexcept {
     if(effect_close_deferred_) {
@@ -186,14 +197,23 @@ class CommonTextService final : public LoopService {
       join_host(std::move(*receipt));
     }
   }
-  void finish_configuration(ConfigurationReply reply) {
+  void finish_configuration(ConfigurationReply reply, swap_work::GenerationBackground::Notice notice = {}) {
     configuration_wait_.reset();
     if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
       if(auto* outcome = std::get_if<memory::l3_inventory::Outcome>(&inspection->outcome))
         if(auto* status = std::get_if<memory::l3_inventory::SwapStatusSnapshot>(outcome))
-          status->running = swap_background_ && swap_background_->running(status->identity);
+          status->running = (swap_background_ && swap_background_->running(status->identity)) ||
+                            (generation_background_ && generation_background_->running(status->identity));
     auto done = std::exchange(configuration_done_, {});
-    if(done) done(configuration_response(std::move(reply)));
+    auto response = configuration_response(std::move(reply));
+    if(notice && response.value("ok", false) && response.contains("result") && response["result"].value("status", std::string{}) == "ok")
+      response["result"]["message"] = "切换记忆后端将触发 Pal 睡眠。睡眠期间暂不接收新对话，完成切换后会恢复。";
+    else if(notice) {
+      auto refused = std::exchange(notice, {});
+      refused(false);
+    }
+    if(done) done(std::move(response), std::move(notice));
+    else if(notice) notice(false);
     finish_deferred_close();
   }
   void configuration_wake(ConfigurationReadWake wake) {
@@ -241,27 +261,107 @@ class CommonTextService final : public LoopService {
     if(admitted != Enqueue::queued)
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
-  bool swap_busy() const noexcept { return swap_background_ && swap_background_->busy(); }
+  bool swap_busy() const noexcept { return (swap_background_ && swap_background_->busy()) || (generation_background_ && generation_background_->busy()); }
+  bool mount_generation(memory::swap_generation::Result const& value) {
+    auto row = memory::swap::detail::decode_job(value.job);
+    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !language_ ||
+       !language_->review || !language_->ports || row->target_provider != language_->review->provider)
+      return false;
+    auto selected = *review_selection_;
+    selected.generation = row->candidate;
+    selected.provider = row->target_provider;
+    auto replacement = language_->ports->create_review(language_->review->module, selected, language_->review->index_refresh);
+    if(!replacement) return false;
+    review_provider_ = std::move(replacement);
+    review_selection_ = std::move(selected);
+    return true;
+  }
+  void generation_final(std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
+    namespace g = memory::swap_generation;
+    if(!value) return;
+    const bool success = value->stage == g::Stage::published && mounted && released;
+    auto extent = value->publication ? value->publication->settlement.extent : memory::swap::Extent::not_applied;
+    if(!success) {
+      report({{"event", "memory_swap_generation_failed"},
+              {"job_id", id},
+              {"stage", static_cast<int>(value->stage)},
+              {"extent", static_cast<int>(extent)},
+              {"mounted", mounted},
+              {"released", released},
+              {"diagnostic", value->diagnostic}});
+      // If publication/cleanup cannot be reconciled to a mounted
+      // provider, fail closed before the kernel pumps another turn.
+      if(!released || extent != memory::swap::Extent::not_applied) {
+        if(stop_) stop_();
+      }
+      return;
+    }
+    report({{"event", "memory_swap_generation_published"}, {"job_id", id}, {"mounted", mounted}, {"released", released}});
+    if(skip || (resident_view_ && (!resident_view_().serving || resident_view_().quiescing))) return;
+    auto admitted = swap_background_->start(id, review_provider_->make_swap_index(), [this, id](swap_work::Receipt r) {
+      if(r.work_error || (r.result.code != memory::swap_runner::Code::batch && r.result.code != memory::swap_runner::Code::terminal))
+        report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}, {"diagnostic", r.result.diagnostic}});
+    });
+    if(admitted != Enqueue::queued) report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}});
+  }
+  void start_generation(ConfigurationQuery query, swap_work::Command command, std::string id = {}) {
+    auto admitted = generation_background_
+                        ? generation_background_->start(
+                              std::move(command), std::move(id),
+                              [this, query](swap_work::Receipt receipt, swap_work::GenerationBackground::Notice notice) {
+                                finish_configuration(host_->finish_text_background_swap(
+                                                         *ticket_, MemoryInspectionReceipt{query, swap_work::generation_copy_outcome(std::move(receipt))}),
+                                                     std::move(notice));
+                              })
+                        : Enqueue::closed;
+    if(admitted != Enqueue::queued) background_reply(query, memory::l3_inventory::Fault{memory::l3_inventory::Stage::swap_job, SQLITE_BUSY});
+  }
+
   void background_reply(ConfigurationQuery query, memory::l3_inventory::Outcome outcome) {
     finish_configuration(host_->finish_text_background_swap(*ticket_, MemoryInspectionReceipt{query, std::move(outcome)}));
   }
   void background_control(ConfigurationQuery query, memory::l3_inventory::SwapStatusQuery swap, bool cache_idle) {
     namespace l3 = memory::l3_inventory;
     const bool resume = query == ConfigurationQuery::memory_swap_resume;
-    const bool same = swap_background_ && swap_background_->running(swap.job_id);
-    if(resume && same) {
-      // Idempotent resume of the exact active job is a read only. The
-      // existing configuration route still owns the single response.
+    const bool create = query == ConfigurationQuery::memory_swap_start;
+    const bool same_generation = generation_background_ && generation_background_->running(swap.job_id);
+    const bool same_index = swap_background_ && swap_background_->running(swap.job_id);
+    if(resume && (same_generation || same_index)) {
+      // An exact active resume is an observation, not another writer.
       swap.action = l3::SwapControl::inspect;
       return advance_configuration(host_->begin_text_configuration(*ticket_, query, {}, cache_idle, {}, {}, std::move(swap)));
     }
-    const bool idle = cache_idle && !review_active_ && swap_background_ && (!swap_busy() || (!resume && same));
+    const bool idle = cache_idle && !review_active_ && swap_background_ && (!swap_busy() || (!resume && !create && (same_generation || same_index)));
     if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
+    if(create) {
+      if(!review_selection_ || !review_provider_ || swap.provider != review_selection_->provider)
+        return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
+      return start_generation(query, swap_work::CreateGeneration{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
+                                                                 review_provider_->make_swap_generation()});
+    }
     auto done = [this, query, resume](swap_work::Receipt receipt) {
       background_reply(query, resume ? swap_work::launch_outcome(std::move(receipt)) : swap_work::pause_outcome(std::move(receipt)));
     };
-    auto admitted = resume ? swap_background_->start(std::move(swap.job_id), review_provider_ ? review_provider_->make_swap_index() : nullptr, std::move(done))
-                           : swap_background_->pause(std::move(swap.job_id), std::move(done));
+    if(resume) {
+      auto id = std::move(swap.job_id);
+      auto request = id;
+      auto submitted = swap_work::submit(
+          *configuration_loop_, swap_work::Probe{root_, std::move(request)},
+          [this, query, id = std::move(id), done = std::move(done)](swap_work::Receipt receipt) mutable {
+            auto* status = receipt.status ? std::get_if<l3::SwapStatusSnapshot>(&*receipt.status) : nullptr;
+            if(!status) return background_reply(query, receipt.status ? std::move(*receipt.status) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
+            auto job = memory::swap::detail::decode_job(status->job);
+            if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
+               review_provider_ && review_selection_ && job->target_provider == review_selection_->provider)
+              return start_generation(query, swap_work::PrepareGeneration{root_, id, review_provider_->make_swap_generation()}, id);
+            auto admitted = swap_background_->start(std::move(id), review_provider_ ? review_provider_->make_swap_index() : nullptr, std::move(done));
+            if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
+          });
+      if(submitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
+      return;
+    }
+    auto admitted = same_generation ? generation_background_->pause(std::move(swap.job_id), std::move(done))
+                                    : swap_background_->pause(std::move(swap.job_id), std::move(done));
     if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
   }
   Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
@@ -269,7 +369,8 @@ class CommonTextService final : public LoopService {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_) return Enqueue::full;
     configuration_done_ = std::move(done);
-    if(swap && (query == ConfigurationQuery::memory_swap_resume || (query == ConfigurationQuery::memory_swap_cancel && swap_busy()))) {
+    if(swap && (query == ConfigurationQuery::memory_swap_resume || query == ConfigurationQuery::memory_swap_start ||
+                (query == ConfigurationQuery::memory_swap_cancel && swap_busy()))) {
       if(patch || refresh || swap_method(swap->action) != query) finish_configuration(ConfigurationUnavailable{});
       else background_control(query, std::move(*swap), cache_idle);
       return Enqueue::queued;
@@ -282,7 +383,7 @@ class CommonTextService final : public LoopService {
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
-    if(continuation_) return Enqueue::full;
+    if(continuation_ || configuration_done_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::full;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
       // A command panel consumes any pending human draft just as the
@@ -449,7 +550,8 @@ public:
         report({{"event", "error"}, {"stage", "review_provider_binding"}});
         return false;
       }
-      review_provider_ = language_->ports->create_review(std::move(language_->review->module), std::move(*selected), language_->review->index_refresh);
+      review_selection_ = *selected;
+      review_provider_ = language_->ports->create_review(language_->review->module, std::move(*selected), language_->review->index_refresh);
       if(!review_provider_) {
         report({{"event", "error"}, {"stage", "review_provider_open"}});
         return false;
@@ -519,6 +621,22 @@ public:
                   {"diagnostic", std::move(fault.diagnostic)}});
         });
     stop_ = ingress.stop;
+    resident_view_ = ingress.view;
+    generation_background_ = std::make_unique<swap_work::GenerationBackground>(
+        loop, root_, ingress.claim_memory, ingress.release_memory,
+        [this] {
+          return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && resident_view_ && resident_view_().serving &&
+                 !resident_view_().quiescing;
+        },
+        [this](memory::swap_generation::Result const& value) { return mount_generation(value); },
+        [this](std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
+          generation_final(std::move(id), std::move(value), mounted, released, skip);
+        },
+        [this] { finish_deferred_close(); },
+        [this] {
+          if(stop_) stop_();
+        });
+    if(!generation_background_->valid()) return false;
     for(std::size_t i = 0; i < signals_.size(); ++i) {
       auto status = uv_signal_init(&loop, &signals_[i]);
       if(status) return false;
@@ -587,6 +705,7 @@ public:
     if(review_active_ || configuration_done_ || configuration_wait_ || swap_busy()) {
       effect_close_deferred_ = std::move(receipt);
       if(swap_background_) swap_background_->stop();
+      if(generation_background_) generation_background_->stop();
       return;
     }
     channel_close = std::move(receipt);
@@ -627,6 +746,7 @@ public:
   }
   void shutdown() noexcept override {
     if(swap_background_) swap_background_->stop();
+    if(generation_background_) generation_background_->stop();
     for(std::size_t i = 0; i < signals_.size(); ++i)
       if(signal_initialized_[i]) {
         if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;

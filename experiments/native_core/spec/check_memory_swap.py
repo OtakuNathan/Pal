@@ -222,6 +222,31 @@ def main() -> int:
             module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION HandoffSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant, support=phase)
+        generation_background = SPEC / "MemorySwapGenerationBackgroundPhase.tla"
+        emitter = Path(work) / "generation_background"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{background_dsl}",
+            '-DSM_DEF="memory_swap_generation_background_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check", "--terminals", "{}")
+        check(generation_background, "generation_background_phase")
+        custody = SPEC / "MemorySwapGenerationBackgroundCustody.tla"
+        check(custody, "generation_background_custody", support=generation_background)
+        source = custody.read_text()
+        for name, action, guard, substitute, invariant in (
+            ("generation_bg_unheld", "Finalize", "hold'=TRUE", "hold'=FALSE", "FinalCustody"),
+            ("generation_bg_not_notified", "Finalize", "UNCHANGED <<notified,stop", "notified'=FALSE /\\ UNCHANGED <<stop", "FinalCustody"),
+            ("generation_bg_pause_unjoined", "Release", "hold'=FALSE", "hold'=TRUE", "PauseCustody"),
+            ("generation_bg_index_unmounted", "Release", r"published /\ mounted", "published", "IndexCustody"),
+            ("generation_bg_after_stop", "Finalize", r"/\ ~stop", "", "NoFinalizeAfterStop"),
+        ):
+            start = source.index(action + " ==")
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing generation background mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / custody.name
+            module.write_text(source[:start] + source[start:].replace(guard, substitute, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION CustodySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant, support=generation_background)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

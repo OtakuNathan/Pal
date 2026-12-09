@@ -1,11 +1,12 @@
 #pragma once
 #include <string>
 namespace pal::native_v1::memory::l3_inventory {
-enum class SwapControl { inspect, pause, resume };
+enum class SwapControl { inspect, pause, resume, start };
 struct SwapStatusQuery {
   std::string job_id;
   SwapControl action = SwapControl::inspect;
   std::string stamp{};
+  std::string provider{};
 };
 struct SwapStatusSnapshot {
   std::string job, generation, provider;

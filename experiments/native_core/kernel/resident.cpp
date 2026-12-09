@@ -1078,6 +1078,7 @@ private:
     view.control_hold = control_hold_;
     view.temporary_hold = temporary_hold_;
     view.serving = serving_;
+    view.quiescing = closing_.load(std::memory_order_acquire);
     view.compaction_active =
         (program_ && program_->stage.state() == Stage::Compact) || (control_hold_ && control_hold_->kind == ControlWorkKind::context_change);
     if(!serving_) view.barriers.insert("quiescing:startup");
@@ -2365,6 +2366,14 @@ private:
               // contains work whose after_item observes the close latch.
               flux_foundry::task_wrapper_sbo tick{[this]() noexcept { after_item(); }};
               if(executor_) (void)executor_->try_dispatch_batch(&tick, 1);
+            },
+            [this](ReceiptSink<ControlClaimReceipt> done) {
+              if(active_owner_ != this || !done || last_control_identity_ == std::numeric_limits<std::uint64_t>::max()) return Enqueue::closed;
+              return post(Event(ControlOffer{{last_control_identity_ + 1, ControlWorkKind::memory_maintenance}, 0, std::move(done)}));
+            },
+            [this](ControlLease owner, ReceiptSink<ControlReleaseDisposition> done) {
+              if(active_owner_ != this || owner.kind != ControlWorkKind::memory_maintenance) return Enqueue::invalid;
+              return release_control({owner, std::move(done)});
             }};
   }
 

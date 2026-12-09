@@ -87,6 +87,7 @@ constexpr char usage[] =
 #ifdef PAL_NATIVE_MEMORY_INSPECT
     "       pal-native memory inspect [provider] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory refresh-indexes [provider] [--limit <integer>] [--retry-failed] --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native memory swap <provider> --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory swap-status|swap-cancel|swap-resume <job-id> --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory providers --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native memory embedding status --runtime-root <directory> [--json]\n"
@@ -347,7 +348,7 @@ int main(int argc, char** argv) {
       if(valid && !write && !root.empty() && plan == patch.has_value())
         return pal::native_v1::bootstrap::inspect_embedding_migration(std::move(root), std::move(patch), json);
     }
-    if(operation == "inspect" || operation == "providers" || operation == "refresh-indexes" || operation == "swap-status" ||
+    if(operation == "inspect" || operation == "providers" || operation == "refresh-indexes" || operation == "swap" || operation == "swap-status" ||
        (operation == "swap-cancel" || operation == "swap-resume")) {
       std::string root;
       std::optional<std::string> provider;
@@ -375,11 +376,19 @@ int main(int argc, char** argv) {
           if(result.ec != std::errc{} || result.ptr != raw.data() + raw.size() || refresh.limit < 1 || refresh.limit > 10000) valid = false;
           limit_set = true;
         } else if(operation == "refresh-indexes" && flag == "--retry-failed" && !refresh.retry_failed) refresh.retry_failed = true;
-        else if((operation == "inspect" || operation == "refresh-indexes" || operation == "swap-status" ||
+        else if((operation == "inspect" || operation == "refresh-indexes" || operation == "swap" || operation == "swap-status" ||
                  (operation == "swap-cancel" || operation == "swap-resume")) &&
                 !provider && !flag.empty() && !flag.starts_with('-'))
           provider = argv[i];
         else valid = false;
+      }
+      if(operation == "swap") {
+#ifdef PAL_NATIVE_IDENTITY_INSPECT
+        if(valid && !root.empty() && provider)
+          return pal::native_v1::bootstrap::configuration_memory_swap_status_live(
+              std::move(root), {{}, pal::native_v1::memory::l3_inventory::SwapControl::start, {}, std::move(*provider)}, json, timeout_ms);
+#endif
+        return 2;
       }
       if(operation == "swap-status" || (operation == "swap-cancel" || operation == "swap-resume")) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT

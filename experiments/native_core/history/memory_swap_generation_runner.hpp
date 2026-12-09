@@ -28,14 +28,15 @@ enum class Stage {
   lexical,
   publication,
   bind,
-  release
+  release,
+  notice
 };
 struct Result {
   Stage stage = Stage::launch;
   std::string diagnostic, job;
   std::optional<Prepared> next;
   swap::Receipt storage;
-  std::optional<swap::Receipt> creation;
+  std::optional<swap::Receipt> creation, failure;
   std::optional<precommit::Receipt> data;
   std::optional<swap_facet::Reply> physical;
   std::optional<active_fence::Receipt> fence, release;
@@ -70,6 +71,25 @@ inline bool refresh(Prepared& job, Result& result) {
   auto documents = Json(result.data->effect->documents).dump();
   result.physical = job.facet->invoke({swap_facet::Kind::replay, job.candidate, std::move(documents)});
   return profile_ok(*result.physical, job, job.candidate);
+}
+inline swap::Receipt record_failure(Prepared const& job, std::string diagnostic, std::string stamp, bool published = false) {
+  using namespace precommit::detail;
+  return transaction(job.root, true, [&](sqlite3* db) -> precommit::detail::Result {
+    auto loaded = read_job(db, job.id, true);
+    if(auto* error = std::get_if<int>(&loaded)) return fault(swap::Stage::read, *error);
+    auto row = std::get<std::optional<Job>>(std::move(loaded));
+    if(!row || row->original != job.row || row->source != job.source || row->candidate != job.candidate || row->target_provider != job.provider ||
+       row->value["paused"] == true || !row->dreaming.empty() || (published ? row->phase != State::Committed : !swap::precommit(row->phase)))
+      return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
+    auto current = head(db);
+    if(auto* error = std::get_if<int>(&current)) return fault(swap::Stage::read, *error);
+    if(std::get<std::string>(current) != (published ? job.candidate : job.source)) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
+    auto code =
+        execute(db, "UPDATE memory_swap_jobs SET state_json=json_set(state_json,'$.error',?1),updated_at=?2 WHERE job_id=?3", {diagnostic, stamp, job.id});
+    if(code != SQLITE_OK) return fault(swap::Stage::write, code);
+    row->value["error"] = diagnostic;
+    return readback(db, std::move(*row));
+  });
 }
 inline Result fail(Result value, Stage stage, std::string diagnostic) {
   value.stage = stage;
@@ -198,7 +218,13 @@ inline Result finish(Prepared job, std::string stamp) {
   result.stage = work();
   result.release = fence.release();
   if(result.release->stage != active_fence::Stage::complete && result.stage == Stage::published) result.stage = Stage::release;
-  if(result.stage != Stage::published) result.diagnostic = "Native prepublication finalization refused; inspect exact physical and journal receipts";
+  if(result.stage != Stage::published) {
+    result.diagnostic = "Native prepublication finalization refused; inspect exact physical and journal receipts";
+    const bool published = result.publication && result.publication->settlement.extent == swap::Extent::committed;
+    const bool unknown = result.publication && result.publication->settlement.extent == swap::Extent::unknown;
+    if(published && !result.publication->job.empty()) job.row = result.publication->job;
+    if(!unknown) result.failure = record_failure(job, result.diagnostic, stamp, published);
+  }
   return result;
 }
 }

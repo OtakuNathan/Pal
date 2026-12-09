@@ -1,4 +1,5 @@
 #include "memory_swap_work.hpp"
+#include "../channel/user_route.hpp"
 #include "pal_native/static_flow.hpp"
 #include <ctime>
 #include <openssl/crypto.h>
@@ -57,6 +58,8 @@ Receipt execute(Command command) noexcept {
           if(automatic) return {std::move(result), {}};
           auto after = status(value.root, value.id);
           return {std::move(result), std::move(after)};
+        } else if constexpr(std::is_same_v<T, Probe>) {
+          return {{}, status(std::move(value.root), std::move(value.id))};
         } else if constexpr(std::is_same_v<T, Scan>) {
           auto stored = memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), {}, std::move(*now), 0, 0);
           runner::Result result;
@@ -68,16 +71,31 @@ Receipt execute(Command command) noexcept {
           return {{}, std::move(observed)};
         } else if constexpr(std::is_same_v<T, PrepareGeneration>) {
           Receipt receipt;
-          receipt.generation =
-              memory::swap_generation::prepare(std::move(value.root), std::move(value.id), std::move(value.facet), std::move(*now), value.resume);
+          receipt.generation = memory::swap_generation::prepare(value.root, value.id, std::move(value.facet), std::move(*now), value.resume);
+          if(!receipt.generation->job.empty()) receipt.status = status(value.root, value.id);
           return receipt;
         } else if constexpr(std::is_same_v<T, CreateGeneration>) {
           Receipt receipt;
-          receipt.generation = memory::swap_generation::create(std::move(value.root), std::move(value.source), std::move(value.source_provider),
+          receipt.generation = memory::swap_generation::create(value.root, std::move(value.source), std::move(value.source_provider),
                                                                std::move(value.target_provider), std::move(value.facet), std::move(*now));
+          if(auto job = memory::swap::detail::decode_job(receipt.generation->job)) receipt.status = status(value.root, job->id);
           return receipt;
         } else if constexpr(std::is_same_v<T, FinishGeneration>) {
           Receipt receipt;
+          if(value.operator_notified) {
+            // An exact local operator delivery covers socket-only
+            // maintenance. Until an unsolicited external provider port
+            // is mounted, refuse rather than assume a notice delivered.
+            channel::UserRouteOwner routes(value.work.root);
+            auto route = routes.read();
+            if(!route.failure.ok() || (route.value && route.value->channel != "socket")) {
+              receipt.generation.emplace();
+              receipt.generation->stage = memory::swap_generation::Stage::notice;
+              receipt.generation->diagnostic = "Memory sleep notice requires an available external user route delivery";
+              receipt.generation->failure = memory::swap_generation::detail::record_failure(value.work, receipt.generation->diagnostic, *now);
+              return receipt;
+            }
+          }
           receipt.generation = memory::swap_generation::finish(std::move(value.work), std::move(*now));
           return receipt;
         } else if constexpr(std::is_same_v<T, Next>) return {runner::next(std::move(value.batch), std::move(*now)), {}};
