@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_BATCH_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="batch contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_BATCH_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_ATTACH_ENABLED", 0)
     with pytest.raises(RuntimeError, match="attach contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -245,6 +249,7 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert set(calls) == {0, 1, 2}
         assert host._attachment is not None and host._attachment._owner.active() == 0
         assert host._attaching == set()
+        assert host._batch is not None and host._batch._owner.active() == 0
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -636,3 +641,153 @@ def test_native_attach_recovers_malformed_admission_and_refuses_unknown(native_m
         with coordinator.attempt("other", False, False, True, ()):
             pytest.fail("new attempt admitted while ownership unknown")
     assert owner.close(owner.lookup(2)[1]) == 0
+
+def test_native_batch_exact_order_and_receipt_recovery(native_module, caplog):
+    from pal.plugins.native_batch import BatchAction as A, BatchMode as M, NativeBatchCoordinator, callback_receipt
+    from pal.shared import RuntimeStatus as S
+
+    raw_owner = native_module.PluginBatch(1)
+    nodes = (("root", (), (), True), ("child", ("root",), (), True), ("leaf", ("child",), (), True))
+
+    class LostReceipts:
+        def __init__(self):
+            self.first = [True, True, True]
+
+        def active(self):
+            return raw_owner.active()
+
+        def lookup(self, value):
+            return raw_owner.lookup(value)
+
+        def observe(self, value):
+            return raw_owner.observe(value)
+
+        def begin(self, value):
+            receipt = raw_owner.begin(value)
+            if self.first[0]:
+                self.first[0] = False
+                raise RuntimeError("fixture missing admission")
+            return receipt
+
+        def settle(self, value):
+            receipt = raw_owner.settle(value)
+            if self.first[1]:
+                self.first[1] = False
+                raise RuntimeError("fixture missing continuation")
+            return receipt
+
+        def close(self, value):
+            receipt = raw_owner.close(value)
+            if self.first[2]:
+                self.first[2] = False
+                raise RuntimeError("fixture missing close")
+            return receipt
+
+    coordinator = NativeBatchCoordinator(LostReceipts())
+    with coordinator.attempt(M.DETACH, "root", True, nodes) as step:
+        assert step.action is A.SUSPEND and step.target == "leaf"
+        stale = step
+        step = coordinator.settle(step, None)
+        assert step.action is A.DETACH and step.target == "leaf"
+        assert raw_owner.settle((stale.ticket, stale.sequence, int(stale.action), stale.target, None))[0] == 2
+        step = coordinator.settle(step, callback_receipt(S.OK))
+        assert step.action is A.SUSPEND and step.target == "child"
+        step = coordinator.settle(step, None)
+        step = coordinator.settle(step, callback_receipt(S.ERROR, "cleanup incomplete"))
+        assert step.action is A.DONE and step.blocked_by == "child" and step.status is S.ERROR
+        assert step.diagnostic == "cleanup incomplete"
+    assert raw_owner.active() == 0
+    assert all(f"native plugin lifecycle batch {name} receipt" in caplog.text for name in ("admission", "continuation", "close"))
+    with coordinator.attempt(M.SHUTDOWN, "", True, ()) as step:
+        assert step.action is A.VERIFY_EMPTY
+        step = coordinator.settle(step, False)
+        assert step.action is A.DONE and step.status is S.ERROR
+    with coordinator.attempt(M.STARTUP, "", True, nodes) as step:
+        for target in ("root", "child", "leaf"):
+            assert step.action is A.PROBE_ENABLED and step.target == target
+            step = coordinator.settle(step, True)
+            assert step.action is A.ATTACH and step.target == target
+            step = coordinator.settle(step, callback_receipt(S.ERROR))
+        assert step.action is A.DONE and step.status is S.OK
+    assert raw_owner.active() == 0
+
+
+def test_native_batch_refuses_wrong_receipts_and_cycles(native_module):
+    from pal.plugins.native_batch import BatchMode as M, NativeBatchCoordinator
+    raw = native_module.PluginBatch(1)
+    assert native_module.PluginBatch(0).begin((1, 0, "", True, ()))[0] == 4
+    nodes = (("b", ("a",), (), True), ("a", ("b",), (), True))
+    coordinator = NativeBatchCoordinator(raw)
+    from pal.shared import RuntimeStatus
+    with coordinator.attempt(M.DETACH, "", False, nodes) as missing:
+        assert missing.status is RuntimeStatus.NOT_FOUND and not missing.ticket
+    with pytest.raises(ValueError, match="plugin dependency cycle"):
+        with coordinator.attempt(M.SHUTDOWN, "", True, nodes):
+            pytest.fail("cyclic shutdown admitted")
+    with coordinator.attempt(M.STARTUP, "", True, nodes) as step:
+        assert step.target == "a"
+        with pytest.raises(TypeError, match="argument conversion failed"):
+            raw.settle((step.ticket, step.sequence, int(step.action), step.target, None))
+        assert raw.settle((step.ticket, step.sequence, int(step.action), "b", False))[0] == 2
+        step = coordinator.settle(step, False)
+        assert step.target == "b"
+    assert raw.active() == 0
+
+
+def test_native_batch_matches_actual_portable_cleanup_hold_and_retry(factory, tmp_path):
+    import sys
+    from pal.plugins.host import PluginHost
+    from pal.shared import RuntimeStatus
+    from tests.core_factory import build_core
+    from tests.test_plugin_raii import _write_plugin
+
+    outcomes = []
+    for native in (False, True):
+        runtime = tmp_path / str(native)
+        root = runtime / "builtin"
+        _write_plugin(root, "batch_fixture_a")
+        _write_plugin(root, "batch_fixture_b", requires=("batch_fixture_a",))
+        _write_plugin(root, "batch_fixture_c", requires=("missing_dependency",))
+        _write_plugin(root, "batch_fixture_d")
+        db = setup_db(runtime)
+        data = factory(db.db_path) if native else None
+        ledger = []
+        host = PluginHost(context=build_core().context, runtime_root=runtime, builtin_root=root,
+                          services={"ledger": ledger}, native_data=data)
+        refuse = True
+
+        def cleanup():
+            if refuse:
+                raise RuntimeError("private fixture cleanup hold")
+
+        sys.path.insert(0, str(root))
+        try:
+            host.bootstrap()
+            assert set(host.generations) == {"batch_fixture_a", "batch_fixture_b", "batch_fixture_d"}
+            assert host._record("batch_fixture_c").last_error == "dependency disabled or missing: missing_dependency"
+            base = host.generations["batch_fixture_a"]
+            child = host.generations["batch_fixture_b"]
+            child.scope.defer(cleanup)
+            denied = host.detach("batch_fixture_a")
+            assert denied["status"] == RuntimeStatus.ERROR and denied["blocked_by"] == "batch_fixture_b"
+            assert host.generations["batch_fixture_a"] is base
+            assert host.generations["batch_fixture_b"] is child and child.cleanup_started
+            assert not base.cleanup_started
+            host.shutdown()
+            assert host.shutdown_errors and "batch_fixture_b" in host.shutdown_errors[0]
+            assert host.generations["batch_fixture_a"] is base and not base.cleanup_started
+            assert set(host.generations) == {"batch_fixture_a", "batch_fixture_b"}
+            refuse = False
+            host.shutdown()
+            assert not host.shutdown_errors and not host.generations
+            if native:
+                assert host._batch is not None and host._batch._owner.active() == 0
+            outcomes.append([entry[:2] for entry in ledger])
+        finally:
+            refuse = False
+            host.shutdown()
+            sys.path.remove(str(root))
+            if data is not None:
+                data.close()
+            db.close()
+    assert outcomes[0] == outcomes[1]

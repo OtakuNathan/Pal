@@ -4,9 +4,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
-from itertools import count
-import logging
-from typing import Iterator, Protocol
+from typing import Iterator
+
+from pal.plugins.native_continuation import ContinuationOwner, ExactContinuation
 
 from pal.shared import RuntimeStatus
 
@@ -36,13 +36,7 @@ Settle = tuple[int, int, int, str, Payload]
 _STATUSES = tuple(RuntimeStatus)
 
 
-class AttachOwner(Protocol):
-    def begin(self, value: Begin) -> WireStep: ...
-    def settle(self, value: Settle) -> WireStep: ...
-    def lookup(self, correlation: int) -> WireStep: ...
-    def observe(self, ticket: int) -> WireStep: ...
-    def close(self, ticket: int) -> int: ...
-    def active(self) -> int: ...
+AttachOwner = ContinuationOwner[Begin, Payload, WireStep]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,15 +54,11 @@ def callback_receipt(status: str, detail: str = "") -> Payload:
     return _STATUSES.index(RuntimeStatus(status)), detail
 
 
-class NativeAttachCoordinator:
+class NativeAttachCoordinator(ExactContinuation[Begin, Payload, WireStep, AttachStep]):
     """C++ retains all continuation state. This adapter owns no recursion set."""
 
     def __init__(self, owner: AttachOwner) -> None:
-        self._owner = owner
-        if owner.active() != 0:
-            raise RuntimeError("native plugin attach initial owner not empty")
-        self._correlations = count(1)
-        self._unconfirmed = False
+        super().__init__(owner, self._checked, "native plugin attach")
 
     @staticmethod
     def _checked(raw: WireStep) -> AttachStep:
@@ -85,85 +75,8 @@ class NativeAttachCoordinator:
             raise RuntimeError("native plugin attach terminal receipt mismatch")
         return AttachStep(ticket, seq, AttachAction(action), target, _STATUSES[status], AttachUpdate(update), diagnostic)
 
-    def _begin(self, plugin_id: str, rollback: bool, removal: bool,
-               manifest: bool, dependencies: tuple[str, ...]) -> AttachStep:
-        if self._unconfirmed:
-            raise RuntimeError("native plugin attach admission remains unconfirmed")
-        correlation = next(self._correlations)
-        try:
-            return self._checked(self._owner.begin((correlation, plugin_id, rollback, removal, manifest, dependencies)))
-        except Exception as primary:
-            # A lost begin receipt cannot consume another attempt for the
-            # same name: the exact issued correlation must have a slot.
-            try:
-                raw = self._owner.lookup(correlation)
-                if raw[0] == 0:
-                    recovered = self._checked(raw)
-                    if not recovered.ticket:
-                        raise RuntimeError("native plugin attach correlation lacks a ticket")
-            except Exception as recovery:
-                self._unconfirmed = True
-                primary.add_note(f"native plugin attach admission observation failed: {recovery}")
-                raise primary
-            if raw[0] != 0 or not raw[1]:
-                if raw[0] != 2:
-                    self._unconfirmed = True
-                raise
-            logging.getLogger(__name__).warning("Recovered exact native plugin attach admission receipt")
-            return recovered
-
-    def settle(self, step: AttachStep, payload: Payload) -> AttachStep:
-        try:
-            raw = self._owner.settle((step.ticket, step.sequence, int(step.action), step.target, payload))
-            result = self._checked(raw)
-        except Exception as primary:
-            # The callback has already returned. Only a newer exact
-            # continuation receipt can be recovered; never replay it.
-            try:
-                raw = self._owner.observe(step.ticket)
-            except Exception as recovery:
-                primary.add_note(f"native plugin attach continuation observation failed: {recovery}")
-                raise primary
-            if raw[0] or raw[1] != step.ticket or raw[2] != step.sequence + 1:
-                raise
-            logging.getLogger(__name__).warning("Recovered exact native plugin attach continuation receipt")
-            result = self._checked(raw)
-        if result.ticket != step.ticket or result.sequence != step.sequence + 1:
-            raise RuntimeError("native plugin attach continuation identity changed")
-        return result
-
-    def _close(self, ticket: int) -> None:
-        try:
-            code = self._owner.close(ticket)
-        except Exception as primary:
-            try:
-                observed = self._owner.observe(ticket)
-            except Exception as recovery:
-                self._unconfirmed = True
-                primary.add_note(f"native plugin attach close observation failed: {recovery}")
-                raise primary
-            if observed[0] != 2:
-                self._unconfirmed = True
-                raise
-            logging.getLogger(__name__).warning("Recovered exact native plugin attach close receipt")
-            return
-        if code:
-            self._unconfirmed = True
-            raise RuntimeError(f"native plugin attach close refused (code={code})")
-
     @contextmanager
     def attempt(self, plugin_id: str, rollback: bool, removal: bool,
                 manifest: bool, dependencies: tuple[str, ...]) -> Iterator[AttachStep]:
-        step = self._begin(plugin_id, rollback, removal, manifest, dependencies)
-        try:
+        with self._attempt(lambda correlation: (correlation, plugin_id, rollback, removal, manifest, dependencies)) as step:
             yield step
-        except BaseException as primary:
-            if step.ticket:
-                try:
-                    self._close(step.ticket)
-                except BaseException as cleanup:
-                    primary.add_note(f"native plugin attach cleanup failed: {cleanup}")
-            raise
-        else:
-            if step.ticket:
-                self._close(step.ticket)

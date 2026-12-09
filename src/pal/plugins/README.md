@@ -91,6 +91,17 @@ callback. The generated phase and bounded ordering/receipt guards are
 checked by `check_plugin_attach.py`; the independent native driver also
 exercises multiple dependencies and restorations.
 
+Startup, cascading detach and shutdown use the Native lifecycle batch
+contract (ABI 1). The owner constructs the ordered plan from the same
+manifest graph and retained generation facts, and owns the exact next
+probe, attach, suspension write, cleanup or final empty-roster check.
+Ordinary startup records a plugin's own failure and continues the
+remaining declarations, while detach and shutdown stop at the first
+refused cleanup without releasing its dependencies. The shared
+`ExactContinuation` adapter reconciles only exact missing receipts for
+both attach and batch owners. The generated phase plus bounded ordering,
+receipt, abort and failure guards are checked by `check_plugin_batch.py`.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

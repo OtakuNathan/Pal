@@ -10,6 +10,7 @@ from pal.core.registration_state import RegistrationEvent, RegistrationPhase
 from pal.plugins.native_membership import MembershipOwner, NativePluginMembership
 from pal.plugins.native_cleanup import CleanupOwner
 from pal.plugins.native_attach import AttachOwner, NativeAttachCoordinator
+from pal.plugins.native_batch import BatchOwner, NativeBatchCoordinator, GraphNode
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -20,7 +21,6 @@ Receipt = tuple[Status, tuple[Row, ...], str | None]
 Command = (tuple[int, str] | tuple[int, bool] | tuple[int, str, str, str, str, str, bool]
            | tuple[int, str, str, bool] | tuple[int, str, str, str, str | None]
            | tuple[int, str, str, str])
-GraphNode = tuple[str, tuple[str, ...], tuple[str, ...], bool]
 GraphQuery = tuple[int, str, bool, bool, tuple[GraphNode, ...], tuple[str, ...]]
 GraphReceipt = tuple[int, str, tuple[str, ...], tuple[tuple[str, str], ...]]
 
@@ -85,6 +85,8 @@ class _Module(Protocol):
     PLUGIN_MEMBERSHIP_ENABLED: int
     PLUGIN_CLEANUP_ENABLED: int
     PLUGIN_ATTACH_ENABLED: int
+    PLUGIN_BATCH_ENABLED: int
+    def PluginBatch(self, version: int) -> BatchOwner: ...
     def PluginAttach(self, version: int) -> AttachOwner: ...
     def PluginCleanup(self, version: int) -> CleanupOwner: ...
     def PluginMembership(self, version: int) -> MembershipOwner: ...
@@ -124,13 +126,20 @@ def _check(status: Status, *, write: bool = False) -> None:
 class NativePluginData:
     def __init__(self, owner: _Owner, registration_factory: Callable[[int], _RegistrationOwner],
                  membership_factory: Callable[[int], MembershipOwner],
-                 cleanup_factory: Callable[[int], CleanupOwner], attach_factory: Callable[[int], AttachOwner]) -> None:
+                 cleanup_factory: Callable[[int], CleanupOwner], attach_factory: Callable[[int], AttachOwner],
+                 batch_factory: Callable[[int], BatchOwner]) -> None:
         _check(owner.status())
         self._owner: _Owner | None = owner
         self._registration_factory = registration_factory
         self._membership_factory = membership_factory
         self._cleanup_factory = cleanup_factory
         self._attach_factory = attach_factory
+        self._batch_factory = batch_factory
+
+    def batch_coordinator(self) -> NativeBatchCoordinator:
+        if self.closed:
+            raise RuntimeError("native plugin data owner closed")
+        return NativeBatchCoordinator(self._batch_factory(1))
 
     def attach_coordinator(self) -> NativeAttachCoordinator:
         if self.closed:
@@ -274,6 +283,10 @@ class NativePluginDataFactory:
             lambda: ((native.PLUGIN_ATTACH_ENABLED,), native.PluginAttach),
             (1,), "native plugin attach contract unavailable")
 
+        self._batch_factory = bind_native_factory(
+            lambda: ((native.PLUGIN_BATCH_ENABLED,), native.PluginBatch),
+            (1,), "native plugin lifecycle batch contract unavailable")
+
     def __call__(self, database: Path) -> NativePluginData:
         return NativePluginData(self._factory(str(database.resolve())), self._registration_factory,
-                                self._membership_factory, self._cleanup_factory, self._attach_factory)
+                                self._membership_factory, self._cleanup_factory, self._attach_factory, self._batch_factory)

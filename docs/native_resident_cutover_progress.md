@@ -12029,3 +12029,54 @@ This advances cold production composition by removing the implicit
 recovery write from the native configured-local channel path. The
 complete independent extension/provider graph and production run
 admission remain open; no production activation, push or remote CI.
+
+### Actual Native PluginHost startup, cascading detach and shutdown batches
+
+The same selected Native PluginHost now binds a required lifecycle batch
+ABI 1. The C++ owner computes its ordered plan directly from the native
+dependency graph and retained membership facts, owns the active exact
+ticket, next probe/callback/suspension effect, final status and failure
+identity. It drives ordinary startup's enabled probes and attempts,
+preserving progress after a per-plugin refusal and the prior
+deterministic cycle fallback. Cascading detach suspends and joins
+dependents in reverse dependency order before the root. Shutdown joins
+the retained graph in reverse order and requires a separate final
+empty-roster observation. A failed cleanup stops the whole batch,
+retaining the dependency owner and reporting the exact blocker. Python
+performs only requested existing callbacks, persistence and detached
+facts, retaining its portable implementation solely for its separate
+route. No new capability, command surface or permission.
+
+The common `ExactContinuation` adapter now supplies the previously
+tested receipt recovery for both attach and batch: observe exact
+correlation/ticket/sequence after a missing conversion receipt, never
+execute the callback twice, and preserve primary failure on close.
+The native owners have distinct typed actions and phase relations.
+Jacquard generates PluginBatchPhase; actual relation conformance and
+TLC passed two positives and eight expected mutants covering missing
+receipt identity, enabled probe, dependency order, suspension,
+verification, false success, continued failure and early close. The
+bounded proof has two ordered members; the independent driver also
+checks three-member order, cycle and empty batch cases.
+Log: `build/native-resident-cutover-direct/plugin-batch-tlc.log`.
+
+181 first focused regressions passed. The exact final GCC rich Portal
+extension rebuilt and 312 final focused regressions passed. The
+selected Bootstrap observes the real batch owner; local actual
+portable/native Host comparison covers startup after a missing
+dependency, cascading detach with cleanup refusal, retained root,
+shutdown refusal, and successful retry in the same order. The native
+exception-disabled CTest and Clang C++20 driver passed. Fifteen
+architecture/port tests and contract mypy (128 files plus four direct
+adapters) passed.
+
+Valgrind: independent native driver freed every allocation without
+access errors; the actual Portal adapter ran 32 owners, 1024 detach
+batches and 1024 shutdown batches with no definite/indirect/possible
+loss or access errors (566561 reachable bytes, 36 suppressed bytes).
+Logs: `build/native-resident-cutover-direct/plugin-batch-memcheck.log`,
+`build/native-resident-cutover-full/plugin-batch-portal-memcheck.log`.
+
+The general physical extension attach/retirement callbacks and the
+independent complete bootstrap composition are not yet retired from
+the transitional Host. No production activation, push or remote CI.

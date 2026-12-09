@@ -36,6 +36,7 @@ from pal.plugins.repository import PluginBundleRepository
 from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings, GraphNode
 from pal.plugins.native_membership import NativePluginMembership, Rollback
 from pal.plugins.native_attach import NativeAttachCoordinator, AttachAction, AttachUpdate, Payload, callback_receipt
+from pal.plugins.native_batch import NativeBatchCoordinator, BatchMode, BatchAction, BatchStep, Payload as BatchPayload, callback_receipt as batch_receipt
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -127,6 +128,7 @@ class PluginHost:
     native_data: NativePluginData | None = field(default=None, repr=False)
     _membership: NativePluginMembership | None = field(default=None, init=False, repr=False)
     _attachment: NativeAttachCoordinator | None = field(default=None, init=False, repr=False)
+    _batch: NativeBatchCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -140,6 +142,7 @@ class PluginHost:
                 raise RuntimeError("native plugin membership requires an empty initial host")
             self._membership = self.native_data.membership()
             self._attachment = self.native_data.attach_coordinator()
+            self._batch = self.native_data.batch_coordinator()
             self.generations = self._membership.generations
             self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
@@ -156,6 +159,9 @@ class PluginHost:
 
     def bootstrap(self) -> None:
         self.rescan()
+        if self._batch is not None:
+            self._run_lifecycle_batch(BatchMode.STARTUP)
+            return
         try:
             order = self._topological_order()
         except ValueError:
@@ -209,14 +215,22 @@ class PluginHost:
             if self._management_handle.shutdown_sync:
                 self._management_handle.shutdown_sync()
                 self._management_handle.shutdown_sync = None
-        for plugin_id in reversed(self._topological_order(attached_only=True)):
-            if self._detach_generation(plugin_id) != RuntimeStatus.OK:
-                record = self._record(plugin_id)
-                diagnostic = record.last_error if record is not None else ""
-                raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained"
-                                   + (f": {diagnostic}" if diagnostic else ""))
-        if self.generations or self._pending_rollbacks:
-            raise RuntimeError("plugin shutdown retained lifecycle owners")
+        if self._batch is not None:
+            result = self._run_lifecycle_batch(BatchMode.SHUTDOWN)
+            if result.status != RuntimeStatus.OK:
+                if result.blocked_by:
+                    raise RuntimeError(f"plugin '{result.blocked_by}' cleanup remains owned; dependencies retained"
+                                       + (f": {result.diagnostic}" if result.diagnostic else ""))
+                raise RuntimeError("plugin shutdown retained lifecycle owners")
+        else:
+            for plugin_id in reversed(self._topological_order(attached_only=True)):
+                if self._detach_generation(plugin_id) != RuntimeStatus.OK:
+                    record = self._record(plugin_id)
+                    diagnostic = record.last_error if record is not None else ""
+                    raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained"
+                                       + (f": {diagnostic}" if diagnostic else ""))
+            if self.generations or self._pending_rollbacks:
+                raise RuntimeError("plugin shutdown retained lifecycle owners")
         if self._management_handle is not None:
             self._management_handle = None
         if self.context.port_registry.get("core:plugins") is self:
@@ -456,6 +470,11 @@ class PluginHost:
         return self._operation_result(plugin_id, status)
 
     def detach(self, plugin_id: str) -> dict[str, Any]:
+        if self._batch is not None:
+            step = self._run_lifecycle_batch(BatchMode.DETACH, plugin_id)
+            if step.status is RuntimeStatus.NOT_FOUND and not step.ticket:
+                return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
+            return self._operation_result(plugin_id, step.status, **({"blocked_by": step.blocked_by} if step.blocked_by else {}))
         if self._record(plugin_id) is None:
             return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
         affected = self._dependents_of(plugin_id, transitive=True, attached_only=True)
@@ -466,6 +485,33 @@ class PluginHost:
                 return self._operation_result(plugin_id, status, blocked_by=dependent)
         status = self._detach_generation(plugin_id)
         return self._operation_result(plugin_id, status)
+
+    def _run_lifecycle_batch(self, mode: BatchMode, plugin_id: str = "") -> BatchStep:
+        coordinator = self._batch
+        assert coordinator is not None
+        exists = mode is not BatchMode.DETACH or self._record(plugin_id) is not None
+        with coordinator.attempt(mode, plugin_id, exists, self._dependency_declarations()) as step:
+            while step.action is not BatchAction.DONE:
+                action, target = step.action, step.target
+                payload: BatchPayload
+                if action is BatchAction.PROBE_ENABLED:
+                    record = self._record(target)
+                    payload = bool(record and record.enabled)
+                elif action is BatchAction.ATTACH:
+                    payload = batch_receipt(self._attach_with_dependencies(target))
+                elif action is BatchAction.SUSPEND:
+                    self._mark_suspended(target, plugin_id)
+                    payload = None
+                elif action is BatchAction.DETACH:
+                    status = self._detach_generation(target)
+                    record = self._record(target) if status != RuntimeStatus.OK and mode is BatchMode.SHUTDOWN else None
+                    payload = batch_receipt(status, str(record.last_error or "") if record is not None else "")
+                elif action is BatchAction.VERIFY_EMPTY:
+                    payload = not self.generations and not self._pending_rollbacks
+                else:
+                    raise RuntimeError("unknown native plugin lifecycle batch effect")
+                step = coordinator.settle(step, payload)
+            return step
 
     # --- module lifecycle owner ---
 
