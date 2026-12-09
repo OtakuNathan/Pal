@@ -121,6 +121,7 @@ public:
   [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
+  [[nodiscard]] bool physical_admission_current() const noexcept;
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
   [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner&) override;
 

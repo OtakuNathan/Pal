@@ -1,15 +1,11 @@
 #pragma once
 #include "physical_language_image.hpp"
 #include "runtime_root_lease.hpp"
+#include "installed_review_registry.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include "../history/l3_inventory.hpp"
 
 namespace pal::native_v1::bootstrap {
-enum class InstalledLanguageStage { root, preferences, plugin_roster, channel_roster, dependency, registry, cleanup, memory_binding };
-struct InstalledLanguageFailure {
-  InstalledLanguageStage stage;
-  int detail{}, system{};
-};
 using InstalledLanguagePlan = std::variant<std::monostate, LanguageComposition, InstalledLanguageFailure>;
 
 // Called once under the actual resident root/package admission. Reads
@@ -31,20 +27,13 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
   if(auto* fault = std::get_if<p::RosterFault>(&channels))
     return InstalledLanguageFailure{InstalledLanguageStage::channel_roster, static_cast<int>(fault->stage), fault->system};
   std::vector<PythonProviderRegistration> channel_ports;
-  std::vector<ReviewProviderRegistration> memory_ports;
   for(auto& declaration : std::get<p::RuntimeChannelRoster>(channels))
     if(declaration.enabled && !declaration.channel_types.empty())
       channel_ports.push_back(
           {std::move(declaration.id), std::move(declaration.version), std::move(declaration.native_module), std::move(declaration.channel_types)});
-  for(auto& row : std::get<p::Roster>(plugins).rows) {
-    if(!row.enabled || row.removal_pending || !row.manifest.native_memory) continue;
-    // This contribution has only the already implemented Memory physical
-    // facet. No other plugin dependency is implicitly mounted.
-    if(!row.manifest.requires_plugins.empty() || std::ranges::any_of(row.manifest.requires_ports, [](auto const& port) { return port != "memory:memory"; }))
-      return InstalledLanguageFailure{InstalledLanguageStage::dependency};
-    auto declaration = std::move(*row.manifest.native_memory);
-    memory_ports.push_back({std::move(declaration.provider), std::move(declaration.module), declaration.index_refresh});
-  }
+  auto memory_declarations = review_declarations(std::get<p::Roster>(std::move(plugins)));
+  if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
+  auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(std::move(memory_declarations));
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   if((code = sqlite3_close(database.release())) != SQLITE_OK) {
     sqlite3_close_v2(raw);

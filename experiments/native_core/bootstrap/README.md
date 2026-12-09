@@ -2648,3 +2648,16 @@ the installed declaration mode.
 This is the common independent Resident composition, not a claim that
 the complete public `run` graph is linked. Its production admission
 remains a separate gate.
+
+In installed declaration mode, explicit human `memory.attach` observes
+current installed Memory declarations on the FF configuration worker,
+under the existing configuration and exact root/package leases. The
+owner joins the read outcome before publishing the declaration view or
+requesting a physical mount. Mounted providers must remain exactly
+represented. A provider, plugin or module already observed in this
+interpreter cannot be relabelled or advanced to another version, even
+after detachment; a distinct new contribution can be admitted. Existing
+mounts can still be detached if their declaration was subsequently
+removed. This is not online package installation or reload of existing
+Python code: changed module lineage requires a separately retired image.
+The explicit fixture registry mode retains its original fixed roster.

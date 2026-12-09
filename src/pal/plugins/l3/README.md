@@ -54,3 +54,12 @@ constructing the old plugin's MemoryService lifecycle. Inactive
 declared providers are not imported just because the declaration
 exists. The legacy entrypoint remains available on the independent
 legacy line; its data schema and behavior are unchanged.
+
+In installed Native composition, explicit human `memory.attach` also
+refreshes the enabled physical declaration view before binding a new
+provider. The configuration worker reads declarations without importing
+modules; the resident admits only exact existing mounted and pinned
+lineages, and the physical mount imports only the selected provider.
+Changing an observed plugin/module/version requires image retirement,
+not a silently reused Python module. This does not install packages or
+reload an existing interpreter module.

@@ -448,6 +448,7 @@ ConfigurationReply HumanDialogueHost::finish_text_cache(std::uint64_t ticket, Ca
   return impl_->settle_configuration(receipt());
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
+bool HumanDialogueHost::physical_admission_current() const noexcept { return impl_->on_owner() && impl_->guard.matches(impl_->root); }
 std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_selection() const noexcept {
   if(!impl_->on_owner()) return {};
   namespace l3 = memory::l3_inventory;

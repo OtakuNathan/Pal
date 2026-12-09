@@ -13,6 +13,13 @@ struct ReviewEmbeddingConfiguration {
   std::vector<std::string> remote_urls;
   double local_timeout, remote_timeout, cooldown;
 };
+struct ReviewProviderRegistration {
+  std::string provider, module;
+  bool index_refresh = false;
+  // Installed declaration identity, not a physical mount ticket.
+  std::string plugin{}, version{};
+  bool operator==(ReviewProviderRegistration const&) const = default;
+};
 struct ReviewProviderSelection {
   std::string root, provider, generation;
   ReviewEmbeddingConfiguration embedding;

@@ -50,7 +50,11 @@ Receipt execute(Command command) noexcept {
   return std::visit(
       [&](auto value) -> Receipt {
         using T = decltype(value);
-        if constexpr(std::is_same_v<T, BindReview>) {
+        if constexpr(std::is_same_v<T, ObserveReviewRegistry>) {
+          Receipt receipt;
+          receipt.declarations = observe_installed_review_registry(std::move(value.root));
+          return receipt;
+        } else if constexpr(std::is_same_v<T, BindReview>) {
           Receipt receipt;
           auto selected = std::move(value.selection);
           const bool bound = !selected.generation.empty();

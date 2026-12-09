@@ -14600,3 +14600,29 @@ checks passed. No new state-machine topology. The production source
 gate still reports 18 legacy composition/effect sites; live addition
 of previously undeclared Memory contributions and complete public
 Resident composition remain open. No deployment or remote CI.
+
+### Explicit live admission of installed Memory declarations
+
+Existing human `memory.attach` in installed composition now observes
+current enabled/non-removal-pending declarations using the shared cold
+projection on the FF configuration worker. Exact root/package admission
+and the configuration lease cover observation and physical mount. The
+resident publishes the new roster only if every mounted provider is
+still exactly declared and every previously observed provider, plugin
+and module retains its pinned lineage. New distinct contributions can
+be attached without restarting; a removed declaration can be detached
+using its retained factory. Changed module versions cannot pretend to
+replace a cached interpreter module. No new installation procedure,
+implicit import, or existing-module hot reload is implemented here.
+
+Coherent native build succeeded. Actual configured standalone tests
+cover new and disabled declarations, physical mount/idempotence,
+removed and changed lineages, changed package-lock inode, and a held
+mount joined before shutdown. Related installed composition, Memory
+provider lifecycle/roster, cross-generation and index refresh suite:
+52 passed, including all three new scenarios. Strict contract mypy
+(132 files), formal inventory and diff checks passed. Existing generated
+configuration/mount lifecycle topology is unchanged; new payload guards
+are exercised by actual integration tests, not claimed as TLC proofs.
+Production source admission remains refused at 18 legacy sites.
+No deployment, remote CI or production change.

@@ -74,6 +74,8 @@ class CommonTextService final : public LoopService {
   ExternalChannelFactory external_factory_;
   std::optional<LanguageComposition> language_;
   std::unique_ptr<LanguagePortFactory> installed_ports_;
+  bool installed_language_ = false;
+  std::vector<ReviewProviderRegistration> review_lineages_;
   std::unique_ptr<ReviewProviderFactory> review_provider_;
   std::optional<ReviewProviderSelection> review_selection_;
   std::optional<memory::ResidentL3Directory> review_directory_;
@@ -572,6 +574,53 @@ class CommonTextService final : public LoopService {
   void provider_lifecycle(ConfigurationQuery query, ProviderLifecycleRequest request, bool cache_idle) {
     const bool idle = cache_idle && !review_active_ && !side_active_ && !continuation_ && !swap_busy() && !pending_review_mount_;
     if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
+    if(installed_language_ && request.action == ProviderLifecycleAction::attach && review_bound() && language_ && language_->ports) {
+      if(!host_->physical_admission_current()) return lifecycle_refused(std::move(request.provider), "Native installed Memory root admission changed");
+      auto done = [this, request = std::move(request)](swap_work::Receipt receipt) mutable {
+        if(!resident_view_ || resident_view_().quiescing)
+          return lifecycle_refused(std::move(request.provider), "Native Resident closing before installed Memory attachment");
+        if(!host_->physical_admission_current()) return lifecycle_refused(std::move(request.provider), "Native installed Memory root admission changed");
+        auto* observed = receipt.declarations ? std::get_if<std::vector<ReviewProviderRegistration>>(&*receipt.declarations) : nullptr;
+        if(receipt.work_error || !observed) return lifecycle_refused(std::move(request.provider), "Native installed Memory declaration observation refused");
+        if(!reconcile_review_declarations(std::move(*observed)))
+          return lifecycle_refused(std::move(request.provider), "Native installed Memory declaration lineage changed or mounted provider missing");
+        provider_lifecycle_admitted(std::move(request));
+      };
+      auto admitted = swap_work::submit(*configuration_loop_, swap_work::ObserveReviewRegistry{root_}, done);
+      if(admitted != Enqueue::queued) done({{}, {}, UV_EBUSY});
+      return;
+    }
+    return provider_lifecycle_admitted(std::move(request));
+  }
+  bool reconcile_review_declarations(std::vector<ReviewProviderRegistration> declared) {
+    if(!language_ || !review_bound()) return false;
+    auto same_mounted = [&](std::string_view provider) {
+      auto old = language_->review(provider);
+      auto now = std::ranges::find(declared, provider, &ReviewProviderRegistration::provider);
+      return old && now != declared.end() && *now == *old;
+    };
+    if(!same_mounted(review_selection_->provider)) return false;
+    for(auto const& mount : detached_review_mounts_)
+      if(!same_mounted(mount.provider)) return false;
+    auto next = review_lineages_;
+    for(auto const& entry : declared) {
+      auto prior = std::ranges::find(next, entry.provider, &ReviewProviderRegistration::provider);
+      if(prior != next.end()) {
+        if(*prior != entry) return false;
+        continue;
+      }
+      // New declarations may add a new module, but cannot relabel an
+      // already observed interpreter module as a new owner/version.
+      if(next.size() >= installed_review_limit ||
+         std::ranges::any_of(next, [&](auto const& old) { return old.module == entry.module || old.plugin == entry.plugin; }))
+        return false;
+      next.push_back(entry);
+    }
+    review_lineages_ = std::move(next);
+    language_->reviews = std::move(declared);
+    return true;
+  }
+  void provider_lifecycle_admitted(ProviderLifecycleRequest request) {
     auto registration = language_ ? language_->review(request.provider) : std::nullopt;
     if(!registration || !review_bound() || !language_->ports)
       return lifecycle_refused(std::move(request.provider), "Unknown or unavailable Memory provider declaration");
@@ -825,7 +874,7 @@ public:
   CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
                     ExternalChannelFactory factory, std::optional<LanguageComposition> language, std::unique_ptr<LanguagePortFactory> installed_ports)
       : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)),
-        language_(std::move(language)), installed_ports_(std::move(installed_ports)) {
+        language_(std::move(language)), installed_ports_(std::move(installed_ports)), installed_language_(bool(installed_ports_)) {
     if(language_) external_factory_.kinds = std::move(language_->kinds);
   }
   // The Resident ABI borrows this exact stable port until stop_and_join.
@@ -837,7 +886,7 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     ColdDialogueJoiner cold;
-    const bool installed = bool(installed_ports_);
+    const bool installed = installed_language_;
     std::optional<RuntimeRootLease> admitted;
     if(installed) {
       std::error_code ec;
@@ -878,6 +927,7 @@ public:
       if(auto* ready = std::get_if<LanguageComposition>(&plan)) {
         language_.emplace(std::move(*ready));
         external_factory_.kinds = std::move(language_->kinds);
+        review_lineages_ = language_->reviews;
       }
     }
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,

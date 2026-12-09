@@ -41,10 +41,6 @@ struct PythonProviderRegistration {
   std::string provider, version, module;
   std::vector<std::string> kinds;
 };
-struct ReviewProviderRegistration {
-  std::string provider, module;
-  bool index_refresh = false;
-};
 // One stable language image owner, independent of its individual
 // physical channel and storage plugin facades.
 struct LanguageComposition {

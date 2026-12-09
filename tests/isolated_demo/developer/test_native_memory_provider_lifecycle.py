@@ -172,3 +172,159 @@ def test_actual_live_memory_provider_lifecycle(tmp_path, provider, mode):
             await stderr
     asyncio.run(run())
     assert not calls
+
+
+@pytest.mark.parametrize("mode", ["new", "shutdown", "replaced-lease"])
+def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provider, mode):
+    import shutil
+    from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args
+
+    url, calls = provider
+    root = tmp_path / "runtime"
+    database = _seed(root, url)
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("DELETE FROM channel_endpoints")
+        con.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                     '{}', '{}', "created", "original", None))
+    storage = MemoryStorage(root)
+    storage.create_initial()
+    primary, alternate = "sqlite_vec_l3", "fixture-alternate"
+    primary_manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+    primary_manifest.parent.mkdir(parents=True)
+    checkout = Path(__file__).resolve().parents[3]
+    shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", primary_manifest)
+    primary_source = primary_manifest.read_text()
+    alternate_manifest = root / "plugins/community/fixture-alternate/plugin.toml"
+    alternate_manifest.parent.mkdir(parents=True)
+
+    def publish(*, enabled=True, version="1.0.0", module="tests.isolated_demo.developer.memory_alternate_index_fixture"):
+        # Private fixture simulates the result of an already authorized
+        # package publication, not a new package-install procedure.
+        text = (
+            'plugin_id="fixture-alternate"\nentrypoint="not_an_importable_legacy_entrypoint"\n'
+            f'version={json.dumps(version)}\nlifecycle_protocol="raii.v1"\nmodule_id="l3.fixture-alternate"\n'
+            f'enabled_by_default={str(enabled).lower()}\nrequires_ports=["memory:memory"]\n'
+            f'[native_memory]\nprovider="fixture-alternate"\nmodule={json.dumps(module)}\nindex_refresh=true\n'
+        )
+        temp = alternate_manifest.with_suffix(".pending")
+        temp.write_text(text)
+        temp.replace(alternate_manifest)
+
+    def observations():
+        path = root / "fixture-mount-observations"
+        return path.read_text().splitlines() if path.exists() else []
+
+    async def run():
+        proc = await asyncio.create_subprocess_exec(*_installed_language_args(_build(), root),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_edge_environment())
+        stderr = asyncio.create_task(proc.stderr.read())
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["review_provider_bound"], ready
+            client = SidecarRpcClient(configuration_endpoint(root), request_timeout_seconds=15)
+
+            async def roster(expected):
+                state = (await client.request("memory.providers", {}))["state"]
+                assert state["items"] == [{"provider_id": name, "mounted": value} for name, value in expected], state
+                assert state["active_provider_id"] == primary
+
+            async def attach(name=alternate):
+                return await client.request("memory.attach", {"name": name})
+
+            async def detach():
+                return await client.request("memory.detach", {"name": alternate})
+
+            await roster([(primary, True)])
+            with pytest.raises(SidecarRpcError, match="Unknown or unavailable"):
+                await attach()
+            assert observations() == []
+            publish(enabled=False)
+            with pytest.raises(SidecarRpcError, match="Unknown or unavailable"):
+                await attach()
+            assert observations() == []
+            await roster([(primary, True)])
+            publish()
+
+            if mode == "replaced-lease":
+                lock = root / "packages/.runtime.lock"
+                old = lock.with_suffix(".old")
+                lock.rename(old)
+                lock.touch()
+                try:
+                    with pytest.raises(SidecarRpcError, match="root admission changed"):
+                        await attach()
+                    assert observations() == []
+                finally:
+                    old.replace(lock)
+            elif mode == "shutdown":
+                (root / "fixture-hold-mount").touch()
+                pending = asyncio.create_task(attach())
+                async with asyncio.timeout(10):
+                    while not (root / "fixture-entered-mount").exists():
+                        await asyncio.sleep(.01)
+                proc.send_signal(signal.SIGTERM)
+                await asyncio.sleep(.15)
+                assert proc.returncode is None
+                with (root / "packages/.runtime.lock").open("a") as lock:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                (root / "fixture-release-mount").touch()
+                assert await asyncio.wait_for(proc.wait(), 15) == 0, await stderr
+                await asyncio.gather(pending, return_exceptions=True)
+                assert observations() == ["unbound"]
+                return
+            else:
+                # A newly declared provider is actually imported only now.
+                assert (await attach())["state"] == {"provider_id": alternate, "mounted": True}
+                assert observations() == ["unbound"]
+                await roster([(alternate, True), (primary, True)])
+                assert (await attach())["state"]["mounted"]
+                assert observations() == ["unbound"]
+
+                # A changed mounted identity is not silently republished.
+                publish(version="2.0.0")
+                with pytest.raises(SidecarRpcError, match="lineage changed"):
+                    await attach(primary)
+                await roster([(alternate, True), (primary, True)])
+                # Existing factory retirement is still possible.
+                assert not (await detach())["state"]["mounted"]
+                with pytest.raises(SidecarRpcError, match="lineage changed"):
+                    await attach()
+                assert observations() == ["unbound"]
+
+                publish()
+                assert (await attach())["state"]["mounted"]
+                assert observations() == ["unbound", "unbound"]
+                alternate_manifest.unlink()
+                with pytest.raises(SidecarRpcError, match="mounted provider missing"):
+                    await attach(primary)
+                assert not (await detach())["state"]["mounted"]
+                with pytest.raises(SidecarRpcError, match="Unknown or unavailable"):
+                    await attach()
+                await roster([(primary, True)])
+                # The removed declaration's exact module lineage remains
+                # pinned until the actual interpreter image retires.
+                publish(version="2.0.0")
+                with pytest.raises(SidecarRpcError, match="lineage changed"):
+                    await attach()
+                publish()
+                assert (await attach())["state"]["mounted"]
+                assert observations() == ["unbound", "unbound", "unbound"]
+                primary_manifest.write_text(primary_source.replace('version = "0.1.1"', 'version = "9.9.9"'))
+                with pytest.raises(SidecarRpcError, match="lineage changed"):
+                    await attach()
+                primary_manifest.write_text(primary_source)
+                await roster([(alternate, True), (primary, True)])
+            assert storage.committed_binding() == ("initial", primary)
+            proc.send_signal(signal.SIGTERM)
+            assert await asyncio.wait_for(proc.wait(), 15) == 0, await stderr
+        finally:
+            (root / "fixture-release-mount").touch()
+            if proc.returncode is None:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), 15)
+            await stderr
+
+    asyncio.run(run())
+    assert not calls

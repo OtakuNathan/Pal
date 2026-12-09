@@ -1,5 +1,6 @@
 #pragma once
 #include "review_provider.hpp"
+#include "installed_review_registry.hpp"
 #include "../channel/user_route.hpp"
 #include "../history/memory_swap_index_runner.hpp"
 #include "../history/memory_swap_generation_runner.hpp"
@@ -11,6 +12,9 @@
 struct uv_loop_s;
 namespace pal::native_v1::bootstrap {
 namespace swap_work {
+struct ObserveReviewRegistry {
+  std::string root;
+};
 struct BindReview {
   ReviewProviderSelection selection;
   std::unique_ptr<ReviewBindingOperation> facet;
@@ -75,8 +79,8 @@ struct FinishGeneration {
   NoticeAuthority authority;
   std::optional<channel::UserRoute> external{};
 };
-using Command = std::variant<BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration,
-                             AdmitNewGeneration, CopyGeneration, AbortGeneration, InspectNoticeRoute, FinishGeneration>;
+using Command = std::variant<ObserveReviewRegistry, BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration,
+                             AdmitGeneration, AdmitNewGeneration, CopyGeneration, AbortGeneration, InspectNoticeRoute, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;
@@ -88,6 +92,7 @@ struct Receipt {
   std::optional<memory::index_refresh::Binding> catalogue_binding{};
   bool scanned_jobs = false;
   std::optional<channel::UserRouteReceipt> notice_route{};
+  std::optional<ReviewDeclarations> declarations{};
 };
 using Done = std::function<void(Receipt)>;
 // One FF/libuv work receipt. The owning caller keeps the exact job slot
