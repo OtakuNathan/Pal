@@ -739,6 +739,10 @@ int startup_error(HumanStartupFailure failure, DiagnosticSink const& output) {
   if(auto* channel = std::get_if<channel::LocalSelectionFailure>(&failure.evidence)) {
     diagnostic["channel_code"] = static_cast<int>(channel->code);
     diagnostic["sqlite"] = channel->sqlite_code;
+    if(channel->provider_stage >= 0) {
+      diagnostic["provider_stage"] = channel->provider_stage;
+      diagnostic["provider_system"] = channel->provider_system;
+    }
   } else if(auto* route = std::get_if<configuration::Fault>(&failure.evidence)) {
     diagnostic["configuration_stage"] = static_cast<int>(route->stage);
     diagnostic["module_code"] = static_cast<int>(route->module);

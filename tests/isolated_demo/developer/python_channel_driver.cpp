@@ -29,9 +29,14 @@ int main(int argc, char** argv) {
     auto final = Py_FinalizeEx();
     return loaded && final == 0 ? 0 : 1;
   }
+  auto factory = b::make_python_human_queue_factory({{"fixture-provider", "1.0.0", argv[2], {"fixture_provider"}}});
+  if(auto* failure = std::get_if<b::LanguageRegistryCode>(&factory)) {
+    output({{"event", "error"}, {"stage", "language_registry"}, {"code", static_cast<int>(*failure)}});
+    (void)Py_FinalizeEx();
+    return 1;
+  }
   auto* thread = PyEval_SaveThread();
-  b::ExternalChannelFactory factory{{{"fixture_provider", "fixture-provider"}}, b::make_python_human_queue_factory(argv[2])};
-  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, std::move(factory));
+  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, std::get<b::ExternalChannelFactory>(std::move(factory)));
   PyEval_RestoreThread(thread);
   auto final = Py_FinalizeEx();
   return code == b::ResidentBootstrapCode::clean && final == 0 ? 0 : 1;

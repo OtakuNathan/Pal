@@ -72,6 +72,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION GroupSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+
+        configured = SPEC / "ConfiguredProviderAdmissionSafety.tla"
+        check(configured, "configured_provider", True)
+        source = configured.read_text()
+        for name, before, after, invariant in (
+            ("provider_ambiguous", "IF claims=1", "IF TRUE", "ExactClaim"),
+            ("provider_disabled", r"IF ~enabled \/ removing", "IF FALSE", "ActiveProviderOnly"),
+            ("provider_version", r"registered /\ exactVersion /\ dependencies", "dependencies", "ExactRegistration"),
+            ("provider_dependency", r"registered /\ exactVersion /\ dependencies", r"registered /\ exactVersion", "DependencyFence"),
+            ("provider_early_load", r'/\ projection="selected" /\ ~loaded', r'/\ ~loaded', "NoLoadBeforeSelection"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / configured.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

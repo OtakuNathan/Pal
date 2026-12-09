@@ -82,6 +82,7 @@ public:
 struct ExternalChannelFactory {
   std::vector<channel::ExternalChannelKind> kinds;
   std::unique_ptr<ExternalChannelFactoryPort> port;
+  channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest;
 };
 class LocalFramedSocket;
 class LocalHumanSocket final {

@@ -1077,8 +1077,9 @@ public:
       if(kind.kind.empty() || kind.provider.empty() || kind.kind == "socket" || kind.kind == "null" || !registered.insert(kind.kind).second)
         return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
     for(auto const& item : declarations.external) {
-      if(!factory.port || item.endpoint.empty() || !identities.insert(item.endpoint).second ||
-         std::ranges::none_of(factory.kinds, [&](auto const& entry) { return entry.kind == item.kind && entry.provider == item.provider; }))
+      if(!factory.port || item.endpoint.empty() || !identities.insert(item.endpoint).second || std::ranges::none_of(factory.kinds, [&](auto const& entry) {
+           return entry.kind == item.kind && entry.provider == item.provider && entry.version == item.version;
+         }))
         return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
     }
     // Mount the passive provider before opening any listener; a later

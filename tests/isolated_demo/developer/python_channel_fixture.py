@@ -88,8 +88,8 @@ class Provider:
 _providers: dict[str, Provider] = {}
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str) -> int:
-    if not root or kind != "fixture_provider" or provider != "fixture-provider" or endpoint in _providers:
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str) -> int:
+    if not root or kind != "fixture_provider" or provider != "fixture-provider" or version != "1.0.0" or endpoint in _providers:
         return -1
     instance = Provider(endpoint, kind)
     _providers[endpoint] = instance

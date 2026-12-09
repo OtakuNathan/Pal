@@ -358,3 +358,26 @@ This matters when a terminal was accepted but physical delivery has not
 joined. The existing generated LocalResidentTextPhase relation and
 QueuedHumanPhysicalSafety model cover bounded ordering, exact ticket and
 extent, and unresolved debt.
+
+### Installed declarations gate configured external mounts
+
+Normal configured startup now uses the native plugin roster and exact
+effective preferences, observed in the same SQLite read transaction as
+the channel endpoint inventory and under the retained runtime/package
+lease. Each active external endpoint type must have one manifest
+claimant. Disabled and pending-removal claimants remain unmounted
+without requiring a factory. Enabled claimants must match the explicitly
+registered physical adapter's provider identity and version. No
+manifest entrypoint is passed to the importer; mismatched, ambiguous,
+unknown or unavailable registrations and unresolved plugin/port
+dependencies refuse before domain startup or provider callbacks.
+
+The optional Python factory receives an explicit set of module
+registrations keyed by provider, version and endpoint types. Duplicate
+registry types and owners refuse. The selected adapter receives that
+same version as part of its Portal open contract. This is a coherent
+declaration/registration binding, not verification of arbitrary module
+contents or a general dynamic plugin dependency loader. The independent
+CLI can start its configured native socket with disabled external rows
+present, without linking or initializing Python. Injected native fixture
+factories use a separately named fixture-only source policy.

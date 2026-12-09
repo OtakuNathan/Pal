@@ -11,6 +11,42 @@ import pytest
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
 
 
+def _manifest(root: Path, *, provider_id="fixture-provider", version="1.0.0", enabled=True,
+              source="community", dependency=False):
+    directory = root / "plugins" / source / provider_id
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "plugin.toml").write_text(
+        f'plugin_id={json.dumps(provider_id)}\n'
+        f'version={json.dumps(version)}\n'
+        # This intentionally points nowhere. A manifest is an installed
+        # declaration, not authorization to import the entrypoint.
+        'entrypoint="not_an_importable_fixture_entrypoint"\n'
+        'lifecycle_protocol="raii.v1"\n'
+        f'enabled_by_default={str(enabled).lower()}\n'
+        + ('requires_ports=["fixture:unbound"]\n' if dependency else '')
+        + '[channel]\nendpoint_types=["fixture_provider"]\n'
+    )
+
+
+def _external_row(connection, root: Path, socket=False):
+    connection.execute("DELETE FROM channel_endpoints")
+    connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ("fixture-external", "fixture_provider", "private-provider-binding", 1, None, None, 0, 1, 0, 0,
+                        0, '{}', '{}', "created", "original", None))
+    if socket:
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                            0, '{}', '{}', "created", "original", None))
+
+
+def _edge_environment(mode="normal"):
+    checkout = Path(__file__).resolve().parents[3]
+    env = {**os.environ, "PYTHONPATH": f"{checkout / 'src'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
+           "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
+    env.pop("PYTHONHOME", None)
+    return env
+
+
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "bad-receipt", "lost-receipt", "render-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode):
     build = _build()
@@ -20,16 +56,11 @@ def test_optional_python_physical_edge(tmp_path, provider, mode):
     url, seen = provider
     root = tmp_path / "r"
     db = _seed(root, url)
+    _manifest(root)
     with sqlite3.connect(db) as connection:
-        connection.execute("DELETE FROM channel_endpoints")
-        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           ("fixture-external", "fixture_provider", "private-provider-binding", 1, None, None, 0, 1, 0, 0,
-                            0, '{}', '{}', "created", "original", None))
+        _external_row(connection, root)
         before = connection.execute("SELECT * FROM channel_endpoints").fetchall()
-    checkout = Path(__file__).resolve().parents[3]
-    env = {**os.environ, "PYTHONPATH": f"{checkout / 'src'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
-           "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
-    env.pop("PYTHONHOME", None)
+    env = _edge_environment(mode)
     for iteration in range(2 if mode == "normal" else 1):
         args = [str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
         memcheck = os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1"
@@ -77,3 +108,139 @@ def test_optional_python_physical_edge(tmp_path, provider, mode):
         assert route.correlation_id == "python-private-2"
         assert route.reply_target == {"opaque_peer": "private-fixture-peer", "request": "python-private-2"}
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("missing", 5), ("wrong-version", 6), ("wrong-owner", 6),
+    ("duplicate-kind", 3), ("dependency", 7), ("malformed", 5), ("bad-preference", 0),
+])
+def test_declared_provider_refusal_before_open(tmp_path, provider, mode, expected):
+    executable = _build() / "native_python_channel_driver"
+    if not executable.exists():
+        pytest.skip("optional physical language bridge build not supplied")
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    if mode != "missing":
+        _manifest(root, version="2.0.0" if mode == "wrong-version" else "1.0.0",
+                  provider_id="wrong-owner" if mode == "wrong-owner" else "fixture-provider",
+                  dependency=mode == "dependency")
+    if mode == "duplicate-kind":
+        _manifest(root, provider_id="claimant-two")
+    if mode == "malformed":
+        (root / "plugins/community/fixture-provider/plugin.toml").write_text("[broken")
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+        if mode == "bad-preference":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:fixture-provider", "not-a-boolean", "fixture"))
+        original = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+        original_preferences = connection.execute("SELECT * FROM pal_runtime_settings ORDER BY setting_key").fetchall()
+    # A non-importable module is deliberately supplied: cold refusal must
+    # precede all provider loading and provider callbacks.
+    result = subprocess.run([str(executable), str(root), "not_an_importable_fixture_adapter"],
+                            capture_output=True, text=True, env=_edge_environment(), timeout=30)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 1 and not seen, (messages, result.stderr)
+    assert messages[0]["stage"] == "configured_channel" and messages[0]["channel_code"] == expected, messages
+    assert not any(item["event"] == "ready" for item in messages)
+    assert not (root / "channel" / "last_user_route.json").exists()
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
+        assert connection.execute("SELECT * FROM pal_runtime_settings ORDER BY setting_key").fetchall() == original_preferences
+
+
+@pytest.mark.parametrize("mode", ["manifest-disabled", "first-party-preference", "installed-preference", "retained-preference", "removal-pending"])
+def test_declared_disabled_provider_stays_unmounted(tmp_path, provider, mode):
+    import asyncio
+    from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _command, _environment
+
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root, enabled=mode != "manifest-disabled", source="_builtin" if mode == "first-party-preference" else "community")
+    if mode == "removal-pending":
+        record = root / "packages/records/plugin-fixture-provider.json"
+        record.parent.mkdir(parents=True)
+        record.write_text('{"status":"uninstalling"}')
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root, socket=True)
+        if mode == "first-party-preference":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("plugin.enabled:fixture-provider", "false", "fixture"))
+        elif mode == "installed-preference":
+            connection.executescript("""
+                CREATE TABLE plugin_bundles (
+                    plugin_id TEXT PRIMARY KEY NOT NULL, entrypoint TEXT NOT NULL,
+                    version TEXT NOT NULL, filesystem_path TEXT NOT NULL,
+                    enabled INTEGER NOT NULL, attached INTEGER NOT NULL,
+                    config_blob JSON NOT NULL, last_load_status TEXT NOT NULL,
+                    last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                INSERT INTO plugin_bundles VALUES
+                    ('fixture-provider','private-entrypoint','1.0.0','private-path',0,1,'{}','loaded',NULL,'created','original');
+                """)
+            # Installed preference takes precedence over retained preference.
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.retained:fixture-provider", '{"enabled":true}', "fixture"))
+        elif mode == "retained-preference":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("plugin.retained:fixture-provider", '{"enabled":false}', "fixture"))
+        original = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
+        original_preferences = connection.execute("SELECT * FROM pal_runtime_settings WHERE setting_key LIKE 'plugin.%' ORDER BY setting_key").fetchall()
+        for operation in ("INSERT", "UPDATE", "DELETE"):
+            connection.execute(f"CREATE TRIGGER deny_declared_{operation.lower()} BEFORE {operation} ON channel_endpoints "
+                               "BEGIN SELECT RAISE(ABORT, 'configured admission is read-only'); END")
+
+    async def run():
+        # This executable has no registered Python factory and cannot
+        # initialize Python. A disabled declaration is not an unknown
+        # active route and should not block the configured human socket.
+        if mode == "first-party-preference":
+            driver = _build() / "native_python_channel_driver"
+            if not driver.is_file():
+                pytest.skip("optional physical language bridge build not supplied")
+            # A registered factory is not enough to bypass a disabled
+            # manifest preference. Its module cannot even be imported.
+            args = [str(driver), str(root), "not_an_importable_fixture_adapter"]
+            env = _edge_environment()
+        else:
+            args = _command(_build() / "pal-native", root, entry="dialogue-configured-socket")
+            env = _environment()
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+        )
+        error = asyncio.create_task(proc.stderr.read())
+        writer = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready", ready
+            assert ready["channel_endpoints"] == ["fixture-socket"] and ready["unmounted_channels"] == 1, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            writer.write(pack_socket_message({"type": "slash_command", "request_id": "private-local-quit", "text": "/quit"}))
+            await writer.drain()
+            while True:
+                frame = await asyncio.wait_for(read_socket_message(reader), 10)
+                assert frame["request_id"] == "private-local-quit"
+                if frame["type"] == "done":
+                    break
+            closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 20))
+            assert closed["event"] == "closed" and closed["delivered"] == 1, closed
+            assert await asyncio.wait_for(proc.wait(), 20) == 0
+        finally:
+            if writer:
+                writer.close()
+                await writer.wait_closed()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await error).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and mode != "first-party-preference":
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run())
+    assert not seen and not (root / "pal.sock").exists()
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
+        assert connection.execute("SELECT * FROM pal_runtime_settings WHERE setting_key LIKE 'plugin.%' ORDER BY setting_key").fetchall() == original_preferences

@@ -2,6 +2,7 @@
 #include "portal/backends/python_api.h"
 #include <limits>
 #include <cstdio>
+#include <set>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
@@ -153,7 +154,7 @@ public:
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
       attempted_ = true;
-      fd_ = portal::call_open_queue(open_, std::move(root), endpoint_, std::move(value.kind), std::move(value.provider));
+      fd_ = portal::call_open_queue(open_, std::move(root), endpoint_, std::move(value.kind), std::move(value.provider), std::move(value.version));
       return fd_ >= 0;
     });
   }
@@ -175,17 +176,38 @@ public:
   }
 };
 class PythonFactory final : public ExternalChannelFactoryPort {
-  std::string module_;
+  std::vector<PythonProviderRegistration> registrations_;
 
 public:
-  explicit PythonFactory(std::string module) : module_(std::move(module)) {}
+  explicit PythonFactory(std::vector<PythonProviderRegistration> value) : registrations_(std::move(value)) {}
   std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
-    auto port = std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(module_));
+    auto found = std::ranges::find_if(registrations_, [&](auto const& value) {
+      return value.provider == declaration.provider && value.version == declaration.version &&
+             std::ranges::find(value.kinds, declaration.kind) != value.kinds.end();
+    });
+    if(found == registrations_.end()) return {};
+    auto port = std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(found->module));
     return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
   }
 };
+bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }
 }
-std::unique_ptr<ExternalChannelFactoryPort> make_python_human_queue_factory(std::string module) noexcept {
-  return std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) PythonFactory(std::move(module)));
+LanguageFactory make_python_human_queue_factory(std::vector<PythonProviderRegistration> registrations) noexcept {
+  std::set<std::string> kinds, providers;
+  ExternalChannelFactory result;
+  for(auto& entry : registrations) {
+    if(!field(entry.provider) || !field(entry.version) || !field(entry.module) || entry.kinds.empty()) return LanguageRegistryCode::invalid;
+    if(!providers.insert(entry.provider).second) return LanguageRegistryCode::conflicting;
+    for(auto& kind : entry.kinds) {
+      if(!field(kind) || kind == "socket" || kind == "null") return LanguageRegistryCode::invalid;
+      if(!kinds.insert(kind).second) return LanguageRegistryCode::conflicting;
+      result.kinds.push_back({kind, entry.provider, entry.version});
+    }
+  }
+  if(!registrations.empty()) {
+    result.port = std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) PythonFactory(std::move(registrations)));
+    if(!result.port) return LanguageRegistryCode::allocation;
+  }
+  return result;
 }
 }

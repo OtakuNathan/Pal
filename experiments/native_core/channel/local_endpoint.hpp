@@ -25,10 +25,10 @@ struct NullSinkDeclaration {
 };
 // An explicitly supplied adapter declaration, not a discovered network target.
 struct ExternalChannelKind {
-  std::string kind, provider;
+  std::string kind, provider, version;
 };
 struct ExternalChannelDeclaration {
-  std::string endpoint, kind, provider;
+  std::string endpoint, kind, provider, version;
 };
 struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;
@@ -37,10 +37,14 @@ struct ConfiguredChannelPlan {
   std::vector<ExternalChannelDeclaration> external;
 };
 enum class LocalMountMode { recovery, configured };
-enum class LocalSelectionCode { storage, missing, unsupported, ambiguous, binding };
+// Test-only injected adapters have no manifest. Ordinary configured
+// composition must obtain its provider identity from the installed roster.
+enum class ExternalProviderSource { declared_manifest, injected_fixture };
+enum class LocalSelectionCode { storage, missing, unsupported, ambiguous, binding, provider_manifest, provider_registration, provider_dependency };
 struct LocalSelectionFailure {
   LocalSelectionCode code;
   int sqlite_code{};
+  int provider_stage = -1, provider_system = 0;
 };
 using LocalSelection = std::variant<ConfiguredChannelPlan, LocalSelectionFailure>;
 }

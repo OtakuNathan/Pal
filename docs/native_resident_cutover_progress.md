@@ -12620,3 +12620,66 @@ definitions; the actual production provider loader, language lifecycle,
 complete rich-image/artifact projection, extension composition and the
 remaining legacy production owner construction sites are still open.
 No production activation, push or remote CI.
+
+### Coherent Native declared-provider admission on the actual common host
+
+The real configured Native host now observes external provider claims
+through the existing native cold plugin roster instead of treating
+presence of a physical factory as sufficient configuration authority.
+The plugin preference reader exposes its existing projection inside a
+caller-owned read transaction. The same SQLite snapshot selects active
+endpoint rows and effective provider preferences under the retained
+runtime and package lease; the existing manifest parser retains only
+declaration facts and does not supply executable entrypoints. Conflicts
+and malformed declarations refuse before startup. Disabled and
+pending-removal claims stay unmounted. An enabled claim must match
+the exact explicitly registered owner, endpoint type and version, and
+the common host refuses unresolved plugin/port requirements rather
+than assuming unavailable services. Unknown unregistered endpoints
+retain the original unsupported diagnostic.
+
+The optional Portal language factory now consumes explicit module
+registrations keyed by provider/version and declared channel types,
+with duplicate registry rejection. The selected version enters the
+typed open operation; the physical factory is not selected from an
+untrusted entrypoint field. Existing injected native fixture adapters
+are marked explicitly as such, separate from normal configured startup.
+The pure C++ independent executable can mount its ordinary socket with
+disabled external declarations present without initializing Python.
+
+Actual integration tests use the optional host with a manifest whose
+entrypoint intentionally cannot be imported, yet the explicit exact
+registration reaches ordinary Native generation and physical delivery.
+Missing/malformed claims, duplicate kinds, different owner/version,
+unbound dependencies and malformed preferences are refused before the
+adapter is imported. Manifest-default, persisted first-party, installed
+third-party, retained preference and pending package removal cases
+exercise ordinary socket startup with the external row unmounted.
+Installed preference takes precedence over retained preference. A
+disabled provider remains unmounted even in the optional host when an
+explicit factory exists. Configuration rows and provider preferences
+are preserved; the model owner may still commit its own think setting.
+
+Validation: 17 focused declared/language provider cases; 21 existing
+native plugin preference/roster cases; 20 common bundle/recovery cases;
+19 native dialogue variants (four configured diagnostic cases re-run
+after preserving the original unsupported code); five CTests. Generated
+relation conformance and TLC passed the existing LocalResidentTextPhase,
+LocalSocketGroupSafety and ConfiguredProviderAdmissionSafety models,
+with 10 existing and five new expected guard mutant counterexamples.
+The formal checks are bounded and do not prove dynamic language code
+or arbitrary provider effects.
+
+This removes a cold configuration authority seam, not the remaining
+production dynamic provider/plugin host or service dependency graph.
+The optional physical language facade still uses bounded queue
+callbacks; actual provider-specific loading, lifecycle, rich attachment
+projection and independent production Bootstrap remain open. No
+production activation, push or remote CI.
+
+Final Valgrind on the actual configured native socket with a disabled
+manifest and with an installed disabled third-party preference: two
+process lifetimes, zero definite/indirect/possible loss and zero
+memory-access errors, no suppressions. Raw reachable allocations
+remain recorded. All logs are in
+`build/native-resident-cutover-direct/declared-provider-*`.

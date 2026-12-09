@@ -2279,3 +2279,13 @@ loop is created. The independent `pal-native` target remains
 unlinked to libpython. See the [queued physical contract](../channel/README.md#queued-language-provider-edge).
 The production provider registry/loading and life-cycle integration,
 including language-package import dependencies, remain an open gate.
+
+Configured external provider declaration admission now precedes opening
+the domain graph. The cold host reuses the native plugin preference and
+roster owner under the existing runtime/package lease, and binds the
+exact selected provider/version to an explicitly supplied physical
+factory. Disabled or removing claims remain unmounted; no manifest
+entrypoint is executed. Existing native recovery/configured socket
+paths and explicit injected fixture paths remain distinct. The optional
+language host still requires actual provider registrations and cannot
+grant unbound plugin service/port dependencies.

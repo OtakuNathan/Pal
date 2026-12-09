@@ -450,7 +450,8 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 }
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
-                                         channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external) {
+                                         channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
+                                         channel::ExternalProviderSource source) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -468,7 +469,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   std::optional<channel::ConfiguredChannelPlan> configured;
   if(mode == channel::LocalMountMode::configured) {
-    auto selection = channel::configured_local_endpoint(root, std::move(external));
+    auto selection = channel::configured_local_endpoint(root, std::move(external), source);
     if(auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection)) return fail(Stage::configured_channel, *refusal);
     configured.emplace(std::get<channel::ConfiguredChannelPlan>(std::move(selection)));
   }

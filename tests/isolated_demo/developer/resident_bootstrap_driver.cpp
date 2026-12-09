@@ -221,6 +221,7 @@ int main(int argc, char** argv) {
   if(command != "dialogue-external-fixture" && command != "dialogue-external-invalid-route" && command != "dialogue-external-refused" &&
      command != "dialogue-external-invalid-receipt" && command != "dialogue-external-lost-receipt" && command != "dialogue-queued-fixture")
     return 2;
-  b::ExternalChannelFactory factory{{{"fixture_provider", "fixture-provider"}}, std::make_unique<FixtureFactory>(std::string(command))};
+  b::ExternalChannelFactory factory{
+      {{"fixture_provider", "fixture-provider"}}, std::make_unique<FixtureFactory>(std::string(command)), c::ExternalProviderSource::injected_fixture};
   return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::configured, std::move(factory)) == b::ResidentBootstrapCode::clean ? 0 : 1;
 }

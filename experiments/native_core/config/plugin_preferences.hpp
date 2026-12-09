@@ -94,13 +94,8 @@ using PreferenceRead = std::variant<Preference, Fault>;
   return result;
 }
 
-[[nodiscard]] inline Read read(std::string path, bool observe_retained = false) {
-  sqlite3* raw = nullptr;
-  auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
-  sqlite::Database db(raw);
-  if(code != SQLITE_OK) return Fault{Stage::open, code};
-  if((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK || (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return Fault{Stage::begin, code};
+// Reuse the same read projection inside the caller-owned SQLite snapshot.
+[[nodiscard]] inline Read read_snapshot(sqlite3* raw, bool observe_retained = false) {
   Snapshot result;
   bool settings = false;
   if(auto fault = detail::rows(raw, "SELECT name,type FROM sqlite_schema WHERE name IN ('pal_runtime_settings','plugin_bundles')", Stage::schema,
@@ -168,6 +163,17 @@ using PreferenceRead = std::variant<Preference, Fault>;
            }))
       return *fault;
   }
+  return result;
+}
+[[nodiscard]] inline Read read(std::string path, bool observe_retained = false) {
+  sqlite3* raw = nullptr;
+  auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
+  sqlite::Database db(raw);
+  if(code != SQLITE_OK) return Fault{Stage::open, code};
+  if((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK || (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    return Fault{Stage::begin, code};
+  auto result = read_snapshot(raw, observe_retained);
+  if(std::holds_alternative<Fault>(result)) return result;
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return Fault{Stage::commit, code};
   auto* closing = db.release();
   if((code = sqlite3_close(closing)) != SQLITE_OK) {

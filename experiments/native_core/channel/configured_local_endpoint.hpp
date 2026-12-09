@@ -1,19 +1,20 @@
 #pragma once
 #include "endpoint_configuration.hpp"
 #include "local_endpoint.hpp"
-#include "../config/plugin_preferences.hpp"
+#include "../config/plugin_roster.hpp"
 #include <set>
 
 namespace pal::native_v1::channel {
 // Only exact active declarations can mount. This cold read is performed
 // under the retained runtime-root lease before opening the dialog graph.
 // The generic roster carries no unrelated provider-private bindings.
-[[nodiscard]] inline LocalSelection configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external = {}) {
+[[nodiscard]] inline LocalSelection configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external = {},
+                                                              ExternalProviderSource source = ExternalProviderSource::declared_manifest) {
   using C = LocalSelectionCode;
   std::set<std::string> kinds;
   for(auto const& entry : external)
     if(entry.kind == "socket" || entry.kind == "null" || !configuration::valid_identity(entry.kind) || !configuration::valid_identity(entry.provider) ||
-       !kinds.insert(entry.kind).second)
+       !kinds.insert(entry.kind).second || (source == ExternalProviderSource::declared_manifest && entry.version.empty()))
       return LocalSelectionFailure{C::unsupported};
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
@@ -25,15 +26,52 @@ namespace pal::native_v1::channel {
   auto rows = std::get<configuration::Inventory>(std::move(inventory));
   ConfiguredChannelPlan selected;
   std::optional<bool> sink_enabled;
+  namespace plugins = config::plugins;
+  std::optional<plugins::Roster> roster;
   std::set<std::string> bindings;
   for(auto& row : rows) {
     if(!row.enabled || row.detached) continue;
     if(row.kind != "socket" && row.kind != "null") {
       auto adapter = std::ranges::find_if(external, [&](auto const& item) { return item.kind == row.kind; });
+      if(source == ExternalProviderSource::declared_manifest) {
+        if(!roster) {
+          // Observe the plugin preferences in the exact same SQLite
+          // snapshot as the endpoint inventory. The retained root lease
+          // includes the package lock, so the manifest roster cannot be
+          // replaced by another Pal owner during selection.
+          auto preferences = plugins::read_snapshot(raw, true);
+          if(auto* fault = std::get_if<plugins::Fault>(&preferences))
+            return LocalSelectionFailure{C::storage, fault->sqlite_code, static_cast<int>(fault->stage)};
+          auto observed = plugins::observe_roster(root, std::get<plugins::Snapshot>(std::move(preferences)));
+          if(auto* fault = std::get_if<plugins::RosterFault>(&observed))
+            return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
+          roster.emplace(std::get<plugins::Roster>(std::move(observed)));
+        }
+        // A disabled or pending-removal provider stays unmounted even if
+        // a factory exists. Conflicting declarations are not resolved by
+        // arbitrary iteration order, including disabled declarations.
+        auto claimant = roster->rows.end();
+        for(auto item = roster->rows.begin(); item != roster->rows.end(); ++item) {
+          if(std::ranges::find(item->manifest.channel_types, row.kind) == item->manifest.channel_types.end()) continue;
+          if(claimant != roster->rows.end()) return LocalSelectionFailure{C::ambiguous};
+          claimant = item;
+        }
+        if(claimant == roster->rows.end()) return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
+        if(!claimant->enabled || claimant->removal_pending) {
+          ++selected.unmounted;
+          continue;
+        }
+        if(adapter == external.end() || adapter->provider != claimant->manifest.id || adapter->version != claimant->manifest.version)
+          return LocalSelectionFailure{C::provider_registration};
+        // This common graph currently mounts standalone physical channel
+        // facets, not a general plugin dependency/service graph. Do not
+        // silently grant declared plugin or port dependencies.
+        if(!claimant->manifest.requires_plugins.empty() || !claimant->manifest.requires_ports.empty()) return LocalSelectionFailure{C::provider_dependency};
+      }
       if(adapter == external.end()) return LocalSelectionFailure{C::unsupported};
       if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
       // The generic owner does not materialize private binding or credentials.
-      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider});
+      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider, adapter->version});
       continue;
     }
     if(row.kind == "null") {
