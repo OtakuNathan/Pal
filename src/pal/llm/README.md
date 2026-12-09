@@ -167,7 +167,11 @@ Exposes:
 - `EndpointResolver`
 - `LLMRuntime`
 - `pal llm list`, `pal llm add`, and `pal llm delete` for endpoint administration without direct
-  database edits
+  database edits. An installed standalone Native artifact owns the public
+  list and delete operations through the cold CLI handoff. Native deletion
+  requires the offline runtime lease, removes only the exact endpoint and
+  associated settings, and retains shared credential material. A failed
+  Native deletion never retries through the legacy repository.
 - `/status` for active-model, request, token, cache-hit, reasoning-token, and
   provider-reported cost statistics
 - semantic compaction consumes the same generation stream; bound native strategies use the same endpoint

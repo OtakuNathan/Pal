@@ -157,3 +157,58 @@ def test_public_configuration_selected_missing_executable_does_not_fall_back(tmp
     result = public_configuration(binary, "memory", "embedding", "status", "--runtime-root", root, "--json")
     assert result.returncode == 2 and json.loads(result.stdout)["outcome"] == "not_applied", result
     assert not (root / "packages").exists() and not (root / "memory").exists()
+
+
+def test_public_endpoint_delete_uses_the_native_offline_owner(tmp_path):
+    import shutil
+    from tests.isolated_demo.developer.test_native_endpoint_mutation import (
+        diagnostic, dump_state, legacy_delete, setup,
+    )
+    from pal.packages.process import runtime_lease
+
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (Path(build) / "pal-native").is_file():
+        pytest.skip("private standalone native bundle not built")
+    prefix = tmp_path / "installed"
+    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
+                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
+                               capture_output=True, text=True, timeout=30)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    binary = prefix / "bin/pal-native"
+    root = tmp_path / "root"
+    legacy = tmp_path / "legacy"
+    setup(root)
+    shutil.copytree(root, legacy)
+    before = dump_state(root)
+
+    # A real held owner lease is a refusal, not permission to retry via
+    # the historical Python repository or change a live configuration.
+    with runtime_lease(root):
+        refusal = public_configuration(binary, "llm", "delete", "fixture-z", "--runtime-root", root)
+    assert refusal.returncode == 2 and not refusal.stdout
+    assert diagnostic(refusal)["stage"] == "root_lock"
+    assert dump_state(root) == before
+
+    actual = public_configuration(binary, "llm", "delete", "--runtime-root", root, " fixture-z ")
+    oracle = legacy_delete(legacy, " fixture-z ")
+    assert actual.returncode == oracle.returncode == 0, (actual, oracle)
+    assert actual.stdout == oracle.stdout
+    assert dump_state(root) == dump_state(legacy)
+    assert all(row[0] != "fixture-z" for row in dump_state(root)[0])
+    assert not any(key in {"active_llm_endpoint_id", "think_level:fixture-z"}
+                   for key, _, _ in dump_state(root)[1])
+
+    refusal = public_configuration(binary, "llm", "delete", "fixture-z", "--runtime-root", root)
+    assert refusal.returncode == 2 and not refusal.stdout
+    assert diagnostic(refusal)["stage"] == "missing"
+    assert dump_state(root) == dump_state(legacy)
+
+    # A selected broken install does not re-enter the portable repository.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    missing = broken / "pal-native"
+    missing.symlink_to(broken / "absent")
+    refusal = public_configuration(missing, "llm", "delete", "fixture-disabled", "--runtime-root", root)
+    assert refusal.returncode == 2 and not refusal.stdout
+    assert "configuration executable is unavailable" in refusal.stderr
+    assert dump_state(root) == dump_state(legacy)

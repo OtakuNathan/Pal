@@ -34,10 +34,16 @@ NATIVE_CONFIGURATION_ROUTES = {
     ("core", "cache-reminder", "show"): True,
     ("core", "cache-reminder", "configure"): True,
     ("llm", "list"): False,
+    ("llm", "delete"): False,
 }
 
 
 def configure_native_configuration_arguments(parser: argparse.ArgumentParser, route: tuple[str, ...]) -> None:
+    if route == ("llm", "delete"):
+        # The established deletion command has a human-only receipt.
+        parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+        parser.add_argument("endpoint_id", help="Exact endpoint identifier to delete")
+        return
     add_config_options(parser, online=NATIVE_CONFIGURATION_ROUTES[route])
     if route == ("memory", "inspect"):
         parser.add_argument("name", nargs="?")

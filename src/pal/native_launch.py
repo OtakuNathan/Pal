@@ -56,10 +56,13 @@ def launch_configuration(argv: list[str]) -> int | None:
     args = parser.parse_args(argv[len(route):])
     root = args.runtime_root.expanduser().resolve()
     command = [str(executable), *route, "--runtime-root", str(root)]
-    if args.json:
+    json_output = getattr(args, "json", False)
+    if json_output:
         command.append("--json")
     if hasattr(args, "timeout_seconds"):
         command.extend(["--timeout-seconds", str(args.timeout_seconds)])
+    if route == ("llm", "delete"):
+        command.append(args.endpoint_id)
     if getattr(args, "name", None) is not None:
         command.append(args.name)
     if getattr(args, "patch_file", None) is not None:
@@ -77,7 +80,7 @@ def launch_configuration(argv: list[str]) -> int | None:
         os.execv(executable, command)
     except OSError:
         message = "Pal native configuration executable is unavailable"
-        if args.json:
+        if json_output:
             import json
             print(json.dumps({"status": "error", "error": message, "outcome": "not_applied"}))
         else:

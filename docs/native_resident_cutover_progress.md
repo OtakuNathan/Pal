@@ -10321,3 +10321,25 @@ fixture repeated under unsuppressed Valgrind error-exit gating; both
 common Resident processes reported zero definite/indirect/possible losses
 and zero memory access errors. No new formal topology, production
 activation or push. The full public composition gate remains open.
+
+### Public endpoint removal delegates to the actual Native catalogue owner
+
+The established `pal llm delete <endpoint-id>` syntax now uses the same
+argument declaration for the portable and independent Native entrypoints.
+When a standalone Native artifact is installed, cold public dispatch goes
+straight to the existing C++ offline endpoint removal transaction before
+importing any Python business owner. It keeps the existing exact endpoint
+and human receipt; the Native owner must obtain its offline runtime lease
+and preserve credential material. Refusal of a live-root lease, a missing
+endpoint or a broken installation never retries through the portable
+repository.
+
+The actual installed NativeBootstrap fixture checks pre-exec imports,
+lease refusal with no database changes, matching stdout and complete
+durable state against the independently pinned legacy process, repeated
+removal refusal, and missing executable refusal. All 36 focused public
+launch, endpoint mutation, portable parser and CLI tests passed with the
+actual ABI 98 bundle. No new native topology or C++ business operation.
+The existing native insert declaration and legacy flag-based add are not
+yet one public configuration contract; the full resident graph remains
+unadmitted. No activation or push.

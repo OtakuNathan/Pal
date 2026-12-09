@@ -169,8 +169,7 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
             "selection is removed, but shared credential material is preserved."
         ),
     )
-    _add_runtime_root(delete_parser)
-    delete_parser.add_argument("endpoint_id", help="Exact endpoint identifier to delete")
+    configure_native_configuration_arguments(delete_parser, ("llm", "delete"))
 
 
 def run_llm_cli(args: argparse.Namespace) -> int:
