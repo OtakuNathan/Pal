@@ -36,18 +36,31 @@ class CompactInputBuilder {
   FrozenCompactInput out;
   std::vector<ir::MessageSlice> ranges;
   bool filter_metadata = false;
+  const HistoricalArtifactProjection artifacts_;
 
 public:
+  explicit CompactInputBuilder(HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) noexcept : artifacts_(artifacts) {}
   void reserve(std::size_t count) { out.ids.reserve(count); }
-  TableOutcome append(ir::MessageBatch const& owner, std::size_t index) {
+  TableOutcome append(ir::MessageBatch const& owner, std::size_t index, bool closed = true) {
     if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
     auto const& message = (*owner)[index];
     if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
-    auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
+    auto policy = closed ? artifacts_ : HistoricalArtifactProjection::refuse;
+    auto normalized = TurnTable::wire_needs_normalization(message, out.facts, false, policy);
     if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
     filter_metadata |= std::get<bool>(normalized);
-    if(ranges.empty() || !ranges.back().extend(owner, index)) {
-      auto range = ir::MessageSlice::select(owner, index, 1);
+    // The raw request view remains pre-metadata-filter, but may not
+    // contain unresolved references. The source span still owns the
+    // original archival L1 message and is used for archive installation.
+    auto selected = owner;
+    if(policy == HistoricalArtifactProjection::unavailable && has_artifact_refs(message)) {
+      auto projected = ir::NativeValues::seal_messages({unavailable_artifacts(message)});
+      if(auto* error = std::get_if<ir::Error>(&projected)) return table_error(*error);
+      selected = std::get<ir::MessageBatch>(std::move(projected));
+      index = 0;
+    }
+    if(ranges.empty() || !ranges.back().extend(selected, index)) {
+      auto range = ir::MessageSlice::select(selected, index, 1);
       if(auto* error = std::get_if<ir::Error>(&range)) return table_error(*error);
       ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
     }
@@ -55,7 +68,8 @@ public:
     out.ids.emplace_back(message.message_id);
     return {};
   }
-  template <class CheckWindow> TableOutcome append_turn(ir::Json const& meta, SubmissionSpan const& messages, CompactSide side, CheckWindow check_window) {
+  template <class CheckWindow>
+  TableOutcome append_turn(ir::Json const& meta, SubmissionSpan const& messages, CompactSide side, CheckWindow check_window, bool closed = true) {
     std::set<std::string, std::less<>> excluded;
     if(auto context = meta.find("prompt_context_state"); context != meta.end()) {
       if(!context->is_object()) return {TableCode::unsupported, "legacy compact context"};
@@ -87,10 +101,10 @@ public:
         single.emplace_back(std::get<ir::Message>(std::move(projected)));
         auto sealed = ir::NativeValues::seal_messages(std::move(single));
         if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-        if(auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status) return {status};
+        if(auto status = append(std::get<ir::MessageBatch>(sealed), 0, closed); !status) return {status};
       } else {
         auto where = messages.base->locate(messages.begin + i);
-        if(auto status = append(where.batch, where.index); !status) return {status};
+        if(auto status = append(where.batch, where.index, closed); !status) return {status};
       }
     }
     return {};
@@ -112,7 +126,8 @@ public:
 // metadata on each compact request.
 template <class CheckWindow>
 inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window,
-                                                       bool canonical_regions = false) {
+                                                       bool canonical_regions = false,
+                                                       HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
   if(!pin.value || !preamble) return {{TableCode::invalid, "missing native compact source or preamble"}};
   auto count = preamble->size();
   for(auto const& turn : pin.value->turns) {
@@ -120,12 +135,14 @@ inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::Me
     if(turn.messages.size() > std::numeric_limits<std::size_t>::max() - count) return {{TableCode::exhausted, "compact source size overflow"}};
     count += turn.messages.size();
   }
-  CompactInputBuilder builder;
+  CompactInputBuilder builder(artifacts);
   builder.reserve(count);
   for(std::size_t i = 0; i < preamble->size(); ++i)
     if(auto status = builder.append(preamble, i); !status) return {status};
   for(auto const& turn : pin.value->turns)
-    if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window); !status) return {status};
+    if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window, turn.header->state != TurnState::active);
+       !status)
+      return {status};
   auto out = std::move(builder).finish();
   if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
   // Hot compact must describe the same preamble and closed-history ranges
@@ -176,11 +193,12 @@ template <class CheckWindow>
 inline TableCompactSuccessor project_owned_compact_successor(TurnTable const& table, FrozenSpanPin const& pin, ir::MessageBatch preamble,
                                                              CheckWindow check_window) {
   if(!preamble) return {{TableCode::invalid, "missing native compact successor preamble"}};
-  CompactInputBuilder builder;
+  CompactInputBuilder builder(table.artifact_projection());
   for(std::size_t i = 0; i < preamble->size(); ++i)
     if(auto status = builder.append(preamble, i); !status) return {status};
-  auto status = table.visit_compact_right(
-      pin, [&](auto const& metadata, SubmissionSpan const& messages) { return builder.append_turn(metadata, messages, CompactSide::successor, check_window); });
+  auto status = table.visit_compact_right(pin, [&](auto const& metadata, SubmissionSpan const& messages, TurnState state) {
+    return builder.append_turn(metadata, messages, CompactSide::successor, check_window, state != TurnState::active);
+  });
   if(!status) return {status};
   auto input = std::move(builder).finish();
   if(!input.outcome) return {input.outcome};

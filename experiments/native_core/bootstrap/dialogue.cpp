@@ -1700,6 +1700,10 @@ public:
     return step;
   }
   DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
+    // A strong ownership refusal is known locally. Do not spend a model
+    // request and stage an archive which cannot legally retire its source.
+    auto references = memory_->read([](ColdMemory const& state) { return reference_retirement_admission(state); });
+    if(references.code != MemoryCheckpointCode::ok) return fault(DialogueCode::storage, std::move(references));
     input.policy.level.reset();
     input.policy.selection = ir::ThinkingSelection::configured;
     input.policy.configured = {m::policy::Configured::unresolved, {}};

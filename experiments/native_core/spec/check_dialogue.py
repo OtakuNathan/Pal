@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--active-tail-only", action="store_true", help="Check the active-tail compact token and archive debt guards")
     parser.add_argument("--auto-compact-only", action="store_true", help="Check the generated automatic compact lifecycle and receipt guards")
     parser.add_argument("--compact-proposal-only", action="store_true", help="Check actual compact proposal publication and retry guards")
+    parser.add_argument("--reference-retirement-only", action="store_true", help="Check Compact reference admission and retirement guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -48,6 +49,34 @@ def main() -> int:
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
+
+    if args.reference_retirement_only:
+        with tempfile.TemporaryDirectory(prefix="pal-reference-retirement-") as directory:
+            work = Path(directory)
+            emitter = work / "phase"
+            run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+                '-DSM_DEF="dialogue_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+            run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+                "--check", "--terminals", '{"Closed"}')
+            check(phase, "phase")
+            model = SPEC / "DialogueReferenceRetirementSafety.tla"
+            check(model, "references", True)
+            source = model.read_text()
+            for name, old, new, invariant in (
+                ("submit_without_reference_preflight", r"/\ clear /\ Next /\ event" + "'=\"BindCompact\"",
+                 r"/\ Next /\ event" + "'=\"BindCompact\"", "SubmissionRequiresPreflight"),
+                ("retire_without_reference_recheck", r"/\ clear /\ Next /\ event" + "'=\"SaveCompact\"",
+                 r"/\ Next /\ event" + "'=\"SaveCompact\"", "RetirementRequiresRecheck"),
+            ):
+                if source.count(old) != 1:
+                    raise ValueError(f"expected exact mutation target: {old!r}")
+                root = work / name
+                root.mkdir()
+                mutant = root / model.name
+                mutant.write_text(source.replace(old, new, 1))
+                mutant.with_suffix(".cfg").write_text(model.with_suffix(".cfg").read_text())
+                check(mutant, name, True, invariant)
+        return 0
 
     if args.compact_proposal_only:
         with tempfile.TemporaryDirectory(prefix="pal-compact-proposal-") as directory:

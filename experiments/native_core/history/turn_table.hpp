@@ -9,6 +9,7 @@
 #include "round_phase.hpp"
 #include "submission.hpp"
 #include "archive_projection.hpp"
+#include "artifact_projection.hpp"
 #include "pal_native/archive_reference.hpp"
 #include "pal_native/archive_calendar.hpp"
 #include "frozen_text_stamp.hpp"
@@ -1138,6 +1139,7 @@ class TurnTable final {
   std::optional<MergedArchiveIndex> merged_archive_index_;
   static constexpr std::size_t max_merged_archive_cache_bytes = 4ull * 1024 * 1024;
   std::map<std::uint64_t, Candidate> pending_;
+  const HistoricalArtifactProjection artifact_projection_;
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
   // Derived closed-record revision, independent of active R mutations.
   std::uint64_t settled_epoch_ = 0, next_selection_ = 1;
@@ -1556,7 +1558,9 @@ class TurnTable final {
   }
 
 public:
-  explicit TurnTable(TableNumber initial = {}) noexcept : epoch_(initial.value) {}
+  explicit TurnTable(TableNumber initial = {}, HistoricalArtifactProjection artifact_projection = HistoricalArtifactProjection::refuse) noexcept
+      : artifact_projection_(artifact_projection), epoch_(initial.value) {}
+  [[nodiscard]] HistoricalArtifactProjection artifact_projection() const noexcept { return artifact_projection_; }
   TurnTable(TurnTable const&) = delete;
   TurnTable& operator=(TurnTable const&) = delete;
   [[nodiscard]] TableSummaryIdentity summary_identity() const {
@@ -1934,7 +1938,8 @@ public:
     if(r.draft) return VisibleMessages{r.turn.messages, r.draft->prefix_count, r.draft->message, r.draft->revision};
     return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
   }
-  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts, bool active_generation = false) {
+  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts, bool active_generation = false,
+                                                                   HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // Active requests preserve authored control text. The compact/source
     // path still refuses developer context whose lifetime cannot be proved.
@@ -1943,8 +1948,13 @@ public:
       if(!active_generation || !ir::authored_prompt_context(message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       facts.control_exact = false;
     }
+    bool unavailable = false;
     for(auto const& part : message.parts) {
-      if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
+      if(std::holds_alternative<ir::ArtifactRef>(part)) {
+        if(artifacts != HistoricalArtifactProjection::unavailable || active_generation || message.role != ir::Role::user)
+          return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
+        unavailable = true;
+      }
       facts.image |= std::holds_alternative<ir::Image>(part);
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
@@ -1955,7 +1965,7 @@ public:
        (!active_generation || message.controls.recovery_replay != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || !message.replay ||
         message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
       return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
-    return detached_model_copy_needed(message);
+    return unavailable || detached_model_copy_needed(message);
   }
   static ir::Message normalized_message(ir::Message const& source) {
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);
@@ -1973,10 +1983,12 @@ public:
             source.controls};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
-                                                                 bool active_generation = false) {
-    auto normalization = wire_needs_normalization(message, facts, active_generation);
+                                                                 bool active_generation = false,
+                                                                 HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+    auto normalization = wire_needs_normalization(message, facts, active_generation, artifacts);
     if(auto* error = std::get_if<TableOutcome>(&normalization)) return *error;
     auto value = std::get<bool>(normalization) ? normalized_message(message) : message;
+    if(artifacts == HistoricalArtifactProjection::unavailable && has_artifact_refs(value)) value = unavailable_artifacts(std::move(value));
     value.prompt_region = region;
     return value;
   }
@@ -2090,7 +2102,7 @@ public:
           auto* reasoning = std::get_if<ir::Reasoning>(&part);
           return reasoning && !reasoning->text.empty();
         });
-      auto projected = wire_projection(message, ir::Region::settled_history, facts);
+      auto projected = wire_projection(message, ir::Region::settled_history, facts, false, artifact_projection_);
       if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
       auto value = std::move(std::get<ir::Message>(projected));
       ids.push_back(value.message_id);
@@ -2549,7 +2561,7 @@ public:
       adjusted = std::move(*raw);
     }
     ProjectionFacts added;
-    auto wire = wire_projection(adjusted, ir::Region::settled_history, added);
+    auto wire = wire_projection(adjusted, ir::Region::settled_history, added, false, artifact_projection_);
     if(auto* error = std::get_if<TableOutcome>(&wire)) return {*error};
     auto raw_pin = ir::NativeValues::seal_messages({std::move(adjusted)});
     if(auto* error = std::get_if<ir::Error>(&raw_pin)) return {table_error(*error)};
@@ -2723,7 +2735,7 @@ public:
     for(auto it = position_at(cut.whole); it != current_.records.end(); ++it) {
       auto end = visible_extent(*it);
       if(begin < end)
-        if(auto status = visit(it->turn.metadata, pin_span(*it, begin, end)); !status) return status;
+        if(auto status = visit(it->turn.metadata, pin_span(*it, begin, end), it->turn.state); !status) return status;
       begin = 0;
     }
     return {};

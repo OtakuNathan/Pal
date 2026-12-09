@@ -15,6 +15,19 @@ using namespace history;
 namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {MemoryCheckpointCode::storage, failure}; }
 }
+MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory) noexcept {
+  if(!memory.records) return {MemoryCheckpointCode::unavailable};
+  auto snapshots = memory.records->initial_snapshot_references();
+  auto results = memory.records->compact_references<ir::ToolResult>();
+  auto artifacts = memory.records->compact_references<ir::ArtifactRef>();
+  if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
+  if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
+  if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
+  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
+     !memory.references.references.empty() || memory.references.legacy)
+    return {MemoryCheckpointCode::reference_owner};
+  return {};
+}
 MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)
     : restore_(std::move(descriptors)), archive_directory_(runtime_root + (runtime_root.ends_with('/') ? "" : "/") + "data/conversation-history") {
   auto const& query = restore_.descriptors;
@@ -273,17 +286,8 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
   auto observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
   auto membership = source.records->archive_membership(observed);
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
-  // Neither this local reset nor the ordinary dialogue host has reference
-  // protection authority. Never retire a reference-bearing source.
-  auto snapshots = source.records->initial_snapshot_references();
-  auto results = source.records->compact_references<ir::ToolResult>();
-  auto artifacts = source.records->compact_references<ir::ArtifactRef>();
-  if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
-  if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
-  if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
-  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
-     !source.references.references.empty() || source.references.legacy)
-    return {MemoryCheckpointCode::reference_owner};
+  // No reference protection authority may be fabricated by reset.
+  if(auto references = reference_retirement_admission(source); references.code != MemoryCheckpointCode::ok) return references;
   auto modules = prepare_modules(std::move(fresh), true);
   if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
   auto archive = source.records->checkpoint_reset_archive({operation, facts.stamp->incarnation, std::move(timezone)});
@@ -466,17 +470,9 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   if(!span.seen) return {{MemoryCheckpointCode::history, {}, {TableCode::stale, "compact install source changed"}}};
   if(auto valid = memory.records->validate_owned_compact_boundary(source.stamp, source.active_tail); !valid)
     return {{MemoryCheckpointCode::history, {}, valid}};
-  // The Memory-only owner has no result/artifact protection authority.
-  // Refuse references before retiring any source record.
-  auto snapshots = memory.records->initial_snapshot_references();
-  auto results = memory.records->compact_references<ir::ToolResult>();
-  auto artifacts = memory.records->compact_references<ir::ArtifactRef>();
-  if(!snapshots.outcome) return {{MemoryCheckpointCode::history, {}, snapshots.outcome}};
-  if(!results.outcome) return {{MemoryCheckpointCode::history, {}, results.outcome}};
-  if(!artifacts.outcome) return {{MemoryCheckpointCode::history, {}, artifacts.outcome}};
-  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
-     !memory.references.references.empty() || memory.references.legacy)
-    return {{MemoryCheckpointCode::reference_owner}};
+  // Revalidate immediately before retirement, even when a preflight was
+  // successful. History source and live references remain authoritative.
+  if(auto references = reference_retirement_admission(memory); references.code != MemoryCheckpointCode::ok) return {std::move(references)};
   constexpr auto max = std::numeric_limits<std::uint64_t>::max();
   auto meta = memory.metadata->read();
   if(meta.code != memory_metadata::Code::ok) return {{MemoryCheckpointCode::metadata, {}, {}, {}, meta.code}};

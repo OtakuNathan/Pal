@@ -41,6 +41,9 @@ struct MemoryCheckpointAdmission {
   int fd = -1;
   std::optional<MemoryContributionFailure> contribution_failure{};
 };
+// Independent Memory composition has no reference-protection owner.
+// Read-only check used before a Compact request and again before install.
+[[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const&) noexcept;
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;

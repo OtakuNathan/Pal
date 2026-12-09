@@ -15695,3 +15695,58 @@ source gate (18 old construction/effect sites), remaining agent/tool
 execution, extension publication/retirement, non-image artifact,
 Bunshin and full release verification remain outstanding. No production
 activation or external provider request.
+
+### Closed historical artifact projection and early reference retirement admission
+
+The independent Native Memory/History composition now explicitly selects
+the unavailable-content projection for *settled* historical artifact
+references when no live Artifact owner is mounted. It renders the same
+ordered text as the legacy no-owner model view, from the sealed reference
+descriptor only. The L1 record, identity, original parts, local metadata
+and archival span remain unchanged. Neither host file paths, external
+fetches, new artifact reads, nor tool actions are admitted. The standalone
+owner's fresh/active artifact input still refuses unresolved references;
+legacy mixed bridge TurnTables retain their original strict default.
+Compact uses the same projected request view before the metadata filter;
+its original FrozenSpanPin remains the archive and install authority.
+
+The real reference-retirement guard exposed an additional correctness
+issue during actual Compact: a still-owned historical artifact could
+successfully reach generation and archive staging but then fail at
+installation because no reference-protection owner was mounted. The
+same typed retirement check is now shared at the earliest Compact
+admission and at the actual install/reset boundary. It is not a
+compatibility metadata whitelist. Unowned live references are not
+reclassified or dropped; the pre-existing explicit `unavailable:`
+sentinel contract is unchanged. A failed preflight admits no model
+request and no archive effect, and the original conversation remains
+available for the next ordinary turn.
+
+Checked Release/no-exceptions pal-native, common bootstrap and
+Dialogue driver rebuilt. Two actual private common Resident fixtures
+start from an authenticated checkpoint containing two independent
+legacy-authored references and multiple ordered text parts. Both
+compare the ordinary provider wire exactly against pinned Python
+27874658, including missing fields and UTF-8; both preserve the exact
+L1 parts across restart and the next ordinary commit. The sentinel
+fixture also compacts and verifies its wire, original-caption archive,
+and the next summary-based generation. The unowned-reference fixture
+proves a typed not-submitted Compact refusal and a subsequent healthy
+ordinary turn, with no archive output. Both passed. Five existing
+resident effects (including new unresolved artifact refusal), semantic
+Compact, passive modules, switch and reset regressions passed, and the
+actual direct paid hot Compact regression passed: 8 focused cases.
+Both new historical fixtures also passed unsuppressed Valgrind on
+six process lifetimes; the four logged common-resident lifetimes had
+zero definite/indirect/possible loss, zero access errors and exactly
+three standard descriptors remaining. Logs:
+build/native-resident-cutover-direct/historical-artifact-memcheck.log.
+Generated DialoguePhase conformance and TLC two positive checks and
+two expected mutants (submission without ownership preflight, retirement
+without recheck) passed. No new runtime state machine.
+
+This is not a live non-image Artifact ingestion/protection owner.
+Actual attachment acceptance and reference retirement for still-owned
+artifacts remain outstanding. The actual source audit still refuses 18
+construction/effect sites and the binary does not advertise production
+run. No production activation or external provider request.

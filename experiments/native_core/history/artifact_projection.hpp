@@ -1,0 +1,45 @@
+#pragma once
+#include "pal_native/prompt_ir.hpp"
+
+namespace pal::native_v1::history {
+// Fixed composition choice for *settled* references when no live Artifact
+// owner is available. It never grants a file operation or accepts new input.
+enum class HistoricalArtifactProjection { refuse, unavailable };
+
+[[nodiscard]] inline bool has_artifact_refs(ir::Message const& value) noexcept {
+  for(auto const& part : value.parts)
+    if(std::holds_alternative<ir::ArtifactRef>(part)) return true;
+  return false;
+}
+
+// The same unavailable-content representation as the legacy model view.
+// This is derived solely from the sealed reference descriptors: no path,
+// resolver, attachment bytes or actions are accessed. The owning L1 record
+// is unchanged. All references are replaced at the first reference position.
+[[nodiscard]] inline ir::Message unavailable_artifacts(ir::Message value) {
+  std::string text = "Attached artifact content is currently unavailable; stable references follow:";
+  std::size_t count = 0;
+  for(auto const& part : value.parts) {
+    if(auto* ref = std::get_if<ir::ArtifactRef>(&part)) {
+      ++count;
+      text += "\n- artifact_id: " + ref->artifact_id + "; file_name: " + (ref->file_name.empty() ? "<unknown>" : ref->file_name) +
+              "; kind: " + (ref->kind.empty() ? "<unknown>" : ref->kind) + "; status: " + (ref->status.empty() ? "unavailable" : ref->status) +
+              "; summary: " + (ref->summary.empty() ? "<none>" : ref->summary);
+    }
+  }
+  if(!count) return value;
+  std::vector<ir::Part> parts;
+  parts.reserve(value.parts.size() - count + 1);
+  bool inserted = false;
+  for(auto& part : value.parts) {
+    if(std::holds_alternative<ir::ArtifactRef>(part)) {
+      if(!inserted) {
+        parts.emplace_back(ir::Text{std::move(text)});
+        inserted = true;
+      }
+    } else parts.push_back(std::move(part));
+  }
+  value.parts = std::move(parts);
+  return value;
+}
+}

@@ -107,7 +107,7 @@ std::variant<std::unique_ptr<ColdMemory>, ColdRestoreCode> empty_memory() noexce
   auto cut_id = random_identity("cut-");
   if(!incarnation || !cut_id) return ColdRestoreCode::cut_identity;
   auto value = std::make_unique<ColdMemory>();
-  value->records = std::make_unique<history::TurnTable>();
+  value->records = std::make_unique<history::TurnTable>(history::TableNumber{}, history::HistoricalArtifactProjection::unavailable);
   value->metadata = std::make_unique<persistence::memory_metadata::Owner>();
   value->cut = std::make_unique<history::CutAuthority>(history::OwnerStamp{std::move(*incarnation), std::move(*cut_id)});
   return value;
@@ -193,7 +193,7 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
       return result;
     }
 
-  candidate->records = std::make_unique<TurnTable>();
+  candidate->records = std::make_unique<TurnTable>(TableNumber{}, HistoricalArtifactProjection::unavailable);
   bool had_root = !admitted.history_root.empty();
   auto history =
       prepare_detached_checkpoint_packed(*candidate->records, std::move(admitted.history), std::move(input.repair_root), std::move(admitted.history_root));
