@@ -10,7 +10,9 @@ from pal.plugins.l3.native_review_facade import (
 
 def swap_generation_facet(root, provider, source, request, embedding):
     kind, _, _ = request
-    if kind == 1:
+    if kind == 0:
+        gate = "admit"
+    elif kind == 1:
         gate = "copy"
     elif kind == 2 and MemoryStorage(Path(root)).is_frozen(source):
         gate = "final"
@@ -23,4 +25,6 @@ def swap_generation_facet(root, provider, source, request, embedding):
             if time.monotonic() >= deadline:
                 return 2, provider, "", "", "", "Fixture gate timed out"
             time.sleep(.01)
+    if kind == 1 and (Path(root) / "fixture-fail-copy").exists():
+        return 2, provider, "", "", "", "Fixture physical copy refusal"
     return _generation(root, provider, source, request, embedding)

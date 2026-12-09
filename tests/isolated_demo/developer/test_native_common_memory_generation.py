@@ -23,7 +23,7 @@ from tests.isolated_demo.developer.test_native_memory_review_control import _leg
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
 
 
-@pytest.mark.parametrize("mode", ["new", "resume", "pause", "publish-failure", "external-notice", "bind-failure", "shutdown"])
+@pytest.mark.parametrize("mode", ["new", "resume", "pause", "publish-failure", "external-notice", "bind-failure", "shutdown", "copy-pause", "copy-failure", "shutdown-copy", "copy-pause-shutdown"])
 def test_actual_common_generation_migration(tmp_path, provider, mode):
     url, model_calls = provider
     embedding_calls = []
@@ -119,32 +119,81 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
                     start=asyncio.create_task(native_start())
                 else:
                     start=asyncio.create_task(client.request(method,params))
-                if mode != "external-notice":
-                    await wait_file("copy")
-                    assert storage.current()=="initial" and not storage.is_frozen("initial") and not start.done()
-                    if mode == "new":
-                        copying = await send("ordinary dialogue while copying","copy-turn")
-                        assert (await copying)["type"]!="error" and model_calls
-                    (root/"fixture-release-copy").touch()
-                admitted=await start
-                assert admitted["state"]["running"] and admitted["state"]["phase"]=="catching_up",admitted
-                assert admitted["message"]
+                # The durable launch acknowledgement must precede the
+                # held physical copy, not wait for it to finish.
+                admitted=await asyncio.wait_for(start,10 if not os.environ.get("PAL_NATIVE_SWAP_COMMON_GENERATION_MEMCHECK") else 60)
+                assert admitted["state"]["running"] and admitted["state"]["phase"]=="preparing",admitted
+                assert admitted["message"] and not admitted["state"]["candidate_generation"]
                 job_id=admitted["state"]["job_id"]
                 store=SwapStore(storage)
-                candidate=admitted["state"]["candidate_generation"]
+                async def status():
+                    return await client.request("memory.swap-status",{"job_id":job_id})
                 async def settled():
                     async with asyncio.timeout(60 if os.environ.get("PAL_NATIVE_SWAP_COMMON_GENERATION_MEMCHECK") else 12):
                         while True:
-                            state=await client.request("memory.swap-status",{"job_id":job_id})
+                            state=await status()
                             if not state["state"]["running"]:
                                 return state
                             await asyncio.sleep(.02)
+                if mode != "external-notice":
+                    await wait_file("copy")
+                    assert storage.current()=="initial" and not storage.is_frozen("initial")
+                    copying_status=await status()
+                    assert copying_status["state"]["running"] and copying_status["state"]["phase"]=="copying"
+                    candidate=copying_status["state"]["candidate_generation"]
+                    assert candidate
+                    if mode=="new":
+                        duplicate=await client.request("memory.swap-resume",{"job_id":job_id})
+                        assert duplicate==copying_status
+                        copying=await send("ordinary dialogue while copying","copy-turn")
+                        assert (await copying)["type"]!="error" and model_calls
+                    elif mode in ("copy-pause","copy-pause-shutdown"):
+                        cancel=asyncio.create_task(client.request("memory.swap-cancel",{"job_id":job_id}))
+                        await asyncio.sleep(.15)
+                        assert not cancel.done() and not store.load(job_id).paused
+                        if mode=="copy-pause-shutdown":
+                            proc.send_signal(signal.SIGTERM)
+                            await asyncio.sleep(.15)
+                            assert proc.returncode is None
+                    elif mode=="shutdown-copy":
+                        proc.send_signal(signal.SIGTERM)
+                        await asyncio.sleep(.15)
+                        assert proc.returncode is None
+                    elif mode=="copy-failure":
+                        (root/"fixture-fail-copy").touch()
+                    (root/"fixture-release-copy").touch()
+                    if mode in ("shutdown-copy","copy-pause-shutdown"):
+                        await asyncio.wait_for(proc.wait(),15)
+                        assert proc.returncode==0,(logs,await err_task)
+                        durable=store.load(job_id)
+                        assert storage.current()=="initial" and durable.phase is SwapPhase.CATCHING_UP
+                        assert not (root/"fixture-entered-final").exists() and not embedding_calls
+                        if mode=="copy-pause-shutdown":
+                            await asyncio.gather(cancel,return_exceptions=True)
+                            assert durable.paused
+                        else:
+                            assert not durable.paused and "Migration interrupted" in durable.error
+                        return
+                    if mode=="copy-pause":
+                        paused=await cancel
+                        assert paused["state"]["paused"] and not paused["state"]["running"],paused
+                        assert not (root/"fixture-entered-final").exists()
+                    elif mode=="copy-failure":
+                        failed=await settled()
+                        assert failed["status"]=="error" and failed["state"]["phase"]=="copying",failed
+                        assert failed["state"]["candidate_generation"]==candidate and "preparation refused" in failed["state"]["error"]
+                        (root/"fixture-fail-copy").unlink()
+                    if mode in ("copy-pause","copy-failure"):
+                        resumed=await client.request("memory.swap-resume",{"job_id":job_id})
+                        assert resumed["status"]=="ok" and resumed["state"]["running"] and not resumed["state"]["paused"] and not resumed["state"]["error"],resumed
+                        assert storage.current()=="initial" and not storage.is_frozen("initial")
                 if mode == "external-notice":
                     failed=await settled()
                     assert failed["status"]=="error" and "external user route" in failed["state"]["error"]
                     assert storage.current()=="initial" and not storage.is_frozen("initial") and not embedding_calls
                 else:
                     await wait_file("final")
+                    candidate=store.load(job_id).candidate_generation
                     assert storage.is_frozen("initial") and storage.current()=="initial"
                     if mode=="pause":
                         cancel=asyncio.create_task(client.request("memory.swap-cancel",{"job_id":job_id}))
@@ -217,3 +266,57 @@ def test_actual_common_generation_migration(tmp_path, provider, mode):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+def test_common_generation_refuses_copy_without_launch_delivery(tmp_path, provider):
+    url,_=provider
+    root=tmp_path/"runtime"
+    db=_seed(root,url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket","socket",str(root/"pal.sock"),1,None,None,0,1,0,0,0,'{}','{}',"created","original",None))
+    _legacy(root,SEED,{})
+    for gate in ("admit","copy"):
+        (root/f"fixture-hold-{gate}").touch()
+    registry=_language_registry(tmp_path/"language.json")
+    declaration=json.loads(registry.read_text())
+    declaration.update(schema=2,providers=[],review_provider={"provider":"sqlite_vec_l3",
+        "module":"tests.isolated_demo.developer.memory_generation_fixture_provider","index_refresh":True})
+    registry.write_text(json.dumps(declaration))
+    async def run():
+        proc=await asyncio.create_subprocess_exec(*_native_image_args(_build(),root,registry),
+            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,env=_edge_environment())
+        try:
+            ready=json.loads(await asyncio.wait_for(proc.stdout.readline(),60))
+            assert ready["event"]=="ready",ready
+            client=SidecarRpcClient(configuration_endpoint(root),request_timeout_seconds=20)
+            request=asyncio.create_task(client.request("memory.swap",{"name":"sqlite_vec_l3"}))
+            async with asyncio.timeout(10):
+                while not (root/"fixture-entered-admit").exists():
+                    await asyncio.sleep(.01)
+            request.cancel()
+            await asyncio.gather(request,return_exceptions=True)
+            # Physical describe is joined only after the caller retired
+            # its route. The exact launch reply cannot be acknowledged.
+            await asyncio.sleep(.15)
+            (root/"fixture-release-admit").touch()
+            storage=MemoryStorage(root)
+            async with asyncio.timeout(10):
+                while True:
+                    with storage.connection() as conn:
+                        present=conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_swap_jobs'").fetchone()
+                    if present:
+                        jobs=SwapStore(storage).pending()
+                        if jobs and jobs[0].error:
+                            break
+                    await asyncio.sleep(.02)
+            assert len(jobs)==1 and jobs[0].phase is SwapPhase.PREPARING
+            assert "notice was not delivered" in jobs[0].error or "interrupted" in jobs[0].error
+            assert not (root/"fixture-entered-copy").exists() and storage.current()=="initial"
+        finally:
+            for gate in ("admit","copy"):
+                (root/f"fixture-release-{gate}").touch()
+            if proc.returncode is None:
+                proc.terminate()
+            await asyncio.wait_for(proc.communicate(),15)
+    asyncio.run(run())

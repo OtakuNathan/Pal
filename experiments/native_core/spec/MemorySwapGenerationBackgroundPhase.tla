@@ -4,19 +4,26 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Copying", "Notice", "Waiting", "Claiming", "Finalizing", "Releasing", "Pausing"}
-Events == {"Begin", "Copied", "Notified", "Claim", "Retry", "Claimed", "Join", "Pause", "Done"}
+States == {"Idle", "Admitting", "Copying", "Notice", "Waiting", "Claiming", "Finalizing", "Releasing", "Pausing", "Aborting"}
+Events == {"Begin", "Admitted", "Copied", "Notified", "Claim", "Retry", "Claimed", "Join", "Pause", "Abort", "Done"}
 AllowedTerminals == {}
 
 Init == state = "Idle" /\ event = "NONE"
 
 Next ==
-  \/ /\ state = "Idle" /\ state' = "Copying" /\ event' = "Begin"
-  \/ /\ state = "Copying" /\ state' = "Notice" /\ event' = "Copied"
-  \/ /\ state = "Copying" /\ state' = "Idle" /\ event' = "Done"
-  \/ /\ state = "Notice" /\ state' = "Waiting" /\ event' = "Notified"
+  \/ /\ state = "Idle" /\ state' = "Admitting" /\ event' = "Begin"
+  \/ /\ state = "Admitting" /\ state' = "Notice" /\ event' = "Admitted"
+  \/ /\ state = "Admitting" /\ state' = "Aborting" /\ event' = "Abort"
+  \/ /\ state = "Admitting" /\ state' = "Idle" /\ event' = "Done"
+  \/ /\ state = "Notice" /\ state' = "Copying" /\ event' = "Notified"
+  \/ /\ state = "Notice" /\ state' = "Aborting" /\ event' = "Abort"
   \/ /\ state = "Notice" /\ state' = "Idle" /\ event' = "Done"
   \/ /\ state = "Notice" /\ state' = "Pausing" /\ event' = "Pause"
+  \/ /\ state = "Copying" /\ state' = "Waiting" /\ event' = "Copied"
+  \/ /\ state = "Copying" /\ state' = "Pausing" /\ event' = "Pause"
+  \/ /\ state = "Copying" /\ state' = "Aborting" /\ event' = "Abort"
+  \/ /\ state = "Copying" /\ state' = "Idle" /\ event' = "Done"
+  \/ /\ state = "Waiting" /\ state' = "Aborting" /\ event' = "Abort"
   \/ /\ state = "Waiting" /\ state' = "Claiming" /\ event' = "Claim"
   \/ /\ state = "Waiting" /\ state' = "Pausing" /\ event' = "Pause"
   \/ /\ state = "Waiting" /\ state' = "Idle" /\ event' = "Done"
@@ -24,9 +31,11 @@ Next ==
   \/ /\ state = "Claiming" /\ state' = "Finalizing" /\ event' = "Claimed"
   \/ /\ state = "Claiming" /\ state' = "Releasing" /\ event' = "Join"
   \/ /\ state = "Finalizing" /\ state' = "Releasing" /\ event' = "Join"
+  \/ /\ state = "Releasing" /\ state' = "Aborting" /\ event' = "Abort"
   \/ /\ state = "Releasing" /\ state' = "Pausing" /\ event' = "Pause"
   \/ /\ state = "Releasing" /\ state' = "Idle" /\ event' = "Done"
   \/ /\ state = "Pausing" /\ state' = "Idle" /\ event' = "Done"
+  \/ /\ state = "Aborting" /\ state' = "Idle" /\ event' = "Done"
 
 TypeOK == state \in States /\ event \in (Events \cup {"NONE"})
 

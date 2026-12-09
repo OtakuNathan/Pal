@@ -233,6 +233,8 @@ def main() -> int:
         source = custody.read_text()
         for name, action, guard, substitute, invariant in (
             ("generation_bg_unheld", "Finalize", "hold'=TRUE", "hold'=FALSE", "FinalCustody"),
+            ("generation_bg_copy_before_notice", "Notice", "notified'=TRUE", "notified'=FALSE", "CopyCustody"),
+            ("generation_bg_copy_pause_unjoined", "CopyPause", "copyInFlight'=FALSE", "copyInFlight'=TRUE", "PauseCustody"),
             ("generation_bg_not_notified", "Finalize", "UNCHANGED <<notified,stop", "notified'=FALSE /\\ UNCHANGED <<stop", "FinalCustody"),
             ("generation_bg_pause_unjoined", "Release", "hold'=FALSE", "hold'=TRUE", "PauseCustody"),
             ("generation_bg_index_unmounted", "Release", r"published /\ mounted", "published", "IndexCustody"),

@@ -291,7 +291,7 @@ class CommonTextService final : public LoopService {
               {"diagnostic", value->diagnostic}});
       // If publication/cleanup cannot be reconciled to a mounted
       // provider, fail closed before the kernel pumps another turn.
-      if(!released || extent != memory::swap::Extent::not_applied) {
+      if((value->fence || value->publication || value->stage == g::Stage::release) && (!released || extent != memory::swap::Extent::not_applied)) {
         if(stop_) stop_();
       }
       return;
@@ -310,7 +310,7 @@ class CommonTextService final : public LoopService {
                               std::move(command), std::move(id),
                               [this, query](swap_work::Receipt receipt, swap_work::GenerationBackground::Notice notice) {
                                 finish_configuration(host_->finish_text_background_swap(
-                                                         *ticket_, MemoryInspectionReceipt{query, swap_work::generation_copy_outcome(std::move(receipt))}),
+                                                         *ticket_, MemoryInspectionReceipt{query, swap_work::generation_admission_outcome(std::move(receipt))}),
                                                      std::move(notice));
                               })
                         : Enqueue::closed;
@@ -331,13 +331,14 @@ class CommonTextService final : public LoopService {
       swap.action = l3::SwapControl::inspect;
       return advance_configuration(host_->begin_text_configuration(*ticket_, query, {}, cache_idle, {}, {}, std::move(swap)));
     }
-    const bool idle = cache_idle && !review_active_ && swap_background_ && (!swap_busy() || (!resume && !create && (same_generation || same_index)));
-    if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
+    const bool joined_pause = !resume && !create && (same_generation || same_index);
+    const bool idle = (cache_idle || joined_pause) && !review_active_ && swap_background_ && (!swap_busy() || joined_pause);
+    if(auto refusal = host_->begin_text_background_swap(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
     if(create) {
       if(!review_selection_ || !review_provider_ || swap.provider != review_selection_->provider)
         return background_reply(query, l3::Fault{l3::Stage::binding, SQLITE_NOTFOUND});
-      return start_generation(query, swap_work::CreateGeneration{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
-                                                                 review_provider_->make_swap_generation()});
+      return start_generation(query, swap_work::AdmitNewGeneration{{root_, review_selection_->generation, review_selection_->provider, std::move(swap.provider),
+                                                                    review_provider_->make_swap_generation()}});
     }
     auto done = [this, query, resume](swap_work::Receipt receipt) {
       background_reply(query, resume ? swap_work::launch_outcome(std::move(receipt)) : swap_work::pause_outcome(std::move(receipt)));
@@ -353,7 +354,7 @@ class CommonTextService final : public LoopService {
             auto job = memory::swap::detail::decode_job(status->job);
             if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
                review_provider_ && review_selection_ && job->target_provider == review_selection_->provider)
-              return start_generation(query, swap_work::PrepareGeneration{root_, id, review_provider_->make_swap_generation()}, id);
+              return start_generation(query, swap_work::AdmitGeneration{{root_, id, review_provider_->make_swap_generation()}}, id);
             auto admitted = swap_background_->start(std::move(id), review_provider_ ? review_provider_->make_swap_index() : nullptr, std::move(done));
             if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
           });

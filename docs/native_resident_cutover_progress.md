@@ -13988,3 +13988,50 @@ configuration handoff, including offline swap refusal, passed; the
 initial related run without the selected extension had 19 explicit
 skips, and the relevant maintenance/import fixtures were rerun with
 the coherent extension above. Production source admission still 18.
+
+### Immediate durable Memory launch and joined online copy cancellation
+
+Split the actual common Native generation workflow into explicit
+admission and copy command types. Native creation and exact launch
+claim return the durable job identity/phase before the physical copy
+starts; the operator receipt delivery owns a fresh scoped notice
+sequence and transfers the move-only admitted continuation into the
+copy FF command. A lost or stale delivery does not start a copy.
+While the real copy is in flight, ordinary dialogue, status and
+idempotent resume remain independent; matching cancel waits for the
+copy receipt before committing durable pause. Shutdown joins the
+in-flight copy, records interruption, and a competing joined pause
+wins without a finalization or new index request. Copy and finalization
+share the fact that the observed raw row is the only error-record
+authority. A committed reservation with failed cursor settlement uses
+its actual reservation row; unknown extents do not authorize guessed
+journal writes. A new exact launch of a failed unpaused prepublication
+job clears its old diagnostic before the immediate reply, retaining
+opaque report data. The failure presentation includes the durable job
+identity if one is known.
+
+Actual private common-generation and standalone FF worker regressions:
+18 passed, including immediate native CLI response before the held
+physical copy, exact active resume, joined cancel/copy-resume, physical
+copy failure with durable error and resume, lost launch delivery with
+no copy, and partial snapshot commit/cursor-settlement refusal with
+failure recorded on the actual reserved row. Two additional actual
+shutdown/copy cases passed (ordinary joined interruption and an exact
+cancel racing shutdown). The rebuilt selected extension passed 91
+focused selected/portable/native store and capability binding tests
+(19 deselected). Actual no-exception launch-claim fixture including
+unpaused-error retry passed unsuppressed Valgrind Memcheck. Existing
+generated relation conformance matched 2816 observations; the updated
+generation background topology and payload model passed actual TLC
+with seven expected mutants, including no copy before notice and no
+pause before physical copy joins. Contract mypy (128 files) and formal
+inventory passed.
+
+Native start no longer waits for the entire copy. Remaining Memory
+work includes the generic provider registry/live attach-detach,
+external unsolicited notice port, automatic prepublication cold
+recovery and final independent composition. Source admission remains
+refused at 18 old construction/effect sites. No production activation
+or remote CI.
+Final actual common recovery/background/worker/dialogue regressions:
+24 passed; no missing native image or driver skips.

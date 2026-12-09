@@ -287,6 +287,17 @@ def test_noexcept_launch_claim_binds_exact_row_head_and_provider(tmp_path):
     receipt, _ = claim(plan)
     assert receipt[0] == SwapStage.STALE and receipt[4] == 0
 
+    # A known failed but unpaused prepublication job has a durable
+    # launch receipt before any copy. Clear only the exact old diagnostic.
+    failed = store.load(job.job_id)
+    failed.error = "known candidate preparation refusal"
+    store.save(failed)
+    _, (failed_plan,) = prepare(job.job_id, True)
+    receipt, (retry_admitted,) = claim(failed_plan)
+    assert receipt == (0, 0, 0, 0, 1)
+    assert json.loads(retry_admitted["job_json"]) == {**asdict(failed), "error": ""}
+    assert store.load(job.job_id).report == job.report
+
     receipt, (next_plan,) = prepare(job.job_id, False)
     assert receipt == (0, 0, 0, 0, 0) and next_plan["action"] == "run"
     # A different committed head invalidates even an unchanged row token.

@@ -8,9 +8,12 @@
 namespace pal::native_v1::bootstrap::swap_work {
 namespace g = memory::swap_generation;
 namespace l3 = memory::l3_inventory;
-l3::Outcome generation_copy_outcome(Receipt receipt) {
-  if(!receipt.work_error && receipt.generation && receipt.generation->stage == g::Stage::prepared && receipt.status) return std::move(*receipt.status);
+l3::Outcome generation_admission_outcome(Receipt receipt) {
+  if(!receipt.work_error && receipt.generation && receipt.generation->stage == g::Stage::admitted && receipt.status) return std::move(*receipt.status);
   auto result = receipt.generation ? std::move(*receipt.generation) : g::Result{};
+  auto row = memory::swap::detail::decode_job(result.job);
+  std::string id = row ? std::move(row->id) : std::string{};
+
   return l3::SwapWorkerFault{result.diagnostic.empty() ? "Native memory migration copy unavailable" : std::move(result.diagnostic),
                              static_cast<int>(result.stage),
                              result.storage.system,
@@ -19,7 +22,8 @@ l3::Outcome generation_copy_outcome(Receipt receipt) {
                              static_cast<int>(result.storage.extent),
                              result.physical ? static_cast<int>(result.physical->code) : 0,
                              result.creation ? static_cast<int>(result.creation->extent) : 0,
-                             receipt.work_error};
+                             receipt.work_error,
+                             std::move(id)};
 }
 struct GenerationBackground::Impl {
   struct Phase final : jacquard::MemorySwapGenerationBackgroundPhase::Machine<Phase> {
@@ -41,9 +45,11 @@ struct GenerationBackground::Impl {
   Final final;
   Idle idle;
   Fatal fatal;
-  CopyDone copy;
+  AdmissionDone admission_reply;
   Done pause_reply;
+  std::optional<g::Admitted> admitted;
   std::optional<g::Prepared> prepared;
+  std::uint64_t notice_sequence = 0;
   std::optional<g::Result> completed;
   std::optional<ControlLease> hold;
   uv_timer_t* timer = nullptr;
@@ -77,6 +83,7 @@ struct GenerationBackground::Impl {
     move<E::Done>();
     auto key = std::exchange(id, {});
     auto result = std::exchange(completed, {});
+    admitted.reset();
     prepared.reset();
     hold.reset();
     auto bound = std::exchange(mounted, false);
@@ -92,22 +99,33 @@ struct GenerationBackground::Impl {
     if(accepted != Enqueue::queued) joined({{}, {}, UV_ENOMEM});
   }
   void pause_work() noexcept {
+    admitted.reset();
     prepared.reset();
     move<E::Pause>();
     dispatch(Pause{root, id});
   }
-  void notice(bool delivered) noexcept {
-    if(phase.state() != S::Notice) return;
-    if(stopping || !delivered) return terminal(false);
+  void abort(g::Prepared work, std::string diagnostic) noexcept {
+    admitted.reset();
+    prepared.reset();
+    move<E::Abort>();
+    dispatch(AbortGeneration{std::move(work), std::move(diagnostic)});
+  }
+  void notice(std::uint64_t sequence, bool delivered) noexcept {
+    if(phase.state() != S::Notice || notice_sequence != sequence) return;
+    if(stopping || !delivered) {
+      auto work = std::move(admitted->work);
+      return abort(std::move(work), stopping ? "Migration interrupted; resume this job" : "Native migration launch notice was not delivered");
+    }
+    auto work = std::move(*admitted);
+    admitted.reset();
     move<E::Notified>();
-    arm();
+    dispatch(CopyGeneration{std::move(work)});
   }
   void claim_done(ControlClaimReceipt receipt) noexcept {
     if(phase.state() != S::Claiming) std::terminate();
     if(auto* value = std::get_if<ControlClaimed>(&receipt)) {
       hold = value->owner;
       if(stopping || pause_reply) {
-        prepared.reset();
         move<E::Join>();
         return release_hold();
       }
@@ -118,7 +136,10 @@ struct GenerationBackground::Impl {
     }
     move<E::Retry>();
     if(pause_reply) return pause_work();
-    if(stopping || std::get<ControlRefused>(receipt).reason == ControlUnavailable::closing) return terminal(false);
+    if(stopping || std::get<ControlRefused>(receipt).reason == ControlUnavailable::closing) {
+      auto work = std::move(*prepared);
+      return abort(std::move(work), "Migration interrupted; resume this job");
+    }
     arm();
   }
   void release_hold() noexcept {
@@ -128,6 +149,10 @@ struct GenerationBackground::Impl {
       released = disposition == ControlReleaseDisposition::released;
       hold.reset();
       if(pause_reply && released) return pause_work();
+      if(prepared && released) {
+        auto work = std::move(*prepared);
+        return abort(std::move(work), "Migration interrupted; resume this job");
+      }
       if(pause_reply) {
         auto done = std::exchange(pause_reply, {});
         done({{}, {}, UV_EIO});
@@ -148,7 +173,11 @@ struct GenerationBackground::Impl {
   void tick() noexcept {
     if(phase.state() == S::Releasing) return release_hold();
     if(phase.state() != S::Waiting) return;
-    if(stopping) return terminal(false);
+    if(stopping) {
+      if(pause_reply) return pause_work();
+      auto work = std::move(*prepared);
+      return abort(std::move(work), "Migration interrupted; resume this job");
+    }
     if(pause_reply) return pause_work();
     if(!ready()) return arm();
     move<E::Claim>();
@@ -160,19 +189,53 @@ struct GenerationBackground::Impl {
   }
   void joined(Receipt receipt) noexcept {
     switch(phase.state()) {
-    case S::Copying: {
-      auto done = std::exchange(copy, {});
-      if(receipt.work_error || !receipt.generation || !receipt.generation->next || receipt.generation->stage != g::Stage::prepared || stopping) {
+    case S::Admitting: {
+      auto done = std::exchange(admission_reply, {});
+      if(receipt.work_error || !receipt.generation || !receipt.generation->admitted || receipt.generation->stage != g::Stage::admitted) {
         if(done) done(std::move(receipt), {});
         return terminal(false);
       }
-      prepared = std::exchange(receipt.generation->next, {});
-      id = prepared->id;
-      move<E::Copied>();
-      if(done) done(std::move(receipt), [this](bool ok) { notice(ok); });
-      else notice(false);
+      admitted = std::exchange(receipt.generation->admitted, {});
+      id = admitted->work.id;
+      if(stopping) {
+        if(done) done(std::move(receipt), {});
+        auto work = std::move(admitted->work);
+        return abort(std::move(work), "Migration interrupted; resume this job");
+      }
+      move<E::Admitted>();
+      if(done) done(std::move(receipt), [this, sequence = notice_sequence](bool ok) { notice(sequence, ok); });
+      else notice(notice_sequence, false);
       return;
     }
+    case S::Copying: {
+      if(receipt.generation && receipt.generation->stage == g::Stage::prepared && receipt.generation->next && !receipt.work_error) {
+        prepared = std::exchange(receipt.generation->next, {});
+        if(pause_reply) return pause_work();
+        if(stopping) {
+          auto work = std::move(*prepared);
+          return abort(std::move(work), "Migration interrupted; resume this job");
+        }
+        move<E::Copied>();
+        arm();
+        return;
+      }
+      completed = std::move(receipt.generation);
+      if(!completed) {
+        completed.emplace();
+        completed->stage = g::Stage::snapshot;
+        completed->diagnostic = "Native migration copy work receipt unavailable";
+      }
+      if(pause_reply) return pause_work();
+      return terminal();
+    }
+    case S::Aborting:
+      completed = std::move(receipt.generation);
+      if(!completed) {
+        completed.emplace();
+        completed->stage = g::Stage::aborted;
+        completed->diagnostic = "Native migration interruption receipt unavailable";
+      }
+      return terminal();
     case S::Finalizing: {
       if(receipt.generation) completed = std::move(receipt.generation);
       if(receipt.work_error || !completed) {
@@ -219,12 +282,14 @@ GenerationBackground::~GenerationBackground() {
 bool GenerationBackground::valid() const noexcept { return impl_->timer && impl_->claim && impl_->release && impl_->ready && impl_->mount; }
 bool GenerationBackground::busy() const noexcept { return impl_->busy(); }
 bool GenerationBackground::running(std::string_view id) const noexcept { return impl_->busy() && impl_->id == id; }
-Enqueue GenerationBackground::start(Command command, std::string id, CopyDone done) noexcept {
+Enqueue GenerationBackground::start(Command command, std::string id, AdmissionDone done) noexcept {
   if(!valid() || impl_->stopping) return Enqueue::closed;
   if(impl_->busy()) return Enqueue::full;
-  if(!done || (!std::holds_alternative<PrepareGeneration>(command) && !std::holds_alternative<CreateGeneration>(command))) return Enqueue::invalid;
+  if(!done || impl_->notice_sequence == std::numeric_limits<std::uint64_t>::max()) return Enqueue::invalid;
+  if(!std::holds_alternative<AdmitGeneration>(command) && !std::holds_alternative<AdmitNewGeneration>(command)) return Enqueue::invalid;
+  ++impl_->notice_sequence;
   impl_->id = std::move(id);
-  impl_->copy = std::move(done);
+  impl_->admission_reply = std::move(done);
   impl_->move<Impl::E::Begin>();
   impl_->dispatch(std::move(command));
   return Enqueue::queued;
@@ -232,7 +297,7 @@ Enqueue GenerationBackground::start(Command command, std::string id, CopyDone do
 Enqueue GenerationBackground::pause(std::string id, Done done) noexcept {
   if(impl_->stopping || !impl_->busy() || id != impl_->id || impl_->pause_reply || !done) return Enqueue::full;
   auto phase = impl_->phase.state();
-  if(phase == Impl::S::Copying || phase == Impl::S::Pausing) return Enqueue::full;
+  if(phase == Impl::S::Admitting || phase == Impl::S::Aborting || phase == Impl::S::Pausing) return Enqueue::full;
   impl_->pause_reply = std::move(done);
   impl_->pausing = true;
   if(phase == Impl::S::Notice || phase == Impl::S::Waiting) impl_->pause_work();
@@ -242,6 +307,12 @@ void GenerationBackground::stop() noexcept {
   impl_->stopping = true;
   auto phase = impl_->phase.state();
   if(phase == Impl::S::Idle) impl_->close_timer();
-  else if(phase == Impl::S::Notice || phase == Impl::S::Waiting) impl_->terminal(false);
+  else if(phase == Impl::S::Notice) {
+    auto work = std::move(impl_->admitted->work);
+    impl_->abort(std::move(work), "Migration interrupted; resume this job");
+  } else if(phase == Impl::S::Waiting) {
+    auto work = std::move(*impl_->prepared);
+    impl_->abort(std::move(work), "Migration interrupted; resume this job");
+  }
 }
 }

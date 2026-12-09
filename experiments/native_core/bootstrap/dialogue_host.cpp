@@ -340,7 +340,8 @@ bool HumanDialogueHost::abandon_text_control(std::uint64_t ticket) { return impl
 bool HumanDialogueHost::retire_text_advice(std::uint64_t ticket, std::uint64_t scope) {
   return impl_->text_admitted(ticket) && impl_->human->retire_resident_advice(scope);
 }
-std::optional<ConfigurationReply> HumanDialogueHost::begin_text_background_swap(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle) {
+std::optional<ConfigurationReply> HumanDialogueHost::begin_text_background_swap(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle,
+                                                                                bool joined_pause) {
   namespace l3 = memory::l3_inventory;
   if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease ||
      (query != ConfigurationQuery::memory_swap_cancel && query != ConfigurationQuery::memory_swap_resume && query != ConfigurationQuery::memory_swap_start))
@@ -349,7 +350,7 @@ std::optional<ConfigurationReply> HumanDialogueHost::begin_text_background_swap(
   if(auto* fault = std::get_if<configuration::Fault>(&route)) return ConfigurationReply{*fault};
   impl_->configuration_lease.emplace(std::get<configuration::Lease>(std::move(route)));
   if(impl_->configuration_lease->domain() != configuration::Domain::memory) return impl_->settle_configuration(ConfigurationUnavailable{});
-  if(!cache_idle || impl_->human->consuming())
+  if(!(joined_pause && query == ConfigurationQuery::memory_swap_cancel) && (!cache_idle || impl_->human->consuming()))
     return impl_->settle_configuration(MemoryInspectionReceipt{query, l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_BUSY}}});
   return {};
 }

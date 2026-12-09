@@ -10,6 +10,9 @@ struct Prepared {
   swap::Json profile;
   std::unique_ptr<swap_facet::Operation> facet;
 };
+struct Admitted {
+  Prepared work;
+};
 enum class Stage {
   prepared,
   published,
@@ -29,12 +32,15 @@ enum class Stage {
   publication,
   bind,
   release,
-  notice
+  notice,
+  admitted,
+  aborted
 };
 struct Result {
   Stage stage = Stage::launch;
   std::string diagnostic, job;
   std::optional<Prepared> next;
+  std::optional<Admitted> admitted;
   swap::Receipt storage;
   std::optional<swap::Receipt> creation, failure;
   std::optional<precommit::Receipt> data;
@@ -54,17 +60,28 @@ inline bool profile_ok(swap_facet::Reply const& value, Prepared const& job, std:
 inline bool data_ok(precommit::Receipt const& value) {
   return value.stage == precommit::Stage::complete && !value.system && !value.sqlite && !value.cleanup && !value.job.empty();
 }
-inline bool step(Prepared& job, Result& result, precommit::Action action, std::string stamp) {
-  auto candidate = action == precommit::Action::capture ? std::string{} : job.candidate;
-  result.data = precommit::run(job.root, action, job.id, job.source, std::move(candidate), std::move(stamp), {}, job.row);
-  if(!data_ok(*result.data)) return false;
-  auto row = swap::detail::decode_job(result.data->job);
+inline bool adopt_row(Prepared& job, Result& result, std::string raw, bool new_candidate) {
+  auto row = swap::detail::decode_job(raw);
   if(!row || row->id != job.id || row->source != job.source || row->target_provider != job.provider || row->value["profile"] != job.profile ||
-     (action != precommit::Action::capture && row->candidate != job.candidate))
+     (!new_candidate && row->candidate != job.candidate))
     return false;
   job.candidate = std::move(row->candidate);
-  job.row = result.job = result.data->job;
+  job.row = result.job = std::move(raw);
   return true;
+}
+inline bool step(Prepared& job, Result& result, precommit::Action action, std::string stamp) {
+  auto capture = action == precommit::Action::capture;
+  auto candidate = capture ? std::string{} : job.candidate;
+  result.data = precommit::run(job.root, action, job.id, job.source, std::move(candidate), std::move(stamp), {}, job.row);
+  if(data_ok(*result.data)) return adopt_row(job, result, result.data->job, capture);
+  // Preserve the exact durable row even if its subsequent physical
+  // effect or cleanup failed. Unknown extents never authorize a write.
+  auto const& settled = result.data->settlement;
+  auto const& admitted = result.data->admission;
+  if(settled.extent == swap::Extent::committed && settled.jobs.size() == 1) (void)adopt_row(job, result, settled.jobs.front(), capture);
+  else if(capture && settled.extent == swap::Extent::not_applied && admitted.extent == swap::Extent::committed && admitted.jobs.size() == 1)
+    (void)adopt_row(job, result, admitted.jobs.front(), true);
+  return false;
 }
 inline bool refresh(Prepared& job, Result& result) {
   if(!result.data || !result.data->effect) return false;
@@ -96,10 +113,18 @@ inline Result fail(Result value, Stage stage, std::string diagnostic) {
   value.diagnostic = std::move(diagnostic);
   return value;
 }
+inline Result fail_claimed(Prepared const& job, Result value, Stage stage, std::string diagnostic, std::string stamp) {
+  if(!value.data || (value.data->admission.extent != swap::Extent::unknown && value.data->settlement.extent != swap::Extent::unknown))
+    value.failure = record_failure(job, diagnostic, stamp);
+  if(value.failure && precommit::detail::ok(*value.failure, true)) value.job = value.failure->jobs.front();
+  return fail(std::move(value), stage, std::move(diagnostic));
+}
+
 }
 // Launch and copy while ordinary turns still run. The returned owning
 // continuation has no live fence, repository or interpreter borrow.
-inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true) {
+inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true,
+                    std::optional<swap_facet::Reply> physical = {}) {
   using namespace detail;
   using swap_runner::detail::transact;
   using swap_runner::detail::one;
@@ -113,7 +138,7 @@ inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_fac
   if(!job || !head || job->source != *head || !job->dreaming.empty())
     return fail(std::move(result), Stage::launch, "Native prepublication launch identity invalid");
   Prepared work{root, id, job->source, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
-  result.physical = work.facet->invoke({swap_facet::Kind::describe, {}, {}});
+  result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
   if(!profile_ok(*result.physical, work, work.source))
     return fail(std::move(result), Stage::describe, "Physical target identity differs from the declared migration");
   result.storage =
@@ -124,22 +149,42 @@ inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_fac
     return fail(std::move(result), Stage::claim, "Native prepublication claim refused");
   auto raw_claim = swap::detail::string(*claim, "job_json");
   if(!raw_claim) return fail(std::move(result), Stage::claim, "Native prepublication claim row unavailable");
-  work.row = std::move(*raw_claim);
-  if(!step(work, result, precommit::Action::capture, stamp)) return fail(std::move(result), Stage::snapshot, "Native migration snapshot refused");
+  work.row = result.job = std::move(*raw_claim);
+  result.stage = Stage::admitted;
+  result.admitted.emplace(Admitted{std::move(work)});
+  return result;
+}
+inline Result copy(Admitted input, std::string stamp) {
+  using namespace detail;
+  auto work = std::move(input.work);
+  Result result;
+  result.job = work.row;
+  if(!step(work, result, precommit::Action::capture, stamp))
+    return fail_claimed(work, std::move(result), Stage::snapshot, "Native migration snapshot refused", stamp);
   result.physical = work.facet->invoke({swap_facet::Kind::prepare, work.candidate, {}});
-  if(!profile_ok(*result.physical, work, work.candidate)) return fail(std::move(result), Stage::prepare, "Physical candidate preparation refused");
-  if(!step(work, result, precommit::Action::copied, stamp)) return fail(std::move(result), Stage::copied, "Native candidate preparation confirmation refused");
-  if(!step(work, result, precommit::Action::replay, stamp)) return fail(std::move(result), Stage::replay, "Native candidate replay refused");
-  if(!refresh(work, result)) return fail(std::move(result), Stage::refresh, "Physical replay preparation refused");
+  if(!profile_ok(*result.physical, work, work.candidate))
+    return fail_claimed(work, std::move(result), Stage::prepare, "Physical candidate preparation refused", stamp);
+  if(!step(work, result, precommit::Action::copied, stamp))
+    return fail_claimed(work, std::move(result), Stage::copied, "Native candidate preparation confirmation refused", stamp);
+  if(!step(work, result, precommit::Action::replay, stamp))
+    return fail_claimed(work, std::move(result), Stage::replay, "Native candidate replay refused", stamp);
+  if(!refresh(work, result)) return fail_claimed(work, std::move(result), Stage::refresh, "Physical replay preparation refused", stamp);
   result.stage = Stage::prepared;
   result.next.emplace(std::move(work));
   return result;
 }
+inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true) {
+  auto result = admit(std::move(root), std::move(id), std::move(facet), stamp, resume);
+  if(!result.admitted) return result;
+  auto copied = copy(std::move(*result.admitted), std::move(stamp));
+  copied.storage = std::move(result.storage);
+  return copied;
+}
 // Human start has no caller-generated job or target profile. The
 // mounted physical facet describes its own configuration; the native
 // durable store reserves the job under the current source binding.
-inline Result create(std::string root, std::string source, std::string source_provider, std::string target_provider,
-                     std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
+inline Result admit_create(std::string root, std::string source, std::string source_provider, std::string target_provider,
+                           std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
   using namespace detail;
   Result result;
   if(!facet || !swap::detail::identifier(source) || source_provider.empty() || target_provider.empty() || !swap::detail::text(source_provider) ||
@@ -175,10 +220,19 @@ inline Result create(std::string root, std::string source, std::string source_pr
     return fail(std::move(result), Stage::claim, "Native migration job creation refused");
   // Return the durable identity even if subsequent preparation refuses.
   auto created = result.storage.jobs.front();
-  auto work = prepare(std::move(root), std::move(*identity), std::move(facet), std::move(stamp), false);
+  auto work = admit(std::move(root), std::move(*identity), std::move(facet), std::move(stamp), false, std::move(result.physical));
   if(work.job.empty()) work.job = std::move(created);
   work.creation = std::move(result.storage);
   return work;
+}
+inline Result create(std::string root, std::string source, std::string source_provider, std::string target_provider,
+                     std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
+  auto result = admit_create(std::move(root), std::move(source), std::move(source_provider), std::move(target_provider), std::move(facet), stamp);
+  if(!result.admitted) return result;
+  auto copied = copy(std::move(*result.admitted), std::move(stamp));
+  copied.storage = std::move(result.storage);
+  copied.creation = std::move(result.creation);
+  return copied;
 }
 // This continuation may only be given to the storage worker by the
 // resident's joined maintenance admission (not a provider callback).
@@ -192,7 +246,7 @@ inline Result finish(Prepared job, std::string stamp) {
   active_fence::Owner fence(1);
   result.fence = fence.acquire(job.root, job.source);
   if(result.fence->stage != active_fence::Stage::complete || !result.fence->held)
-    return fail(std::move(result), Stage::fence, "Native source writer fence unavailable");
+    return fail_claimed(job, std::move(result), Stage::fence, "Native source writer fence unavailable", stamp);
   auto work = [&]() -> Stage {
     if(!step(job, result, precommit::Action::replay, stamp)) return Stage::replay;
     if(!refresh(job, result)) return Stage::refresh;
@@ -223,7 +277,9 @@ inline Result finish(Prepared job, std::string stamp) {
     const bool published = result.publication && result.publication->settlement.extent == swap::Extent::committed;
     const bool unknown = result.publication && result.publication->settlement.extent == swap::Extent::unknown;
     if(published && !result.publication->job.empty()) job.row = result.publication->job;
-    if(!unknown) result.failure = record_failure(job, result.diagnostic, stamp, published);
+    if(!unknown && (!result.data || (result.data->admission.extent != swap::Extent::unknown && result.data->settlement.extent != swap::Extent::unknown)))
+      result.failure = record_failure(job, result.diagnostic, stamp, published);
+    if(result.failure && precommit::detail::ok(*result.failure, true)) result.job = result.failure->jobs.front();
   }
   return result;
 }

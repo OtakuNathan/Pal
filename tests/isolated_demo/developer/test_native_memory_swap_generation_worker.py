@@ -39,7 +39,7 @@ print(json.dumps({'id':corrected.document_id,'old':result.document_id}))
 """
 
 
-@pytest.mark.parametrize("mode", ["late", "pause", "stale", "publication-failure", "bind-failure", "identity"])
+@pytest.mark.parametrize("mode", ["late", "pause", "stale", "publication-failure", "bind-failure", "identity", "snapshot-failure"])
 def test_independent_generation_worker(provider, tmp_path, mode):
     model_url, *_ = provider
     root = tmp_path / "runtime"
@@ -66,6 +66,22 @@ def test_independent_generation_worker(provider, tmp_path, mode):
         assert result.returncode == 0, (result.stdout, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    if mode == "snapshot-failure":
+        # The native candidate reservation and physical backup commit,
+        # but journal cursor settlement refuses. The actual raw
+        # reservation (not the pre-reservation job) owns the error.
+        with storage.connection(write=True) as db:
+            db.execute("CREATE TRIGGER refuse_cursor BEFORE UPDATE ON memory_swap_jobs WHEN NEW.candidate_generation=OLD.candidate_generation AND json_extract(NEW.state_json,'$.cursor')<>json_extract(OLD.state_json,'$.cursor') BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        receipt=run("generation-finish")[0]
+        durable=store.load(job.job_id)
+        assert receipt["stage"]==5 and durable.phase is SwapPhase.COPYING and durable.cursor==0,receipt
+        assert durable.candidate_generation and storage.path(durable.candidate_generation).is_file()
+        assert durable.error=="Native migration snapshot refused" and storage.current()=="initial"
+        with storage.connection(write=True) as db:
+            db.execute("DROP TRIGGER refuse_cursor")
+        final=run("generation-finish")[-1]
+        assert final["stage"]==1 and storage.current()!=durable.candidate_generation
+        return
     if mode == "identity":
         with (root / "config.toml").open("a") as stream:
             stream.write('\n[memory]\nembedding_ollama_model_name="other-model"\n')

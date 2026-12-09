@@ -305,15 +305,18 @@ Json configuration_response(ConfigurationReply reply) {
       }
       return refused("Native memory inventory refused", std::move(details));
     }
-    if(auto* worker = std::get_if<l3::SwapWorkerFault>(&outcome))
-      return refused(std::move(worker->diagnostic), {{"stage", worker->stage},
-                                                     {"system", worker->system},
-                                                     {"sqlite", worker->sqlite},
-                                                     {"cleanup", worker->cleanup},
-                                                     {"extent", worker->extent},
-                                                     {"physical", worker->physical},
-                                                     {"launch_extent", worker->launch_extent},
-                                                     {"work_error", worker->work_error}});
+    if(auto* worker = std::get_if<l3::SwapWorkerFault>(&outcome)) {
+      Json details{{"stage", worker->stage},
+                   {"system", worker->system},
+                   {"sqlite", worker->sqlite},
+                   {"cleanup", worker->cleanup},
+                   {"extent", worker->extent},
+                   {"physical", worker->physical},
+                   {"launch_extent", worker->launch_extent},
+                   {"work_error", worker->work_error}};
+      if(!worker->job_id.empty()) details["job_id"] = std::move(worker->job_id);
+      return refused(std::move(worker->diagnostic), std::move(details));
+    }
     if(memory_swap_query(inspection->query)) {
       auto* status = std::get_if<l3::SwapStatusSnapshot>(&outcome);
       if(!status) return refused("Native memory swap status receipt kind mismatch", Json::object());

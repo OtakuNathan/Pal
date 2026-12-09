@@ -8,7 +8,7 @@ class GenerationBackground final {
 
 public:
   using Notice = std::function<void(bool)>;
-  using CopyDone = std::function<void(Receipt, Notice)>;
+  using AdmissionDone = std::function<void(Receipt, Notice)>;
   using Claim = std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)>;
   using Release = std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)>;
   using Ready = std::function<bool()>;
@@ -23,9 +23,9 @@ public:
   bool valid() const noexcept;
   bool busy() const noexcept;
   bool running(std::string_view) const noexcept;
-  Enqueue start(Command, std::string id, CopyDone) noexcept;
+  Enqueue start(Command, std::string id, AdmissionDone) noexcept;
   Enqueue pause(std::string id, Done) noexcept;
   void stop() noexcept;
 };
-memory::l3_inventory::Outcome generation_copy_outcome(Receipt);
+memory::l3_inventory::Outcome generation_admission_outcome(Receipt);
 }

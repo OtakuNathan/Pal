@@ -282,13 +282,14 @@ inline std::variant<LaunchPlan, int> claim_launch(sqlite3* db, std::string id, b
     auto observed = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
     if(!observed || observed->provider != target_provider || Json::parse(observed->json, nullptr, false) != profile) return SQLITE_MISMATCH;
   }
-  if(paused) {
+  const bool changed = paused || (needs_source && !job->value["error"].get_ref<std::string const&>().empty());
+  if(changed) {
     auto phase = job->phase;
     auto next = update_launch(db, std::move(*job), phase, std::move(stamp));
     if(auto* error = std::get_if<int>(&next)) return *error;
     job = std::get<Job>(std::move(next));
   }
-  return LaunchPlan{std::move(*job), std::move(generation), Launch::run, needs_source, paused};
+  return LaunchPlan{std::move(*job), std::move(generation), Launch::run, needs_source, changed};
 }
 inline std::string launch_receipt(LaunchPlan value) {
   std::string_view action = value.action == Launch::run ? "run" : value.action == Launch::supersede ? "supersede" : "ignore";

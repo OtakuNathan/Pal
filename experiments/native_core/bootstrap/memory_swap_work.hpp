@@ -38,11 +38,25 @@ struct CreateGeneration {
   std::string root, source, source_provider, target_provider;
   std::unique_ptr<memory::swap_facet::Operation> facet;
 };
+struct AdmitGeneration {
+  PrepareGeneration request;
+};
+struct AdmitNewGeneration {
+  CreateGeneration request;
+};
+struct CopyGeneration {
+  memory::swap_generation::Admitted work;
+};
+struct AbortGeneration {
+  memory::swap_generation::Prepared work;
+  std::string diagnostic;
+};
 struct FinishGeneration {
   memory::swap_generation::Prepared work;
   bool operator_notified = false;
 };
-using Command = std::variant<Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, FinishGeneration>;
+using Command = std::variant<Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration, AdmitGeneration, AdmitNewGeneration,
+                             CopyGeneration, AbortGeneration, FinishGeneration>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;

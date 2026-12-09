@@ -20,5 +20,6 @@ struct SwapStatusSnapshot {
 struct SwapWorkerFault {
   std::string diagnostic;
   int stage = 0, system = 0, sqlite = 0, cleanup = 0, extent = 0, physical = 0, launch_extent = 0, work_error = 0;
+  std::string job_id;
 };
 }

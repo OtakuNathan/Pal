@@ -69,16 +69,39 @@ Receipt execute(Command command) noexcept {
         } else if constexpr(std::is_same_v<T, Pause>) {
           auto observed = status(std::move(value.root), std::move(value.id), l3::SwapControl::pause, std::move(*now));
           return {{}, std::move(observed)};
-        } else if constexpr(std::is_same_v<T, PrepareGeneration>) {
+        } else if constexpr(std::is_same_v<T, PrepareGeneration> || std::is_same_v<T, AdmitGeneration>) {
+          auto request = [&] {
+            if constexpr(std::is_same_v<T, AdmitGeneration>) return std::move(value.request);
+            else return std::move(value);
+          }();
           Receipt receipt;
-          receipt.generation = memory::swap_generation::prepare(value.root, value.id, std::move(value.facet), std::move(*now), value.resume);
-          if(!receipt.generation->job.empty()) receipt.status = status(value.root, value.id);
+          if constexpr(std::is_same_v<T, AdmitGeneration>)
+            receipt.generation = memory::swap_generation::admit(request.root, request.id, std::move(request.facet), *now, request.resume);
+          else receipt.generation = memory::swap_generation::prepare(request.root, request.id, std::move(request.facet), *now, request.resume);
+          if(!receipt.generation->job.empty()) receipt.status = status(request.root, request.id);
           return receipt;
-        } else if constexpr(std::is_same_v<T, CreateGeneration>) {
+        } else if constexpr(std::is_same_v<T, CreateGeneration> || std::is_same_v<T, AdmitNewGeneration>) {
+          auto request = [&] {
+            if constexpr(std::is_same_v<T, AdmitNewGeneration>) return std::move(value.request);
+            else return std::move(value);
+          }();
           Receipt receipt;
-          receipt.generation = memory::swap_generation::create(value.root, std::move(value.source), std::move(value.source_provider),
-                                                               std::move(value.target_provider), std::move(value.facet), std::move(*now));
-          if(auto job = memory::swap::detail::decode_job(receipt.generation->job)) receipt.status = status(value.root, job->id);
+          if constexpr(std::is_same_v<T, AdmitNewGeneration>)
+            receipt.generation = memory::swap_generation::admit_create(request.root, std::move(request.source), std::move(request.source_provider),
+                                                                       std::move(request.target_provider), std::move(request.facet), *now);
+          else
+            receipt.generation = memory::swap_generation::create(request.root, std::move(request.source), std::move(request.source_provider),
+                                                                 std::move(request.target_provider), std::move(request.facet), *now);
+          if(auto job = memory::swap::detail::decode_job(receipt.generation->job)) receipt.status = status(request.root, job->id);
+          return receipt;
+        } else if constexpr(std::is_same_v<T, CopyGeneration>) {
+          Receipt receipt;
+          receipt.generation = memory::swap_generation::copy(std::move(value.work), *now);
+          return receipt;
+        } else if constexpr(std::is_same_v<T, AbortGeneration>) {
+          Receipt receipt;
+          receipt.generation =
+              memory::swap_generation::detail::fail_claimed(value.work, {}, memory::swap_generation::Stage::aborted, std::move(value.diagnostic), *now);
           return receipt;
         } else if constexpr(std::is_same_v<T, FinishGeneration>) {
           Receipt receipt;
