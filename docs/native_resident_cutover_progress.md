@@ -10469,3 +10469,40 @@ focused native public launch, insert, presentation, portable CLI and
 launcher tests passed without skips. No new C++ business contract, no
 provider access beyond the existing private loopback fixture, no
 installation of the candidate into the working runtime or push.
+
+### Native endpoint replacement planning and authenticated resident History observation
+
+Added the actual read-only public/direct check-replacement declaration
+operation. It uses the existing leased catalogue and bounded declaration
+reader, resolves the exact source row, compiles source and successor
+through the same actual installed Model/Shape/Strategy image compiler,
+and re-observes those images. The transition uses the durable replay
+origin, actual SO effort support and permitted level-set inclusion;
+old alias removals identify only the affected alias unless the primary
+route also changes. The current Native origin intentionally includes
+the explicit replay contract, which the independent pinned predecessor
+did not yet know. This is a deliberate current-contract difference, not
+a new generic metadata admission.
+
+For changed routes the real bootstrap reads the authenticated resident
+journal using the existing read-only key/journal implementation and
+observes known Memory v1-v6 records, opaque replay identity, turn effort
+pin and legacy message effort binding. Unreadable/unknown history
+refuses rather than being treated as an empty history. A separate role
+database or unresolved link is explicitly unverified, not declared safe.
+Only route identities and the checkpoint sequence cross the observation
+boundary; no original prompt, reasoning or credential data is emitted.
+The operation does not write any catalogue or state; a complete role
+history guard and the actual replacement commit are still required.
+
+The actual exception-disabled Lease-checked Native bundle rebuilt
+without changing IR/image ABI layout; the host added a new explicit
+transition entry. 98 distinct focused configuration/launcher tests
+passed, no skips. The new actual loopback fixture compares resident
+binding observations and legacy origin behavior with the independently
+pinned 27874658 Python process; cases include unchanged presentation,
+URL and effort changes, replay contract changes, opaque/partial legacy
+markers, unrelated history, old alias removal, unsupported schema,
+separate role-store evidence and unchanged durable catalogue/journal.
+Native check processes also ran with Valgrind error-exit and loss
+gating. No new state topology, runtime activation or push.

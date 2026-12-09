@@ -53,7 +53,7 @@ def launch_configuration(argv: list[str]) -> int | None:
     # old flag-based add is not silently mapped to an incomplete transaction.
     if route == ("llm", "add") and not any(value == "--declaration" or value.startswith("--declaration=") for value in argv[2:]):
         return None
-    native_only = route in {("llm", "add"), ("llm", "update")}
+    native_only = route in {("llm", "add"), ("llm", "update"), ("llm", "check-replacement")}
     executable = installed_executable()
     if not native_only and not os.path.lexists(executable):
         return None
@@ -72,7 +72,7 @@ def launch_configuration(argv: list[str]) -> int | None:
     if route == ("llm", "update"):
         command.append(args.endpoint_id)
     command.extend(["--runtime-root", str(root)])
-    if route == ("llm", "add"):
+    if route in {("llm", "add"), ("llm", "check-replacement")}:
         command.extend(["--declaration", str(args.declaration[0].expanduser())])
     if route == ("llm", "update"):
         for name in ("display_name", "notes", "priority"):

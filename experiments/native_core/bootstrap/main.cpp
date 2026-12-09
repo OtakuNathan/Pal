@@ -29,6 +29,7 @@ int inspect_endpoints(std::string root, bool all, bool json);
 int erase_endpoint(std::string root, std::string endpoint);
 #ifdef PAL_NATIVE_DIALOGUE
 int add_endpoint(std::string root, std::string declaration);
+int check_endpoint_replacement(std::string root, std::string declaration);
 #endif
 }
 #endif
@@ -104,6 +105,7 @@ constexpr char usage[] =
     "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
 #ifdef PAL_NATIVE_DIALOGUE
     "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory>\n"
+    "       pal-native llm check-replacement --declaration <row.json> --runtime-root <offline-directory>\n"
     "       pal-native llm update <endpoint-id> --runtime-root <offline-directory> [--display-name <text>|--clear-display-name] [--notes <text>|--clear-notes] [--priority <integer>]\n"
 #endif
     "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
@@ -346,10 +348,14 @@ int main(int argc, char** argv) {
     }
     if(valid && !root.empty() && !patch.empty()) return pal::native_v1::bootstrap::update_endpoint_presentation(std::move(root), argv[3], std::move(patch));
   }
-  if(argc == 7 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "add" && argv[4][0] && argv[6][0]) {
+  if(argc == 7 && std::string_view(argv[1]) == "llm" && argv[4][0] && argv[6][0]) {
+    auto operation = std::string_view(argv[2]);
+    auto handle = operation == "add"                 ? pal::native_v1::bootstrap::add_endpoint
+                  : operation == "check-replacement" ? pal::native_v1::bootstrap::check_endpoint_replacement
+                                                     : nullptr;
     auto first = std::string_view(argv[3]), second = std::string_view(argv[5]);
-    if(first == "--declaration" && second == "--runtime-root") return pal::native_v1::bootstrap::add_endpoint(argv[6], argv[4]);
-    if(first == "--runtime-root" && second == "--declaration") return pal::native_v1::bootstrap::add_endpoint(argv[4], argv[6]);
+    if(handle && first == "--declaration" && second == "--runtime-root") return handle(argv[6], argv[4]);
+    if(handle && first == "--runtime-root" && second == "--declaration") return handle(argv[4], argv[6]);
   }
 #endif
   if(argc == 6 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "delete") {

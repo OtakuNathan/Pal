@@ -4,6 +4,7 @@
 #include "../model/endpoint_insert.hpp"
 #include "../model/endpoint_presentation.hpp"
 #include "bundle_deployment.hpp"
+#include "endpoint_history_guard.hpp"
 #include "pal_native/cold_endpoint_policy.hpp"
 #include "pal_native/runtime_config.hpp"
 #endif
@@ -134,7 +135,7 @@ int update_endpoint_presentation(std::string root, std::string endpoint, e::Pres
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
-int add_endpoint(std::string root, std::string declaration) {
+static int endpoint_declaration(std::string root, std::string declaration, bool check_replacement) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
   persistence::Descriptor file(::open(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -188,24 +189,85 @@ int add_endpoint(std::string root, std::string declaration) {
   if(auto* fault = std::get_if<BundleFailure>(&bundle)) return bundle_error("bundle", std::move(*fault), lease.close());
   auto deployment = std::get<BundleInventory>(std::move(bundle)).query;
   deployment.default_recovery_attempts = cfg->recovery_attempts;
-  auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
-  if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate)) {
+  auto policy_error = [&](model::ColdEndpointPolicyFault fault) {
     auto cleanup = lease.close();
     auto report = Json{{"status", "error"},
                        {"stage", "policy"},
-                       {"policy_code", static_cast<int>(fault->code)},
-                       {"field", static_cast<int>(fault->field)},
-                       {"image_code", static_cast<int>(fault->image.code)},
-                       {"image_system", fault->image.system.value()},
-                       {"registry_close", static_cast<int>(fault->close.status.code)},
-                       {"registry_joined", fault->close.joined},
+                       {"policy_code", static_cast<int>(fault.code)},
+                       {"field", static_cast<int>(fault.field)},
+                       {"image_code", static_cast<int>(fault.image.code)},
+                       {"image_system", fault.image.system.value()},
+                       {"registry_close", static_cast<int>(fault.close.status.code)},
+                       {"registry_joined", fault.close.joined},
                        {"extent", static_cast<int>(s::Extent::not_applied)},
                        {"package_cleanup", cleanup.package},
                        {"root_cleanup", cleanup.root}}
                       .dump();
     std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
     return 2;
+  };
+  if(check_replacement) {
+    auto catalogue = e::inspect_persisted(database.string(), true);
+    if(auto* fault = std::get_if<e::InventoryFault>(&catalogue))
+      return error("catalogue", static_cast<int>(fault->code), fault->sqlite_code, s::Extent::not_applied, lease.close());
+    auto& rows = std::get<e::PersistedInventory>(catalogue).rows;
+    auto found = std::ranges::find_if(rows, [&](auto const& existing) { return existing.endpoint_id == row->endpoint_id; });
+    if(found == rows.end()) return error("missing", 1, 0, s::Extent::not_applied, lease.close());
+    auto transition = model::inspect_cold_endpoint_transition(std::move(*found), std::move(*row), deployment);
+    if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&transition)) return policy_error(std::move(*fault));
+    auto plan = std::get<model::ColdEndpointTransition>(std::move(transition));
+    auto observed = read_native_bundle();
+    if(auto* fault = std::get_if<BundleFailure>(&observed)) return bundle_error("bundle_changed", std::move(*fault), lease.close());
+    if(!same_bundle_images(std::move(deployment), std::move(std::get<BundleInventory>(observed).query)))
+      return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
+
+    std::vector<std::string> conflicts;
+    std::uint64_t sequence = 0;
+    bool unverified_roles = false;
+    if(plan.route_changed) {
+      auto retained = read_endpoint_history(directory.string());
+      if(!retained) {
+        auto cleanup = lease.close();
+        auto report = Json{{"status", "error"},
+                           {"stage", "resident_history"},
+                           {"code", static_cast<int>(retained.code)},
+                           {"journal_code", static_cast<int>(retained.journal.code)},
+                           {"system", retained.journal.system},
+                           {"journal_cleanup", retained.journal.cleanup},
+                           {"extent", static_cast<int>(s::Extent::not_applied)},
+                           {"package_cleanup", cleanup.package},
+                           {"root_cleanup", cleanup.root}}
+                          .dump();
+        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+        return 2;
+      }
+      sequence = retained.sequence;
+      for(auto const& affected : plan.affected)
+        if(retained.bindings.contains(affected)) conflicts.push_back(affected);
+      // This diagnostic cannot certify a separate role store. No role
+      // operation, checkpoint mutation or endpoint write is authorized.
+      std::error_code role_error;
+      auto role_status = std::filesystem::symlink_status(directory / "data/bunshin/bunshin.sqlite3", role_error);
+      unverified_roles = role_status.type() != std::filesystem::file_type::not_found || (role_error && role_error != std::errc::no_such_file_or_directory);
+    }
+    auto cleanup = lease.close();
+    if(!cleanup.ok()) return error("lease_close", 1, 0, s::Extent::not_applied, cleanup);
+    auto blocked = !conflicts.empty() || unverified_roles;
+    auto output = Json{{"status", blocked ? "blocked" : "observed"},
+                       {"route_changed", plan.route_changed},
+                       {"resident_history_checked", plan.route_changed},
+                       {"resident_sequence", sequence},
+                       {"conflicts", std::move(conflicts)},
+                       {"role_history_unverified", unverified_roles},
+                       {"extent", static_cast<int>(s::Extent::not_applied)}}
+                      .dump();
+    output.push_back('\n');
+    if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
+      return error("output", 1, errno, s::Extent::not_applied);
+    return blocked ? 2 : 0;
   }
+  auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
+  if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate)) return policy_error(std::move(*fault));
   auto observed = read_native_bundle();
   if(auto* fault = std::get_if<BundleFailure>(&observed)) return bundle_error("bundle_changed", std::move(*fault), lease.close());
   auto fresh = std::get<BundleInventory>(std::move(observed));
@@ -234,6 +296,8 @@ int add_endpoint(std::string root, std::string declaration) {
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
+int add_endpoint(std::string root, std::string declaration) { return endpoint_declaration(std::move(root), std::move(declaration), false); }
+int check_endpoint_replacement(std::string root, std::string declaration) { return endpoint_declaration(std::move(root), std::move(declaration), true); }
 
 #endif
 }

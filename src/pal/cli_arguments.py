@@ -37,15 +37,16 @@ NATIVE_CONFIGURATION_ROUTES = {
     ("llm", "delete"): False,
     ("llm", "add"): False,
     ("llm", "update"): False,
+    ("llm", "check-replacement"): False,
 }
 
 
 def configure_native_configuration_arguments(parser: argparse.ArgumentParser, route: tuple[str, ...]) -> None:
-    if route in {("llm", "add"), ("llm", "update")}:
+    if route in {("llm", "add"), ("llm", "update"), ("llm", "check-replacement")}:
         # Explicit standalone owner commands. Retain duplicates until the
         # adapter can reject them instead of silently taking the last value.
         parser.add_argument("--runtime-root", type=Path, action="append", help=RUNTIME_ROOT_HELP)
-        if route == ("llm", "add"):
+        if route in {("llm", "add"), ("llm", "check-replacement")}:
             parser.add_argument("--declaration", type=Path, action="append", required=True)
         else:
             parser.add_argument("endpoint_id")

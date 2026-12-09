@@ -189,6 +189,10 @@ Exposes:
   declaration. Duplicate or unsupported arguments, unavailable runtime
   lease, or missing executable are refusals. The historical flag-based
   add/replace wizard remains a separate not-yet-cut-over operation.
+  Its read-only Native prerequisite, `pal llm check-replacement
+  --declaration <row.json>`, compares actual Model SO route facts and
+  the authenticated resident History dependencies. It never applies a
+  replacement and does not certify an independent role store.
 - `/status` for active-model, request, token, cache-hit, reasoning-token, and
   provider-reported cost statistics
 - semantic compaction consumes the same generation stream; bound native strategies use the same endpoint

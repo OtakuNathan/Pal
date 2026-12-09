@@ -23,6 +23,21 @@ public:
   ColdEndpointAdmission& operator=(ColdEndpointAdmission&&) noexcept = default;
   [[nodiscard]] endpoints::Row take() && noexcept { return std::move(row_); }
 };
+// A read-only transition contains the exact canonical source and admitted
+// successor, plus the affected old replay identities. It grants no storage
+// write authority; retained history must be checked by its owner.
+struct ColdEndpointTransition {
+  endpoints::Row source;
+  ColdEndpointAdmission target;
+  bool route_changed;
+  std::vector<std::string> affected;
+};
+using ColdEndpointTransitionOutcome = std::variant<ColdEndpointTransition, ColdEndpointPolicyFault>;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("default")))
+#endif
+[[nodiscard]] ColdEndpointTransitionOutcome
+inspect_cold_endpoint_transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept;
 using ColdEndpointPolicyOutcome = std::variant<ColdEndpointAdmission, ColdEndpointPolicyFault>;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("default")))

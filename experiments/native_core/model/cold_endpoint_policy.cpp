@@ -5,7 +5,8 @@
 
 namespace pal::native_v1::model {
 struct ColdEndpointInspector {
-  static ColdEndpointPolicyOutcome inspect(endpoints::Row row, HostEndpointPolicyQuery deployment) noexcept {
+  using PolicyOutcome = std::variant<HostEndpointPolicyRecord, ColdEndpointPolicyFault>;
+  static PolicyOutcome compile(endpoints::Row row, HostEndpointPolicyQuery deployment) noexcept {
     // The candidate must be a logical declaration, not an override of the
     // trusted image roster or a request to mount an arbitrary path.
     if(!deployment.declared_transport || !deployment.selections.empty()) return ColdEndpointPolicyFault{HostEndpointPolicyCode::deployment};
@@ -28,10 +29,47 @@ struct ColdEndpointInspector {
     if(!inspected) return ColdEndpointPolicyFault{inspected.code, inspected.field, inspected.image_status, close};
     if(!close) return ColdEndpointPolicyFault{HostEndpointPolicyCode::closed, {}, {}, close};
     if(inspected.rows.size() != 1) return ColdEndpointPolicyFault{HostEndpointPolicyCode::declaration, {}, {}, close};
-    return ColdEndpointAdmission(std::move(inspected.rows.front().declaration.persisted));
+    return std::move(inspected.rows.front());
+  }
+  static ColdEndpointPolicyOutcome inspect(endpoints::Row row, HostEndpointPolicyQuery deployment) noexcept {
+    auto result = compile(std::move(row), std::move(deployment));
+    if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&result)) return std::move(*fault);
+    return ColdEndpointAdmission(std::move(std::get<HostEndpointPolicyRecord>(result).declaration.persisted));
+  }
+  static ColdEndpointTransitionOutcome transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept {
+    if(source.endpoint_id != target.endpoint_id || source.provider != target.provider || source.model_id != target.model_id)
+      return ColdEndpointPolicyFault{HostEndpointPolicyCode::declaration, endpoints::DeclarationField::identity};
+    auto previous = compile(std::move(source), deployment);
+    if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&previous)) return std::move(*fault);
+    auto next = compile(std::move(target), std::move(deployment));
+    if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&next)) return std::move(*fault);
+    auto& a = std::get<HostEndpointPolicyRecord>(previous);
+    auto& b = std::get<HostEndpointPolicyRecord>(next);
+    // These are actual SO facts, not a second list of provider rules.
+    auto changed = a.replay_origin != b.replay_origin || a.policy.value.cold->history.effort != b.policy.value.cold->history.effort ||
+                   std::ranges::any_of(a.declaration.levels,
+                                       [&](auto const& level) { return std::ranges::find(b.declaration.levels, level) == b.declaration.levels.end(); });
+    std::vector<std::string> affected;
+    if(changed) affected.push_back(a.declaration.persisted.endpoint_id);
+    auto aliases = a.declaration.request_capabilities.find("replay_endpoint_aliases");
+    auto replacement = b.declaration.request_capabilities.find("replay_endpoint_aliases");
+    if(aliases != a.declaration.request_capabilities.end()) {
+      for(auto it = aliases->begin(); it != aliases->end(); ++it) {
+        if(it.key() == a.declaration.persisted.endpoint_id) continue;
+        // Removing an authenticated alias is a route change for that old
+        // identity even when the primary endpoint's origin is unchanged.
+        auto removed = replacement == b.declaration.request_capabilities.end() || !replacement->contains(it.key()) || replacement->at(it.key()) != *it;
+        if(changed || removed) affected.push_back(it.key());
+      }
+    }
+    return ColdEndpointTransition{std::move(a.declaration.persisted), ColdEndpointAdmission(std::move(b.declaration.persisted)), !affected.empty(),
+                                  std::move(affected)};
   }
 };
 ColdEndpointPolicyOutcome inspect_cold_endpoint(endpoints::Row row, HostEndpointPolicyQuery deployment) noexcept {
   return ColdEndpointInspector::inspect(std::move(row), std::move(deployment));
+}
+ColdEndpointTransitionOutcome inspect_cold_endpoint_transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept {
+  return ColdEndpointInspector::transition(std::move(source), std::move(target), std::move(deployment));
 }
 }

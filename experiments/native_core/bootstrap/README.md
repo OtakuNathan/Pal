@@ -1395,6 +1395,34 @@ provisioning, replacement guards and live configuration mutation remain
 separate cutover work.
 
 
+### Read-only endpoint replacement preparation
+
+```sh
+pal llm check-replacement --declaration <complete-row.json> --runtime-root <offline-directory>
+```
+
+This command also has the direct `pal-native` entry. It holds the
+existing offline runtime lease, validates the exact source catalogue row
+and successor through the actual installed Model/Shape/Strategy image
+compiler, and observes the authenticated resident checkpoint if the
+original route would change. The result is a detached observation, not
+a storage admission or a mutation. It never submits generation,
+provisions secrets, rewrites the journal or activates the candidate.
+
+The receipt reports whether the route changed, whether resident history
+was checked, the authenticated journal sequence and conflicting endpoint
+identities. Changes to origin, effort support, loss of a previously
+supported effort level, and removal of an old replay alias are checked;
+the last affects only that removed alias unless the primary origin also
+changes. Old noncanonical but readable effort markers and opaque replay
+bindings are retained as historical dependency evidence. Errors reading
+the journal or unknown Memory schemas refuse the observation. A separate
+role database, unresolved link or failed role-store observation is
+reported as `role_history_unverified`; this command does not certify that
+domain. The status is `observed` or `blocked`, never permission to perform
+a replacement. The final mutation transaction and complete independent
+role-history guard remain separate work.
+
 ### Explicit offline endpoint presentation update
 
 ```sh

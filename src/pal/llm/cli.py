@@ -84,6 +84,7 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
         "  pal llm delete deepseek-deepseek-v4-pro\n"
         "Native standalone configuration:\n"
         "  pal llm add --declaration endpoint.json\n"
+        "  pal llm check-replacement --declaration endpoint.json\n"
         "  pal llm update endpoint-id --display-name 'Display name'"
     )
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
