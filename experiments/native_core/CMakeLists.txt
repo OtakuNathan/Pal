@@ -1479,6 +1479,13 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_budget_book_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_budget_book_noexcept_test COMMAND native_budget_book_noexcept_driver)
+        add_executable(native_cache_reminder_owner_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/cache_reminder_owner_driver.cpp)
+        target_include_directories(native_cache_reminder_owner_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_compile_options(native_cache_reminder_owner_driver PRIVATE -UNDEBUG -fno-exceptions)
+        target_link_libraries(native_cache_reminder_owner_driver PRIVATE pal_native_model_compile_mode OpenSSL::Crypto nlohmann_json::nlohmann_json pthread)
+        add_test(NAME native_cache_reminder_owner_test COMMAND native_cache_reminder_owner_driver)
         add_executable(native_cache_notice_lifetime_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/cache_notice_lifetime_driver.cpp)
         target_include_directories(native_cache_notice_lifetime_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include

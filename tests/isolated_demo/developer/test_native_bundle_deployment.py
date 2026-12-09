@@ -131,6 +131,8 @@ def provider(request, compact_gate):
                     entered.set()
                     assert release.wait(20), "compact fixture was not released"
             prompt_tokens = len(json.dumps(body)) // 4 if "private left marker" in json.dumps(body) or "private right marker" in json.dumps(body) else 20
+            if mode == "cache_notice":
+                prompt_tokens = 5000
             answer = {"id": f"fixture-{len(seen)}", "model": body["model"],
                       "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                                    "finish_reason": "stop"}],

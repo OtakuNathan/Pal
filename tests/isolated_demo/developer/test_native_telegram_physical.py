@@ -54,8 +54,16 @@ def _installed_run(tmp_path, root, mode, *, derived=False):
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
-    return subprocess.run(args,
-        capture_output=True, text=True, env=env, timeout=35)
+    if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1":
+        # The physical Python image has known import-only third-party
+        # loss records; retain unsuppressed logs for exact comparison,
+        # rather than treating a leak-exit-code as application behavior.
+        args = ["valgrind", "--leak-check=full", "--show-leak-kinds=all", "--track-fds=yes",
+                f"--log-file={tmp_path / 'memcheck.log'}", *args]
+    try:
+        return subprocess.run(args, capture_output=True, text=True, env=env, timeout=35)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError((error.stdout, error.stderr)) from error
 
 
 @pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
@@ -452,3 +460,46 @@ def test_native_telegram_fixed_cache_notice_and_withdrawal(tmp_path, lost):
         asyncio.run(scenario())
     finally:
         assert queue.close() is not lost
+
+
+@pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)
+@pytest.mark.parametrize("mode", ["cache-owner-dismiss", "cache-owner-disable", "cache-owner-expire", "cache-owner-compact",
+                                   "cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"])
+def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {**DECLARATION, "prompt_cache": {"protocol": "openai_automatic", "reminder_ttl_seconds": 3 if mode.endswith("expire") else 30}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET context_window=16000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture")])
+    result = _installed_run(tmp_path, root, mode, derived=True)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    if mode.endswith("unknown"):
+        assert result.returncode != 0
+        assert any(e["event"] == "cache_reminder_diagnostic" and "withdrawal unconfirmed" in e["diagnostic"] for e in events)
+        assert any(e["event"] == "error" and e.get("stage") == "common_resident_close" and not e["cache_owner_clean"] for e in events)
+        assert not any(e["event"] == "telegram_keyboard_revoked" for e in events)
+        assert len(seen) == 1
+        return
+    assert result.returncode == 0, (events, result.stderr)
+    cards = [e["message_id"] for e in events if e["event"] == "telegram_keyboard"]
+    withdrawn = [e["message_id"] for e in events if e["event"] == "telegram_keyboard_revoked"]
+    assert cards and cards == withdrawn, events
+    assert len(cards) == (2 if mode.endswith("dismiss") else 1)
+    assert len(seen) == (2 if mode.endswith(("dismiss", "disable", "compact")) else 1)
+    assert not any(body.get("tools") for body in seen)
+    assert "cache_warm_" not in json.dumps(seen) and "Dismiss this reminder" not in json.dumps(seen)
+    if mode.endswith("compact"):
+        assert "Produce a bounded continuity checkpoint" in json.dumps(seen[-1])
+    if mode.endswith("disable"):
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_enabled'").fetchone() == ("false",)

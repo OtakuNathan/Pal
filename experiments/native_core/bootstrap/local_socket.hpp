@@ -119,6 +119,7 @@ public:
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
+  [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;

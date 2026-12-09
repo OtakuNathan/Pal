@@ -420,6 +420,12 @@ def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, 
                             replies.append(frame)
                             if frame["type"] in ("llm_done", "done", "error"):
                                 return replies
+                    if selected:
+                        current = configure("show")
+                        assert current.returncode == 0
+                        value = json.loads(current.stdout)
+                        if value["state"]["mode"] == "reminder":
+                            assert value["timer_owner"] == "estimated_reminder" and value["activation"] == "live"
                     panel = send("help", "/control")
                     assert panel[-1]["type"] == "done", panel
                     text = "".join(frame.get("text", "") for frame in panel)

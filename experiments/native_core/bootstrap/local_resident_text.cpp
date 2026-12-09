@@ -144,6 +144,7 @@ class LocalResidentTextChannel::Impl {
       ReviewResponse failure;
     };
     std::vector<FailedProposal> failed_proposals;
+    std::optional<channel::UserRoute> cache_route{};
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -179,6 +180,7 @@ class LocalResidentTextChannel::Impl {
   bool configuration_background_copy_ = false;
   std::optional<std::pair<HumanReplyRoute, std::function<void(bool)>>> configuration_notice_;
   LocalCataloguePort catalogue_;
+  LocalCacheReminderPort cache_;
   std::optional<channel::HumanFrames> catalogue_stage_;
   LocalReviewPort review_;
   // Only published cards can authorize an exact selection. Scope is
@@ -460,8 +462,15 @@ class LocalResidentTextChannel::Impl {
       return begin_catalogue(std::move(value), HumanLine{"", route.scope, HumanModelChoice{std::move(selection.id), std::move(selection.token)}, true});
     }
     if(value.interaction->kind == HumanInteractionKind::cache_notice) {
-      // Physical contribution does not admit a business callback by itself.
-      admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native cache reminder selection is unavailable.")));
+      auto authority = socket_->user_route(route, value.request_id, session_);
+      if(!cache_.select || !socket_->cache_notice_capable(route) || !authority || value.interaction->input) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native cache reminder selection is unavailable.")));
+        return;
+      }
+      control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+      auto accepted = cache_.select(std::move(*value.interaction), std::move(*authority), route.scope,
+                                    [this, route](CatalogueResponse response) { catalogue_result(route, std::move(response)); });
+      if(accepted != Enqueue::queued) catalogue_reply(route, error_reply("Native cache reminder selection refused."));
       return;
     }
     return select_review(std::move(value));
@@ -488,7 +497,9 @@ class LocalResidentTextChannel::Impl {
     }
     auto message = identity(route);
     auto binding = "binding:" + message;
+    auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
+    pending_->cache_route = std::move(cache_route);
     auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
     else {
@@ -604,6 +615,7 @@ class LocalResidentTextChannel::Impl {
       if(text->empty() || text->size() > 1024 * 1024 || !ir::valid_utf8(*text) || text->find('\0') != text->npos) return dispatch_route(std::move(input));
     } else if(history::human_body_code(std::get<history::HumanBody>(message.envelope.input)) == history::HumanBodyCode::invalid)
       return dispatch_route(std::move(input));
+    if(cache_.activity && !message.interaction) cache_.activity();
     auto route = message.envelope.route;
     auto value = socket_->user_route(route, message.request_id, session_, true);
     if(!value) return refuse_route(std::move(input), "Native human route identity refused.");
@@ -667,6 +679,9 @@ class LocalResidentTextChannel::Impl {
     constexpr unsigned budget = 16;
     collect_deliveries();
     collect_configuration();
+    if(cache_.pump)
+      cache_.pump(phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && !configuration_route_ && !socket_->ready());
+    if(!socket_) return;
     if(phase_.state() == S::Draining) {
       if(route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
          (configuration_ && configuration_->output_pending()))
@@ -678,7 +693,7 @@ class LocalResidentTextChannel::Impl {
       finish_shutdown(std::move(human));
       return;
     }
-    if(phase_.state() != S::Serving || route_write_) return;
+    if(phase_.state() != S::Serving || route_write_ || (cache_.observing && cache_.observing()) || (cache_.stopping && cache_.stopping())) return;
     pump_configuration();
     if(phase_.state() != S::Serving) return;
     if(pending_ || control_route_ || side_route_) {
@@ -735,8 +750,8 @@ class LocalResidentTextChannel::Impl {
 public:
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
-             LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render,
-             ExternalChannelFactory factory) noexcept {
+             LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
+             LocalCacheReminderPort cache) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
        !catalogue || !review || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
@@ -759,6 +774,7 @@ public:
     side_port_ = std::move(side_port);
     configuration_port_ = std::move(configuration_port);
     terminal_render_ = std::move(terminal_render);
+    cache_ = std::move(cache);
     auto async = std::unique_ptr<uv_async_t>(new(std::nothrow) uv_async_t{});
     auto check = std::unique_ptr<uv_check_t>(new(std::nothrow) uv_check_t{});
     if(!async || !check) {
@@ -913,7 +929,10 @@ public:
       for(auto& binding : bindings) publish_binding(pending_->route, std::move(binding), admitted.accepted());
       admission(std::move(admitted));
     }
+    auto cache_route = std::move(pending_->cache_route);
     pending_.reset();
+    if(cache_route && cache_.settled && value.kind == ExitKind::completed && value.memory == MemoryStatus::closed && value.checkpoint == ClosePoint::saved)
+      cache_.settled(std::move(*cache_route));
     wake();
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
@@ -921,10 +940,13 @@ public:
     return socket_->maintenance_notice(std::move(route), [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); }) ==
            LocalDeliveryCode::ok;
   }
-  bool cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
-    if(!on_owner() || !socket_ || !done) return false;
-    return socket_->cache_notice(std::move(route), std::move(value),
-                                 [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); }) == LocalDeliveryCode::ok;
+  CacheNoticeSubmission cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !socket_ || !done) return CacheNoticeSubmission::absent;
+    auto code =
+        socket_->cache_notice(std::move(route), std::move(value), [done = std::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); });
+    if(code == LocalDeliveryCode::ok) return CacheNoticeSubmission::accepted;
+    if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) return CacheNoticeSubmission::unconfirmed;
+    return CacheNoticeSubmission::absent;
   }
   void quiesce() noexcept {
     if(on_owner()) stop_admission();
@@ -968,11 +990,11 @@ LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
-                                     LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render,
-                                     ExternalChannelFactory factory) noexcept {
+                                     LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
+                                     LocalCacheReminderPort cache) noexcept {
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
-                      std::move(terminal_render), std::move(factory));
+                      std::move(terminal_render), std::move(factory), std::move(cache));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
@@ -988,7 +1010,7 @@ Enqueue LocalResidentTextChannel::retry_compact_proposals(std::string binding, s
 bool LocalResidentTextChannel::maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
   return impl_->maintenance_notice(std::move(route), std::move(done));
 }
-bool LocalResidentTextChannel::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+CacheNoticeSubmission LocalResidentTextChannel::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
   return impl_->cache_notice(std::move(route), std::move(value), std::move(done));
 }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }

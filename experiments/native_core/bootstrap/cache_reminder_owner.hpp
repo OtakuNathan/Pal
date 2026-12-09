@@ -1,0 +1,334 @@
+#pragma once
+#include "cache_notice_lifetime.hpp"
+#include "cache_notice_projection.hpp"
+#include "../channel/user_route.hpp"
+#include "pal_native/model_host_values.hpp"
+#include <array>
+#include <chrono>
+#include <limits>
+#include <deque>
+#include <set>
+#include <openssl/rand.h>
+
+namespace pal::native_v1::bootstrap::cache_notice {
+// Composition of the generated per-notice Lifetime and the existing
+// Resident timer owner. Only the human channel pump consumes receipts.
+class Owner final {
+public:
+  using TimerPort = std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)>;
+  using CancelPort = std::function<bool(std::uint64_t)>;
+  using Observation = model::HostCacheConfigurationObservation;
+  using Observe = std::function<Enqueue(std::function<void(std::optional<Observation>)>)>;
+  using Present = std::function<CacheNoticeSubmission(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>)>;
+  using Report = std::function<void(std::string)>;
+
+private:
+  using S = Machine::State;
+  struct Entry {
+    channel::UserRoute route;
+    model::reminder::DeadlinePlan plan;
+    CacheNoticeCard card;
+    std::unique_ptr<Lifetime> life;
+  };
+  struct Probe {
+    std::uint64_t revision;
+    bool initial;
+    channel::UserRoute route;
+  };
+  struct PhysicalReceipt {
+    std::uint64_t ticket;
+    bool withdrawal, confirmed;
+  };
+  TimerPort schedule_;
+  CancelPort cancel_;
+  Observe observe_;
+  Present present_;
+  Report report_;
+  const std::thread::id owner_ = std::this_thread::get_id();
+  std::optional<channel::UserRoute> latest_;
+  std::unique_ptr<Entry> entry_;
+  std::optional<Probe> query_;
+  std::optional<std::optional<Observation>> query_receipt_;
+  std::deque<TimerReceipt> timers_;
+  std::deque<PhysicalReceipt> physical_;
+  std::set<std::uint64_t> orphan_, cancelling_;
+  std::uint64_t revision_ = 1, next_physical_ = 1;
+  bool requested_ = false, stopping_ = false, clean_ = true;
+  bool on_owner() const noexcept { return std::this_thread::get_id() == owner_; }
+  static double now() noexcept { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+  static std::optional<std::string> token() {
+    std::array<unsigned char, 16> bytes{};
+    if(RAND_bytes(bytes.data(), bytes.size()) != 1) return {};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string value;
+    value.reserve(32);
+    for(auto byte : bytes) {
+      value += hex[byte >> 4];
+      value += hex[byte & 15];
+    }
+    return value;
+  }
+  void warn(std::string text, bool unresolved = false) {
+    if(unresolved) clean_ = false;
+    if(report_) report_(std::move(text));
+  }
+  std::optional<std::uint64_t> offer(double at) {
+    const auto delay = std::ceil(std::max(0., at - now()) * 1000.);
+    if(!std::isfinite(delay) || delay >= std::ldexp(1., 64)) return {};
+    auto result = schedule_(static_cast<std::uint64_t>(delay), [this](TimerReceipt receipt) noexcept {
+      // The kernel callback only transfers its exact receipt.
+      if(!on_owner()) return ReceiptDelivery::refused;
+      timers_.push_back(receipt);
+      return ReceiptDelivery::delivered;
+    });
+    if(result.outcome != Enqueue::queued || !result.identity) return {};
+    return result.identity;
+  }
+  void cancel(std::uint64_t id) {
+    if(cancelling_.insert(id).second) (void)cancel_(id); // may already have queued its terminal receipt
+  }
+  void orphan(std::uint64_t id) {
+    orphan_.insert(id);
+    cancel(id);
+  }
+  void retire() {
+    if(entry_) (void)entry_->life->retire();
+  }
+  void invalidate(bool forget) {
+    if(revision_ == std::numeric_limits<std::uint64_t>::max()) {
+      stopping_ = true;
+      warn("Cache reminder generation exhausted.", true);
+    } else ++revision_;
+    if(forget) latest_.reset();
+    requested_ = !forget && latest_.has_value() && !stopping_;
+    retire();
+  }
+  void open(channel::UserRoute route, model::reminder::DeadlinePlan plan) {
+    // Estimated human reminders never authorize automatic paid actions.
+    if(plan.mode != model::cache_configuration::Mode::reminder || plan.expires_at - now() < 1.) return;
+    if(!next_physical_ || next_physical_ == std::numeric_limits<std::uint64_t>::max()) {
+      warn("Cache reminder physical identity exhausted.", true);
+      return;
+    }
+    auto id = token(), compact = token(), dismiss = token(), disable = token();
+    if(!id || !compact || !dismiss || !disable || *compact == *dismiss || *compact == *disable || *dismiss == *disable) {
+      warn("Cache reminder identity unavailable.");
+      return;
+    }
+    CacheNoticeCard card{"cache_warm_" + *id, std::move(*compact), std::move(*dismiss), std::move(*disable), plan.context_tokens, 1};
+    auto expiry = offer(plan.expires_at);
+    if(!expiry) {
+      warn("Cache reminder expiry timer refused.");
+      return;
+    }
+    auto notice = offer(plan.notice_at);
+    if(!notice) {
+      orphan(*expiry);
+      warn("Cache reminder notice timer refused.");
+      return;
+    }
+    auto admitted = Lifetime::admit({route.scope, card.identity}, plan, {*notice, *expiry}, now());
+    auto* life = std::get_if<std::unique_ptr<Lifetime>>(&admitted);
+    if(!life) {
+      orphan(*notice);
+      orphan(*expiry);
+      warn("Cache reminder lifetime refused.");
+      return;
+    }
+    entry_ = std::make_unique<Entry>(Entry{std::move(route), std::move(plan), std::move(card), std::move(*life)});
+  }
+  void retry() {
+    if(!entry_ || entry_->life->state() != S::Due) return;
+    const double current = now();
+    const double retry_at = std::min(current + 4.999, entry_->plan.expires_at - .001);
+    if(retry_at <= current) {
+      retire();
+      return;
+    }
+    auto timer = offer(retry_at);
+    if(!timer) {
+      retire();
+      warn("Cache reminder retry timer refused.");
+      return;
+    }
+    if(entry_->life->retry(*timer, retry_at, current) != Code::ok) {
+      orphan(*timer);
+      retire();
+    }
+  }
+  void request(Probe probe) {
+    query_.emplace(std::move(probe));
+    auto result = observe_([this](std::optional<Observation> observed) {
+      if(on_owner() && query_ && !query_receipt_) query_receipt_.emplace(std::move(observed));
+      else warn("Cache reminder observation receipt mismatch.", true);
+    });
+    if(result != Enqueue::queued) {
+      const bool initial = query_->initial;
+      query_.reset();
+      if(initial) {
+        requested_ = result == Enqueue::full && latest_.has_value();
+        if(!requested_ && !stopping_) warn("Cache reminder observation admission refused.");
+      } else retry();
+    }
+  }
+  void physical(PhysicalReceipt receipt) {
+    if(!entry_) {
+      warn("Cache reminder physical receipt has no owner.", true);
+      return;
+    }
+    auto code = receipt.withdrawal ? entry_->life->settle_withdrawal(receipt.ticket, receipt.confirmed)
+                                   : entry_->life->settle_delivery(receipt.ticket, receipt.confirmed ? Delivery::delivered : Delivery::uncertain, now());
+    if(code != Code::ok) warn("Cache reminder physical receipt mismatch.", true);
+  }
+  std::optional<std::uint64_t> physical_ticket() {
+    if(!next_physical_) return {};
+    return next_physical_++;
+  }
+  void show(model::reminder::DeadlinePlan fresh) {
+    if(!entry_ || entry_->life->state() != S::Due) return;
+    auto ticket = physical_ticket();
+    const auto current = now();
+    const auto remaining = std::ceil(std::min(entry_->plan.expires_at, fresh.expires_at) - current);
+    if(!ticket || remaining <= 0. || remaining >= std::ldexp(1., 64) ||
+       entry_->life->deliver(*ticket, {std::move(fresh.key), fresh.mode, fresh.expires_at}, current) != Code::ok) {
+      retire();
+      return;
+    }
+    entry_->card.remaining_seconds = static_cast<std::uint64_t>(remaining);
+    auto admitted = present_(entry_->route, entry_->card, [this, ticket = *ticket](bool confirmed) { physical_.push_back({ticket, false, confirmed}); });
+    if(admitted != CacheNoticeSubmission::accepted)
+      (void)entry_->life->settle_delivery(*ticket, admitted == CacheNoticeSubmission::absent ? Delivery::absent : Delivery::uncertain, now());
+  }
+  void withdraw() {
+    if(!entry_ || entry_->life->state() != S::WithdrawalNeeded) return;
+    auto ticket = physical_ticket();
+    if(!ticket || entry_->life->withdraw(*ticket) != Code::ok) {
+      warn("Cache reminder withdrawal identity exhausted.", true);
+      // No further physical identity is available; retain the unresolved owner.
+      return;
+    }
+    auto admitted = present_(entry_->route, CacheNoticeWithdraw{entry_->card.identity},
+                             [this, ticket = *ticket](bool confirmed) { physical_.push_back({ticket, true, confirmed}); });
+    if(admitted != CacheNoticeSubmission::accepted) (void)entry_->life->settle_withdrawal(*ticket, false);
+  }
+  void joined_query(bool idle) {
+    if(!query_receipt_ || !query_) return;
+    auto receipt = std::move(*query_receipt_);
+    query_receipt_.reset();
+    auto request = std::move(*query_);
+    query_.reset();
+    if(stopping_ || request.revision != revision_) return;
+    if(!receipt || !receipt->configuration.storage || !receipt->reminder || receipt->reminder->code != model::HostCatalogCode::ok) {
+      warn("Cache reminder observation unavailable.");
+      if(!request.initial) retire();
+      return;
+    }
+    auto* fresh = receipt && receipt->deadline ? std::get_if<model::reminder::DeadlinePlan>(&*receipt->deadline) : nullptr;
+    if(request.initial) {
+      if(fresh && idle && !entry_) open(std::move(request.route), std::move(*fresh));
+      else if(fresh && !entry_) requested_ = true;
+      return;
+    }
+    if(!entry_ || entry_->life->state() != S::Due) return;
+    if(!fresh) {
+      retire();
+      return;
+    }
+    if(!idle) {
+      retry();
+      return;
+    }
+    show(std::move(*fresh));
+  }
+  void timer(TimerReceipt receipt) {
+    cancelling_.erase(receipt.identity);
+    if(orphan_.erase(receipt.identity)) return;
+    if(!entry_) {
+      warn("Cache reminder timer has no owner.", true);
+      return;
+    }
+    auto code = entry_->life->timer(receipt, now());
+    if(code != Code::ok) warn("Cache reminder timer receipt refused.", code == Code::stale || code == Code::wrong_phase);
+  }
+  void cleanup() {
+    if(!entry_) return;
+    auto state = entry_->life->state();
+    if(state == S::Closed || state == S::RetiringDelivery || state == S::WithdrawalNeeded || state == S::Withdrawing) {
+      auto pending = entry_->life->pending_timers();
+      if(pending->notice) cancel(*pending->notice);
+      if(pending->expiry) cancel(*pending->expiry);
+    }
+    withdraw();
+    if(entry_->life->joined()) {
+      if(entry_->life->withdrawal_unconfirmed() == true) warn("Cache reminder physical withdrawal unconfirmed.", true);
+      entry_.reset();
+    }
+  }
+
+public:
+  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report)
+      : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)), present_(std::move(present)), report_(std::move(report)) {}
+  Owner(Owner const&) = delete;
+  Owner& operator=(Owner const&) = delete;
+  bool observing() const noexcept { return query_.has_value(); }
+  bool stopping() const noexcept { return stopping_; }
+  bool drained() const noexcept {
+    return stopping_ && !entry_ && !query_ && !query_receipt_ && orphan_.empty() && cancelling_.empty() && timers_.empty() && physical_.empty();
+  }
+  bool clean() const noexcept { return clean_; }
+  void activity() {
+    if(on_owner() && !stopping_) invalidate(true);
+  }
+  void settled(channel::UserRoute route) {
+    if(!on_owner() || stopping_) return;
+    invalidate(true);
+    latest_ = std::move(route);
+    requested_ = true;
+  }
+  void changed(model::cache_configuration::View previous, model::cache_configuration::View current) {
+    // Lead/minimum-only changes are rechecked at the existing deadline.
+    // Legacy re-arms on policy change or disable/enable, not every write.
+    if(on_owner() && !stopping_ && (!current.enabled || !previous.enabled || previous.mode != current.mode)) invalidate(false);
+  }
+  void stop() {
+    if(!on_owner() || stopping_) return;
+    stopping_ = true;
+    invalidate(true);
+  }
+  void pump(bool idle) {
+    if(!on_owner()) return;
+    while(!timers_.empty()) {
+      auto receipt = timers_.front();
+      timers_.pop_front();
+      timer(receipt);
+    }
+    while(!physical_.empty()) {
+      auto receipt = physical_.front();
+      physical_.pop_front();
+      physical(receipt);
+    }
+    joined_query(idle);
+    cleanup();
+    if(stopping_ || query_) return;
+    if(entry_ && entry_->life->state() == S::Due) {
+      if(idle) request({revision_, false, entry_->route});
+      else retry();
+    } else if(!entry_ && requested_ && latest_ && idle) {
+      requested_ = false;
+      request({revision_, true, *latest_});
+    }
+  }
+  std::optional<Action> claim(channel::UserRoute route, std::string identity, std::string token) {
+    if(!on_owner() || stopping_ || !entry_ || entry_->card.identity != identity || route.scope != entry_->route.scope ||
+       route.endpoint != entry_->route.endpoint || route.channel != entry_->route.channel)
+      return {};
+    std::optional<Action> action;
+    if(token == entry_->card.compact) action = Action::compact;
+    else if(token == entry_->card.dismiss) action = Action::dismiss;
+    else if(token == entry_->card.disable) action = Action::disable;
+    if(!action || !std::holds_alternative<Claim>(entry_->life->claim({route.scope, std::move(identity)}, *action, now()))) return {};
+    invalidate(true);
+    return action;
+  }
+};
+}

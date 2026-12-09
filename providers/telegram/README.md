@@ -151,6 +151,7 @@ whether to Compact, or performs any model-side action.
 A withdrawal can still join after the selected route moved to a new
 human message. If a show had an unknown SDK receipt, no selection is
 published and withdrawal reports the unresolved physical effect
-instead of claiming success. In the independent resident, the actual
-cache timer and human action domain are separate obligations; this
-provider capability alone does not enable them.
+instead of claiming success. The independent resident mounts the actual estimated-deadline
+timer and exact human actions only when the Cache Reminder declaration
+is enabled. The physical capability alone cannot mount the business
+owner. Automatic paid keep-alive is a separate Model-owned obligation.

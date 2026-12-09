@@ -74,14 +74,19 @@ class Bot:
                 self.app.cards.put_nowait(("resolve", identity, {}))
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "send-failure" and "answer 1" in kwargs["text"]:
             raise OSError("offline delivery unknown")
+        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-unknown" and isinstance(markup, InlineKeyboardMarkup):
+            raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
-        if markup is None and os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") in ("model-controls", "model-confirmation-card"):
+        mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
+        if markup is None and (mode in ("model-controls", "model-confirmation-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
     async def edit_message_reply_markup(self, *, chat_id, message_id, reply_markup):
         assert chat_id == 100 and reply_markup is None
         _event("telegram_keyboard_revoked", message_id=message_id)
+        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "").startswith("cache-owner-"):
+            self.app.cards.put_nowait(("withdraw", message_id, {}))
 
     async def get_file(self, file_id):
         assert file_id == "offline-image"
@@ -139,6 +144,86 @@ class App:
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         if mode in ("review-reject", "review-edit"):
             await self._review(mode, message)
+            return
+        if mode.startswith("cache-owner-"):
+            async def emit(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            async def next_event():
+                return await asyncio.wait_for(self.cards.get(), 8)
+
+            async def notice(expected):
+                text = await next_event()
+                assert text[0] == "text" and expected in text[2].replace("\\", ""), text
+                kind, card_id, buttons = await next_event()
+                assert kind == "keyboard" and set(buttons) == {"Compact now", "Dismiss this reminder", "Disable reminders"}, (kind, buttons)
+                # The SDK queue is ahead of the actual native physical join.
+                if mode != "cache-owner-early-stop":
+                    await asyncio.sleep(.10)
+                return card_id, buttons
+
+            serial = 0
+            async def click(identity, token, *, thread=7, user=200):
+                nonlocal serial
+                serial += 1
+                async def answer(text):
+                    _event("telegram_cache_callback", serial=serial, text=text)
+                msg = message("", identity, user)
+                msg.message_thread_id = thread
+                query = SimpleNamespace(id=f"cache-fixture-{serial}", from_user=SimpleNamespace(id=user),
+                                        message=msg, answer=answer, data=token)
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+
+            async def withdrawal_and_reply(card_id, expected):
+                found = set()
+                while found != {"withdraw", "text"}:
+                    kind, identity, value = await next_event()
+                    if kind == "withdraw":
+                        assert identity == card_id
+                    elif kind == "text":
+                        assert expected in value.replace("\\", ""), value
+                    else:
+                        raise AssertionError((kind, identity, value))
+                    assert kind not in found
+                    found.add(kind)
+
+            await emit("first cache-owner ordinary question", 20)
+            card_id, buttons = await notice("answer 1")
+            if mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
+                # Signal only this isolated fixture subprocess; a real
+                # SDK effect may still be awaiting its physical receipt.
+                import signal
+                signal.raise_signal(signal.SIGTERM)
+                return
+            await click(card_id + 99, buttons["Dismiss this reminder"])
+            await click(card_id, buttons["Dismiss this reminder"], thread=99)
+            await click(card_id, buttons["Dismiss this reminder"], user=201)
+            if mode == "cache-owner-expire":
+                kind, expired, _ = await next_event()
+                assert (kind, expired) == ("withdraw", card_id)
+            elif mode == "cache-owner-disable":
+                await click(card_id, buttons["Disable reminders"])
+                await withdrawal_and_reply(card_id, "Compaction reminders before cache expiry are disabled")
+                await emit("ordinary after disabling", 21)
+                reply = await next_event()
+                assert reply[0] == "text" and "answer 2" in reply[2]
+                await asyncio.sleep(.25)
+            elif mode == "cache-owner-compact":
+                await click(card_id, buttons["Compact now"])
+                await withdrawal_and_reply(card_id, "Context compacted")
+            else:
+                await click(card_id, buttons["Dismiss this reminder"])
+                await withdrawal_and_reply(card_id, "Cache reminder dismissed")
+                await emit("second cache-owner ordinary question", 21)
+                second, second_buttons = await notice("answer 2")
+                assert second != card_id
+                await click(card_id, buttons["Dismiss this reminder"])
+                await emit("/status", 22)
+                await withdrawal_and_reply(second, "Usage")
+            await click(card_id, buttons["Dismiss this reminder"])
+            await emit("/quit", 23)
+            closing = await next_event()
+            assert closing[0] == "text" and "Closing native dialogue" in closing[2], closing
             return
         if mode == "model-confirmation-card":
             async def emit(text, identity):

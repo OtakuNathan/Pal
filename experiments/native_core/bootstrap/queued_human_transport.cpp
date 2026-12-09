@@ -371,7 +371,12 @@ public:
     } else if(found == cache_routes_.end() || found->second.route != route || found->second.withdraw_pending) return LocalDeliveryCode::wrong_route;
     auto ticket = next_ticket_;
     auto code = port_->submit_cache_notice({ticket, *route.correlation, route.reply_target, std::move(value)});
-    if(code != LocalDeliveryCode::ok) return code;
+    if(code != LocalDeliveryCode::ok) {
+      // A lost admission receipt is not evidence that no SDK effect
+      // escaped the language boundary. Fence the uncertain transport.
+      if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) fault();
+      return code;
+    }
     if(showing) cache_routes_.emplace(identity, CacheRoute{std::move(route)});
     else found->second.withdraw_pending = true;
     ++next_ticket_;

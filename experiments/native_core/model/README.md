@@ -1901,5 +1901,5 @@ callback can recheck a positive fractional second remaining. This
 outcome is evidence for an estimated human notice, not a cache hit or
 a keep-alive/Compact authorization. The separate economic keep-alive
 owner remains authoritative for paid actions. Scheduling, physical
-notice/card delivery and retirement are still separate from this
-Model lane projection.
+notice/card delivery and retirement belong to the installed Native
+Reminder owner, separate from this Model lane projection.

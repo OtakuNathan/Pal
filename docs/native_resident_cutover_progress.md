@@ -15017,3 +15017,65 @@ build/native-resident-cutover-direct/cache-notice-physical-{memcheck,import-base
 This is not a clean whole-process Valgrind gate. Actual installed
 timer scheduling, human domain claims and economic keep-alive
 remain open. No deployment or production activation.
+
+### Actual installed estimated Cache Reminder business owner
+
+The selected first-party declaration now mounts the estimated reminder
+owner in the real Native common resident. Ordinary human completion
+with a saved checkpoint retains an exact capable physical route; the
+Native owner observes the coherent Model settings/deadline only when
+idle and schedules both exact deadlines through the Resident FF timer
+owner. Pending human ingress wins over a new observation. Due
+notifications transfer receipts on the owner lane; the owner pump
+re-observes the exact anchor before publication. The existing generated
+CacheNotice lifetime remains the sole notice-transition authority;
+timer identities, query revision and physical receipt obligations
+are explicit payload guards. Busy retry uses the original expiry.
+
+User activity retires the generation. A matching scoped opaque human
+selection consumes one permit and reaches dismiss, typed persisted
+disable or the ordinary human manual Compact transaction; no timer
+can itself submit a model request. Policy/enablement changes
+re-evaluate the selected route while lead/minimum-only changes
+preserve the existing deadline and are checked at due time. Shutdown
+joins outstanding Model observation, FF timers and physical withdrawal
+before releasing the sink. A lost Portal admission is distinct from
+proved-absent, and an unknown physical show/withdraw marks the
+actual close unresolved. The installed human configuration
+presentation reports estimated_reminder/live for this mode.
+The fixed comparison graph is unchanged and paid keep-alive remains
+explicitly not mounted; the estimated owner makes no fallback
+economic decision.
+
+Actual installed private Telegram SDK dogfood covers dismiss and
+new activity invalidation, durable disable, expiry, exact human
+Compact, shutdown with a visible card, shutdown before the
+physical show receipt, and unknown physical delivery with explicit
+nonclean shutdown. All seven passed on the final artifact. The
+fixture caught a keyword-only SDK constructor issue and corrected
+the cache-card projection; successful compact now has a natural
+human text while preserving the exact socket diagnostic. Wider
+physical, Telegram and installed graph regression 134/134 before
+the final typed admission tightening; focused recheck 27/27,
+then final seven installed owner cases. Direct exception-disabled
+owner harness tests partial paired timer admission, stale queries,
+user-priority invalidation, unconfirmed admission, keep-alive
+nonadmission, settings rearm and genuine retry. Final focused CTest
+4/4. Generated CacheNotice/TimerTransfer relation conformance and
+actual TLC 14/14 (four positive, ten expected mutants). Strict
+132-file contract mypy, formal inventory and diff checks passed.
+
+Final pure C++ owner Valgrind is clean: all heap blocks freed,
+zero errors, only standard descriptors. Actual installed early-stop
+Telegram run under unsuppressed Valgrind also passed functionally:
+240 definite and 1584 possible bytes from pydantic_core/rpds,
+zero invalid access contexts; the independent ordinary installed
+Telegram baseline has 240 definite and 1664 possible bytes from the
+same dependencies. This remains a third-party whole-process memory
+gate, not a claim of zero total Python leaks. Logs in
+build/native-resident-cutover-direct/cache-reminder-mounted-*.log
+and cache-reminder-owner-final-memcheck.log. Final private
+Telegram 0.3.9 wheel passed the real provider artifact validator.
+No deployment, external provider request, or real Telegram send.
+Production source gate still refuses 18 old construction/effect
+sites; economic keep-alive and original full release gates remain.

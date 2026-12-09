@@ -15,6 +15,7 @@ struct CacheNoticeWithdraw {
   std::string identity;
 };
 using CacheNoticeProjection = std::variant<CacheNoticeCard, CacheNoticeWithdraw>;
+enum class CacheNoticeSubmission { accepted, absent, unconfirmed };
 inline constexpr std::string_view cache_notice_reason(CacheNoticeFallback value) noexcept {
   switch(value) {
   case CacheNoticeFallback::none:

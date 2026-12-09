@@ -164,6 +164,8 @@ channel::HumanFrame control_text(Json event) {
     }
     if(event["entries"].empty()) human += "\nNo model is available.";
     else human += "\nUse `/model <endpoint>` to inspect a target model, or `/model <endpoint> <effort>` to assess switching.";
+  } else if(name == "compacted") {
+    human = "Context compacted.";
   } else if(name == "effort_view") {
     human = "Thinking levels:";
     for(auto const& entry : event["entries"]) {

@@ -307,6 +307,10 @@ struct Drain {
 // A human channel can enter only normalized semantic bodies and explicit interruption
 // through this owner-loop capability. It is not a general Event or tool
 // dispatch port. Each closure is valid only until the service joins.
+struct CacheTimerAdmission {
+  Enqueue outcome;
+  std::uint64_t identity = 0;
+};
 struct HumanLoopIngress {
   std::function<Enqueue(UserInput)> offer;
   std::function<std::optional<Lease>()> current;
@@ -316,6 +320,9 @@ struct HumanLoopIngress {
   // Narrow loop-owner capability for the actual memory maintenance job.
   std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)> claim_memory;
   std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)> release_memory;
+  // Scoped local deadline offers; the resident allocates the identity.
+  std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)> cache_timer;
+  std::function<bool(std::uint64_t)> cancel_cache_timer;
 };
 class LoopService {
 public:

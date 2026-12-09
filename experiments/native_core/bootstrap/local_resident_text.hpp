@@ -70,6 +70,13 @@ struct LocalSidePort {
   std::function<Enqueue(DialogueTextDelivery, LocalSideDone)> begin;
   std::function<bool(std::string, std::string)> interrupt;
 };
+struct LocalCacheReminderPort {
+  std::function<void(bool)> pump;
+  std::function<bool()> observing, stopping;
+  std::function<void()> activity;
+  std::function<void(channel::UserRoute)> settled;
+  std::function<Enqueue(HumanInteractionSelection, channel::UserRoute, std::uint64_t, LocalCatalogueDone)> select;
+};
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -80,7 +87,7 @@ public:
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                           LocalTurnSettlementRender, ExternalChannelFactory = {}) noexcept;
+                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;
@@ -88,7 +95,7 @@ public:
   Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept override;
   Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept override;
   bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept override;
-  bool cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept override;
+  CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept override;
   void quiesce() noexcept override;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.

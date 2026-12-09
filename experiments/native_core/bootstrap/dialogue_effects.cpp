@@ -840,9 +840,9 @@ public:
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
     return on_owner() && sink_ && !active_ && !pending_ && !side_ && !catalogue_done_ && sink_->maintenance_notice(std::move(route), std::move(done));
   }
-  bool cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
-    if(!on_owner() || !sink_ || !done) return false;
-    if(std::holds_alternative<CacheNoticeCard>(value) && (active_ || pending_ || side_ || catalogue_done_)) return false;
+  CacheNoticeSubmission cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+    if(!on_owner() || !sink_ || !done) return CacheNoticeSubmission::absent;
+    if(std::holds_alternative<CacheNoticeCard>(value) && (active_ || pending_ || side_ || catalogue_done_)) return CacheNoticeSubmission::absent;
     // Withdrawal is a physical retirement obligation, even during a new turn.
     return sink_->cache_notice(std::move(route), std::move(value), std::move(done));
   }
@@ -993,7 +993,7 @@ bool DialogueTextEffects::stop_side(std::string binding, std::string message) no
 bool DialogueTextEffects::maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
   return impl_->maintenance_notice(std::move(route), std::move(done));
 }
-bool DialogueTextEffects::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
+CacheNoticeSubmission DialogueTextEffects::cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
   return impl_->cache_notice(std::move(route), std::move(value), std::move(done));
 }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }

@@ -379,8 +379,8 @@ public:
   bool cache_notice_capable() const noexcept override { return cache_notice_; }
   LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
     if(!cache_notice_) return LocalDeliveryCode::wrong_route;
-    auto result = checked(-1, [&] { return portal::call_submit_cache_notice(cache_, ticket_, std::move(value)); });
-    return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
+    auto result = checked(-2, [&] { return portal::call_submit_cache_notice(cache_, ticket_, std::move(value)); });
+    return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : result == -1 ? LocalDeliveryCode::wrong_route : LocalDeliveryCode::io;
   }
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
     if(!sleep_notice_) return LocalDeliveryCode::wrong_route;

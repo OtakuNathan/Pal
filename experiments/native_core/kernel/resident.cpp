@@ -2381,7 +2381,14 @@ private:
             [this](ControlLease owner, ReceiptSink<ControlReleaseDisposition> done) {
               if(active_owner_ != this || owner.kind != ControlWorkKind::memory_maintenance) return Enqueue::invalid;
               return release_control({owner, std::move(done)});
-            }};
+            },
+            [this](std::uint64_t delay, ReceiptSink<TimerReceipt> done) {
+              if(active_owner_ != this || !done || last_timer_id_ == std::numeric_limits<std::uint64_t>::max()) return CacheTimerAdmission{Enqueue::closed};
+              const auto identity = last_timer_id_ + 1;
+              auto result = schedule_timer({identity, delay, std::move(done)});
+              return CacheTimerAdmission{result, result == Enqueue::queued ? identity : 0};
+            },
+            [this](std::uint64_t identity) { return active_owner_ == this && cancel_timer_owner(identity); }};
   }
 
   void run() {

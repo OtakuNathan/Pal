@@ -233,7 +233,7 @@ class MemoryCards:
         if len(mapping) != 3:
             raise _bad()
         labels = ("Compact now", "Dismiss this reminder", "Disable reminders")
-        buttons = [InlineKeyboardButton(label, callback_data=data) for label, data in zip(labels, mapping, strict=True)]
+        buttons = [InlineKeyboardButton(text=label, callback_data=data) for label, data in zip(labels, mapping, strict=True)]
         kwargs: dict[str, Any] = {"chat_id": scope[0]}
         if scope[1] is not None:
             kwargs["message_thread_id"] = scope[1]

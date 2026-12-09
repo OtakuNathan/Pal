@@ -1,5 +1,6 @@
 #include "resident_bootstrap.hpp"
 #include "installed_language_plan.hpp"
+#include "cache_reminder_owner.hpp"
 #include <filesystem>
 #include "../history/l3_directory.hpp"
 #include "local_resident_text.hpp"
@@ -110,6 +111,8 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
   bool side_active_ = false;
+  std::unique_ptr<cache_notice::Owner> cache_owner_;
+  bool cache_stop_wait_ = false;
 
   std::optional<LocalResidentChannelReport> effect_close_deferred_;
 
@@ -140,7 +143,14 @@ class CommonTextService final : public LoopService {
     if(auto* handoff = std::get_if<DialogueHandoffReport>(&reply); handoff && handoff->compact) return std::move(handoff->compact->proposal);
     return {};
   }
-  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive) {
+  static void cache_presentation(Json& value, bool mounted) {
+    if(mounted && value.is_object() && value.contains("state") && value["state"].is_object() && value["state"].value("mode", std::string{}) == "reminder" &&
+       value.contains("timer_owner")) {
+      value["activation"] = "live";
+      value["timer_owner"] = "estimated_reminder";
+    }
+  }
+  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool cache_mounted = false) {
     std::optional<HumanModelChoice> card;
     bool compact = false;
     if(interactive)
@@ -149,7 +159,8 @@ class CommonTextService final : public LoopService {
         compact = advice->compact;
       }
     std::vector<DisplayEvent> events;
-    auto output = [&events](DisplayKind kind, Json body) {
+    auto output = [&events, cache_mounted](DisplayKind kind, Json body) {
+      if(body.value("event", std::string{}) == "cache_policy") cache_presentation(body, cache_mounted);
       events.push_back({kind, std::move(body)});
       return true;
     };
@@ -257,8 +268,14 @@ class CommonTextService final : public LoopService {
             if(mount.provider != roster->provider && exact_review_mount(mount.provider, mount.membership))
               roster->mounted_declarations.push_back(mount.provider);
         }
+    if(cache_owner_)
+      if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&reply); observed && observed->configuration.storage &&
+                                                                                     observed->configuration.storage.extent == m::settings::Extent::committed &&
+                                                                                     observed->configuration.previous && observed->configuration.current)
+        cache_owner_->changed(*observed->configuration.previous, *observed->configuration.current);
     auto done = std::exchange(configuration_done_, {});
     auto response = configuration_response(std::move(reply));
+    if(response.value("ok", false) && response.contains("result")) cache_presentation(response["result"], bool(cache_owner_));
     if(notice && response.value("ok", false) && response.contains("result") && response["result"].value("status", std::string{}) == "ok")
       response["result"]["message"] = "切换记忆后端将触发 Pal 睡眠。睡眠期间暂不接收新对话，完成切换后会恢复。";
     else if(notice) {
@@ -705,7 +722,7 @@ class CommonTextService final : public LoopService {
                         std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool cache_idle,
                         LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
-    if(configuration_done_) return Enqueue::full;
+    if(configuration_done_ || (cache_owner_ && cache_owner_->observing())) return Enqueue::full;
     configuration_done_ = std::move(done);
     if(provider || memory_provider_query(query)) {
       if(!provider || patch || refresh || swap || query != provider_method(provider->action)) finish_configuration(ConfigurationUnavailable{});
@@ -734,7 +751,9 @@ class CommonTextService final : public LoopService {
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
-    if(continuation_ || configuration_done_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::full;
+    if(continuation_ || configuration_done_ || (cache_owner_ && cache_owner_->observing()) ||
+       (resident_view_ && resident_view_().barriers.contains("memory_maintenance")))
+      return Enqueue::full;
     auto interactive = line.interactive;
     auto step = host_->begin_text_control(*ticket_, std::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
@@ -749,7 +768,7 @@ class CommonTextService final : public LoopService {
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }
       auto proposal = take_proposal(reply->reply);
-      done({control_frames(std::move(*reply), interactive), std::move(proposal)});
+      done({control_frames(std::move(*reply), interactive, bool(cache_owner_)), std::move(proposal)});
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(std::move(step));
@@ -768,7 +787,12 @@ class CommonTextService final : public LoopService {
           auto recipe = std::move(final.recipe);
           auto generation = final.catalogue_generation;
           auto proposal = take_proposal(final.reply);
-          auto frames = control_frames(std::move(final), interactive);
+          if(cache_owner_)
+            if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&final.reply);
+               observed && observed->configuration.storage && observed->configuration.storage.extent == m::settings::Extent::committed &&
+               observed->configuration.previous && observed->configuration.current)
+              cache_owner_->changed(*observed->configuration.previous, *observed->configuration.current);
+          auto frames = control_frames(std::move(final), interactive, bool(cache_owner_));
           return DialogueControlPublication{
               std::move(recipe), generation,
               [done = std::move(done), frames = std::move(frames), proposal = std::move(proposal)](std::optional<DialogueCode> failed) mutable {
@@ -790,6 +814,56 @@ class CommonTextService final : public LoopService {
     return admitted;
   }
 
+  bool cache_ready() noexcept {
+    if(!resident_view_ || side_active_ || review_active_ || continuation_ || configuration_done_ || swap_busy()) return false;
+    auto view = resident_view_();
+    return view.serving && !view.quiescing && !view.pending_users && admission(view, TurnKind::chat) == Admission::eligible;
+  }
+  Enqueue cache_observe(std::function<void(std::optional<m::HostCacheConfigurationObservation>)> done) {
+    if(!cache_ready() || !done) return Enqueue::full;
+    return effects_.catalogue(CatalogueControlInput{m::cache_configuration::Command{}},
+                              [done = std::move(done)](CatalogueControlResult result, DialogueEpochResult) mutable -> CatalogueControlProgress {
+                                std::optional<m::HostCacheConfigurationObservation> value;
+                                if(auto* step = std::get_if<DialogueStep>(&result))
+                                  if(auto* receipt = std::get_if<DialogueControlReceipt>(step))
+                                    if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&receipt->value)) value.emplace(std::move(*observed));
+                                return DialogueControlPublication{
+                                    KeepDialogueRecipe{}, {}, [done = std::move(done), value = std::move(value)](std::optional<DialogueCode> failed) mutable {
+                                      done(failed ? std::nullopt : std::move(value));
+                                    }};
+                              });
+  }
+  void cache_tick(bool idle) {
+    if(!cache_owner_) return;
+    cache_owner_->pump(idle && cache_ready());
+    if(cache_stop_wait_ && cache_owner_->drained()) {
+      cache_stop_wait_ = false;
+      cache_owner_clean = cache_owner_->clean();
+      effects_.quiesce([this] { finish_effect_shutdown(); });
+    }
+  }
+  Enqueue cache_selection(HumanInteractionSelection selection, channel::UserRoute route, std::uint64_t scope, LocalCatalogueDone done) {
+    if(!cache_owner_ || !done) return Enqueue::invalid;
+    auto claim = cache_owner_->claim(std::move(route), std::move(selection.id), std::move(selection.token));
+    if(!claim) return Enqueue::invalid;
+    if(!host_ || !ticket_ || !host_->retire_text_advice(*ticket_, scope) || !effects_.retire_reset_offer()) return Enqueue::invalid;
+    if(*claim == cache_notice::Action::compact) return catalogue(HumanLine{"/compact", scope, {}, false}, std::move(done));
+    if(*claim == cache_notice::Action::dismiss) {
+      done({{channel::TextDelta{"Cache reminder dismissed."}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}, {}});
+      return Enqueue::queued;
+    }
+    m::cache_configuration::Patch patch;
+    patch.enabled = false;
+    return configuration(ConfigurationQuery::cache_configure, std::move(patch), {}, {}, {}, true,
+                         [done = std::move(done)](Json response, std::function<void(bool)> notice) mutable {
+                           if(notice) notice(false);
+                           if(response.value("ok", false))
+                             done({{channel::TextDelta{"Compaction reminders before cache expiry are disabled."},
+                                    channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}},
+                                   {}});
+                           else done({{channel::PresentationFailure{channel::FailureKind::terminal, "Could not disable cache reminders."}}, {}});
+                         });
+  }
   void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet,
                            std::unique_ptr<memory::swap_facet::Operation> generation_facet, std::string unavailable) {
     if(!observed || !observed->scanned_jobs) return;
@@ -890,6 +964,7 @@ public:
   bool joined = false;
   bool channel_directory_closed = true;
   bool language_retired = true;
+  bool cache_owner_clean = true;
   std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
@@ -959,6 +1034,7 @@ public:
         review_lineages_ = language_->reviews;
       }
     }
+    const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
                                            std::move(admitted), std::move(owners));
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
@@ -1130,11 +1206,34 @@ public:
         });
     stop_ = ingress.stop;
     resident_view_ = ingress.view;
+    LocalCacheReminderPort cache_port;
+    if(cache_selected) {
+      if(!ingress.cache_timer || !ingress.cancel_cache_timer) return false;
+      cache_owner_ = std::make_unique<cache_notice::Owner>(
+          ingress.cache_timer, ingress.cancel_cache_timer,
+          [this](std::function<void(std::optional<m::HostCacheConfigurationObservation>)> done) { return cache_observe(std::move(done)); },
+          [this](channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) {
+            return effects_.cache_notice(std::move(route), std::move(value), std::move(done));
+          },
+          [this](std::string diagnostic) { report({{"event", "cache_reminder_diagnostic"}, {"diagnostic", std::move(diagnostic)}}); });
+      cache_port = LocalCacheReminderPort{[this](bool idle) { cache_tick(idle); },
+                                          [this] { return cache_owner_ && cache_owner_->observing(); },
+                                          [this] { return cache_owner_ && cache_owner_->stopping(); },
+                                          [this] {
+                                            if(cache_owner_) cache_owner_->activity();
+                                          },
+                                          [this](channel::UserRoute route) {
+                                            if(cache_owner_) cache_owner_->settled(std::move(route));
+                                          },
+                                          [this](HumanInteractionSelection selection, channel::UserRoute route, std::uint64_t scope, LocalCatalogueDone done) {
+                                            return cache_selection(std::move(selection), std::move(route), scope, std::move(done));
+                                          }};
+    }
     generation_background_ = std::make_unique<swap_work::GenerationBackground>(
         loop, root_, ingress.claim_memory, ingress.release_memory,
         [this] {
-          return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && resident_view_ && resident_view_().serving &&
-                 !resident_view_().quiescing;
+          return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
+                 resident_view_ && resident_view_().serving && !resident_view_().quiescing;
         },
         [this] { return !resident_view_ || resident_view_().quiescing; },
         [this](channel::UserRoute route, swap_work::GenerationBackground::Notice done) {
@@ -1175,7 +1274,7 @@ public:
                   LocalConfigurationDone done) {
              return configuration(query, std::move(patch), std::move(refresh), std::move(swap), std::move(provider), idle, std::move(done));
            },
-           terminal_frames, std::move(external_factory_))) {
+           terminal_frames, std::move(external_factory_), std::move(cache_port))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
@@ -1276,6 +1375,7 @@ public:
       } else host_close = host_->close();
       host_.reset();
     }
+    cache_owner_.reset();
     joined = true;
   }
   void shutdown() noexcept override {
@@ -1289,7 +1389,11 @@ public:
       }
     stop_ = {};
     if(attached_) {
-      effects_.quiesce([this] { finish_effect_shutdown(); });
+      if(cache_owner_) {
+        cache_owner_->stop();
+        cache_stop_wait_ = true;
+        cache_tick(false);
+      } else effects_.quiesce([this] { finish_effect_shutdown(); });
       return;
     }
     join_host({});
@@ -1335,14 +1439,15 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   trace.wait();
   auto drained = resident->stop_and_join();
   if(!service.joined || !drained.clean || !service.channel_close.closed || !service.channel_directory_closed || !service.language_retired ||
-     !service.host_close.controls_closed || !service.host_close.dialogue.closed || service.signal_cleanup || !service.host_close.lease.ok() ||
-     !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory || service.unresolved_control) {
+     !service.cache_owner_clean || !service.host_close.controls_closed || !service.host_close.dialogue.closed || service.signal_cleanup ||
+     !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory || service.unresolved_control) {
     service.report({{"event", "error"},
                     {"stage", "common_resident_close"},
                     {"drain_clean", drained.clean},
                     {"channel_closed", service.channel_close.closed},
                     {"channel_directory_closed", service.channel_directory_closed},
                     {"language_retired", service.language_retired},
+                    {"cache_owner_clean", service.cache_owner_clean},
                     {"remaining_hubs", service.remaining_hubs},
                     {"configuration_closed", service.channel_close.configuration_closed},
                     {"configuration_failure", service.channel_close.configuration_failure},

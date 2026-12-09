@@ -1722,13 +1722,15 @@ resident local configuration socket and both CLI clients use this
 command through the existing Dialogue Control receipt. The fixed
 cache patch never enters a model/tool invocation. The independent
 host explicitly refuses during a human exchange instead of reentering
-a pending Dialogue ticket. It reports `activation: on_start` and
-`timer_owner: not_mounted`, because the independent timer owner is
-not yet integrated; the settings write itself is durable and
-immediately observable. Arbitrary-width values remain supported
+a pending Dialogue ticket. The settings-only comparison graph and
+the unmounted economic keep-alive mode report `activation: on_start`
+and `timer_owner: not_mounted`. The installed estimated Reminder
+mode reports live activation and its actual mounted timer owner;
+the settings write is durable and immediately observable. Arbitrary-width values remain supported
 offline; local MsgPack presentation has the existing bounded integer
 domain and refuses unrepresentable values, preserving commit extent.
-The actual independent reminder timer remains a separate obligation.
+The actual installed estimated timer and the separate economic
+keep-alive obligation are described below.
 
 The trusted human command registry also declares
 `/cache_policy [reminder|keep-alive]`. No arguments produce the
@@ -1737,8 +1739,8 @@ persisted patch, through the existing generated human Catalogue
 continuation and Model Control lane. Malformed arguments refuse
 without issuing a command. The joined receipt confirms the storage
 extent and requested mode; settings and observation presentation are
-shared with the configuration socket. It reports the unmounted
-timer explicitly, not a live keep-alive or reminder promise. This
+shared with the configuration socket. It reports actual timer
+mounting explicitly, not a live paid keep-alive promise. This
 command is never a model tool or part of the frozen prompt.
 
 For actual installed composition, an exact enabled first-party
@@ -1748,7 +1750,9 @@ publishes none of them. An enabled but incompatible declaration
 refuses startup. The fixed comparison graph continues to expose the
 settings-only fixture. Offline settings remain supported in either
 case; active configuration cannot fall back to an offline write.
-This selects configuration, not the separate reminder timer owner.
+The exact installed declaration also selects the estimated Reminder
+owner, while the fixed comparison graph retains its settings-only
+behavior.
 
 ### Scoped human confirmation lifecycle
 
@@ -2777,7 +2781,8 @@ withdrawal explicitly survives as a diagnostic. The separate actual
 FF timer fixture exercises a late synthetic physical receipt after
 cancellation. Verify the generated relation and the safety model via
 `spec/check_cache_notice.py` (pinned Jacquard and TLC jar).
-This owner is not yet mounted in the installed human composition.
+The installed estimated-reminder composition mounts this owner
+only for the exact enabled Cache Reminder declaration. See below.
 
 ### Fixed physical cache notice contribution (physical image ABI 18)
 
@@ -2799,3 +2804,31 @@ The ordinary `/control` catalogue now traverses exactly the same
 selected command declarations used to mount the native registry.
 The absence of an optional cache or Memory command does not change
 the identity/order checks for the remaining commands.
+
+### Installed estimated cache-reminder owner
+
+An enabled exact first-party Cache Reminder declaration selects the
+native estimated policy owner. The local human adapter preserves
+only the exact capable ordinary route after its saved turn, then
+the owner reads the coherent Model settings/deadline receipt when
+idle. The resident's existing FF timer registry allocates the two
+actual identities. Due callbacks transfer receipts; the owner pump
+re-observes the exact Model anchor before the fixed physical show.
+Human activity invalidates the current generation, and old physical
+receipts retain their withdrawal obligation until they join. The
+local admission pump defers human work only while that short
+read-only Model observation is outstanding; already buffered human
+input has priority over a new read or show.
+
+The three opaque human selections consume one exact scoped permit:
+dismiss, typed durable disable, or the existing human manual Compact
+transaction. The owner never submits a model request because a
+reminder timer fired. A policy or enablement change invalidates/reassesses
+the existing selected route; lead/minimum-only changes are rechecked
+at the existing deadline; cold startup alone does not recreate a
+prior notification. Shutdown stops admission and joins both timers,
+Model observation and any physical withdrawal before detaching the
+sink. The configuration presentation reports `timer_owner:
+estimated_reminder` and live activation for the installed reminder
+mode. Automatic economic keep-alive is deliberately not claimed as
+mounted by this owner.
