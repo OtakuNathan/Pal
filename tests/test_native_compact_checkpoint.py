@@ -246,13 +246,13 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
             policy = review.state_policy
             assert isinstance(policy, NativeReviewStatePolicy)
             normalizer = review.normalizer
-            owner = policy._owner
+            owner = review.store._owner
             calls = []
 
             class Observed:
-                def create(self, batch, provider, source, route, candidates, legacy):
-                    calls.append(legacy)
-                    return owner.create(batch, provider, source, route, candidates, legacy)
+                def coordinate(self, command, facet):
+                    calls.append((command[0], command[8]))
+                    return owner.coordinate(command, facet)
 
                 def __getattr__(self, name):
                     return getattr(owner, name)
@@ -261,7 +261,12 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
                 def normalize(self, *args):
                     pytest.fail("native review staged candidate normalization in Python")
 
-            policy._owner = Observed()
+            class ForbiddenPolicy:
+                def create(self, *args):
+                    pytest.fail("native review re-entered Python stage orchestration")
+
+            review.store._owner = Observed()
+            policy._owner = ForbiddenPolicy()
             normalizer._owner = ForbiddenNormalizer()
             route = ControlRoute("local", "socket", {"session_id": "fixture"})
             candidates = checkpoint()["memory_candidates"]
@@ -269,7 +274,7 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
                 guard.setattr(memory.review_storage, "connection",
                               lambda **_: pytest.fail("native review entered portable catalog connection"))
                 staged = review.stage(MemoryProposalBatch("native-review", tuple([None, *candidates]), {}), route)
-            assert calls == [False]
+            assert calls == [(0, False)]
             assert staged["status"] == "reviewing"
             assert len(staged["drafts"]) == 1
             assert staged["diagnostics"] == ["memory_candidates[0]:invalid_object", "memory_candidates[1]:invalid_object",

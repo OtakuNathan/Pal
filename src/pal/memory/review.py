@@ -6,12 +6,24 @@ from dataclasses import asdict
 
 from pal.control.contracts import ControlRoute
 from pal.foundation import utc_now
-from pal.memory.contracts import L3BatchCommitRequest, L3ReviewProviderPort
+from pal.memory.contracts import L3BatchCommitRequest, L3CommitRequest, L3ProviderPort, L3ReviewProviderPort
+from pal.memory.native_review_store import NativeReviewStore, FacetRequest, FacetReply
+from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.mutations import content_hash
 from pal.memory.proposals import MemoryProposalBatch
 from pal.memory.review_store import ReviewRecord
 from pal.memory.review_presentation import _batch_failure_notice, editable_fields
 from pal.memory.review_state import ReviewState, ReviewStatePolicy
+
+
+def _review_port(provider: L3ProviderPort | None) -> L3ReviewProviderPort | None:
+    if provider is None:
+        return None
+    try:
+        return provider.review_port
+    except AttributeError:
+        # An older extension without the declared port is unsupported.
+        return None
 
 
 class MemoryReviewService:
@@ -21,6 +33,47 @@ class MemoryReviewService:
         self.state_policy: ReviewStatePolicy = memory.review_state_policy
         self.storage = storage
         self.store = memory.review_store_factory(storage)
+
+    def _facet(self, validate_source=None):
+        # The existing selected provider and source-verifier are extension
+        # effects only; the native coordinator owns when they are invoked.
+        selected: L3ReviewProviderPort | None = None
+
+        def invoke(request: FacetRequest) -> FacetReply:
+            nonlocal selected
+            kind, identity, batch, source, rows, refs = request
+            def response(code, *, digest="", references="", result="", status="", diagnostic=""):
+                return code, digest, references, result, status, diagnostic
+            try:
+                if kind != 2 or selected is None:
+                    provider = self.memory._resolve_l3_provider()
+                    port = _review_port(provider)
+                    if provider is None or provider.provider_id != identity or port is None:
+                        if kind == 0:
+                            return response(1)
+                        return response(2, diagnostic="The original memory provider is unavailable or does not support atomic batch commits.")
+                else:
+                    port = selected
+                if kind == 0:
+                    receipt = port.read_batch_receipt(batch)
+                    return response(1) if receipt is None else response(0, digest=receipt.request_hash, references=receipt.results_json)
+                if kind == 1:
+                    if not callable(validate_source) or not validate_source(json.loads(source)):
+                        return response(2, diagnostic="The proposal source is invalid or cannot currently be verified; nothing was submitted.")
+                    selected = port
+                    return response(0)
+                if kind == 2:
+                    result = port.commit_review_batch(L3BatchCommitRequest(batch, tuple(L3CommitRequest(**row) for row in json.loads(rows))), refs)
+                    body = asdict(result)
+                    return response(0, references=json.dumps([item.document_id for item in result.results], ensure_ascii=False),
+                                    result=json.dumps(body, ensure_ascii=False), status=result.status,
+                                    diagnostic="" if result.status == "ok" else _batch_failure_notice(body))
+                return response(3, diagnostic="Invalid memory review provider operation")
+            except ValueError as error:
+                return response(2, diagnostic=diagnostic_reason(str(error)) or "Memory review provider refused")
+            except Exception as error:
+                return response(3, diagnostic=diagnostic_reason(str(error)) or "Memory review provider receipt unavailable")
+        return invoke
 
     def close(self) -> None:
         self.store.close()
@@ -38,6 +91,11 @@ class MemoryReviewService:
         if route is None:
             raise ValueError("Memory proposal has no delivery route.")
         source = dict(proposal.source)
+        if isinstance(self.store, NativeReviewStore):
+            state, _ = self.store.coordinate(0, proposal.batch_id, self._facet(),
+                provider=self.memory.l3_selector.active_provider_id, source=source,
+                route=route, candidates=proposal.candidates, flag=legacy)
+            return state
         digest = content_hash({"candidates": proposal.candidates, "source": source})
         batch_id = "mr_" + content_hash(proposal.batch_id)[:20]
         with self.store.operation() as operation, operation.transaction() as db:
@@ -63,6 +121,9 @@ class MemoryReviewService:
         self.state_policy.check_owner(state, route)
 
     def get(self, batch_id, route, *, resume=False):
+        if isinstance(self.store, NativeReviewStore):
+            state, _ = self.store.coordinate(1, batch_id, self._facet(), route=route, flag=resume)
+            return state
         with self.store.operation() as operation, operation.transaction() as db:
             if not batch_id:
                 states = [json.loads(row.state_json) for row in db.list()]
@@ -85,7 +146,7 @@ class MemoryReviewService:
         provider = self.memory._resolve_l3_provider()
         if provider is None or not self.state_policy.matches_provider(state, provider.provider_id):
             return state
-        port: L3ReviewProviderPort | None = getattr(provider, "review_port", None)
+        port: L3ReviewProviderPort | None = _review_port(provider)
         if port is None:
             return state
         receipt = port.read_batch_receipt(state["batch_id"])
@@ -95,6 +156,9 @@ class MemoryReviewService:
         return state
 
     def apply(self, batch_id, args, route):
+        if isinstance(self.store, NativeReviewStore):
+            state, _ = self.store.coordinate(2, batch_id, self._facet(), route=route, args=args)
+            return state
         with self.store.operation() as operation, operation.transaction() as db:
             state = self._read(db, batch_id)
             self._check_owner(state, route)
@@ -108,6 +172,9 @@ class MemoryReviewService:
             return state
 
     def commit(self, batch_id, *, validate_source=None):
+        if isinstance(self.store, NativeReviewStore):
+            state, status = self.store.coordinate(3, batch_id, self._facet(validate_source))
+            return {"status": status, **state["result"]}
         with self.store.operation() as operation:
             with operation.transaction() as db:
                 state = self._read(db, batch_id)
@@ -119,7 +186,7 @@ class MemoryReviewService:
                 requests = batch.requests
                 self.state_policy.check_submission(state, batch.digest)
             provider = self.memory._resolve_l3_provider()
-            port: L3ReviewProviderPort | None = getattr(provider, "review_port", None)
+            port: L3ReviewProviderPort | None = _review_port(provider)
             if port is None or provider is None or not self.state_policy.matches_provider(state, provider.provider_id):
                 raise ValueError("The original memory provider is unavailable or does not support atomic batch commits.")
             if batch.requires_source_validation:

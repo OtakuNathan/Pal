@@ -1,5 +1,5 @@
 #pragma once
-#include "../history/review_store_lane.hpp"
+#include "../history/review_coordinator.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
@@ -20,6 +20,7 @@ public:
     Unlock unlock;
     lane_.reset();
   }
+  template <class Callback>::pal::native_v1::memory::review_coordinator::Receipt coordinate(::pal::native_v1::memory::review_coordinator::Command, Callback&);
   ::pal::native_v1::memory::review::Status status() const { return lane_->status(); }
   ::pal::native_v1::memory::review::Reply apply(::pal::native_v1::memory::review::Command value) {
     Unlock unlock;

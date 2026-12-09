@@ -876,6 +876,9 @@ BEGIN_CLASS(pal_live, MemoryReviewStore)
     BEGIN_MEMBER_CALLABLE_GROUP(apply)
         DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review::Reply, ::pal::native_v1::memory::review::Command)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(coordinate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_coordinator::Receipt, ::pal::native_v1::memory::review_coordinator::Command, CALLABLE(review_effect_facet))
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CLASS(pal_live, MemoryReviewState)

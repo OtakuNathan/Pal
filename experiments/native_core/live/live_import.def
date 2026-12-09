@@ -1,2 +1,8 @@
 #include "execution_file_scope_import.def"
 #include "embedding_resume_import.def"
+
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+BEGIN_CALLABLE_GROUP(review_effect_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::review_coordinator::FacetReply, ::pal::native_v1::memory::review_coordinator::FacetRequest)
+END_CALLABLE_GROUP
+#endif

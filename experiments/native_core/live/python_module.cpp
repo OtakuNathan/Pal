@@ -1052,6 +1052,8 @@ namespace portal::pal_live {
 #include "compact_checkpoint_converters.hpp"
 #include "review_store_converters.hpp"
 #include "review_state_converters.hpp"
+#include "review_coordinator_converters.hpp"
+#include "review_coordinator_binding.inc"
 #endif
 
 #include <exception>
@@ -1884,6 +1886,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_REVIEW_COORDINATOR_ENABLED", payload_enabled ? 1 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STATE_ENABLED", payload_enabled ? 5 : 0) != 0 ||
        PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||

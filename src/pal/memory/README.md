@@ -63,6 +63,18 @@ separately from actual backend readiness. The selected resident L3
 provider and live maintenance interface remain their own owner
 contracts.
 
+The selected Native Review store also binds coordinator ABI 1. Actual
+stage, pending selection/resume, candidate decisions, submission admission,
+provider receipt reconciliation and durable settlement enter one C++
+operation owner via Portal. The old Python transaction/state-policy
+orchestration remains only in the portable store path. The scoped provider
+facet carries receipt lookup, original-source verification and the existing
+source-aware atomic commit port. It does not decide approval, replay or
+transaction ordering. The same generated operation/transaction and review
+state relations govern the standalone coordinator. The independent local
+human runtime still needs its authenticated review ingress and provider
+composition; the transitional Python facade is not that composition.
+
 Memory Review's native request-batch contract (ABI 5) owns the accepted
 provider rows, exact legacy digest, source-verification requirement and
 typed source-reference list. Source dependency *presence*, including a

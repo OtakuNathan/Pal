@@ -1225,6 +1225,18 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_options(native_review_state_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_review_state_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
             add_test(NAME native_review_state_test COMMAND native_review_state_driver)
+            if(TARGET pal_native_cold_restore AND TARGET pal_native_legacy_display AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_LEASE_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY)
+                add_executable(native_review_coordinator_driver
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/review_coordinator_driver.cpp)
+                target_include_directories(native_review_coordinator_driver PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include
+                    ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+                target_link_libraries(native_review_coordinator_driver PRIVATE pal_native_cold_restore
+                    pal_native_legacy_display nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+                target_compile_options(native_review_coordinator_driver PRIVATE -UNDEBUG -fno-exceptions)
+                target_compile_definitions(native_review_coordinator_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+                add_test(NAME native_review_coordinator_test COMMAND native_review_coordinator_driver)
+            endif()
             add_executable(native_turn_table_noexcept_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_table_driver.cpp)
             if(TARGET pal_native_cold_restore)

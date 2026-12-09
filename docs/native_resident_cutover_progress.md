@@ -11153,3 +11153,66 @@ compact diagnostics and extension/Bunshin log notification are not
 claimed migrated by this change. The production source gate still
 identifies 18 old Owner sites. No production activation, provider
 network use, push or remote CI.
+
+### Actual Native Memory Review business coordinator
+
+The selected Native review store now requires coordinator ABI 1 in
+addition to its existing storage ABI 2. The actual MemoryReviewService
+stage, pending selection, get/resume, apply/submit and commit operations
+enter the same C++ coordinator linked into the exception-disabled
+standalone driver. Native owns the canonical proposal hash, stable
+batch identity, exact route comparison, current durable revision,
+candidate decision and authorization digest, provider lookup ordering,
+source verification requirement, transaction settlement and replay of
+an already committed receipt. It uses the existing FF SQLite owner and
+generated operation/transaction/ReviewState relations. There is no new
+state topology or duplicate provider mutation path.
+
+The narrow Portal facet conveys the existing selected provider's
+receipt lookup, original source verification, and source-aware batch
+commit. It preserves the exact port across verification and submission,
+retains the provider's failure notice and distinguishes refused from
+unavailable callback results at the Python boundary. It cannot approve
+a batch, bypass the provider's forgotten-source fence, or decide to
+retry. The original Python helpers remain for the explicit portable
+store, not as a fallback for a failed Native operation. Legacy payload
+and channel presentation conversion remain facade responsibilities.
+The scoped C++ caller releases the interpreter during native storage
+work; only the synchronous provider facet reenters it.
+
+The actual rich Release Portal edge rebuilt, and the independent
+exception-disabled, Lease-checked coordinator driver compiled.
+226 focused actual review, native store/state, Memory, catalogue,
+maintenance and actual bootstrap regressions passed; one portable
+parameter intentionally skips the Native-only ownership test.
+The new tests forbid all former Python state/transaction/digest
+orchestration during actual stage through commit. Native crash-after-
+provider-commit tests now inject an actual SQLite settlement failure
+rather than hooking the retired Python save helper; durable recovery
+checks mismatching receipt hash refusal, no repeated provider write,
+and the existing forgotten-source check. Exact route refusal, busy
+provider, authorized source validation and wide opaque source roundtrip
+are exercised by the standalone driver and real provider fixtures.
+Three native Review CTests passed. 22 selected architecture checks and
+mypy (125 source files) passed. The new Review facade contains no dynamic
+access probes; the repository-wide unrelated reflection baseline is
+still not clean. Actual generated relation checks and TLC passed six
+positive models and nineteen expected mutant counterexamples (eight
+ReviewState and eleven Store/Operation mutants); no new topology.
+
+The standalone coordinator passed Valgrind with zero definite,
+indirect or possible loss and zero access errors (200 bytes of the
+existing Lease registry reachable). The actual isolated CPython/Portal
+coordinator ran one and 32 complete scoped callback lifetimes under
+unsuppressed Memcheck: both reported zero definite, indirect or possible
+loss and zero errors; every callback returned to its initial reference
+count and was collectible. These are minimal callback tests, not a
+whole-process certification of the separate third-party provider
+runtime. Logs: `build/native-resident-cutover-direct/review-coordinator-*`
+and `build/native-resident-cutover-full/review-coordinator-callback-*`.
+
+Native now owns the core Review business operation, but the complete
+independent Resident still lacks the authenticated Memory Review
+channel ingress and selected live provider composition. The production
+source gate still identifies 18 old Owner sites, and the full run
+admission remains open. No push, remote CI, or live activation.

@@ -247,3 +247,50 @@ def test_native_review_operation_lost_receipts_never_release_another_owner(facto
     finally:
         store._owner = owner
         store.close()
+
+
+def test_scoped_native_review_facet_is_collectible(factory):
+    import gc
+    import sys
+    import weakref
+    from pal.control.contracts import ControlRoute
+
+    store = factory(None)
+    route = ControlRoute("local", "socket", {"chat_id": "test"})
+    candidate = {"kind": "fact", "title": "Preference", "summary": "Use explicit types",
+                 "source_excerpt": "Use explicit types", "topics": ["engineering"]}
+
+    class Facet:
+        def __init__(self):
+            self.actions = []
+
+        def __call__(self, request):
+            action, provider, batch, source, rows, refs = request
+            self.actions.append(action)
+            assert provider == "fixture"
+            if action == 0:
+                return 1, "", "", "", "", ""
+            assert action == 2
+            return 0, "", '["doc"]', '{"status":"ok","results":[]}', "ok", ""
+
+    try:
+        for index in range(32):
+            facet = Facet()
+            pin = weakref.ref(facet)
+            count = sys.getrefcount(facet)
+            state, _ = store.coordinate(0, f"proposal-{index}", facet, provider="fixture",
+                                        source={}, route=route, candidates=[candidate])
+            batch = state["batch_id"]
+            state, _ = store.coordinate(2, batch, facet, route=route,
+                                        args={"decision": "accept", "revision": state["revision"], "candidate_id": "c1"})
+            state, _ = store.coordinate(2, batch, facet, route=route,
+                                        args={"decision": "submit", "revision": state["revision"]})
+            state, status = store.coordinate(3, batch, facet)
+            assert status == "ok" and state["status"] == "completed"
+            assert facet.actions == [0, 2]
+            assert sys.getrefcount(facet) == count
+            del facet
+            gc.collect()
+            assert pin() is None
+    finally:
+        store.close()

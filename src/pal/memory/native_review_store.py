@@ -4,10 +4,13 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from uuid import uuid4
-from typing import TYPE_CHECKING, Iterator, Protocol, cast
+from typing import TYPE_CHECKING, Iterator, Protocol, Callable, Any, cast
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.memory.review_store import ReviewOperation, ReviewRecord, ReviewTransaction
+from pal.memory.native_review_state import Action, _action, _json, _state
+from pal.foundation import utc_now
+from dataclasses import asdict
 
 if TYPE_CHECKING:
     from pal.memory.storage import MemoryStorage
@@ -20,13 +23,21 @@ Command = (tuple[int] | tuple[int, int] | tuple[int, str] | tuple[int, int, int]
            | tuple[int, int, str, str, str] | tuple[int, int, str, str, str, str])
 
 
+FacetRequest = tuple[int, str, str, str, str, tuple[str, ...]]
+FacetReply = tuple[int, str, str, str, str, str]
+CoordinatorInput = tuple[int, str, str, str, str, str, str, str, bool, Action]
+CoordinatorReceipt = tuple[tuple[int, str, str, bool], Status, Status, str]
+
+
 class _Owner(Protocol):
     def status(self) -> Status: ...
     def apply(self, value: Command) -> Receipt: ...
+    def coordinate(self, value: CoordinatorInput, facet: Callable[[FacetRequest], FacetReply]) -> CoordinatorReceipt: ...
 
 
 class _Module(Protocol):
     MEMORY_REVIEW_STORE_ENABLED: int
+    MEMORY_REVIEW_COORDINATOR_ENABLED: int
     def MemoryReviewStore(self, value: tuple[bytes, bool, bool]) -> _Owner: ...
 
 
@@ -158,6 +169,26 @@ class NativeReviewStore:
         _check(owner.status())
         self._owner: _Owner | None = owner
 
+    def coordinate(self, kind: int, batch: str, facet: Callable[[FacetRequest], FacetReply], *,
+                   provider: str = "", source: Any = None, route: Any = None, candidates: Any = None,
+                   args: dict[str, Any] | None = None, flag: bool = False) -> tuple[dict[str, Any], str]:
+        if self._owner is None:
+            raise RuntimeError("memory review store is closed")
+        domain, storage, cleanup, result = self._owner.coordinate(
+            (kind, batch, provider, _json(source), _json(asdict(route) if route is not None else None),
+             _json(candidates), utc_now(), uuid4().hex, flag, _action(args or {})), facet)
+        try:
+            _check(storage)
+            state = _state(domain)
+        except (ValueError, RuntimeError, PermissionError) as primary:
+            try:
+                _check(cleanup)
+            except (RuntimeError, PermissionError) as secondary:
+                primary.add_note(f"native review cleanup failed: {secondary}")
+            raise
+        _check(cleanup)
+        return state, result
+
     @staticmethod
     def _inspect_operation(owner: _Owner, request: str) -> int:
         status, ticket, rows = owner.apply((8, request))
@@ -236,8 +267,8 @@ class NativeReviewStore:
 class NativeReviewStoreFactory:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        self._factory = bind_native_factory(lambda: ((native.MEMORY_REVIEW_STORE_ENABLED,), native.MemoryReviewStore),
-                                            (2,), "native review storage contract unavailable")
+        self._factory = bind_native_factory(lambda: ((native.MEMORY_REVIEW_STORE_ENABLED, native.MEMORY_REVIEW_COORDINATOR_ENABLED), native.MemoryReviewStore),
+                                            (2, 1), "native review storage contract unavailable")
 
     def __call__(self, storage: MemoryStorage | None) -> NativeReviewStore:
         input_value = (b"", True, False) if storage is None else (
