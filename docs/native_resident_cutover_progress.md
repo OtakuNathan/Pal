@@ -14695,3 +14695,32 @@ the partial dialogue graph. Public launch, source audit and native
 configuration handoff suite: 36 passed with the pinned legacy oracle
 provided. Strict contract mypy (132) and diff checks passed. Source
 admission remains refused at 18 old composition/effect sites.
+
+### Installed declaration authority without a language image
+
+The common Native bootstrap now takes an owning optional
+`InstalledComposition` declaration-authority value. Its presence is
+independent of the optional physical language factory, so a pure
+Native configured graph uses the exact same root/package lease,
+installed declaration observation and committed Memory admission even
+when no language image exists. The owner retains this choice as one
+optional value, not a separate mode flag coupled to a moved pointer.
+The language-backed executable and explicit fixture registry preserve
+their existing composition contracts. Any enabled physical declaration
+requiring an absent factory is an explicit startup refusal; a missing
+committed Memory declaration remains a separate refusal.
+
+Actual standalone bootstrap driver cases cover no declarations and
+only disabled Memory or Channel declarations without mapping libpython
+or the physical language image; each opens the real configured socket,
+submits an ordinary human input and joins clean exit. Enabled Memory or
+Channel declaration, malformed declaration and missing committed
+Memory binding refuse before domain startup. All exact runtime/package
+locks are released or joined. Coherent native build, installed-plan
+regression 14/14 and related actual language-backed Memory lifecycle,
+Channel and Telegram integration 55/55 passed. Unsuppressed actual
+no-image driver Memcheck passed: zero definite, indirect or possible
+loss, zero memory-access errors, 3523 reachable bytes (existing loader
+and CCTZ allocations). Strict contract mypy (132), formal inventory and
+diff checks passed. No new state topology; production public `run`
+and all remaining legacy owner paths are still unadmitted.

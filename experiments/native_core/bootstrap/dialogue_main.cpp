@@ -596,7 +596,9 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
 #else
   if(language || installed_python || !installed_paths.empty()) return 2;
 #endif
-  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed_ports)) ==
+  std::optional<InstalledComposition> installed;
+  if(installed_ports) installed.emplace(InstalledComposition{std::move(installed_ports)});
+  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed)) ==
                  ResidentBootstrapCode::clean
              ? 0
              : 1;

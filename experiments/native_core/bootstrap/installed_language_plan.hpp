@@ -12,7 +12,7 @@ using InstalledLanguagePlan = std::variant<std::monostate, LanguageComposition, 
 // declarations only; no module import or provider effect is allowed here.
 inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRootLease const& hold, std::unique_ptr<LanguagePortFactory> ports) {
   namespace p = config::plugins;
-  if(!ports || !hold.matches(root)) return InstalledLanguageFailure{InstalledLanguageStage::root};
+  if(!hold.matches(root)) return InstalledLanguageFailure{InstalledLanguageStage::root};
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database database(raw);
@@ -41,6 +41,7 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
   }
   std::optional<LanguageComposition> result;
   if(!channel_ports.empty() || !memory_ports.empty()) {
+    if(!ports) return InstalledLanguageFailure{InstalledLanguageStage::language_unavailable};
     auto registry = make_registered_language_factory(std::move(channel_ports), std::move(ports), std::move(memory_ports));
     if(auto* denied = std::get_if<LanguageRegistryCode>(&registry))
       return InstalledLanguageFailure{InstalledLanguageStage::registry, static_cast<int>(*denied)};

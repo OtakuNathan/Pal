@@ -5,7 +5,7 @@
 #include <algorithm>
 
 namespace pal::native_v1::bootstrap {
-enum class InstalledLanguageStage { root, preferences, plugin_roster, channel_roster, dependency, registry, cleanup, memory_binding };
+enum class InstalledLanguageStage { root, preferences, plugin_roster, channel_roster, dependency, registry, cleanup, memory_binding, language_unavailable };
 struct InstalledLanguageFailure {
   InstalledLanguageStage stage;
   int detail{}, system{};

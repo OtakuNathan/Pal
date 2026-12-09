@@ -2679,3 +2679,15 @@ physical provider never reparses the diagnostic or resolves control
 commands. The usage projection distinguishes reported token totals from
 unavailable usage. The changed frame layout requires physical language
 image ABI 16; the Python physical frame tuple contract is unchanged.
+
+The installed declaration authority is now an explicit owning
+`InstalledComposition` value, independent of whether it carries a lazy
+physical language factory. The common Native host accepts an empty
+factory only when the observed installed physical contribution registry
+is empty and no committed Memory provider needs a binding. This uses the
+same guarded root/package observation and lease transfer as the
+language-backed startup. Enabled native physical declarations cannot
+be silently ignored if their image is unavailable. The standalone
+bootstrap driver exercises the actual configured Native graph without
+supplying a language factory or mapping a Python image. This is
+independent composition evidence, not admission of public `run`.

@@ -225,6 +225,9 @@ int main(int argc, char** argv) {
   if(argc != 4 || std::string_view(argv[2]) != "--runtime-root" || !argv[3][0]) return 2;
   auto command = std::string_view(argv[1]);
   if(command == "dialogue-resident-socket") return b::run_common_resident(argv[3], {}, output) == b::ResidentBootstrapCode::clean ? 0 : 1;
+  if(command == "dialogue-installed-native")
+    return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::configured, {}, {}, b::InstalledComposition{}) == b::ResidentBootstrapCode::clean ? 0
+                                                                                                                                                            : 1;
   if(command != "dialogue-external-fixture" && command != "dialogue-external-invalid-route" && command != "dialogue-external-refused" &&
      command != "dialogue-external-invalid-receipt" && command != "dialogue-external-lost-receipt" && command != "dialogue-queued-fixture")
     return 2;
