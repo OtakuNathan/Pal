@@ -116,6 +116,18 @@ clean Host shutdown refuse with that transaction retained.
 `check_plugin_management.py` verifies the generated phase and bounded
 cleanup/preference/receipt guards.
 
+The selected actual per-generation detach path also requires Native
+retirement ABI 1. Its continuation pins the exact membership ticket
+and opaque binding before every effect. Preflight and publication
+withdrawal are reversible; refusal requests the existing background
+resume and attached diagnostic. Once the logical cleanup commit
+settles, only cleanup, retained debt or exact final release is
+permitted. Generation and pre-generation rollback debt remain distinct.
+Unknown effect receipts retain the attempt rather than replaying
+callbacks or mutating a newer binding. The adapter performs existing
+physical callbacks and record writes. `check_plugin_retirement.py`
+checks the generated phase and bounded cleanup/order/receipt model.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

@@ -7,6 +7,7 @@
 #include "../config/plugin_attach.hpp"
 #include "../config/plugin_batch.hpp"
 #include "../config/plugin_management.hpp"
+#include "../config/plugin_retirement.hpp"
 #include <Python.h>
 
 namespace portal::pal_live {
@@ -58,6 +59,24 @@ public:
   explicit PluginManagement(unsigned version) noexcept : compatible_(version == 1) {}
   Step begin(::pal::native_v1::config::plugin_management::Begin value) { return compatible_ ? owner_.begin(std::move(value)) : Step{Code::unavailable}; }
   Step settle(::pal::native_v1::config::plugin_management::Settle value) { return compatible_ ? owner_.settle(std::move(value)) : Step{Code::unavailable}; }
+  Step observe(Number ticket) const { return compatible_ ? owner_.observe(ticket.value) : Step{Code::unavailable}; }
+  Step lookup(Number correlation) const { return compatible_ ? owner_.lookup(correlation.value) : Step{Code::unavailable}; }
+  unsigned close(Number ticket) { return static_cast<unsigned>(compatible_ ? owner_.close(ticket.value) : Code::unavailable); }
+  Number active() const noexcept { return {owner_.active()}; }
+};
+
+class PluginRetirement {
+  using Value = ::pal::native_v1::config::plugin_retirement::Owner;
+  using Step = ::pal::native_v1::config::plugin_retirement::Step;
+  using Code = ::pal::native_v1::config::plugin_retirement::Code;
+  using Number = ::pal::native_v1::config::plugin_retirement::Number;
+  Value owner_;
+  bool compatible_;
+
+public:
+  explicit PluginRetirement(unsigned version) noexcept : compatible_(version == 1) {}
+  Step begin(::pal::native_v1::config::plugin_retirement::Begin value) { return compatible_ ? owner_.begin(std::move(value)) : Step{Code::unavailable}; }
+  Step settle(::pal::native_v1::config::plugin_retirement::Settle value) { return compatible_ ? owner_.settle(std::move(value)) : Step{Code::unavailable}; }
   Step observe(Number ticket) const { return compatible_ ? owner_.observe(ticket.value) : Step{Code::unavailable}; }
   Step lookup(Number correlation) const { return compatible_ ? owner_.lookup(correlation.value) : Step{Code::unavailable}; }
   unsigned close(Number ticket) { return static_cast<unsigned>(compatible_ ? owner_.close(ticket.value) : Code::unavailable); }

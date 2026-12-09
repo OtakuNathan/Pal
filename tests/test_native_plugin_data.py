@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_RETIREMENT_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="retirement contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_RETIREMENT_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_MANAGEMENT_ENABLED", 0)
     with pytest.raises(RuntimeError, match="management contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -255,6 +259,7 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert host._attaching == set()
         assert host._batch is not None and host._batch._owner.active() == 0
         assert host._management is not None and host._management.active() == 0
+        assert host._retirement is not None and host._retirement.active() == 0
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -909,6 +914,137 @@ def test_native_management_matches_actual_portable_preferences(factory, tmp_path
                 assert host._management is not None and host._management.active() == 0
             outcomes.append((denied, failed, [entry[:2] for entry in ledger]))
         finally:
+            host.shutdown()
+            sys.path.remove(str(root))
+            if data is not None:
+                data.close()
+            db.close()
+    assert outcomes[0] == outcomes[1]
+
+
+def test_native_retirement_preserves_exact_member_and_failure_receipts(native_module, caplog):
+    from pal.plugins.native_retirement import RetirementAction as A, Member as M, Result, NativeRetirementCoordinator
+    from pal.plugins.native_batch import callback_receipt
+    from pal.shared import RuntimeStatus as S
+    raw = native_module.PluginRetirement(1)
+
+    class MissingReceipt:
+        def __init__(self):
+            self.missing = True
+
+        def active(self):
+            return raw.active()
+
+        def begin(self, value):
+            return raw.begin(value)
+
+        def lookup(self, value):
+            return raw.lookup(value)
+
+        def observe(self, value):
+            return raw.observe(value)
+
+        def close(self, value):
+            return raw.close(value)
+
+        def settle(self, value):
+            result = raw.settle(value)
+            if self.missing:
+                self.missing = False
+                raise RuntimeError("fixture lost continuation")
+            return result
+
+    coordinator = NativeRetirementCoordinator(MissingReceipt())
+    ok = callback_receipt(S.OK)
+    with coordinator.attempt("fixture", M.GENERATION, 42, True, False) as step:
+        assert step.action is A.PREFLIGHT and step.membership == 42
+        stale = step
+        step = coordinator.settle(step, ok)
+        assert step.action is A.WITHDRAW
+        assert raw.begin((99, "fixture", int(M.GENERATION), 43, True, False))[0] == 1
+        assert raw.settle((stale.ticket, stale.sequence, int(stale.action), stale.target, ok))[0] == 2
+        step = coordinator.settle(step, ok)
+        assert step.action is A.COMMIT
+        step = coordinator.settle(step, ok)
+        step = coordinator.settle(step, ok)
+        assert step.action is A.CLEANUP
+        step = coordinator.settle(step, ("first", "second"))
+        assert step.action is A.RETAIN_FAILURE and step.errors == ("first", "second")
+        step = coordinator.settle(step, ok)
+        assert step.action is A.PUBLISH_CLEANUP_FAILED and step.diagnostic == "first; second"
+        step = coordinator.settle(step, ok)
+        assert step.result is Result.OPERATION and step.status is S.ERROR
+    assert coordinator.active() == 0 and "native plugin retirement continuation receipt" in caplog.text
+
+    with coordinator.attempt("fixture", M.GENERATION, 42, True, True) as step:
+        assert step.action is A.CLEANUP
+        step = coordinator.settle(step, ())
+        assert step.action is A.FINALIZE
+        step = coordinator.settle(step, ok)
+        assert step.result is Result.OPERATION and step.status is S.OK
+    assert coordinator.active() == 0
+    assert native_module.PluginRetirement(0).begin((1, "fixture", 0, 0, True, False))[0] == 4
+
+    with pytest.raises(ValueError, match="unknown physical receipt") as exc:
+        with coordinator.attempt("fixture", M.ROLLBACK, 52, False, False) as step:
+            ticket = step.ticket
+            raise ValueError("unknown physical receipt")
+    assert "close refused" in str(exc.value.__notes__) and coordinator.active() == 1
+    with pytest.raises(RuntimeError, match="admission remains unconfirmed"):
+        with coordinator.attempt("other", M.VACANT, 0, True, False):
+            pytest.fail("unconfirmed retirement admitted new attempt")
+    # Reconcile the exact synthetic fixture effect, not another member.
+    pending = raw.observe(ticket)
+    step = raw.settle((ticket, pending[2], pending[3], pending[4], callback_receipt(S.ERROR, "explicit failure")))
+    assert step[3] == int(A.DONE) and raw.close(ticket) == 0
+
+
+def test_native_retirement_matches_actual_portable_reversible_and_committed_holds(factory, tmp_path, monkeypatch):
+    import sys
+    from pal.plugins.host import PluginHost
+    from pal.shared import RuntimeStatus as S
+    from tests.core_factory import build_core
+    from tests.test_plugin_raii import _write_plugin
+
+    outcomes = []
+    for native in (False, True):
+        runtime = tmp_path / str(native)
+        root = runtime / "builtin"
+        plugin_id = "retire_fixture"
+        _write_plugin(root, plugin_id)
+        db = setup_db(runtime)
+        data = factory(db.db_path) if native else None
+        ledger = []
+        host = PluginHost(context=build_core().context, runtime_root=runtime, builtin_root=root,
+                          services={"ledger": ledger}, native_data=data)
+        refuse = True
+        sys.path.insert(0, str(root))
+        try:
+            host.bootstrap()
+            generation = host.generations[plugin_id]
+            def deny(_handle):
+                raise RuntimeError("private fixture reversible withdrawal")
+            with monkeypatch.context() as patch:
+                patch.setattr(host.context.execution_runtime, "unmount_subtree", deny)
+                result = host.detach(plugin_id)
+            assert result["status"] == S.ERROR and host.generations[plugin_id] is generation
+            assert not generation.cleanup_started and generation.handle.mounted and host._record(plugin_id).attached
+            def cleanup():
+                if refuse:
+                    raise RuntimeError("private fixture irreversible cleanup")
+            generation.scope.defer(cleanup)
+            failed = host.detach(plugin_id)
+            assert failed["status"] == S.ERROR and generation.cleanup_started and not generation.handle.mounted
+            assert host.generations[plugin_id] is generation and not host._record(plugin_id).attached
+            refuse = False
+            assert host.detach(plugin_id)["status"] == S.OK
+            assert plugin_id not in host.generations
+            if native:
+                assert host._retirement is not None and host._retirement.active() == 0
+                assert generation.cleanup.released
+            outcomes.append(([entry[:2] for entry in ledger], result["status"], failed["status"]))
+        finally:
+            refuse = False
             host.shutdown()
             sys.path.remove(str(root))
             if data is not None:

@@ -110,6 +110,14 @@ class NativePluginMembership:
             return item
         raise RuntimeError("native plugin membership omitted its exact payload binding")
 
+    def binding(self, plugin_id: str) -> tuple[MembershipKind, int, Payload | None]:
+        """One exact membership-and-opaque-payload observation."""
+        with self._binding_lock:
+            self._ready()
+            receipt = self._checked(self._owner.lookup(plugin_id))
+            kind = MembershipKind(receipt[1])
+            return kind, receipt[2], None if kind is MembershipKind.VACANT else self._resolve(receipt)
+
     def lookup(self, plugin_id: str, kind: MembershipKind) -> Payload:
         with self._binding_lock:
             self._ready()

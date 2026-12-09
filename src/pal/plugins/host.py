@@ -39,6 +39,8 @@ from pal.plugins.native_attach import NativeAttachCoordinator, AttachAction, Att
 from pal.plugins.native_batch import NativeBatchCoordinator, BatchMode, BatchAction, BatchStep, Payload as BatchPayload, callback_receipt as batch_receipt
 from pal.plugins.native_management import (NativeManagementCoordinator, ManagementMode, ManagementAction, ManagementResult,
                                            Source as ManagementSource, Payload as ManagementPayload)
+from pal.plugins.native_retirement import (NativeRetirementCoordinator, RetirementAction, Member as RetirementMember,
+                                           Result as RetirementResult, Payload as RetirementPayload)
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -132,6 +134,7 @@ class PluginHost:
     _attachment: NativeAttachCoordinator | None = field(default=None, init=False, repr=False)
     _batch: NativeBatchCoordinator | None = field(default=None, init=False, repr=False)
     _management: NativeManagementCoordinator | None = field(default=None, init=False, repr=False)
+    _retirement: NativeRetirementCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -147,6 +150,7 @@ class PluginHost:
             self._attachment = self.native_data.attach_coordinator()
             self._batch = self.native_data.batch_coordinator()
             self._management = self.native_data.management_coordinator()
+            self._retirement = self.native_data.retirement_coordinator()
             self.generations = self._membership.generations
             self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
@@ -209,6 +213,8 @@ class PluginHost:
             self.shutdown_errors.append(exception_report(exc))
 
     def _shutdown_owned(self) -> None:
+        if self._retirement is not None and self._retirement.active():
+            raise RuntimeError("plugin retirement retains an unconfirmed transaction")
         if self._management is not None and self._management.active():
             raise RuntimeError("plugin management retains an unconfirmed transaction")
         if self.native_data is not None and self.native_data.closed:
@@ -1369,6 +1375,8 @@ class PluginHost:
             self.context.module_publications.publish(handle)
 
     def _detach_generation(self, plugin_id: str) -> str:
+        if self._retirement is not None:
+            return self._detach_native_generation(plugin_id)
         pending = self._pending_rollbacks.get(plugin_id)
         if pending is not None:
             errors = self._rollback_plugin_scope(plugin_id, *pending)
@@ -1437,6 +1445,99 @@ class PluginHost:
         except Exception as exc:
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error=exception_report(exc))
             return RuntimeStatus.ERROR
+
+    def _detach_native_generation(self, plugin_id: str) -> str:
+        coordinator, membership = self._retirement, self._membership
+        assert coordinator is not None and membership is not None
+        kind, ticket, binding = membership.binding(plugin_id)
+        member = RetirementMember(int(kind))
+        generation = binding if isinstance(binding, PluginGeneration) else None
+        rollback = binding if isinstance(binding, tuple) else None
+        record = None if rollback is not None else self._record(plugin_id)
+        primary: Exception | None = None
+        runtime = self.context.execution_runtime
+        with coordinator.attempt(plugin_id, member, ticket, record is not None,
+                                 bool(generation and generation.cleanup_started)) as step:
+            while step.action is not RetirementAction.DONE:
+                action, target = step.action, step.target
+                # A continuation never acquires a replacement by name.
+                observed_kind, observed_ticket, observed_binding = membership.binding(target)
+                if (target != plugin_id or step.member != member or step.membership != ticket
+                        or observed_kind != kind or observed_ticket != ticket or observed_binding is not binding):
+                    failure = RuntimeError("native plugin retirement membership changed")
+                    if primary is not None:
+                        primary.add_note(str(failure))
+                        raise primary
+                    raise failure
+                payload: RetirementPayload
+                try:
+                    if action is RetirementAction.PREFLIGHT:
+                        assert generation is not None
+                        generation.handle.background_work.retire()
+                        runtime.check_detach(generation.handle)
+                    elif action is RetirementAction.WITHDRAW:
+                        assert generation is not None
+                        runtime.unmount_subtree(generation.handle)
+                    elif action is RetirementAction.RESUME:
+                        assert generation is not None
+                        generation.handle.background_work.resume()
+                    elif action is RetirementAction.COMMIT:
+                        assert generation is not None
+                        with runtime._registry_lock:
+                            generation.begin_cleanup()
+                            generation.handle.mounted = False
+                    elif action is RetirementAction.MARK_DETACHED:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_DETACHED)
+                    elif action is RetirementAction.RETAIN_FAILURE:
+                        assert generation is not None
+                        generation.retain_cleanup_failure(step.errors)
+                    elif action is RetirementAction.PUBLISH_ATTACHED_ERROR:
+                        self._set_state(target, attached=True, status=PLUGIN_STATUS_ATTACHED, error=step.diagnostic)
+                    elif action is RetirementAction.PUBLISH_CLEANUP_FAILED:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error=step.diagnostic)
+                    elif action is RetirementAction.FINALIZE:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_DETACHED)
+                        if rollback is not None:
+                            self._release_rollback(target, rollback)
+                        else:
+                            assert generation is not None
+                            self._release_generation(target, generation)
+                            for handles in (self.first_party_handles, self.third_party_handles):
+                                if handles.get(target) is generation.handle:
+                                    handles.pop(target)
+                    elif action is not RetirementAction.CLEANUP:
+                        raise RuntimeError("unknown native plugin retirement effect")
+                    if action is RetirementAction.CLEANUP:
+                        if rollback is not None:
+                            payload = tuple(self._rollback_plugin_scope(target, *rollback))
+                        else:
+                            assert record is not None and generation is not None
+                            payload = tuple(self._rollback_plugin_scope(target, generation.scope, record))
+                    else:
+                        payload = batch_receipt(RuntimeStatus.OK)
+                except Exception as failure:
+                    # Pre-commit reversible failures are ordinary refusal
+                    # receipts. Other exceptions retain their original error.
+                    if action not in (RetirementAction.PREFLIGHT, RetirementAction.WITHDRAW):
+                        if primary is None:
+                            primary = failure
+                        else:
+                            primary.add_note(f"native plugin retirement effect failed: {failure}")
+                    payload = batch_receipt(RuntimeStatus.ERROR, exception_report(failure))
+                try:
+                    step = coordinator.settle(step, payload)
+                except Exception as settlement:
+                    if primary is not None:
+                        primary.add_note(f"native plugin retirement settlement failed: {settlement}")
+                        raise primary
+                    raise
+            if step.result is RetirementResult.PROPAGATE:
+                if primary is not None:
+                    raise primary
+                raise RuntimeError(step.diagnostic)
+            if step.result is not RetirementResult.OPERATION:
+                raise RuntimeError("unknown native plugin retirement terminal receipt")
+            return step.status
 
     def _bind_plugin_module(self, plugin_id: str, handle: ModuleHandle) -> None:
         module_id = str(handle.module_id)

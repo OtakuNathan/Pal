@@ -12182,3 +12182,51 @@ errors (566561 reachable, 36 suppressed bytes). Logs:
 The physical extension publication/retirement callbacks and full
 independent graph composition are still open. No production
 activation, push or remote CI.
+
+### Actual exact-generation retirement continuation
+
+The selected live PluginHost now binds Native retirement ABI 1 for
+its actual per-generation detach path. One Native attempt captures
+the exact generation or pre-generation rollback membership ticket;
+the language edge re-observes that exact opaque binding before each
+requested effect. The owner chooses reversible background/withdrawal
+preflight, resume and attached diagnostic, irreversible logical
+cleanup commit, exact cleanup debt and final release. A fresh cleanup
+and a retry retain their original distinct diagnostic formatting.
+Known callback exceptions preserve the primary error and the existing
+failure publication boundary. A missing physical receipt cannot be
+closed as a successful abort or be reissued against a newer member;
+unknown attempts remain retained and clean Host shutdown refuses.
+No new execution capability or permission is introduced.
+
+Jacquard supplies PluginRetirementPhase. Generated relation conformance
+and actual TLC passed two positive checks and eight expected mutants
+for exact receipts, preflight/withdrawal/commit order, retained
+cleanup evidence, release/success after joined cleanup, and
+premature closure. The bounded model covers one exact member and
+does not prove arbitrary callback effects. The native standalone
+driver covers fresh, retry, rollback, vacant and invalid record cases,
+duplicate/replaced identities and distinct failure diagnostics.
+Log: `build/native-resident-cutover-direct/plugin-retirement-tlc.log`.
+
+186 first focused checks and 316 final focused regressions passed
+against the actual rebuilt rich Portal extension. The actual
+Native/portable local Host comparison includes reversible withdrawal
+refusal, irreversible cleanup failure retaining the original
+generation, and successful retry. The selected Bootstrap observes
+the native retirement owner. Exact loss recovery, unknown closure
+and failed callback evidence have actual Portal tests. Exception-
+disabled GCC CTest and Clang C++20 driver, 15 boundary tests and
+contract mypy (128 files plus four direct adapters) passed.
+
+Valgrind: independent native driver freed every allocation; the
+actual Portal adapter exercised 32 owner lifetimes, 1024 fresh
+failed retirement and 1024 retry/release transactions with zero
+definite/indirect/possible loss and zero access errors (566561
+reachable, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-retirement-memcheck.log`,
+`build/native-resident-cutover-full/plugin-retirement-portal-memcheck.log`.
+
+The physical extension scope publication/withdrawal/cleanup callbacks
+and full independent Bootstrap graph remain open. No production
+activation, push or remote CI.

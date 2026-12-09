@@ -281,6 +281,61 @@ template <> struct py_backend::converter<plugin_management::Step> {
         static_cast<int>(value.detail.result), converter<std::string>::to(ctx, std::move(value.diagnostic))));
   }
 };
+
+namespace plugin_retirement = ::pal::native_v1::config::plugin_retirement;
+template <> struct py_backend::converter<plugin_retirement::Begin> {
+  static optional<plugin_retirement::Begin> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    auto correlation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), member = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2)),
+         membership = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!correlation || !member || *member > 2 || !membership || !id || !PyBool_Check(PyTuple_GET_ITEM(raw, 4)) || !PyBool_Check(PyTuple_GET_ITEM(raw, 5)))
+      return {};
+    return plugin_retirement::Begin{*correlation,
+                                    std::move(*id),
+                                    static_cast<plugin_retirement::Member>(*member),
+                                    *membership,
+                                    PyTuple_GET_ITEM(raw, 4) == Py_True,
+                                    PyTuple_GET_ITEM(raw, 5) == Py_True};
+  }
+};
+template <> struct py_backend::converter<plugin_retirement::Settle> {
+  static optional<plugin_retirement::Settle> from(context_t& ctx, PyObject* raw) {
+    using namespace plugin_retirement;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!ticket || !seq || !action || *action == 0 || *action > 10 || !name) return {};
+    auto kind = static_cast<Action>(*action);
+    auto* facts = PyTuple_GET_ITEM(raw, 4);
+    Payload payload;
+    if(kind == Action::cleanup && PyTuple_CheckExact(facts) && (PyTuple_GET_SIZE(facts) == 0 || PyUnicode_Check(PyTuple_GET_ITEM(facts, 0)))) {
+      auto errors = plugin_attach_names(ctx, facts);
+      if(!errors) return {};
+      payload = Errors{std::move(*errors)};
+    } else {
+      if(!catalog_py_detail::tuple(facts, 2)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!status || *status > 8 || !detail) return {};
+      payload = plugin_attach::CallbackReceipt{static_cast<Status>(*status), std::move(*detail)};
+    }
+    return Settle{*ticket, *seq, kind, std::move(*name), std::move(payload)};
+  }
+};
+template <> struct py_backend::converter<plugin_retirement::Step> {
+  static PyObject* to(context_t& ctx, plugin_retirement::Step value) {
+    py_backend::object_ref errors(history_py_detail::checked(PyTuple_New(value.detail.errors.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.detail.errors.size(); ++i)
+      PyTuple_SET_ITEM(errors.get(), i, converter<std::string>::to(ctx, std::move(value.detail.errors[i])));
+    return history_py_detail::checked(
+        Py_BuildValue("(iKKiNi(iKiN)N)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket),
+                      static_cast<unsigned long long>(value.sequence), static_cast<int>(value.action), converter<std::string>::to(ctx, std::move(value.target)),
+                      static_cast<int>(value.status), static_cast<int>(value.detail.member), static_cast<unsigned long long>(value.detail.membership),
+                      static_cast<int>(value.detail.result), errors.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
     if(!catalog_py_detail::tuple(raw, 6)) return {};
