@@ -15333,3 +15333,32 @@ loopback endpoint. The fixture verifies the physical fallback reason
 and counts only ordinary provider requests. Paid heartbeat scheduling
 and hot Compact remain unmounted; the keep-alive paid timer status
 continues to report not_mounted. No production activation.
+
+### Paid deadline lifecycle and exact cancellation custody
+
+Defined and generated the native CachePaidDeadlinePhase relation.
+Its separate bounded obligation model tracks the timer, single
+admitted economic action, independent cancellation receipt and
+retirement. The scheduler accepts only a typed immutable exact
+heartbeat deadline, never a model body. Receipts are transferred
+back to the owner pump; input demand retires before admission,
+busy admission retries only before the original expiry, and an
+acknowledged cancel intent cannot substitute for the action join.
+An already admitted cancel receipt remains owned even when the
+physical action finishes first. No new generation can be opened
+until the existing entry joins. Missing action receipt or cleanup
+failure explicitly marks the owner unclean. The Model transaction
+remains authoritative for due identity and economic acceptance.
+
+No-exceptions driver covers successful join, demand before start,
+busy cancel admission, both action/intent completion orders, busy
+start and timer retirement, unknown receipt, and refused timer.
+Three focused native owner/lifetime CTests passed. Generated relation
+conformance and actual TLC phase and safety checks passed; three
+mutants correctly fail retirement coherence, join-before-cancel,
+and discard-action-on-cancel obligations. Unsuppressed Memcheck
+on the new driver: 0 bytes in use at exit, 0 errors. The new
+lifecycle owns no real provider request in its independent driver;
+the actual fixed Model transaction and FF resident timer ports
+must next be composed on the real resident loop. Release source
+gate remains refused; no activation.

@@ -2832,3 +2832,18 @@ sink. The configuration presentation reports `timer_owner:
 estimated_reminder` and live activation for the installed reminder
 mode. Automatic economic keep-alive is deliberately not claimed as
 mounted by this owner.
+
+The companion paid deadline owner is separate from the human notice
+lifetime. `cache_paid_deadline_owner.hpp` accepts only an immutable
+typed Model deadline, schedules an exact resident timer port, and
+passes only its key and expiry to the fixed heartbeat operation.
+It owns the action even after a cancellation intent is acknowledged;
+new deadline admission requires the old timer, active receipt and
+any admitted cancellation receipt to have joined. Demand retires the
+deadline before a due action can begin. Temporary busy admission is
+retried only inside the original expiry. Missing completion evidence
+marks the owner unclean and cannot grant renewal. The generated
+CachePaidDeadlinePhase and the separate payload model are checked
+with `spec/check_cache_paid_deadline.py`. The driver currently tests
+the scheduler's typed ports; actual Resident composition must still
+connect those ports to the Model lane before claiming live scheduling.
