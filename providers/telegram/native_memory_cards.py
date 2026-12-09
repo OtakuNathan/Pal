@@ -1,0 +1,262 @@
+"""Physical projections of Native Memory review cards only.
+
+The C++ owner resolves tokens and decisions. Telegram retains ephemeral UI
+message identities and opaque tokens, never action arguments or approvals
+for other domains.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import io
+import json
+import secrets
+from typing import Any, Literal, TYPE_CHECKING, cast
+
+from pal.channel.native_physical_queue import NativeInteraction
+from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
+
+from .endpoint import _safe_int
+
+if TYPE_CHECKING:
+    from .native_physical import NativeTelegramEndpoint
+
+_SCOPE = tuple[int, int | None, int]
+_PROMPT = "Pal Memory review: reply to this message to replace the value."
+_MAX_CARDS = 64
+_MAX_PROJECTION = 1024 * 1024
+_MAX_BUTTONS = 512
+Mode = Literal["open", "update", "resolve"]
+
+
+def _bad() -> ChannelDeliveryError:
+    return ChannelDeliveryError("Native Memory card presentation refused.", permanent=True, reason="native_memory_card")
+
+
+def _text(value: Any, limit: int = _MAX_PROJECTION) -> str:
+    if not isinstance(value, str) or "\0" in value or len(value.encode("utf-8")) > limit:
+        raise _bad()
+    return value
+
+
+def _identity(value: Any) -> str:
+    result = _text(value, 256)
+    if not result:
+        raise _bad()
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class Button:
+    label: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class Input:
+    label: str
+    value: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class Projection:
+    mode: Mode
+    identity: str
+    revision: str
+    details: str
+    rows: tuple[tuple[Button, ...], ...]
+    inputs: tuple[Input, ...]
+
+
+def parse_projection(mode: str, raw: str) -> Projection:
+    if mode not in ("open", "update", "resolve") or len(raw.encode("utf-8")) > _MAX_PROJECTION:
+        raise _bad()
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        raise _bad() from None
+    if (not isinstance(value, dict)
+            or value.get("interaction_kind") != "memory_candidate_approval"
+            or set(value) != {"interaction_id", "interaction_kind", "text", "revision", "expires_at", "buttons", "items", "inputs"}
+            or value["expires_at"] is not None):
+        raise _bad()
+    identity, revision = _identity(value["interaction_id"]), _identity(value["revision"])
+    details = [_text(value["text"])]
+    rows: list[tuple[Button, ...]] = []
+    tokens: set[str] = set()
+
+    def button(item: Any) -> Button:
+        if not isinstance(item, dict) or set(item) != {"label", "token"}:
+            raise _bad()
+        token = _identity(item["token"])
+        label = _text(item["label"], 256)
+        if not label or token in tokens or len(tokens) >= _MAX_BUTTONS:
+            raise _bad()
+        tokens.add(token)
+        return Button(label, token)
+
+    def append_rows(raw_rows: Any) -> None:
+        if not isinstance(raw_rows, list):
+            raise _bad()
+        for row in raw_rows:
+            if not isinstance(row, list) or not 0 < len(row) <= 8:
+                raise _bad()
+            rows.append(tuple(button(item) for item in row))
+
+    append_rows(value["buttons"])
+    if not isinstance(value["items"], list) or not isinstance(value["inputs"], list):
+        raise _bad()
+    for item in value["items"]:
+        if not isinstance(item, dict) or set(item) != {"item_id", "title", "text", "state", "buttons"}:
+            raise _bad()
+        _identity(item["item_id"])
+        details.append(f'{_text(item["title"])} · {_text(item["state"])}\n{_text(item["text"])}')
+        append_rows(item["buttons"])
+    inputs = []
+    if len(value["inputs"]) > 1:
+        raise _bad()
+    for item in value["inputs"]:
+        if (not isinstance(item, dict) or set(item) != {"input_id", "label", "value", "submit", "multiline"}
+                or item["input_id"] != "value" or item["multiline"] is not True):
+            raise _bad()
+        inputs.append(Input(_text(item["label"], 256), _text(item["value"]), button(item["submit"]).token))
+    if mode == "resolve" and tokens:
+        raise _bad()
+    if mode != "resolve" and not tokens:
+        raise _bad()
+    body = "\n\n".join(details)
+    _text(body)
+    return Projection(cast(Mode, mode), identity, revision, body, tuple(rows), tuple(inputs))
+
+
+@dataclass(slots=True)
+class Card:
+    scope: _SCOPE
+    identity: str
+    revision: str
+    keyboards: dict[int, dict[str, str]] = field(default_factory=dict)
+    prompts: dict[int, str] = field(default_factory=dict)
+    selectable: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    card: Card
+    body: NativeInteraction
+
+
+def scope_of(handle: ResponseHandle) -> _SCOPE:
+    target = handle.reply_target
+    chat, user = _safe_int(target.get("chat_id")), _safe_int(target.get("user_id"))
+    if chat is None or user is None:
+        raise _bad()
+    return (chat, _safe_int(target.get("thread_id")), user)
+
+
+class MemoryCards:
+    """One endpoint lane's ephemeral presentation ownership."""
+
+    def __init__(self) -> None:
+        self._cards: dict[tuple[_SCOPE, str], Card] = {}
+
+    def callback(self, scope: _SCOPE, message_id: int | None, data: Any) -> Selection | None:
+        if not isinstance(data, str) or not data.startswith("mr1:") or message_id is None:
+            return None
+        for card in self._cards.values():
+            if card.scope == scope and card.selectable:
+                token = card.keyboards.get(message_id, {}).get(data)
+                if token is not None:
+                    return Selection(card, ("interaction", card.identity, token, None))
+        return None
+
+    def input(self, scope: _SCOPE, message: Any) -> tuple[bool, Selection | None]:
+        replied = getattr(message, "reply_to_message", None)
+        if replied is None:
+            return False, None
+        identity = _safe_int(getattr(replied, "message_id", None))
+        if identity is not None:
+            for card in self._cards.values():
+                if card.scope[0] != scope[0] or identity not in card.prompts:
+                    continue
+                value = getattr(message, "text", None)
+                if card.scope != scope or not card.selectable or not isinstance(value, str) or "\0" in value or len(value.encode("utf-8")) > _MAX_PROJECTION:
+                    return True, None
+                return True, Selection(card, ("interaction", card.identity, card.prompts[identity], value))
+        # A stale prompt on a replaced/retired mount must not turn its
+        # correction text into an ordinary model message.
+        return str(getattr(replied, "text", "") or "").startswith(_PROMPT), None
+
+    def consume(self, selection: Selection) -> None:
+        card = selection.card
+        if self._cards.get((card.scope, card.identity)) is card:
+            card.selectable = False
+
+    def clear(self) -> None:
+        self._cards.clear()
+
+    async def render(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, projection: Projection) -> None:
+        if endpoint.application is None:
+            raise _bad()
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ForceReply
+
+        scope = scope_of(handle)
+        key = (scope, projection.identity)
+        previous = self._cards.pop(key, None)
+        if previous is not None:
+            previous.selectable = False
+            for message_id in previous.keyboards:
+                await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
+        if projection.mode != "resolve" and len(self._cards) >= _MAX_CARDS:
+            raise _bad()
+        kwargs: dict[str, Any] = {"chat_id": scope[0]}
+        if scope[1] is not None:
+            kwargs["message_thread_id"] = scope[1]
+        limit = min(max(int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096), 1), 4096)
+
+        async def send_details(text: str) -> None:
+            if len(text.encode("utf-16-le")) // 2 > limit:
+                # Like the legacy provider, send one intact UTF-8 document
+                # rather than splitting a long review into many messages.
+                with io.BytesIO(text.encode("utf-8")) as data:
+                    await endpoint.application.bot.send_document(**kwargs, document=data, filename="memory-review.md")
+            else:
+                await endpoint._send_reply_async(handle, text)
+
+        await send_details(projection.details)
+        if projection.mode == "resolve":
+            return
+        card = Card(scope, projection.identity, projection.revision)
+        rows: list[list[Any]] = []
+        mapping: dict[str, str] = {}
+
+        async def send_keyboard() -> None:
+            sent = await endpoint.application.bot.send_message(**kwargs, text="Memory review actions", reply_markup=InlineKeyboardMarkup(rows))
+            message_id = _safe_int(getattr(sent, "message_id", None))
+            if message_id is None or message_id <= 0 or message_id in card.keyboards:
+                raise _bad()
+            card.keyboards[message_id] = dict(mapping)
+            rows.clear()
+            mapping.clear()
+
+        for row in projection.rows:
+            if len(mapping) + len(row) > 96:
+                await send_keyboard()
+            rendered = []
+            for item in row:
+                opaque = "mr1:" + secrets.token_urlsafe(12)
+                if opaque in mapping:
+                    raise _bad()
+                mapping[opaque] = item.token
+                rendered.append(InlineKeyboardButton(text=item.label, callback_data=opaque))
+            rows.append(rendered)
+        if rows:
+            await send_keyboard()
+        for input_spec in projection.inputs:
+            await send_details(f"Current value for {input_spec.label}:\n{input_spec.value}")
+            sent = await endpoint.application.bot.send_message(**kwargs, text=_PROMPT, reply_markup=ForceReply(selective=True))
+            prompt_id = _safe_int(getattr(sent, "message_id", None))
+            if prompt_id is None or prompt_id <= 0 or prompt_id in card.keyboards or prompt_id in card.prompts:
+                raise _bad()
+            card.prompts[prompt_id] = input_spec.token
+        # Publish only after all physical presentation effects joined.
+        self._cards[key] = card

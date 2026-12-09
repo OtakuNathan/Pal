@@ -1,6 +1,6 @@
 provider_id = "telegram"
 entrypoint = "runtime.py"
-version = "0.3.6"
+version = "0.3.7"
 enabled = true
 
 reload_modules = []

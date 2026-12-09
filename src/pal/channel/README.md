@@ -348,3 +348,12 @@ cold lifecycle interval (`lifecycle_seconds`, at most 120 seconds)
 for its own SDK startup and joined cleanup; this does not alter the
 native steady-state physical receipt deadline or grant additional
 presentation authority.
+
+Telegram 0.3.7 also implements the current Native Memory review card
+projection. Its ephemeral UI owner retains only exact card/prompt
+message IDs, actor/thread/chat and opaque token mappings. The Native
+Memory owner alone interprets the token and modifies durable review
+state; no legacy approval store is mounted. The physical mapping is
+published only after presentation receipts, refuses old revisions and
+foreign actors even within a paired group, and is recreated from the
+durable review on explicit reopen after retirement.

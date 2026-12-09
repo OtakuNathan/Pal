@@ -14514,3 +14514,44 @@ validation; the final Telegram wheel contains the exact native
 contribution and manifest. No real channel send, install, restart or
 production activation; the complete resident source/release gate
 remains open.
+
+### Actual Telegram Native Memory review presentation
+
+Telegram 0.3.7 now supplies the current Native Memory-specific
+interactive projection through the actual installed physical provider.
+A bounded provider-local UI owner parses only the Native Memory card
+kind and holds the exact chat/thread/actor, current physical message
+IDs and opaque button/input tokens. It never resolves those tokens
+to decision arguments and never loads the old interaction store.
+The current native durable review owner remains responsible for
+revision, actor and action validation and all publication.
+
+Review details use the provider's existing text renderer or a single
+intact UTF-8 document when oversized. Keyboard and ForceReply receipt
+IDs are acquired physically before publishing any local selection
+mapping. Replacing or resolving a card removes old local selection
+authority before revoking its keyboard; failed physical presentation
+cannot publish a new mapping. Selection admission is one attempt for
+that card revision, and unconfirmed admission requires explicit reopen.
+Replies to old Memory correction prompts are refused instead of
+becoming an ordinary model message. An expired physical mount may
+reopen the durable review, but does not reconstruct UI authority
+from stored legacy callback data.
+
+Actual standalone installed Telegram tests against the private SDK
+substitute now exercise complete reject/finish and edit/field/whole
+value correction/reject/finish sequences using the real native
+review owner. Final durable review state matches the independent
+legacy oracle, and unrelated proposal state is unchanged. Wrong
+message, wrong thread, different paired group actor, stale callback,
+wrong actor correction and stale correction are refused; no review
+body or correction reaches the subsequent model request. Direct
+projection test checks oversized document delivery, wrong interaction
+kind and unknown keyboard receipt without selection publication.
+Related Telegram/Memory review/physical queue regression: 51 passed.
+Strict contract mypy (132 files), targeted provider strict mypy and
+diff checks passed. Final private Telegram 0.3.7 wheel contains the
+exact native card contribution and passes the existing package
+artifact validator. No real Telegram messages, install or activation.
+Other interaction types, non-image artifact exposure, remaining
+status/UI parity and the public Native composition gate remain open.

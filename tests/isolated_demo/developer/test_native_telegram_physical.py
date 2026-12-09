@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 
 
 def _endpoint_row(db):
@@ -34,22 +34,14 @@ def _endpoint_row(db):
         return connection.execute("SELECT * FROM channel_endpoints").fetchall()
 
 
-@pytest.mark.parametrize("mode", ["normal", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
-def test_actual_installed_telegram_physical(tmp_path, provider, mode):
-    root = tmp_path / "runtime"
-    url, seen = provider
-    db = _seed(root, url)
-    original = _endpoint_row(db)
-    if mode == "image":
-        with sqlite3.connect(db) as connection:
-            connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
+def _installed_run(tmp_path, root, mode):
     checkout = Path(__file__).resolve().parents[3]
     installed = root / "channel/providers/telegram"
     shutil.copytree(checkout / "providers/telegram", installed, ignore=shutil.ignore_patterns("__pycache__"))
     sdk = tmp_path / "sdk/telegram"
     sdk.mkdir(parents=True)
     fixture = "tests.isolated_demo.developer.telegram_physical_sdk_fixture"
-    (sdk / "__init__.py").write_text(f"from {fixture} import Update, ReactionTypeEmoji\n")
+    (sdk / "__init__.py").write_text(f"from {fixture} import Update, ReactionTypeEmoji, InlineKeyboardButton, InlineKeyboardMarkup, ForceReply\n")
     (sdk / "ext.py").write_text(f"from {fixture} import ApplicationBuilder, TypeHandler\n")
     (sdk / "request.py").write_text(f"from {fixture} import HTTPXRequest\n")
     (sdk / "error.py").write_text(f"from {fixture} import BadRequest\n")
@@ -61,8 +53,20 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     }))
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
-    result = subprocess.run(_native_image_args(_build(), root, registry),
+    return subprocess.run(_native_image_args(_build(), root, registry),
         capture_output=True, text=True, env=env, timeout=35)
+
+
+@pytest.mark.parametrize("mode", ["normal", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
+def test_actual_installed_telegram_physical(tmp_path, provider, mode):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    original = _endpoint_row(db)
+    if mode == "image":
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
+    result = _installed_run(tmp_path, root, mode)
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     if mode == "startup-failure":
         assert result.returncode == 1 and not seen, (messages, result.stderr)
@@ -199,5 +203,98 @@ def test_native_telegram_does_not_retry_unknown_physical_submission(tmp_path, mo
         assert send.await_count == 2
         assert send.await_args_list[0].kwargs["parse_mode"] == "MarkdownV2"
         assert "parse_mode" not in send.await_args_list[1].kwargs and send.await_args_list[1].kwargs["text"] == "plain"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["review-reject", "review-edit"])
+def test_actual_installed_telegram_memory_review(tmp_path, provider, mode):
+    from tests.isolated_demo.developer.test_native_memory_review_control import _legacy, SEED, _rows, ORACLE_STEP
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    # Chat-scoped pairing allows multiple users, so the physical
+    # card's exact owner must still refuse another user in that chat.
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+    seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
+                        "ControlRoute(endpoint, 'telegram', {'chat_id':'100','user_id':'200','thread_id':'7'})")
+    seed = seed.replace("'fixture-socket'", "'telegram-fixture'")
+    seeded = _legacy(root, seed, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    (oracle / "memory").mkdir(parents=True)
+    with sqlite3.connect(root / "memory/archive.sqlite3") as source, sqlite3.connect(oracle / "memory/archive.sqlite3") as target:
+        source.backup(target)
+    result = _installed_run(tmp_path, root, mode)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[-1]["event"] == "closed"
+    assert len(seen) == 1 and "ordinary after Memory review" in json.dumps(seen[0])
+    for private in ("private review", "Human edited title", "stale correction", "must not persist"):
+        assert private not in json.dumps(seen[0])
+    callbacks = [item["text"] for item in events if item["event"] == "telegram_review_callback"]
+    assert callbacks[:3] == ["This interaction is unavailable in the current native channel."] * 3
+    assert callbacks.count("Selection received for review.") == (4 if mode == "review-edit" else 2)
+    if mode == "review-edit":
+        assert any(item["event"] == "telegram_prompt" for item in events)
+        assert sum("Memory review input is unavailable" in item.get("text", "") for item in events) == 2
+    assert len([item for item in events if item["event"] == "telegram_keyboard_revoked"]) == (5 if mode == "review-edit" else 2)
+    route = _rows(root)[batch]["route"]
+    prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route})
+    operations = [("skip", "c1", "", None), ("submit", "", "", None)]
+    if mode == "review-edit":
+        operations = [("edit", "c1", "", None), ("field", "c1", "title", None),
+                      ("save", "c1", "title", "Human edited title")] + operations
+    for operation, candidate, field, value in operations:
+        action = {"decision": operation, "revision": str(prior["state"]["revision"]), "candidate_id": candidate, "field": field}
+        if value is not None:
+            action["input_values"] = {"value": value}
+        prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route, "action": action})
+    assert _rows(root)[batch] == prior["state"]
+    assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+def test_native_memory_card_projection_failure_never_publishes_selection(tmp_path):
+    from pal.shared.agent_io import EndpointConfig
+
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "review-id", "interaction_kind": "memory_candidate_approval",
+             "text": "A" * 5000, "revision": "1", "expires_at": None,
+             "buttons": [[{"label": "Reject", "token": "native-reject"}]], "items": [], "inputs": []}
+    wrong = {**value, "interaction_kind": "unrelated"}
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("open", json.dumps(wrong))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("resolve", json.dumps(value))
+    projection = module.parse_projection("open", json.dumps(value))
+    card_owner = module.MemoryCards()
+    emitted = []
+
+    async def send_message(**kwargs):
+        emitted.append(kwargs)
+        raise OSError("physical keyboard receipt unknown")
+
+    async def send_document(**kwargs):
+        assert kwargs["filename"] == "memory-review.md"
+        assert kwargs["document"].read() == b"A" * 5000
+
+    endpoint = SimpleNamespace(endpoint=EndpointConfig("endpoint", "telegram", "chat:100"),
+                               _send_reply_async=AsyncMock(),
+                               application=SimpleNamespace(bot=SimpleNamespace(send_message=send_message, send_document=send_document)))
+    handle = ResponseHandle("endpoint", {"chat_id": "100", "user_id": "200", "thread_id": "7"})
+
+    async def run():
+        with pytest.raises(OSError):
+            await card_owner.render(endpoint, handle, projection)
+        token = emitted[0]["reply_markup"].inline_keyboard[0][0].callback_data
+        assert card_owner.callback((100, 7, 200), 1, token) is None
+        endpoint._send_reply_async.assert_not_awaited()
+        # An old ForceReply prompt cannot become a model input when the
+        # card owner was replaced or the presentation never published.
+        old = SimpleNamespace(reply_to_message=SimpleNamespace(message_id=9, text=module._PROMPT), text="correction")
+        assert card_owner.input((100, 7, 200), old) == (True, None)
 
     asyncio.run(run())

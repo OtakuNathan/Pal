@@ -16,6 +16,22 @@ class ReactionTypeEmoji:
         self.emoji = emoji
 
 
+class InlineKeyboardButton:
+    def __init__(self, *, text, callback_data):
+        self.text = text
+        self.callback_data = callback_data
+
+
+class InlineKeyboardMarkup:
+    def __init__(self, keyboard):
+        self.keyboard = keyboard
+
+
+class ForceReply:
+    def __init__(self, *, selective):
+        self.selective = selective
+
+
 class BadRequest(Exception):
     pass
 
@@ -36,12 +52,34 @@ def _event(kind, **fields):
 
 
 class Bot:
+    def __init__(self, app):
+        self.app = app
+        self.next_message = 1000
+
     async def send_message(self, **kwargs):
         assert kwargs["chat_id"] == 100
-        _event("telegram_send", **kwargs)
+        markup = kwargs.pop("reply_markup", None)
+        identity = self.next_message
+        self.next_message += 1
+        if isinstance(markup, InlineKeyboardMarkup):
+            buttons = {button.text: button.callback_data for row in markup.keyboard for button in row}
+            _event("telegram_keyboard", message_id=identity, labels=list(buttons))
+            self.app.cards.put_nowait(("keyboard", identity, buttons))
+        elif isinstance(markup, ForceReply):
+            _event("telegram_prompt", message_id=identity)
+            self.app.cards.put_nowait(("prompt", identity, kwargs["text"]))
+        else:
+            _event("telegram_send", **kwargs)
+            if "Memory review complete" in kwargs["text"]:
+                self.app.cards.put_nowait(("resolve", identity, {}))
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "send-failure" and "answer 1" in kwargs["text"]:
             raise OSError("offline delivery unknown")
         await asyncio.sleep(.02)
+        return SimpleNamespace(message_id=identity)
+
+    async def edit_message_reply_markup(self, *, chat_id, message_id, reply_markup):
+        assert chat_id == 100 and reply_markup is None
+        _event("telegram_keyboard_revoked", message_id=message_id)
 
     async def get_file(self, file_id):
         assert file_id == "offline-image"
@@ -56,7 +94,8 @@ class Bot:
 
 class App:
     def __init__(self):
-        self.bot = Bot()
+        self.cards = asyncio.Queue()
+        self.bot = Bot(self)
         self.updater = self
         self.running = False
         self.handler = None
@@ -87,11 +126,18 @@ class App:
             return SimpleNamespace(text=text, message_id=identity, message_thread_id=7,
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
-        await self.handler(SimpleNamespace(callback_query=None, effective_message=message("unpaired", 9, 999)), None)
+        mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        unpaired = message("unpaired", 9, 999)
+        if mode in ("review-reject", "review-edit"):
+            unpaired.chat.id = 999
+        await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
             from_user=SimpleNamespace(id=200), message=message("", 10), answer=answer,
             data="old-opaque-callback")), None)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode in ("review-reject", "review-edit"):
+            await self._review(mode, message)
+            return
         first = message("Native Telegram ordinary fixture", 11)
         if mode in ("image", "image-no-vision"):
             first.text = "/caption is ordinary image text"
@@ -100,6 +146,59 @@ class App:
             first.document = SimpleNamespace(file_id="offline-document", mime_type="application/pdf")
         for item in (first, message("/status", 12), message("/quit", 13)):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=item), None)
+
+    async def _review(self, mode, message):
+        serial = 0
+
+        async def emit(item):
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=item), None)
+
+        async def card(kind):
+            found = await asyncio.wait_for(self.cards.get(), 10)
+            assert found[0] == kind, found
+            await asyncio.sleep(.08)
+            return found[1:]
+
+        async def click(identity, token, *, user=200, thread=7):
+            nonlocal serial
+            serial += 1
+            async def answer(text):
+                _event("telegram_review_callback", serial=serial, text=text)
+            msg = message("", identity, user=user)
+            msg.message_thread_id = thread
+            query = SimpleNamespace(id=f"fixture-callback-{serial}", from_user=SimpleNamespace(id=user),
+                                    message=msg, answer=answer, data=token)
+            await self.handler(SimpleNamespace(callback_query=query), None)
+
+        await emit(message("/memory_review", 20))
+        identity, buttons = await card("keyboard")
+        await click(identity + 99, buttons["Reject"])
+        await click(identity, buttons["Reject"], thread=99)
+        await click(identity, buttons["Reject"], user=201)
+        if mode == "review-edit":
+            await click(identity, buttons["Edit"])
+            old_id, old_token = identity, buttons["Reject"]
+            identity, buttons = await card("keyboard")
+            await click(old_id, old_token)
+            await click(identity, buttons["Title"])
+            identity, buttons = await card("keyboard")
+            prompt, text = await card("prompt")
+            wrong = message("must not persist", 21, user=201)
+            wrong.reply_to_message = SimpleNamespace(message_id=prompt, text=text)
+            await emit(wrong)
+            correction = message("Human edited title", 22)
+            correction.reply_to_message = SimpleNamespace(message_id=prompt, text=text)
+            await emit(correction)
+            identity, buttons = await card("keyboard")
+            stale = message("stale correction", 23)
+            stale.reply_to_message = SimpleNamespace(message_id=prompt, text=text)
+            await emit(stale)
+        await click(identity, buttons["Reject"])
+        identity, buttons = await card("keyboard")
+        await click(identity, buttons["Finish without saving"])
+        await card("resolve")
+        await emit(message("ordinary after Memory review", 30))
+        await emit(message("/quit", 31))
 
     async def stop(self):
         self.running = False

@@ -99,3 +99,28 @@ old callbacks are explicitly refused in this mode. Native Memory
 review card presentation and the remaining status/UI parity are
 separate follow-up work. Do not activate this as a full legacy
 replacement before the common Resident release gates pass.
+
+### Native Memory review projection (0.3.7)
+
+The installed Native contribution now advertises interactive Memory
+review presentation. It consumes only the Native
+`memory_candidate_approval` projection: review details, opaque buttons
+and an optional whole-value text prompt. Long details are sent intact
+as a UTF-8 document. A physical reply maps back to the exact
+chat/thread/actor and current card message, not an action argument.
+Selections and text corrections are sent as normalized interaction
+events to the Native Memory Owner, whose revision and persistence
+checks remain authoritative. Telegram does not decide whether a
+candidate is saved.
+
+New UI mappings are published only after all physical send receipts.
+Replacement invalidates the old local tokens before withdrawing old
+keyboards. A selection attempt consumes the physical card revision;
+an unconfirmed attempt requires reopening the review. Stale callbacks
+or replies to old Memory prompts cannot become new decisions or model
+messages. These mappings are ephemeral to the current physical mount;
+after restart use `/memory_review` to reopen the durable review.
+
+The legacy interaction/approval store remains untouched. Other
+interaction types, non-image artifact exposure, and remaining general
+status/UI parity are still separate cutover gates.
