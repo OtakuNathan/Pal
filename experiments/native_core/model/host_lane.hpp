@@ -97,6 +97,7 @@ struct HumanUsageEvidence {
   Extent extent = Extent::unknown;
   std::optional<usage::Facts> facts;
   bool success = false, invalid = false;
+  std::optional<reminder::Capture> reminder;
 };
 [[nodiscard]] inline usage::Facts human_usage_facts(ir::Usage const& v) {
   return {v.input_tokens,
@@ -223,6 +224,7 @@ public:
     auto found = entries_.find(number.value);
     if(found == entries_.end()) host_invariant("native anchor receipt lost stream");
     auto& entry = found->second;
+    if(entry.human && entry.human->reminder) entry.human->reminder = reminder::prepared(std::move(*entry.human->reminder), evidence);
     if(!entry.anchor_candidate) return;
     entry.anchor_read.reset();
     entry.anchor_attempt = anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
@@ -1899,7 +1901,8 @@ public:
         },
         std::move(prepared.request));
   }
-  template <class Done> void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right) {
+  template <class Done>
+  void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate = {}) {
     auto call = HostNumber{input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0};
     if(call.value && (!input.recovery.capture || !input.catalog ||
                       !claim_generation_call(call, input.input.endpoint, input.catalog->generation, input.recovery_budget->facts))) {
@@ -1912,9 +1915,9 @@ public:
           if(call.value) settle_generation_opening(call, result);
           done(std::move(result));
         },
-        std::move(right));
+        std::move(right), reminder_estimate);
   }
-  template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
+  template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}) {
     std::optional<HumanUsageEvidence> human;
     if(input.accounting == GenerationAccounting::human) {
       auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
@@ -1924,6 +1927,10 @@ public:
         return;
       }
       human.emplace(HumanUsageEvidence{std::move(*identity)});
+      if(reminder_estimate && input.context.purpose == GenerationPurpose::conversation && retained->logical_scope_id == "pal:resident" && input.catalog) {
+        if(auto source = endpoint_configuration_.reminder_source(*input.catalog))
+          human->reminder = reminder::Capture{std::move(*source), input.response_id, *reminder_estimate, reminder::clock_now()};
+      }
     }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
@@ -2986,18 +2993,41 @@ public:
     if(!usage_ledger_.configured()) return {};
     return endpoint_configuration_.usage_identity(std::move(binding));
   }
+  // Called only after the physically joined, successful ordinary human
+  // response has been accepted by the existing usage owner. Diagnostic
+  // failures are reported independently from the generation outcome.
+  void record_human_reminder(BoundService service, reminder::Capture value, bool reported, std::uint64_t input) {
+    if(pending_catalog_ || !endpoint_configuration_.matches(value.source.catalog)) return;
+    auto lifetime = service.describe_cache(value.source.lifetime);
+    if(!lifetime) {
+      std::fputs("native cache reminder lifetime descriptor refused\n", stderr);
+      return;
+    }
+    auto timestamp = reminder::utc_now();
+    if(!timestamp) {
+      std::fputs("native cache reminder wall clock unavailable\n", stderr);
+      return;
+    }
+    auto recorded = reminders_.apply(reminder::successful(std::move(value), lifetime.value, reminder::clock_now(), std::move(*timestamp), reported, input));
+    if(recorded.code != reminder::Code::ok) std::fputs("native cache reminder observation refused\n", stderr);
+  }
   template <class Done> void close_human(HostNumber number, Done done) {
-    auto evidence = streams_.read([number](HostStreams const& streams) { return streams.human_evidence(number); });
-    if(!evidence) {
+    auto [evidence, entry] = streams_.read([number](HostStreams const& streams) { return std::pair{streams.human_evidence(number), streams.lookup(number)}; });
+    if(!evidence || !entry) {
       done(HumanCloseReceipt{CloseResult(host_failure(FailureKind::invalid_request, Extent::unknown, "missing human accounting stream"))});
       return;
     }
-    close(number, [this, evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)), done = std::move(done)](CloseResult physical) mutable {
+    close(number, [this, service = std::move(entry->service), evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)),
+                   done = std::move(done)](CloseResult physical) mutable {
       HumanCloseReceipt receipt{std::move(physical)};
       if(std::holds_alternative<Joined>(receipt.physical)) {
+        const bool reported = evidence->facts && reminder::input_reported(*evidence->facts);
+        const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
         receipt.accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
                                                : usage_ledger_.finish_human(std::move(evidence->identity), std::move(evidence->facts),
                                                                             evidence->extent == Extent::submitted, evidence->success);
+        if(receipt.accounting.code == usage::Code::ok && evidence->success && evidence->extent == Extent::submitted && evidence->reminder)
+          record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input);
       }
       done(std::move(receipt));
     });
@@ -4509,6 +4539,7 @@ private:
     }
     auto input = retained_generate_arguments(value);
     input.accounting = accounting;
+    auto reminder_estimate = accounting == GenerationAccounting::human ? std::optional<std::uint64_t>(value.opening.seed.compact_facts.estimate) : std::nullopt;
     if(auto failure = bind_measured_opening(value.opening, input)) {
       done(HostGenerateResult(std::move(*failure)));
       return;
@@ -4519,15 +4550,15 @@ private:
     }
     project_measured_on_lane<HostGenerateResult>(
         state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
-        [prompt_debug](ModelHostState& state, HostGenerate request, auto complete, ir::RequestRef right) {
+        [prompt_debug, reminder_estimate](ModelHostState& state, HostGenerate request, auto complete, ir::RequestRef right) {
           auto error = prompt_debug ? human_debug::request(right, request.response_id) : PromptDebugCode::not_requested;
-          start_retained_generation(
-              state, std::move(request),
+          state.generate_retained_with_call(
+              std::move(request),
               [error, complete = std::move(complete)](HostGenerateResult result) mutable {
                 if(auto* opened = std::get_if<HostOpened>(&result)) opened->debug_failure = error;
                 complete(std::move(result));
               },
-              std::move(right));
+              std::move(right), reminder_estimate);
         },
         std::move(done));
   }

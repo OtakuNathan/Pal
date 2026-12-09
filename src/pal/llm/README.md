@@ -141,8 +141,17 @@ observer binding identity at cold compilation; the independent C++ cold
 compiler derives its binding from the persisted endpoint declaration.
 No provider operation or paid cache authority can be produced by this
 read. Pending selection/catalogue publication and stale generations refuse
-explicitly. Observation capture at the existing invocation boundary and
-plugin-owned timer/card behavior remain separate.
+explicitly. Independent ordinary human generation now captures reminder
+observations on the same Model lane: the actual joined-success receipt
+and reported usage settle the book; absent usage retains the physical
+shape estimate or already measured native preflight estimate. The
+selected generation's attached assembly supplies the lifetime descriptor
+without reopening an image pathname. Descriptor memoization is local to
+that exact image generation. Side questions, failed responses and
+semantic/opaque Compact do not replace the ordinary reminder observation.
+The transitional invocation adapter still supplies its existing
+observations; plugin-owned timer/card and paid renewal behavior remain
+separate.
 
 Model-host ABI 128 captures the bound model's public instruction,
 effort and complete endpoint presentation facts with the same committed

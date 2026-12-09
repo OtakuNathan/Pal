@@ -2,6 +2,7 @@
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/json_values.hpp"
 #include "request_policy.hpp"
+#include "human_cache_observation.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -349,6 +350,22 @@ public:
     auto const& row = entries_.find(*route.endpoint)->second;
     if(!row.public_metadata) return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, generation_, std::move(active), row.public_metadata};
+  }
+  [[nodiscard]] std::optional<reminder::CaptureSource> reminder_source(replay::CatalogBinding binding) const {
+    if(!matches(binding)) return {};
+    auto const& row = entries_.find(binding.endpoint)->second;
+    if(!row.cache_declaration || !row.cache_declaration->reminder || row.cache_declaration->reminder->mode == "disabled" || !row.mount || !row.access ||
+       !row.replay_policy)
+      return {};
+    auto const& value = *row.cache_declaration;
+    auto const& target = row.replay_policy->target;
+    CacheLifetimeQuery query{value.provider, target.model, target.shape, value.base_url, row.access->input.auth, row.access->input.transport};
+    if(auto ttl = value.options.find("reminder_ttl_seconds"); ttl != value.options.end() && !ttl->is_null()) {
+      if(!ttl->is_number_integer() || (!ttl->is_number_unsigned() && ttl->get<std::int64_t>() <= 0) || *ttl == 0) return {};
+      query.reminder_ttl = ttl->get<std::uint64_t>();
+    }
+    if(auto protocol = value.options.find("protocol"); protocol != value.options.end()) query.general = *protocol == "general";
+    return reminder::CaptureSource{std::move(binding), value.reminder->binding, std::move(query)};
   }
   // Select only the actual committed endpoint. No inventory materialization,
   // image load, provider call or mutating selection is performed.

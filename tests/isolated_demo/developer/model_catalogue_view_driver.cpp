@@ -11,6 +11,38 @@ m::HostEndpointFacts endpoint(std::string id, std::string shape, std::string mod
   return result;
 }
 int main() {
+  auto capture = m::reminder::Capture{{{1, 1, "endpoint", "digest"}, "binding", {"provider", "model", "shape", "url", "auth", "http"}}, "epoch", 51, 10.};
+  auto local = m::reminder::prepared(capture, {});
+  if(local.estimate != 51 || !local.source.lifetime.requested_ttls.empty()) return 108;
+  m::GenerationEvidence marker;
+  marker.markers.emplace();
+  marker.markers->estimated_context_tokens = 141;
+  marker.markers->points.resize(2);
+  auto response = m::reminder::prepared(capture, marker);
+  if(response.estimate != 141 || response.source.lifetime.requested_ttls != std::vector<std::string>{"30m", "30m"}) return 109;
+  m::GenerationEvidence anthropic;
+  anthropic.anthropic.emplace();
+  anthropic.anthropic->estimated_context_tokens = 171;
+  if(!anthropic.anthropic->plan.points.push({m::anthropic_cache::Label::stable, m::anthropic_cache::Ttl::hour, {}}) ||
+     !anthropic.anthropic->plan.points.push({m::anthropic_cache::Label::frontier_candidate, m::anthropic_cache::Ttl::five_minutes, {}}))
+    return 110;
+  auto economic = m::reminder::prepared(capture, anthropic);
+  if(economic.estimate != 171 || economic.source.lifetime.requested_ttls != std::vector<std::string>{"1h", "5m"}) return 111;
+  m::usage::Facts facts;
+  if(m::reminder::input_reported(facts)) return 112;
+  facts.reported = true;
+  facts.legacy_unknown = true;
+  if(m::reminder::input_reported(facts)) return 113;
+  facts.input = 1;
+  if(!m::reminder::input_reported(facts)) return 114;
+  facts.input = 0;
+  facts.fields.emplace_back("input_tokens");
+  if(!m::reminder::input_reported(facts)) return 115;
+  auto observed = m::reminder::successful(std::move(economic), {300, m::CacheLifetimeSource::request, {}}, 12., "time", false, 0);
+  if(observed.basis.ttl != 300 || observed.basis.source != "request_cache_ttl" || observed.basis.estimate != 171 || observed.basis.scope != "pal:resident" ||
+     observed.input_reported)
+    return 116;
+
   m::EndpointConfigurationService owner(1);
   auto a = endpoint("a", "fixture-shape", "first");
   auto b = endpoint("b", "other-shape", "second");

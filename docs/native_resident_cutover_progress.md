@@ -11504,3 +11504,58 @@ not a full provider-runtime memory certificate. Logs:
 The real standalone artifact was rebuilt and the source gate still
 refuses 18 transitional construction/effect sites. No production
 activation, push or remote CI.
+
+### Ordinary Native generation produces its cache observation
+
+The independent Native bound-human generation now owns the actual
+ordinary cache-reminder capture as part of the existing Model stream
+and usage settlement. The source is the committed catalogue binding;
+it contains only observer identity and the generic cache-lifetime
+descriptor input. The opening receipt supplies the physical shape's
+estimated context and requested cache-point TTL facts when available.
+For an unmarked shape without such evidence, the already measured
+Native preflight estimate is retained as a local estimate (not a
+claim of exact legacy wire-span token equivalence). Provider-reported
+input counters, including an explicitly reported zero, take
+precedence. The physically joined successful ordinary resident
+response publishes one bounded observation. Side-question, Compact
+and failed responses cannot replace it. No history is rescanned and
+no additional provider request or paid cache action is admitted.
+
+Lifetime policy reads the exact still-pinned assembly of the joined
+physical stream, not the current image pathname. The registry uses
+the existing dynamic-call guard and caches only the validated
+data-only descriptor per actual image generation and full query key.
+There is no new service pin in the cache, no new image lifetime
+topology and no public Shape/Model host ABI layout change. A private
+test deployment removes the assembly pathname between the provider
+terminal receipt and physical join; the existing image generation
+still supplies the lifetime descriptor. Diagnostic failures are
+reported separately from the successful model outcome.
+
+The exception-disabled standalone host and Resident executable and
+the rich Portal extension rebuilt. The actual four-request loopback
+fixture proves no premature observation, provider usage, exact
+selected lifetime override, side isolation, absent-usage estimate,
+failure isolation, pinned-image descriptor behavior and no extra
+requests. The standalone catalogue driver checks physical marker/
+economic TTL conversion and missing-versus-zero usage. 444 rich
+model-host, selected-policy, cache and actual runtime regressions
+passed. The additional independent Compact/socket/endpoint-policy
+focused set passed, as did five model catalogue/registry/host CTests.
+The actual four-request fixture passed Valgrind with zero definite,
+indirect or possible loss and zero access errors without suppressions
+(528 bytes reachable loader state). Log:
+`build/native-resident-cutover-direct/human-reminder-pinned-memcheck.log`.
+
+The transitional invocation adapter still records its existing
+observations; independent plugin timer/card orchestration, paid
+renewal and the full production composition remain unfinished.
+No production activation, push or remote CI.
+
+The existing generated Model Registry / stream / generation relations
+also passed their actual TLC regression suite: 84 positive model
+checks and 261 expected mutant counterexamples. The new descriptor
+read consumes the already-admitted image pin; these are conformance
+and lifecycle checks, not a formal proof of arbitrary SO payload policy.
+Log: `build/native-resident-cutover-direct/human-reminder-registry-tlc.log`.

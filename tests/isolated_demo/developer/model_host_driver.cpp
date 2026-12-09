@@ -2,6 +2,7 @@
 #include "cache_anchor_book.hpp"
 #include "compact_unicode_decimal.hpp"
 #include <filesystem>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
@@ -274,7 +275,128 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   return 0;
 }
 
+int human_reminder_generation(std::string image, std::string url, std::string db) {
+  m::ModelHostPort host(4);
+  check(bool(host.status()));
+  NativeConsumer consumer(host);
+  auto digest = std::string(64, 'a');
+  auto origin = std::string(64, 'b');
+  m::HostEndpointFacts endpoint{"endpoint", digest, origin};
+  endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+                                             origin,
+                                             {},
+                                             {},
+                                             {"low"},
+                                             false,
+                                             {},
+                                             m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+  endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+  endpoint.declared_levels = {"low"};
+  endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"low"}, "low"};
+  endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
+  endpoint.supports_vision = false;
+  endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  endpoint.compact_route = m::HostCompactRoute{m::HostCompactMode::semantic_checkpoint, 2048};
+  auto source = mount(std::move(image), url);
+  const auto assembly_path = std::filesystem::path(source.assembly_image);
+  const auto retired_path = assembly_path.string() + ".private-fixture";
+  endpoint.cache_declaration =
+      m::HostCacheDeclaration{"openai", url, {{"reminder_ttl_seconds", 600}}, m::HostCacheReminderDeclaration{"implicit", std::string(64, 'c')}};
+  endpoint.access = m::HostAccessSelection{source.assembly_image,
+                                           {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
+  endpoint.mount.emplace(std::move(source));
+  auto catalogue = host.configure_catalog({0, {endpoint}, true});
+  check(catalogue.code == m::HostCatalogCode::ok && catalogue.generation == 1);
+  check(bool(host.apply_settings(m::settings::Configure{std::move(db)})));
+  auto selected = host.capture_catalogue_settings({1, false, "fixture-time"});
+  check(selected.code == m::HostCatalogCode::ok && selected.setting.view && selected.setting.view->active == "endpoint");
+  auto usage = host.apply_usage(m::usage::Configure{"joined_human_model_submissions", "fixture-time"});
+  check(usage.code == m::usage::Code::ok);
+  auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+  check(!host.read_catalogue_reminder({1, now()}).observation.present);
+
+  auto run = [&](std::string id, m::HumanGenerateKind kind, bool success) {
+    auto scope = kind == m::HumanGenerateKind::ordinary ? std::string("pal:resident") : std::string("pal:side:fixture");
+    ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
+    fixed.prompt_region = ir::Region::stable_system;
+    ir::Message user{ir::Role::user, {ir::Text{id}}, "u"};
+    user.prompt_region = ir::Region::active_dynamic;
+    auto batch = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(fixed), std::move(user)}));
+    auto slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(batch), 0, 2));
+    auto prefix = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(slice)}));
+    m::budget::Input input{{"endpoint", scope}, m::budget::BoundaryProfile{1, digest}, "[]", {}, ""};
+    input.frozen_input = prefix;
+    ir::Policy surface;
+    surface.tool_choice = "none";
+    input.surface = m::budget::Surface{std::move(surface), {}, scope, "", ""};
+    m::HostGenerationPolicyQuery policy{
+        "endpoint", digest, 1, {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}}, {}, false, "fixture-time"};
+    m::HostCataloguePreparation request{std::move(policy), {std::move(input), {0, 0, 0, 16, 0, 0, false, false, false, true}}, false, true, true, true};
+    request.require_active_route = true;
+    auto prepared = consumer.call<m::HostCataloguePrepared>(std::move(request));
+    check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && !prepared.failure);
+    auto estimate = prepared.prepared->input->compact_facts.estimate;
+    m::CountProjection layout{0, "", {}, {}, prefix, {}};
+    auto opening =
+        consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{{{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, id, false}, kind});
+    if(auto* failed = std::get_if<m::Failure>(&opening)) std::cerr << "fixture opening: " << failed->diagnostic << "\n";
+    if(auto* failed = std::get_if<m::MountReply>(&opening)) std::cerr << "fixture mount code: " << static_cast<int>(failed->status.code) << "\n";
+    check(std::holds_alternative<m::HostOpened>(opening));
+    auto stream = std::get<m::HostOpened>(std::move(opening)).id;
+    // No observation before the terminal producer physically joins.
+    bool completed = false, terminal = false;
+    for(unsigned i = 0; i < 32; ++i) {
+      auto observed = consumer.call<m::Observed>(m::AsyncObserve{stream, false});
+      check(std::holds_alternative<m::HostObservation>(observed));
+      auto& event = std::get<m::HostObservation>(observed).value;
+      if(std::holds_alternative<m::Completed>(event)) {
+        completed = terminal = true;
+        break;
+      }
+      if(std::holds_alternative<m::Failure>(event)) {
+        terminal = true;
+        break;
+      }
+      check(std::holds_alternative<m::Activity>(event));
+    }
+    check(terminal && completed == success);
+    auto before_join = host.read_catalogue_reminder({1, now()});
+    check(before_join.code == m::HostCatalogCode::ok && before_join.observation.basis.epoch != id);
+    // Only the private test deployment's path is retired here. The
+    // still-attached shape/assembly generation must supply the lifetime
+    // descriptor, even with the old pathname absent.
+    std::error_code file_error;
+    if(id == "ordinary") {
+      std::filesystem::rename(assembly_path, retired_path, file_error);
+      check(!file_error && !std::filesystem::exists(assembly_path));
+    }
+    auto joined = consumer.call<m::HumanCloseReceipt>(m::AsyncHumanClose{stream});
+    if(id == "ordinary") {
+      std::filesystem::rename(retired_path, assembly_path, file_error);
+      check(!file_error);
+    }
+    check(std::holds_alternative<m::Joined>(joined.physical) && joined.accounting.code == m::usage::Code::ok);
+    return estimate;
+  };
+  run("ordinary", m::HumanGenerateKind::ordinary, true);
+  auto observed = host.read_catalogue_reminder({1, now()}).observation;
+  check(observed.present && observed.eligible && observed.provider_tokens && observed.basis.epoch == "ordinary" && observed.basis.ttl == 600 &&
+        observed.basis.source == "endpoint_policy" && observed.context_tokens == 50000);
+  run("side", m::HumanGenerateKind::side_question, true);
+  check(host.read_catalogue_reminder({1, now()}).observation.basis.epoch == "ordinary");
+  auto estimate = run("unreported", m::HumanGenerateKind::ordinary, true);
+  observed = host.read_catalogue_reminder({1, now()}).observation;
+  check(observed.present && observed.eligible && !observed.provider_tokens && observed.basis.epoch == "unreported" && observed.context_tokens == estimate &&
+        estimate > 0);
+  run("failed", m::HumanGenerateKind::ordinary, false);
+  check(host.read_catalogue_reminder({1, now()}).observation.basis.epoch == "unreported");
+  check(bool(host.shutdown()));
+  std::cout << "native joined cache reminder passed\n";
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if(argc == 5 && std::string_view(argv[1]) == "--human-reminder-generation") return human_reminder_generation(argv[2], argv[3], argv[4]);
   if(argc == 2 && std::string_view(argv[1]) == "--compact-decimals") {
     std::cout << ir::Json(*m::compact::native_decimal_ranges()).dump();
     return 0;

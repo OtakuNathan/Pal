@@ -1533,3 +1533,71 @@ def test_standalone_native_compact_unicode_decimal_table():
         assert {cp for cp in native if unicodedata.category(chr(cp)) != "Cn"} <= expected
         assert {cp for cp in range(128) if chr(cp).isdecimal()} <= native
     assert len(native) == 680
+
+
+def test_native_ordinary_join_owns_cache_reminder_observation(tmp_path):
+    """The actual bound Human generation uses the native observation book."""
+    import sqlite3
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.is_file():
+        pytest.skip("native model host driver not built")
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            assert self.path.endswith("/chat/completions") and not body.get("tools")
+            if len(seen) == 4:
+                status, response = 500, {"error": {"message": "private fixture failure"}}
+            else:
+                status, response = 200, {"id": f"fixture-{len(seen)}", "model": "offline", "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": "fixture answer"}, "finish_reason": "stop"}]}
+                if len(seen) != 3:
+                    response["usage"] = {"prompt_tokens": 50000, "completion_tokens": 3}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in ("openai_completion", "default_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        command = [str(driver), "--human-reminder-generation", str(images / "pal_model_openai_completion.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db)]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible",
+                       "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native joined cache reminder passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) == 4
+        assert [body["messages"][-1]["content"] for body in seen] == [
+            [{"type": "text", "text": value}] for value in ("ordinary", "side", "unreported", "failed")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
