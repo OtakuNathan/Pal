@@ -219,3 +219,86 @@ def test_noexcept_pause_is_exact_and_preserves_opaque_job_data(tmp_path):
     assert receipt[0] == SwapStage.WRITE and receipt[4] == 0
     assert rows() == snapshot
     assert storage.current() == job.source_generation
+
+
+def test_noexcept_launch_claim_binds_exact_row_head_and_provider(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    job = SwapJob("job-launch", "sqlite_vec_l3", "replacement", storage.current(),
+                  paused=True, error="paused fixture", profile={"model_name": "fixture"}, report={"wide": 2**100})
+    foreign = SwapJob("job-foreign-launch", "sqlite_vec_l3", "replacement", storage.current(), dreaming_run_id="foreign")
+    terminal = SwapJob("job-terminal-launch", "sqlite_vec_l3", "replacement", storage.current(), phase=SwapPhase.COMPLETE)
+    for item in (job, foreign, terminal):
+        store.save(item)
+
+    def invoke(op, payload):
+        command = [str(driver), str(tmp_path), str(int(op)), json.dumps(payload, ensure_ascii=False), "fixture-launch", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode != 99, result.stderr
+        header, *data = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    def prepare(identity, resume):
+        return invoke(SwapOperation.LAUNCH_PREPARE, {"job_id": identity, "resume": resume})
+
+    def claim(plan, *, profile=job.profile, resume=True, target="replacement"):
+        return invoke(SwapOperation.LAUNCH_CLAIM, {"job_id": job.job_id, "resume": resume, "head": plan["head"],
+                      "job_json": plan["job_json"], "profile": profile, "target_provider": target})
+
+    receipt, result = prepare(job.job_id, False)
+    assert receipt == (0, 0, 0, 0, 0) and result[0]["action"] == "ignore"
+    assert store.load(job.job_id) == job
+    receipt, result = prepare(terminal.job_id, True)
+    assert receipt == (0, 0, 0, 0, 0) and result[0]["action"] == "ignore"
+    receipt, _ = prepare(foreign.job_id, True)
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_AUTH and receipt[4] == 0
+
+    receipt, (plan,) = prepare(job.job_id, True)
+    assert receipt == (0, 0, 0, 0, 0) and plan["action"] == "run" and plan["needs_source"]
+    assert json.loads(plan["job_json"]) == asdict(job)
+    for kwargs in ({"profile": {"model_name": "changed"}}, {"target": "wrong"}):
+        receipt, _ = claim(plan, **kwargs)
+        assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_MISMATCH and receipt[4] == 0
+    receipt, _ = claim(plan, resume=False)
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    assert store.load(job.job_id) == job
+
+    # An exact row token is not just a phase string. Change only opaque
+    # local report metadata; the old claim must not clear the pause.
+    job.report["new"] = "revision changed"
+    store.save(job)
+    receipt, _ = claim(plan)
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    assert store.load(job.job_id) == job
+    _, (plan,) = prepare(job.job_id, True)
+    receipt, (admitted,) = claim(plan)
+    assert receipt == (0, 0, 0, 0, 1) and admitted["action"] == "run"
+    assert json.loads(admitted["job_json"]) == {**asdict(job), "paused": False, "error": ""}
+    assert store.load(job.job_id).report == job.report
+    receipt, _ = claim(plan)
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+
+    receipt, (next_plan,) = prepare(job.job_id, False)
+    assert receipt == (0, 0, 0, 0, 0) and next_plan["action"] == "run"
+    # A different committed head invalidates even an unchanged row token.
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO generations VALUES('successor','stamp','stamp',NULL,0)")
+        db.execute("INSERT INTO generation_bindings VALUES('successor','sqlite_vec_l3','{}')")
+        db.execute("UPDATE generations SET retired_at='stamp' WHERE generation_id='initial'")
+        db.execute("UPDATE memory_head SET generation_id='successor'")
+    receipt, _ = claim(next_plan)
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    receipt, (superseded,) = prepare(job.job_id, False)
+    assert receipt == (0, 0, 0, 0, 1) and superseded["action"] == "supersede" and not superseded["needs_source"]
+    assert json.loads(superseded["job_json"])["phase"] == "superseded"
+    assert store.load(job.job_id).report == job.report
+    assert storage.current() == "successor"

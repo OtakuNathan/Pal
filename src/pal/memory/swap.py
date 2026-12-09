@@ -92,23 +92,33 @@ class MemorySwapManager:
             raise RuntimeError("Memory migration owner is stopping")
         if job.job_id in self.tasks or job.job_id in self._pausing:
             return
-        facts = store.facts(job)
-        decision = store.launch_decision(job, facts, paused=job.paused and not resume)
-        if decision is SwapLaunch.IGNORE:
-            return
-        if decision is SwapLaunch.SUPERSEDE:
-            job.paused = False
-            store.advance(job, SwapEvent.SUPERSEDE)
-            return
+        plan = None
+        if store.native is not None:
+            job, plan = store.prepare_native_launch(job.job_id, resume=resume)
+            if plan.action is not SwapLaunch.RUN:
+                return
+            needs_source = plan.needs_source
+        else:
+            facts = store.facts(job)
+            decision = store.launch_decision(job, facts, paused=job.paused and not resume)
+            if decision is SwapLaunch.IGNORE:
+                return
+            if decision is SwapLaunch.SUPERSEDE:
+                job.paused = False
+                store.advance(job, SwapEvent.SUPERSEDE)
+                return
+            needs_source = job.phase in PRECOMMIT_PHASES and not facts.published
         target = self._backend(job.target_provider)
-        if target.migration_identity != job.profile:
+        if plan is None and target.migration_identity != job.profile:
             raise RuntimeError("Migration target embedding identity changed; restore its declared configuration before resuming")
         names: tuple[str, ...] = (f"l3.{job.target_provider}",)
-        if job.phase in PRECOMMIT_PHASES and not store.facts(job).published:
+        if needs_source:
             names += (f"l3.{job.source_provider}",)
         release = self.host.current.retain_modules(names)
         try:
-            if job.paused:
+            if plan is not None:
+                job = store.claim_native_launch(job, plan, resume=resume, profile=target.migration_identity)
+            elif job.paused:
                 job.paused = False
                 job.error = ""
                 store.save(job)

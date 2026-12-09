@@ -59,6 +59,33 @@ def main() -> int:
             "--terminals", '{"Complete", "Superseded"}')
         run(sys.executable, tool, "check", "--module", SPEC / "MemorySwapPhase.tla", "--jar", jar,
             "--output", output / "phase", "--workers", "1", "--heap", "128m", "--timeout", "60")
+        custody = SPEC / "MemorySwapLaunchCustody.tla"
+        def check(module, name, invariant=None):
+            command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
+                       "--output", output / name, "--workers", "1", "--heap", "128m", "--timeout", "60"]
+            if invariant:
+                command += ["--kind", "mutant", "--expect-invariant", invariant]
+            run(*command)
+        check(custody, "launch_custody")
+        source = custody.read_text()
+        for name, before, after, invariant in (
+            ("launch_wrong_head", r"/\ head=plan.head", "", "ExactHead"),
+            ("launch_stale_row", r"/\ row=plan.row", "", "ExactRow"),
+            ("launch_wrong_profile", r'/\ provider="expected"', "", "ExactProfile"),
+            ("launch_paused_automatic", r"/\ (~paused \/ explicit')", "", "ExplicitPaused"),
+        ):
+            # The provider guard appears exactly once in Claim (not Init).
+            if before not in source:
+                raise RuntimeError(f"missing launch mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / custody.name
+            # Mutate the Claim clause, not the initial state.
+            start = source.index("Claim ==")
+            module.write_text(source[:start] + source[start:].replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION LaunchSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

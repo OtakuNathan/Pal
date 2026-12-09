@@ -14,7 +14,7 @@ from pal.memory.repository import MemoryDurableRepository
 from pal.memory.embedding_space import read_space
 from pal.memory.storage import MemoryStorage
 from pal.memory.swap_state import SwapEvent, SwapFacts, SwapPhase, SwapLaunch, can_publish, decide_launch, reduce_swap
-from pal.memory.native_swap_store import SwapOperation
+from pal.memory.native_swap_store import NativeLaunchPlan, SwapOperation
 
 
 @dataclass
@@ -142,6 +142,20 @@ class SwapStore:
         return SwapFacts(head == job.source_generation, caught_up,
                          bool(source is not None and source.owns_write_fence),
                          bool(job.candidate_generation and head == job.candidate_generation), indexed)
+
+    def prepare_native_launch(self, job_id: str, *, resume: bool) -> tuple[SwapJob, NativeLaunchPlan]:
+        if self.native is None:
+            raise RuntimeError("native memory launch owner unavailable")
+        plan = self.native.prepare_launch(self.storage.root.parent, job_id, resume=resume)
+        return self._job(json.loads(plan.job_json)), plan
+
+    def claim_native_launch(self, job: SwapJob, plan: NativeLaunchPlan, *, resume: bool,
+                            profile: dict[str, str | None]) -> SwapJob:
+        if self.native is None:
+            raise RuntimeError("native memory launch owner unavailable")
+        receipt = self.native.claim_launch(self.storage.root.parent, job.job_id, plan, resume=resume,
+                                           target_provider=job.target_provider, profile=profile)
+        return self._job(json.loads(receipt.job_json))
 
     def launch_decision(self, job: SwapJob, facts: SwapFacts, *, paused: bool) -> SwapLaunch:
         if self.native is not None:

@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 
 namespace pal::native_v1::memory::swap {
-enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish, pause };
+enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish, pause, launch_prepare, launch_claim };
 enum class Stage { complete, input, open, begin, schema, read, stale, guard, candidate, write, archive, commit, cleanup };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
@@ -173,6 +173,88 @@ inline std::variant<PausedJob, int> pause_job(sqlite3* db, std::string id, std::
   if(!old) return SQLITE_NOTFOUND;
   return pause_loaded(db, std::move(*old), std::move(stamp));
 }
+// One durable observation and exact claim for the enclosing worker owner.
+// The opaque row token is not a capability to launch a different job.
+struct LaunchPlan {
+  Job job;
+  std::string generation;
+  Launch action;
+  bool needs_source, changed;
+};
+inline int canonical_job(sqlite3* db, Job const& job) {
+  bool duplicate = false;
+  auto code = exists(db, "SELECT 1 FROM json_tree(?1) WHERE key IS NOT NULL GROUP BY parent,key HAVING count(*)>1 LIMIT 1", job.original, duplicate);
+  return code != SQLITE_OK ? code : duplicate ? SQLITE_CORRUPT : SQLITE_OK;
+}
+inline std::variant<Job, int> update_launch(sqlite3* db, Job job, State phase, std::string stamp) {
+  // Only the generated phase and owned pause/error fields can change.
+  auto code = execute(
+      db,
+      "UPDATE memory_swap_jobs SET phase=?1,state_json=json_set(state_json,'$.phase',?1,'$.paused',json('false'),'$.error',''),updated_at=?2 WHERE job_id=?3",
+      {spelling(phase), stamp, job.id});
+  if(code != SQLITE_OK) return code;
+  job.value["phase"] = spelling(phase);
+  job.value["paused"] = false;
+  job.value["error"] = "";
+  auto observed = read_job(db, job.id, true);
+  if(auto* error = std::get_if<int>(&observed)) return *error;
+  auto row = std::get<std::optional<Job>>(std::move(observed));
+  if(!row || row->value != job.value || row->phase != phase) return SQLITE_CORRUPT;
+  return std::move(*row);
+}
+inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id, bool resume, std::string stamp) {
+  auto row = read_job(db, std::move(id), true);
+  if(auto* error = std::get_if<int>(&row)) return *error;
+  auto job = std::get<std::optional<Job>>(std::move(row));
+  if(!job) return SQLITE_NOTFOUND;
+  if(auto code = canonical_job(db, *job); code != SQLITE_OK) return code;
+  auto current = head(db);
+  if(auto* error = std::get_if<int>(&current)) return *error;
+  auto generation = std::get<std::string>(std::move(current));
+  Facts facts{generation == job->source, false, false, generation == job->candidate};
+  auto action = launch(job->phase, facts, job->value["paused"].get<bool>() && !resume);
+  bool needs_source = precommit(job->phase) && !facts.published;
+  if(action != Launch::ignore && needs_source && !job->dreaming.empty()) return SQLITE_AUTH;
+  bool changed = action == Launch::supersede;
+  if(changed) {
+    auto phase = transition(job->phase, Event::Supersede, facts);
+    if(!phase) return SQLITE_CONSTRAINT;
+    auto next = update_launch(db, std::move(*job), *phase, std::move(stamp));
+    if(auto* error = std::get_if<int>(&next)) return *error;
+    job = std::get<Job>(std::move(next));
+  }
+  return LaunchPlan{std::move(*job), std::move(generation), action, action == Launch::run && needs_source, changed};
+}
+inline std::variant<LaunchPlan, int> claim_launch(sqlite3* db, std::string id, bool resume, std::string expected_head, std::string expected_job,
+                                                  std::string target_provider, Json profile, std::string stamp) {
+  auto row = read_job(db, std::move(id), true);
+  if(auto* error = std::get_if<int>(&row)) return *error;
+  auto job = std::get<std::optional<Job>>(std::move(row));
+  if(!job || job->original != expected_job) return SQLITE_CONSTRAINT;
+  if(auto code = canonical_job(db, *job); code != SQLITE_OK) return code;
+  auto current = head(db);
+  if(auto* error = std::get_if<int>(&current)) return *error;
+  auto generation = std::get<std::string>(std::move(current));
+  if(generation != expected_head) return SQLITE_CONSTRAINT;
+  Facts facts{generation == job->source, false, false, generation == job->candidate};
+  auto paused = job->value["paused"].get<bool>();
+  if(launch(job->phase, facts, paused && !resume) != Launch::run) return SQLITE_CONSTRAINT;
+  bool needs_source = precommit(job->phase) && !facts.published;
+  if(needs_source && !job->dreaming.empty()) return SQLITE_AUTH;
+  if(target_provider != job->target_provider || profile != job->value["profile"]) return SQLITE_MISMATCH;
+  if(paused) {
+    auto phase = job->phase;
+    auto next = update_launch(db, std::move(*job), phase, std::move(stamp));
+    if(auto* error = std::get_if<int>(&next)) return *error;
+    job = std::get<Job>(std::move(next));
+  }
+  return LaunchPlan{std::move(*job), std::move(generation), Launch::run, needs_source, paused};
+}
+inline std::string launch_receipt(LaunchPlan value) {
+  std::string_view action = value.action == Launch::run ? "run" : value.action == Launch::supersede ? "supersede" : "ignore";
+  return Json{{"action", action}, {"job_json", std::move(value.job.original)}, {"head", std::move(value.generation)}, {"needs_source", value.needs_source}}
+      .dump();
+}
 // The lexical adapter contributes text only. Independently verify each
 // unarchived revision under the candidate's actual exclusive lease.
 inline int verify_revisions(sqlite3* db, Json const& rows) {
@@ -307,7 +389,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(receipt.cleanup && stage == Stage::complete) receipt.stage = Stage::cleanup;
     return std::move(receipt);
   };
-  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::pause) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
+  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::launch_claim) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
   auto op = static_cast<Operation>(action);
   bool writable = op != Operation::load && op != Operation::pending;
   if(writable && (stamp.empty() || !text(stamp))) return finish(Stage::input, SQLITE_MISUSE);
@@ -339,6 +421,20 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     job = decode_job(std::move(payload));
     if(!job) return finish(Stage::input, SQLITE_MISUSE);
   } else if((op == Operation::load || op == Operation::pause) && !identifier(payload)) return finish(Stage::input, SQLITE_MISUSE);
+  if(op == Operation::launch_prepare || op == Operation::launch_claim) {
+    envelope = Json::parse(payload, nullptr, false);
+    if(!envelope.is_object()) return finish(Stage::input, SQLITE_MISUSE);
+    auto id = string(envelope, "job_id");
+    if(!id || !identifier(*id) || !envelope.contains("resume") || !envelope["resume"].is_boolean() ||
+       envelope.size() != (op == Operation::launch_prepare ? 2 : 6))
+      return finish(Stage::input, SQLITE_MISUSE);
+    if(op == Operation::launch_claim) {
+      auto current = string(envelope, "head"), token = string(envelope, "job_json"), target = string(envelope, "target_provider");
+      if(!current || !identifier(*current) || !token || token->empty() || !target || target->empty() || !text(*target) || !envelope.contains("profile") ||
+         !valid_profile(envelope["profile"]))
+        return finish(Stage::input, SQLITE_MISUSE);
+    }
+  }
   if(!connection.open(root, writable)) return finish(Stage::open, connection.code);
   auto db = connection.db.get();
   if(op == Operation::initialize) {
@@ -370,6 +466,25 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(auto* error = std::get_if<int>(&shape)) return finish(Stage::schema, *error);
     std::get<sqlite::Statement>(shape).reset();
     return exists_table ? finish(Stage::complete) : commit();
+  }
+  if(op == Operation::launch_prepare || op == Operation::launch_claim) {
+    mutation = true;
+    auto id = envelope["job_id"].get<std::string>();
+    auto resume = envelope["resume"].get<bool>();
+    auto value = op == Operation::launch_prepare
+                     ? prepare_launch(db, std::move(id), resume, std::move(stamp))
+                     : claim_launch(db, std::move(id), resume, envelope["head"].get<std::string>(), envelope["job_json"].get<std::string>(),
+                                    envelope["target_provider"].get<std::string>(), std::move(envelope["profile"]), std::move(stamp));
+    if(auto* error = std::get_if<int>(&value))
+      return finish(*error == SQLITE_NOTFOUND || *error == SQLITE_CORRUPT ? Stage::read
+                    : *error == SQLITE_AUTH || *error == SQLITE_MISMATCH  ? Stage::guard
+                    : *error == SQLITE_CONSTRAINT                         ? Stage::stale
+                                                                          : Stage::write,
+                    *error);
+    auto plan = std::get<LaunchPlan>(std::move(value));
+    bool changed = plan.changed;
+    receipt.jobs.push_back(launch_receipt(std::move(plan)));
+    return changed ? commit() : finish(Stage::complete);
   }
   if(op == Operation::pause) {
     mutation = true; // a failed readback must roll back the possible write
