@@ -63,7 +63,7 @@ m::HostAccessSelection access(m::MountInput const& mount) {
   return {mount.assembly_image, {mount.endpoint_id, mount.model_id, mount.base_url, mount.shape, "local_provider_auth", "http", "", ""}};
 }
 const std::string digest(64, 'a');
-std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config) {
+std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config, bool vision = false) {
   m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
   endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
                                              endpoint.replay_origin,
@@ -72,13 +72,14 @@ std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config) {
                                              {},
                                              false,
                                              {},
-                                             m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+                                             m::replay::HistoryAdmission{vision, false, false, false, false, false, false, false}};
   endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
   endpoint.declared_levels = {"off"};
   endpoint.replay_policy->levels.insert("off");
   endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off"}, "off"};
   endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
-  endpoint.supports_vision = false;
+  endpoint.supports_vision = vision;
+  if(vision) config.options = R"({"vision":true})";
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
   auto missing = take<m::HostCatalogReceipt>(owner.configure({0, {endpoint}}));
   check(missing.code == m::HostCatalogCode::invalid && missing.generation == 0 && missing.refused == "endpoint");
@@ -1876,7 +1877,7 @@ int main(int argc, char** argv) {
           step = owner->advance(wait->ticket);
         }
         check(take<b::DialogueStarted>(std::move(step)).sequence == 0);
-        auto generation = configure(*owner, std::move(mount));
+        auto generation = configure(*owner, std::move(mount), true);
         auto sample = input(*owner, generation, "fixture", "unused", false);
         auto cold = sample.contributions;
         auto warm = sample.contributions;
@@ -1889,12 +1890,24 @@ int main(int argc, char** argv) {
     } service(effects, results, directory, mount(argv[1], argv[2]));
     auto created = n::Resident::create({8, 16, 2}, effects, trace, nullptr, &service);
     auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));
-    const std::array<std::string, 5> messages{"first", "second", "third", "fourth", "invalid"};
+    const std::array<std::string, 7> messages{"first", "second", "third", "fourth", "invalid", "invalid-body", "artifact-body"};
+    const std::string image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+    check(resident->post(n::UserInput{"ambiguous", "inline", "bound", {}, h::HumanBody{{h::HumanText{"typed"}}}}) == n::Enqueue::invalid);
     for(std::size_t i = 0; i < messages.size(); ++i) {
-      check(resident->post(n::UserInput{messages[i], "private " + messages[i] + " question",
-                                        i == 4   ? ""
-                                        : i == 1 ? "rejected-binding"
-                                                 : "bound-" + messages[i]}) == n::Enqueue::queued);
+      auto text = "private " + messages[i] + " question";
+      auto binding = i == 4 ? "" : i == 1 ? "rejected-binding" : "bound-" + messages[i];
+      n::UserInput opening{messages[i], std::nullopt, std::move(binding)};
+      if(i == 4) opening.text = std::move(text); // keep the legacy failure case
+      else {
+        h::HumanBody body{{h::HumanText{std::move(text)}}};
+        if(i == 0) {
+          body.parts.emplace_back(h::HumanInlineImage{image, "image/png"});
+          body.parts.emplace_back(h::HumanText{"native trailing segment"});
+        } else if(i == 5) body.parts.emplace_back(h::HumanInlineImage{"not-an-inline-image", "image/png"});
+        else if(i == 6) body.parts.emplace_back(h::HumanArtifact{"fixture-artifact", "document", "fixture.txt", "unresolved", "ready", {}});
+        opening.human_body.emplace(std::move(body));
+      }
+      check(resident->post(std::move(opening)) == n::Enqueue::queued);
       auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
       while(trace.releases.load(std::memory_order_acquire) < i + 1 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1902,26 +1915,46 @@ int main(int argc, char** argv) {
     }
     auto drain = resident->stop_and_join();
     check(drain.clean && service.closure.closed);
+    if(results.offers != 3 || results.outbox.size() != 2 || results.round_sequences != std::vector<std::uint64_t>{2, 5, 10}) {
+      std::cerr << "fixture offers=" << results.offers << " outbox=" << results.outbox.size() << " sequences=";
+      for(auto sequence : results.round_sequences) std::cerr << sequence << ",";
+      std::cerr << "\n";
+      for(auto const& diagnostic : results.diagnostics) std::cerr << diagnostic.diagnostic << "\n";
+      for(auto const& [turn, operation, kind, extent] : trace.faults)
+        std::cerr << turn << " " << int(operation) << " " << int(kind) << " " << int(extent) << "\n";
+    }
     check(results.offers == 3 && results.outbox.size() == 2 && results.round_sequences == std::vector<std::uint64_t>{2, 5, 10});
     check(results.outbox[0].binding == "bound-first" && results.outbox[1].binding == "bound-fourth" && trace.accepted == 2 && trace.rejected == 1 &&
-          trace.failed == 2 && !results.diagnostics.empty());
+          trace.failed == 4 && !results.diagnostics.empty());
     check(results.diagnostics.front().model_kind && results.diagnostics.front().submission == m::Extent::submitted &&
           results.diagnostics.front().http_status == 429);
     check(trace.faults == std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>>{
                               {"third", n::TraceOp::generate, n::FaultKind::transport, n::Extent::applied},
-                              {"invalid", n::TraceOp::open, n::FaultKind::schema, n::Extent::not_applied}});
+                              {"invalid", n::TraceOp::open, n::FaultKind::schema, n::Extent::not_applied},
+                              {"invalid-body", n::TraceOp::open, n::FaultKind::schema, n::Extent::not_applied},
+                              {"artifact-body", n::TraceOp::open, n::FaultKind::unsupported, n::Extent::not_applied}});
     for(auto const& message : messages) {
       std::vector<n::TraceOp> sequence;
       for(auto const& [turn, operation] : trace.submitted)
         if(turn == message) sequence.push_back(operation);
       using O = n::TraceOp;
-      if(message == "invalid") check(sequence == std::vector<O>{O::open, O::close_turn});
+      if(message == "invalid" || message == "invalid-body" || message == "artifact-body") check(sequence == std::vector<O>{O::open, O::close_turn});
       else if(message == "third") check(sequence == std::vector<O>{O::open, O::preflight, O::generate, O::close_turn});
       else check(sequence == std::vector<O>{O::open, O::preflight, O::generate, O::accept, O::seal_round, O::reply, O::close_turn});
     }
     auto durable = b::read_cold_restore(directory, descriptors());
     check(durable.code == b::ColdRestoreCode::prepared && durable.sequence == 11 && durable.memory && durable.memory->records->index().keys.size() == 4);
     for(auto const& message : messages) check(!durable.memory->records->is_active(message).seen);
+    auto first = take<h::MessageSeries>(durable.memory->records->read_messages("first", durable.memory->records->lookup("first").token));
+    // Durable history receives semantic parts, not the channel binding or a
+    // JSON compatibility container. Compare the reconstructed record.
+    check(first && !first->empty());
+    auto const& body = first->front();
+    check(body.role == ir::Role::user && body.message_id == "first" && body.parts.size() == 3);
+    check(std::get<ir::Text>(body.parts[0]).text == "private first question");
+    check(std::get<ir::Image>(body.parts[1]).source == image);
+    check(std::get<ir::Text>(body.parts[2]).text == "native trailing segment");
+    check(body.metadata.empty() && body.owner.conversation.origin == ir::ConversationAnnotation{std::string("user")});
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

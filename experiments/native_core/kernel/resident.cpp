@@ -946,7 +946,9 @@ private:
 
   // ---- validation ----
   static bool valid_user(UserInput const& value) {
-    return !value.message_id.empty() && (value.text || !value.binding.empty()) && (!value.body || (!value.text && value.body->event_id == value.message_id));
+    if(value.message_id.empty()) return false;
+    if(value.human_body) return !value.text && !value.body && !value.binding.empty();
+    return (value.text || !value.binding.empty()) && (!value.body || (!value.text && value.body->event_id == value.message_id));
   }
   static bool valid(Event const& event) {
     return std::visit(
@@ -1640,7 +1642,7 @@ private:
     if(!program_ || outstanding_) return false;
     switch(program_->stage.state()) {
     case Stage::Open:
-      if(auto const* chat = std::get_if<UserInput>(&program_->opening)) { return launch(Open{*chat}, TraceOp::open); }
+      if(auto* chat = std::get_if<UserInput>(&program_->opening)) { return launch(Open{std::move(*chat)}, TraceOp::open); }
       return launch(OpenBackground{std::get<BackgroundInput>(program_->opening)}, TraceOp::open);
     case Stage::Preflight:
       return launch(Preflight{program_->loop_mode.mode()}, TraceOp::preflight);
@@ -2343,7 +2345,7 @@ private:
   HumanLoopIngress human_loop_ingress() {
     return {[this](UserInput input) {
               if(active_owner_ != this) return Enqueue::closed;
-              if(!input.text || input.body || input.binding.empty()) return Enqueue::invalid;
+              if(input.body || input.binding.empty() || bool(input.text) == bool(input.human_body)) return Enqueue::invalid;
               return post(Event(std::move(input)));
             },
             [this]() {

@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/human_body.hpp"
 #include <memory>
 #include <string>
 #include <variant>
@@ -9,7 +10,7 @@ struct IngressText {
   std::string semantic_kind{};
 };
 struct InvalidIngress {};
-using IngressMessage = std::variant<IngressText, std::string, InvalidIngress>;
+using IngressMessage = std::variant<IngressText, std::string, InvalidIngress, IngressParts>;
 struct InterjectionMember {
   IngressMessage input;
   std::string created_at;

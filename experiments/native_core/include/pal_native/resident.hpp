@@ -303,7 +303,7 @@ struct Drain {
 // Optional native I/O owner on the SAME resident loop. Borrowed through
 // stop_and_join. attach() and shutdown() run only on the FF owner. A failed
 // attach must still drain any initialized uv handles after shutdown().
-// A local human channel can enter only text and explicit interruption
+// A human channel can enter only normalized semantic bodies and explicit interruption
 // through this owner-loop capability. It is not a general Event or tool
 // dispatch port. Each closure is valid only until the service joins.
 struct HumanLoopIngress {

@@ -2591,6 +2591,13 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
             wire = json.dumps(seen[-1][1])
             assert all(f"private {name} question" in wire for name in ("first", "second", "third", "fourth"))
             assert "private first answer" in wire and "private second answer" in wire
+            first = next(message["content"] for message in seen[0][1]["messages"] if message["role"] == "user")
+            assert isinstance(first, list) and [part["type"] for part in first] == ["text", "image_url", "text"]
+            assert first[0]["text"] == "private first question"
+            assert first[1]["image_url"]["url"].startswith("data:image/png;base64,")
+            assert first[2]["text"] == "native trailing segment"
+            assert "native trailing segment" in wire and "fixture-artifact" not in wire
+            assert "invalid-body" not in wire and "bound-first" not in wire
             assert all(not body.get("tools") for _, body in seen)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)

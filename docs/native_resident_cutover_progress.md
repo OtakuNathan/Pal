@@ -12436,3 +12436,64 @@ This advances the independent provider graph, not full Null plugin
 default provisioning or proactive delivery. The external provider
 language adapter and full independent Bootstrap/extension graph are
 still open. No production activation, push or remote CI.
+
+### Actual owning human semantic body reaches Native History and Model
+
+The actual common Native socket resident now moves normalized typed
+human body values through the existing FF Resident admission and Open
+effect into the native History owner. Transport reply binding and
+human command parsing stay outside the semantic body. The contract
+cannot represent arbitrary metadata, provider replay, assistant/tool
+authority or control commands. Ordinary socket text keeps its original
+wire behavior, but no longer uses the inline legacy input member.
+The opening Program transfers the body by value into its unique Open
+effect; the Dialogue owner moves its parts directly into native user IR.
+There is no new shared pointer or message-JSON materialization.
+The old registered-body/inline Portal paths retain their exact
+existing behavior for the remaining transitional runtime.
+
+Actual ordinary Native generation now consumes ordered text and
+normalized inline image values, with bounded UTF-8 and data-URI framing
+checks. The bound model Shape retains all real vision and semantic
+protocol admission. The actual rich-body fixture uses a vision-enabled
+completion assembly, publishes text/image/text, compares all three
+wire parts, and verifies the exact reconstructed native user parts
+and typed conversation origin after cold restore. Ambiguous sources,
+malformed body and unresolved artifact exposure fail explicitly;
+an unresolved artifact is refused before L1 or provider submission,
+not dropped or treated as successful. There is no new file access.
+The socket framing remains unchanged, and the complete external provider
+adapter/Artifact Exposure graph is still not admitted.
+
+Actual final independent exception-disabled build: 13 ordinary/resident
+effect, configured local provider, model/think/control, compact, side
+and restart regressions passed. The first rich fixture correctly failed
+because it declared vision in its catalogue but omitted the shape's
+actual vision option; fixing the fixture's coherent bound model policy
+produced the accepted wire and restore. The actual native noexcept
+Resident CTest with semantic guard fixtures passed. Independently
+pinned Python 27874658 vs real common Native CLI semantic oracle:
+eight passed (effort, model, handoff, all three cross-shape routes,
+reset and legacy migration). The rebuilt rich Portal extension passed
+34 live/event-owner and 29 registered-opening/interjection regressions.
+No full release suite or production gate claimed.
+
+Generated-relation conformance and TLC: HumanBodyOpeningSafety plus
+TurnProgramPhase two positives and five expected guard mutants. Existing
+turn program/foreground/round-resource harness rechecked seven positives
+and 18 expected mutants. Actual DialoguePhase and DialogueSafety also
+passed. These are bounded logical body/receipt properties, not a
+proof of arbitrary image bytes, extension policy or transport I/O.
+
+Valgrind on the actual rich Resident fixture and configured-null
+Resident startup, multiple turns, shutdown and restart: three process
+lifetimes, zero definite/indirect/possible loss and zero access errors,
+no suppressions. Reachable process allocations (656 and 2667 bytes)
+are recorded. Logs in `build/native-resident-cutover-direct/human-body-*`
+and `build/native-resident-cutover-full/human-body-*`.
+
+This removes the ordinary common Resident's text-only ingress
+representation restriction and advances the unified human body contract.
+The external provider transport/language facade, artifact exposure,
+full independent Bootstrap composition and remaining legacy Owner paths
+are still open. No production activation, push or remote CI.

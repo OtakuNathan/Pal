@@ -31,6 +31,25 @@ inline ir::Result<ir::Message> read_ingress_message(Input&& input) {
       message.metadata = std::get<ir::Json>(std::move(parsed));
       if(!message.metadata.is_object()) return ir::Error{ir::ErrorKind::schema, "invalid user metadata"};
     }
+  } else if(auto* typed = std::get_if<IngressParts>(&input)) {
+    if(typed->id.find_first_not_of(" \t\r\n\v\f") == typed->id.npos || typed->id.find('\0') != typed->id.npos || !ir::valid_utf8(typed->id) ||
+       human_body_code(typed->body) == HumanBodyCode::invalid)
+      return ir::Error{ir::ErrorKind::schema, "invalid native human body"};
+    message.message_id = std::move(typed->id);
+    message.semantic_kind = "user_request";
+    message.parts.reserve(typed->body.parts.size());
+    for(auto& part : typed->body.parts)
+      std::visit(
+          [&](auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr(std::is_same_v<T, HumanText>) message.parts.emplace_back(ir::Text{std::move(value.text)});
+            else if constexpr(std::is_same_v<T, HumanInlineImage>)
+              message.parts.emplace_back(ir::Image{std::move(value.data_uri), std::move(value.media_type)});
+            else
+              message.parts.emplace_back(ir::ArtifactRef{std::move(value.artifact_id), std::move(value.kind), std::move(value.file_name),
+                                                         std::move(value.summary), std::move(value.status), std::move(value.available_actions)});
+          },
+          part);
   } else {
     auto parsed = ir::parse_json(std::get<std::string>(input));
     if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;

@@ -594,8 +594,8 @@ class DialogueTextEffects::Impl {
                                             recipe_->policy.request, recipe_->limits, recipe_->compact_timeout_ms,
                                             std::get<std::vector<prompt::EpochContribution>>(std::move(value))}));
   }
-  void begin(Request<Open> const& request) {
-    auto user = request.input.opening;
+  void begin(Request<Open>& request) {
+    auto user = std::move(request.input.opening);
     auto lease = request.ticket.owner;
     active_.emplace(Active{lease, user.binding, user.message_id, NoRecord{}});
     if(!recipe_) {
@@ -605,10 +605,19 @@ class DialogueTextEffects::Impl {
     }
     auto now = dialogue_timestamp();
     auto epoch = owner_->epoch();
-    if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || !request.input.opening.text || request.input.opening.body ||
-       request.input.opening.binding.empty() || request.ticket.owner.kind != TurnKind::chat || lease.turn_id != user.message_id) {
+    if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || bool(user.text) == bool(user.human_body) || user.body || user.binding.empty() ||
+       request.ticket.owner.kind != TurnKind::chat || lease.turn_id != user.message_id) {
       if(auto* error = std::get_if<DialogueFault>(&epoch)) diagnose(*error);
       return complete<Open>(Fault{FaultKind::schema, Extent::not_applied, "invalid native human opening"});
+    }
+    if(user.human_body) {
+      auto body = history::human_body_code(*user.human_body);
+      if(body != history::HumanBodyCode::ok) {
+        const bool unsupported = body == history::HumanBodyCode::requires_artifact_exposure;
+        auto diagnostic = unsupported ? "Native human body requires artifact exposure." : "Invalid native human semantic body.";
+        sink_->diagnose({DialogueCode::invalid, unsupported ? FaultKind::unsupported : FaultKind::schema, diagnostic});
+        return complete<Open>(Fault{unsupported ? FaultKind::unsupported : FaultKind::schema, Extent::not_applied, diagnostic});
+      }
     }
     auto observed = std::get<prompt::EpochObservation>(std::move(epoch));
     auto policy = recipe_->policy;
@@ -617,9 +626,9 @@ class DialogueTextEffects::Impl {
     active_->boundary = std::monostate{};
     auto turn = lease.turn_id;
     auto response = turn + "-assistant";
-    consume(owner_->begin({std::move(turn), std::move(user.message_id), std::move(*user.text), std::move(*now), std::move(response), "resident-human-text",
-                           std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), recipe_->surface,
-                           recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_)}));
+    consume(owner_->begin({std::move(turn), std::move(user.message_id), user.text ? std::move(*user.text) : std::string{}, std::move(*now), std::move(response),
+                           "resident-human-text", std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy),
+                           recipe_->surface, recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_), std::move(user.human_body)}));
   }
 
 public:

@@ -276,6 +276,7 @@ struct DialogueInput {
   bool stream = false;
   bool transient = false;
   bool automatic_compact = false;
+  std::optional<history::HumanBody> human_body{};
 };
 struct DialogueClarification {
   std::string message, text, timestamp;

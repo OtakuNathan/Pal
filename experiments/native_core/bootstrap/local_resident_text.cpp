@@ -389,7 +389,8 @@ class LocalResidentTextChannel::Impl {
     auto message = identity(route);
     auto binding = "binding:" + message;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
-    auto offered = ingress_->offer({std::move(message), std::move(text), std::move(binding)});
+    history::HumanBody body{{history::HumanText{std::move(text)}}};
+    auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
     else {
       admission(socket_->deliver(route, std::move(pending_->external), error_reply("Native human ingress refused.")));

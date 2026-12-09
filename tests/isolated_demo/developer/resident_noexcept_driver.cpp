@@ -198,6 +198,20 @@ void check_native_positions(bool wrong_id) {
   } else check(port.invoked == 4 && port.seals == 3 && port.replies == 1 && drain.clean);
 }
 int main() {
+  using namespace history;
+  using BodyCode = HumanBodyCode;
+  check(human_body_code({{HumanText{"hello"}, HumanText{"world"}}}) == BodyCode::ok);
+  check(human_body_code({}) == BodyCode::invalid);
+  check(human_body_code({{HumanText{""}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanText{std::string("a\0b", 3)}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanText{std::string(1, char(0xff))}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanText{std::string(human_text_limit + 1, 'x')}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanInlineImage{"data:image/png;base64,YQ==", "image/png"}}}) == BodyCode::ok);
+  check(human_body_code({{HumanInlineImage{"data:image/png;base64,====", "image/png"}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanInlineImage{"data:image/png;base64,YQ==", "image/jpeg"}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanInlineImage{"file:///private/file", "image/png"}}}) == BodyCode::invalid);
+  check(human_body_code({{HumanArtifact{"fixture", "document", "fixture.txt", "not exposed", "ready", {}}}}) == BodyCode::requires_artifact_exposure);
+
   check_native_positions(false);
   check_native_positions(true);
   check_stop_during_view_publication();

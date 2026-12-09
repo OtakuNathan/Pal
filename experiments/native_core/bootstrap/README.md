@@ -2218,3 +2218,35 @@ create an implicit default null declaration. See
 [physical provider group](../channel/README.md#configured-physical-provider-group)
 for the ownership and bounded verification contract. External provider
 and production composition gates remain separate and unadmitted.
+
+### Owning normalized human body
+
+The actual common Resident's ordinary socket path now sends a
+`HumanBody` value through `HumanLoopIngress::offer` and the existing
+FF Open effect. It no longer sends the inline legacy text member.
+The opening program moves its owned input into the exact effect;
+the effect and Dialogue/History owner move the semantic parts into L1.
+There is no new shared pointer or serialized message JSON in this path.
+The transport's exact opening reply binding remains outside the body;
+the body types cannot represent provider metadata, assistant/tool
+authority or a slash-control request. Existing socket wire framing and
+the trusted Native human text command classification are unchanged.
+
+The same native contract admits ordered text and already-normalized
+inline image parts to the actual ordinary generation owner. It validates
+the bounded value's UTF-8/data-URI framing (not file access or image
+format detection); the model's bound Shape/Strategy still owns vision
+support and request encoding. An artifact reference is a distinct
+typed value but this composition refuses it before L1 publication
+until the actual Artifact Exposure owner is connected. Raw attachment
+paths are not accepted or silently discarded. The legacy inline and
+registered-body Portal entry remains independent while transitional
+Python-owner paths exist. No external language provider is implicitly
+admitted by this change.
+
+The generated TurnProgram and Dialogue relations are unchanged.
+`check_human_body_opening.py` verifies the bounded human input source,
+single owning transfer, publication and refusal properties on the
+generated TurnProgramPhase. Actual rich-body tests exercise the real
+Resident/History/Model/Shape/HTTP/restore path and the legacy semantic
+oracle tests continue to use the independent Python checkout.
