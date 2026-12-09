@@ -1,6 +1,7 @@
 #pragma once
 #include "review_provider.hpp"
 #include "dialogue_session.hpp"
+#include "installed_owner_roster.hpp"
 #include "../channel/local_endpoint.hpp"
 #include "bundle_deployment.hpp"
 #include "runtime_root_lease.hpp"
@@ -95,7 +96,7 @@ public:
                                              channel::LocalMountMode mode = channel::LocalMountMode::recovery,
                                              std::vector<channel::ExternalChannelKind> external = {},
                                              channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest, bool review = false,
-                                             std::optional<RuntimeRootLease> admitted = {}, std::optional<InstalledPassiveRoster> passive = {});
+                                             std::optional<RuntimeRootLease> admitted = {}, std::optional<InstalledOwnerRoster> installed = {});
   [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.

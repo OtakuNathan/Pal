@@ -1741,6 +1741,15 @@ shared with the configuration socket. It reports the unmounted
 timer explicitly, not a live keep-alive or reminder promise. This
 command is never a model tool or part of the frozen prompt.
 
+For actual installed composition, an exact enabled first-party
+`cache_reminder` declaration selects both the human command and the
+two live configuration methods. A missing or disabled declaration
+publishes none of them. An enabled but incompatible declaration
+refuses startup. The fixed comparison graph continues to expose the
+settings-only fixture. Offline settings remain supported in either
+case; active configuration cannot fall back to an offline write.
+This selects configuration, not the separate reminder timer owner.
+
 ### Scoped human confirmation lifecycle
 
 The ordinary human session uses the native `PendingControls` registry

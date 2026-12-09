@@ -2,14 +2,14 @@
 #include "physical_language_image.hpp"
 #include "runtime_root_lease.hpp"
 #include "installed_review_registry.hpp"
-#include "cold_restore.hpp"
+#include "installed_owner_roster.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include "../history/l3_inventory.hpp"
 
 namespace pal::native_v1::bootstrap {
 struct InstalledLanguageReady {
   std::optional<LanguageComposition> language;
-  InstalledPassiveRoster passive;
+  InstalledOwnerRoster owners;
 };
 using InstalledLanguagePlan = std::variant<InstalledLanguageReady, InstalledLanguageFailure>;
 
@@ -30,6 +30,8 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
   // a retained third-party bundle cannot override that desired state.
   const bool explicitly_enabled_checklist =
       std::ranges::any_of(desired.preferences, [](auto const& entry) { return entry.id == "checklist" && entry.enabled == true; });
+  const bool explicitly_enabled_cache =
+      std::ranges::any_of(desired.preferences, [](auto const& entry) { return entry.id == "cache_reminder" && entry.enabled == true; });
   auto plugins = p::observe_roster(root, std::move(desired));
   if(auto* fault = std::get_if<p::RosterFault>(&plugins))
     return InstalledLanguageFailure{InstalledLanguageStage::plugin_roster, static_cast<int>(fault->stage), fault->system};
@@ -53,6 +55,18 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     checklist = true;
   }
   if(explicitly_enabled_checklist && !checklist) return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
+  auto cache = CacheControlMount::absent;
+  constexpr std::array<std::string_view, 3> required_ports{"core:control", "llm:llm", "llm:settings"};
+  for(auto const& row : roster.rows) {
+    auto const& declaration = row.manifest;
+    if(!row.enabled || row.removal_pending || (declaration.id != "cache_reminder" && declaration.module != "cache_reminder")) continue;
+    if(declaration.source != p::Source::first_party || declaration.id != "cache_reminder" || declaration.module != "cache_reminder" ||
+       declaration.version != "1.0.0" || !declaration.requires_plugins.empty() || !std::ranges::is_permutation(declaration.requires_ports, required_ports) ||
+       !declaration.channel_types.empty() || declaration.native_memory || cache != CacheControlMount::absent)
+      return InstalledLanguageFailure{InstalledLanguageStage::cache_declaration};
+    cache = CacheControlMount::configured;
+  }
+  if(explicitly_enabled_cache && cache == CacheControlMount::absent) return InstalledLanguageFailure{InstalledLanguageStage::cache_declaration};
   auto memory_declarations = review_declarations(std::move(roster));
   if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
   auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(std::move(memory_declarations));
@@ -78,6 +92,6 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     auto* fault = std::get_if<memory::l3_inventory::Fault>(&committed);
     return InstalledLanguageFailure{InstalledLanguageStage::memory_binding, fault ? static_cast<int>(fault->stage) : -1, fault ? fault->system : 0};
   }
-  return InstalledLanguageReady{std::move(result), {declared_passive_roster(checklist)}};
+  return InstalledLanguageReady{std::move(result), {{declared_passive_roster(checklist)}, cache}};
 }
 }

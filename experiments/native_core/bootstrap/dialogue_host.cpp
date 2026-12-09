@@ -561,7 +561,8 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
                                          channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
                                          channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted,
-                                         std::optional<InstalledPassiveRoster> passive) {
+                                         std::optional<InstalledOwnerRoster> installed) {
+  const auto cache_control = installed ? installed->cache_control : CacheControlMount::configured;
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
@@ -595,13 +596,14 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
     *manifest = std::filesystem::absolute(*manifest, ec).lexically_normal().string();
     if(ec) return fail(Stage::deployment);
     spec = deployment(*manifest);
-    if(!spec || (passive && spec->modules != passive->modules)) return fail(Stage::deployment);
+    if(!spec || (installed && spec->modules != installed->passive.modules)) return fail(Stage::deployment);
   } else {
     auto loaded = read_native_bundle();
     if(auto* failure = std::get_if<BundleFailure>(&loaded)) return fail(Stage::deployment, std::move(*failure));
     // The built-in bundle declares its actual supported passive owners.
     // Never infer a module graph from durable checkpoint data.
-    spec.emplace(Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, passive ? std::move(passive->modules) : installed_passive_roster()});
+    spec.emplace(
+        Deployment{{}, std::get<BundleInventory>(std::move(loaded)).query, installed ? std::move(installed->passive.modules) : installed_passive_roster()});
   }
   config::Owner config_owner(root + "/config.toml");
   auto configuration = config_owner.dialogue();
@@ -616,8 +618,8 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   std::unique_ptr<HumanModelRefreshSource> refresh;
   if(manifest) refresh = std::make_unique<ManifestModelRefreshSource>(std::move(*manifest), spec->system, spec->modules, cfg->recovery_attempts);
   else refresh = std::make_unique<BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
-  impl.human =
-      std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream, review});
+  impl.human = std::make_unique<HumanDialogueSession>(
+      HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, stream, review, cache_control});
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return fail(Stage::key, key.failure);
@@ -625,7 +627,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                ColdRestoreInput{{"pal:resident", std::move(spec->modules), p::manifest::Mode::compile, {}, {}},
                                                                 std::move(shapes),
                                                                 "",
-                                                                passive    ? ColdRosterUpgrade::declared_passive_v2
+                                                                installed  ? ColdRosterUpgrade::declared_passive_v2
                                                                 : manifest ? ColdRosterUpgrade::none
                                                                            : ColdRosterUpgrade::passive_execution_v2},
                                                4);
@@ -674,12 +676,14 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
   using Q = ConfigurationQuery;
   using D = configuration::Domain;
-  auto routes = configuration::Directory::build({{D::identity, {Q::identity_inspect, Q::identity_refresh}},
-                                                 {D::control, {Q::control_inspect}},
-                                                 {D::model, {Q::cache_inspect, Q::cache_configure}},
-                                                 {D::memory,
-                                                  {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel,
-                                                   Q::memory_swap_resume, Q::memory_swap_start, Q::memory_attach, Q::memory_detach}}});
+  std::vector<configuration::Declaration> declarations{
+      {D::identity, {Q::identity_inspect, Q::identity_refresh}},
+      {D::control, {Q::control_inspect}},
+      {D::memory,
+       {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume, Q::memory_swap_start,
+        Q::memory_attach, Q::memory_detach}}};
+  if(cache_control == CacheControlMount::configured) declarations.push_back({D::model, {Q::cache_inspect, Q::cache_configure}});
+  auto routes = configuration::Directory::build(std::move(declarations), cache_control);
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};

@@ -14855,3 +14855,40 @@ and zero access errors. Strict contract mypy (132), formal inventory
 and diff checks passed. No new state-machine topology. Production
 run and generic module/tool publication remain unadmitted (18 old
 source construction/effect sites). No deployment or remote CI.
+
+### Installed Cache Reminder configuration declaration
+
+Actual installed Native composition now transfers a single owning
+declaration selection containing both the passive checkpoint roster
+and the optional Cache Reminder control mount. Only the exact enabled
+first-party cache_reminder 1.0.0 declaration with its three required
+Core/LLM ports publishes /cache_policy, cache_reminder.inspect and
+cache_reminder.configure. A missing or disabled declaration publishes
+none of those routes; explicit enablement without the declaration or
+incompatible dependencies refuses cold startup. The fixed diagnostic
+comparison graph retains the previous settings-only surface.
+
+The existing Native configuration Directory requires the exact selected
+route set (both cache routes or neither), including all mandatory domains.
+No separate lifecycle transition authority was added. Offline settings
+are preserved even when the optional plugin is disabled; a failed live
+configuration request cannot instead write directly to SQLite. The
+actual enabled composition still explicitly reports timer_owner:
+not_mounted and activation: on_start. This is configuration publication,
+not the remaining reminder/keep-alive scheduling and card lifecycle.
+
+Focused installed, cache configuration and configuration CLI pytest
+57/57; previous common socket/deployment regression 3/3; actual
+exception-disabled configuration Directory driver 1/1. The three actual
+cold cache selection/refusal tests were rerun under unsuppressed
+Valgrind (five processes: absent, enabled, disabled and two startup
+refusals), all zero definite/indirect/possible loss, zero errors, only
+three standard descriptors at exit. A first Memcheck fixture used a
+Unix socket path longer than the address limit; rerun under a short
+private filesystem path. Logs:
+build/native-resident-cutover-direct/cache-control-installed-memcheck.
+Generated Jacquard port and module roster relations and ten actual TLC
+reports (four positive, six expected mutant counterexamples) passed.
+Strict mypy (132), inventory and diff checks passed. No production
+activation, remote CI, real provider request, or change to the original
+full release acceptance boundary.

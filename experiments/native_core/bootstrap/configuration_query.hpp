@@ -10,6 +10,7 @@ namespace pal::native_v1::bootstrap {
 // Closed, human-only surface. Both the local client and the listener use
 // this declaration; parameters are restricted to the typed cache patch
 // and the exact optional Memory provider identity.
+enum class CacheControlMount { absent, configured };
 enum class ConfigurationQuery {
   identity_inspect,
   identity_refresh,
@@ -65,6 +66,9 @@ inline constexpr std::array configuration_queries{
     ConfigurationQuery::memory_inspect,     ConfigurationQuery::memory_refresh,     ConfigurationQuery::memory_swap_status,
     ConfigurationQuery::memory_swap_cancel, ConfigurationQuery::memory_swap_resume, ConfigurationQuery::memory_swap_start,
     ConfigurationQuery::memory_attach,      ConfigurationQuery::memory_detach};
+[[nodiscard]] constexpr bool cache_control_query(ConfigurationQuery value) noexcept {
+  return value == ConfigurationQuery::cache_inspect || value == ConfigurationQuery::cache_configure;
+}
 [[nodiscard]] constexpr bool memory_swap_query(ConfigurationQuery query) noexcept {
   return query == ConfigurationQuery::memory_swap_status || query == ConfigurationQuery::memory_swap_cancel ||
          query == ConfigurationQuery::memory_swap_resume || query == ConfigurationQuery::memory_swap_start;

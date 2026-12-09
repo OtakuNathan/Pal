@@ -89,7 +89,7 @@ public:
   Directory& operator=(Directory const&) = delete;
   using Creation = std::variant<std::unique_ptr<Directory>, Fault>;
   using Acquisition = std::variant<Lease, Fault>;
-  [[nodiscard]] static Creation build(std::vector<Declaration> declarations) {
+  [[nodiscard]] static Creation build(std::vector<Declaration> declarations, CacheControlMount cache = CacheControlMount::configured) {
     auto identity = next_identity();
     if(!identity) return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
     auto directory = std::unique_ptr<Directory>(new Directory(identity));
@@ -115,7 +115,11 @@ public:
     }
     // These are the closed human configuration contracts of this host.
     // An omitted declaration is not a partial ready graph.
-    if(queries.size() != configuration_queries.size() || domains.size() != 4) return Fault{Stage::declaration, kernel::ModuleCode::invalid};
+    const bool cache_expected = cache == CacheControlMount::configured;
+    if(domains.size() != (cache_expected ? 4u : 3u) || domains.contains(Domain::model) != cache_expected)
+      return Fault{Stage::declaration, kernel::ModuleCode::invalid};
+    for(auto query : configuration_queries)
+      if(queries.contains(query) != (!cache_control_query(query) || cache_expected)) return Fault{Stage::declaration, kernel::ModuleCode::invalid};
     auto published = directory->ports_.publish(std::move(ports));
     if(published.code != kernel::PortCode::ok) return Fault{Stage::port, kernel::ModuleCode::ok, published.code};
     for(auto binding : directory->bindings_)

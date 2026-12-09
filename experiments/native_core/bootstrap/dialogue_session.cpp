@@ -776,6 +776,7 @@ public:
     contribution.routes.reserve(human_commands.size());
     for(auto declaration : human_commands) {
       if(declaration.command == Command::memory_review && !options_.review) continue;
+      if(declaration.command == Command::cache_policy && options_.cache_control == CacheControlMount::absent) continue;
       auto slot = static_cast<std::uint64_t>(declaration.command);
       contribution.routes.push_back({K::command, std::string(declaration.name), slot});
       for(auto alias : declaration.aliases)

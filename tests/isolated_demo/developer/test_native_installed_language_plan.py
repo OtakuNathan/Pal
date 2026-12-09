@@ -89,6 +89,8 @@ print(json.dumps({"created":True}))
     ("enabled-channel", "installed_language_unavailable"),
     ("missing-committed-memory", "review_provider_binding"),
     ("missing-enabled-checklist", "installed_passive_declaration"),
+    ("missing-enabled-cache", "installed_cache_declaration"),
+    ("incompatible-cache", "installed_cache_declaration"),
     ("malformed", "installed_language_registry"),
 ])
 def test_native_installed_composition_without_language_image(tmp_path, provider, mode, stage):
@@ -128,6 +130,15 @@ def test_native_installed_composition_without_language_image(tmp_path, provider,
         with sqlite3.connect(db) as connection:
             connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
                                ("plugin.enabled:checklist", "true", "fixture"))
+    if mode == "missing-enabled-cache":
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:cache_reminder", "true", "fixture"))
+    if mode == "incompatible-cache":
+        manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
+                            .replace('"llm:settings"', '"unrelated:settings"'))
     if mode == "missing-committed-memory":
         _legacy(root, """
 from pathlib import Path
@@ -356,3 +367,86 @@ def test_installed_core_only_reconciles_known_empty_predecessor(tmp_path, provid
     assert set(current["modules"]) == {"memory", "execution"}
     assert len(seen) == 2 and "old declared history" in json.dumps(seen[-1])
     assert "old declared history" not in json.dumps(current["modules"]["execution"])
+
+
+def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, provider):
+    import select
+    import socket
+
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db, _, _ = _checklist_install_fixture(root, url)
+    checkout = Path(__file__).resolve().parents[3]
+    path = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    source = (checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
+    native = _build() / "pal-native"
+    executable = _build() / "native_resident_bootstrap_driver"
+    env = _edge_environment()
+    env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+
+    def configure(operation, *extra):
+        return subprocess.run([str(native), "core", "cache-reminder", operation,
+                               "--runtime-root", str(root), "--json", *extra],
+                              capture_output=True, text=True, env=env, timeout=15)
+
+    cycle_index = 0
+
+    def cycle(selected):
+        nonlocal cycle_index
+        cycle_index += 1
+        args = [str(executable), "dialogue-installed-native", "--runtime-root", str(root)]
+        if env.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                    "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes",
+                    f"--log-file={tmp_path / f'cache-cycle-{cycle_index}.log'}", *args]
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            assert select.select([process.stdout], [], [], 30)[0]
+            ready = json.loads(process.stdout.readline())
+            assert ready["event"] == "ready", ready
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(15)
+                peer.connect(str(root / "pal.sock"))
+                with peer.makefile("rb") as stream:
+                    def send(request, text):
+                        peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": request,
+                                                           "text": text, "attachments": []}))
+                        replies = []
+                        while True:
+                            frame = read_sidecar_message_sync(stream)
+                            assert frame["request_id"] == request
+                            replies.append(frame)
+                            if frame["type"] in ("llm_done", "done", "error"):
+                                return replies
+                    control = send("policy", "/cache_policy keep-alive")
+                    assert control[-1]["type"] == ("done" if selected else "error"), control
+                    result = configure("show")
+                    if selected:
+                        assert result.returncode == 0, (result.stdout, result.stderr)
+                        value = json.loads(result.stdout)
+                        assert value["state"]["mode"] == "keep-alive" and value["timer_owner"] == "not_mounted"
+                    else:
+                        assert result.returncode != 0, (result.stdout, result.stderr)
+                        assert configure("configure", "--mode", "reminder").returncode != 0
+                    assert send("quit", "/quit")[-1]["type"] == "done"
+            assert process.wait(timeout=30) == 0, process.stderr.read()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+    assert configure("configure", "--mode", "reminder").returncode == 0
+    cycle(False)  # absent declaration
+    assert json.loads(configure("show").stdout)["state"]["mode"] == "reminder"
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    cycle(True)   # enabled by declaration
+    assert json.loads(configure("show").stdout)["state"]["mode"] == "keep-alive"
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                           ("plugin.enabled:cache_reminder", "false", "fixture"))
+    cycle(False)  # a disabled declaration cannot touch the live settings
+    assert json.loads(configure("show").stdout)["state"]["mode"] == "keep-alive"
+    assert not seen

@@ -15,7 +15,8 @@ enum class InstalledLanguageStage {
   cleanup,
   memory_binding,
   language_unavailable,
-  passive_declaration
+  passive_declaration,
+  cache_declaration
 };
 struct InstalledLanguageFailure {
   InstalledLanguageStage stage;
