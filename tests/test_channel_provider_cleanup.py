@@ -304,8 +304,8 @@ def test_runtime_shutdown_keeps_database_until_children_finish(failure):
     async def scenario():
         events = []
         blocked = True
-        plugin = SimpleNamespace(shutdown_errors=[])
-        manager = SimpleNamespace(shutdown_errors=[])
+        plugin = SimpleNamespace(shutdown_errors=[], native_data=None)
+        manager = SimpleNamespace(shutdown_errors=[], repository=None)
         async def stop_plugin():
             events.append("plugin")
             plugin.shutdown_errors = ["pending plugin"] if blocked and failure == "plugin" else []
@@ -324,7 +324,11 @@ def test_runtime_shutdown_keeps_database_until_children_finish(failure):
         resident.quiesce_async = quiesce_resident
         gate = SimpleNamespace(close=lambda: events.append("gate"))
         runtime = StubRuntimeHandle(
-            wizard=None, registration=None, channel_runtime=None,
+            wizard=None, registration=None,
+            # The actual shutdown contract binds the channel owner loop
+            # before invoking child cleanup; this isolated fixture must
+            # supply that required collaborator.
+            channel_runtime=SimpleNamespace(bind_shutdown_owner_loop=lambda: events.append("bind-channel-loop")),
             identity_service=None, llm_runtime=None, memory_service=None,
             control_plane=None, failure_runtime=None,
             plugin_host=plugin, channel_provider_manager=manager,

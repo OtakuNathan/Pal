@@ -381,3 +381,29 @@ contents or a general dynamic plugin dependency loader. The independent
 CLI can start its configured native socket with disabled external rows
 present, without linking or initializing Python. Injected native fixture
 factories use a separately named fixture-only source policy.
+
+### Exact physical language owner and reusable endpoint facade
+
+The optional language factory allocates a process-scoped, non-wrapping
+cold mount ticket for every created transport. Portal open includes
+that ticket; subsequent input, presentation, receipt and close
+operations address only it. The language registry fences stale/duplicate
+attempts with a monotonic watermark and retains unfinished cleanup by
+ticket, not endpoint name. An old cleanup cannot close a replacement
+instance of the same endpoint. The Native HubDirectory remains the
+sole logical mount/publish/withdraw authority.
+
+The reusable physical provider runtime and existing-endpoint adapter
+live in `src/pal/channel/native_physical_provider.py` and
+`native_endpoint_adapter.py`. They own physical resources only.
+A provider-local asyncio lane (not the Native Resident's loop) runs
+explicit startup, actual async rendering, quiesce and stop callbacks.
+Startup and close are bounded cold joins; steady-state Portal methods
+only transfer queue values and wake that lane. Actual delivery is
+distinct from admission, including cancellation/notification failures.
+A provider's accepted-credit capacity lasts until its receipt is taken.
+The exclusive ingress adapter cannot silently fall back to the legacy
+endpoint mailbox even if that mailbox becomes occupied. A provider
+must supply an actual physical renderer and normalized actor/body
+projection; this is not automatic admission of existing network
+provider plugins or the full dynamic plugin graph.

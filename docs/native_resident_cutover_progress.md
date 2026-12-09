@@ -12683,3 +12683,72 @@ process lifetimes, zero definite/indirect/possible loss and zero
 memory-access errors, no suppressions. Raw reachable allocations
 remain recorded. All logs are in
 `build/native-resident-cutover-direct/declared-provider-*`.
+
+### Actual reusable language-provider lifecycle and exact opaque mount ticket
+
+The previous Portal test host no longer implements its own provider
+thread/lifecycle. The actual reusable `PhysicalProviderRegistry`
+and `NativeEndpointAdapter` own only provider-local transport resources.
+A process-scoped non-wrapping Native cold ticket identifies each Portal
+instance; the language registry binds and fences that exact ticket
+(including refused attempts, using a monotonic watermark). Every
+language operation, including cleanup, addresses the ticket rather
+than an endpoint name. Stale cleanup cannot close a replacement of
+the same endpoint. The native generated HubDirectory/PhysicalHubMount
+continues to own logical mount, publication and retirement.
+
+The existing normalized `ChannelEndpointQueueBase` can bind its
+exclusive physical ingress to this facade. Input refusal is explicit,
+including an attempted fallback when the old mailbox is occupied.
+There is no new portable business mailbox/turn/control owner. The
+provider supplies its normalized body projection and true render
+coroutine; its own lane runs startup, actual async presentation,
+quiesce and stop. Startup and physical retirement have bounded cold
+joins; the native steady-state calls only exchange detached values
+and wake the provider lane. No assumed-success render fallback.
+The physical facade counts outstanding admitted presentations until
+their receipt is taken; a notification failure before consumption
+refuses admission, while one after consumption cannot be reported as
+not submitted. Cancelled rendering keeps unresolved debt.
+
+Actual independent common Resident integration exercises the reusable
+physical facade, not a fixture-owned thread. The local provider traces
+verify start/render/quiesce/stop all execute on one physical lane,
+distinct from the Native Portal caller. Failed partial startup cleans
+up in exact order; quiesce/stop failures retain unresolved hub
+membership and do not claim a clean close. Existing wrong/lost receipt,
+ordinary control, declared-provider gating and cold restart tests
+remain. Direct edge tests cover replacement safety, exact stale
+tickets, failure cleanup, cancellation, capacity and notification
+race outcomes, and prevention of a portable mailbox fallback.
+The previous portable shutdown test fixture omitted its required
+channel-loop binding and storage-owner collaborators (unchanged
+production shutdown code); the fixture now supplies those explicitly
+and continues to assert child-failure retention and shutdown order.
+
+Generated-relation conformance and TLC: six positives (hub phase,
+publication phase, publication/directory/local composition safety,
+and the new PhysicalProviderTicketSafety), 17 expected mutants,
+including stale close, reused ticket, early registration/stop and
+failed cleanup incorrectly joined. These bounded logical models do
+not verify arbitrary provider I/O or Python runtime implementation.
+
+Unsuppressed Memcheck on the optional language host's earlier final
+lifecycle cases (normal, failed startup, failed stop) still reports
+240 bytes definite and 1,584 bytes possible loss each, zero indirect
+loss and no access errors. Independent embedded import-only baseline
+with the reusable provider module reproduced 240/1,696 bytes; the
+reported allocation traces remain in CPython/pydantic_core. The
+whole Python-process check is NOT clean and is not waived or
+suppressed. The independent pure Native path remains distinct.
+Logs are in `build/native-resident-cutover-direct/provider-lifecycle-*`.
+
+This is a reusable physical endpoint facade integrated through the
+actual optional language host, not installation or activation of
+the existing production Telegram/WebSocket or other third-party
+providers. Actual independent production composition, provider-specific
+attachment/projection and broader extension lifecycle remain open.
+No production activation, push or remote CI.
+
+Final focused validation: 29 actual optional host/physical edge cases
+and 268 affected portable channel lifecycle/provider cases passed.

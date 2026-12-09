@@ -1,0 +1,242 @@
+"""Provider-local physical lifecycle for the optional Native channel edge.
+
+The C++ hub owns declaration, admission, publication and withdrawal. This
+module owns only an explicitly registered provider instance's physical
+event loop and normalized queue. No Python core/runtime/turn is assembled.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+import logging
+from pathlib import Path
+import threading
+from typing import Protocol
+
+from pal.channel.native_physical_queue import (
+    NativeBody, NativeFrame, NativeInput, NativePhysicalQueue, NativePresentation, NativeReceipt,
+)
+from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
+
+
+logger = logging.getLogger(__name__)
+IngressOffer = Callable[[ChannelEnvelope, str, NativeBody], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class PhysicalBinding:
+    runtime_root: Path
+    endpoint: str
+    kind: str
+    provider: str
+    version: str
+    ticket: str
+
+
+class PhysicalProvider(Protocol):
+    """The four effects belong exclusively to the provider's own lane.
+
+    A successful return from render means physical delivery completed, not
+    merely accepted into another outbox. No tool or model port is present.
+    """
+
+    async def start(self) -> None: ...
+    async def render(self, handle: ResponseHandle, frames: tuple[NativeFrame, ...], kind: str) -> None: ...
+    async def quiesce(self) -> None: ...
+    async def stop(self) -> None: ...
+
+
+ProviderFactory = Callable[[PhysicalBinding, IngressOffer], PhysicalProvider]
+
+
+@dataclass(frozen=True, slots=True)
+class PhysicalRegistration:
+    provider: str
+    version: str
+    kinds: tuple[str, ...]
+    factory: ProviderFactory
+
+
+class PhysicalProviderRuntime:
+    """One language-owned transport instance, retained until its exact join."""
+
+    def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float) -> None:
+        self.binding = binding
+        self._factory = factory
+        self._timeout = timeout
+        self._ready = threading.Event()
+        self._stop = threading.Event()
+        self._startup_ok = False
+        self._cleanup_ok = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._output_ready: asyncio.Event | None = None
+        self._provider: PhysicalProvider | None = None
+        self._queue_closed = False
+        self._queue_clean = False
+        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output)
+        self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
+        self._thread_started = False
+
+    def _notify_output(self) -> None:
+        loop, event = self._loop, self._output_ready
+        if loop is None or event is None:
+            raise RuntimeError("physical provider lane is absent")
+        loop.call_soon_threadsafe(event.set)
+
+    def open(self) -> int:
+        # Only a cold physical setup join. Native steady-state calls never
+        # wait on this lane's I/O or invoke the actual render callback.
+        try:
+            self._worker.start()
+            self._thread_started = True
+        except RuntimeError as error:
+            logger.error("Physical provider thread start failed: %s", type(error).__name__)
+            self._cleanup_ok = True
+            return -1
+        if not self._ready.wait(self._timeout):
+            logger.error("Physical provider startup receipt deadline expired")
+            self._request_stop()
+            return -1
+        if not self._startup_ok or not self._worker.is_alive():
+            return -1
+        return self.queue.wake_fd
+
+    def _request_stop(self) -> None:
+        self._stop.set()
+        try:
+            self._notify_output()
+        except RuntimeError:
+            # No live loop to wake; the exact thread join below decides
+            # whether that was already retired or cleanup remains pending.
+            pass
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._serve())
+        except BaseException as error:
+            logger.error("Physical provider lane failed: %s", type(error).__name__)
+            self._cleanup_ok = False
+            if self._startup_ok:
+                self.queue.provider_failed()
+        finally:
+            self._loop = None
+            self._output_ready = None
+            self._ready.set()
+
+    async def _serve(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._output_ready = asyncio.Event()
+        clean = True
+        try:
+            self._provider = self._factory(self.binding, self.queue.offer)
+            async with asyncio.timeout(self._timeout):
+                await self._provider.start()
+            if self._stop.is_set():
+                return
+            self._startup_ok = True
+            self._ready.set()
+            while not self._stop.is_set():
+                await self._output_ready.wait()
+                self._output_ready.clear()
+                for _ in range(8):
+                    if self._stop.is_set() or not await self.queue.render_one(self._provider.render):
+                        break
+                if self.queue.has_output and not self._stop.is_set():
+                    self._output_ready.set()
+                    await asyncio.sleep(0)
+        except BaseException as error:
+            logger.error("Physical provider effect failed: %s", type(error).__name__)
+            if self._startup_ok:
+                self.queue.provider_failed()
+        finally:
+            if self._provider is not None:
+                # Stop even after failed startup/quiesce: the provider may
+                # own a partially constructed physical resource.
+                for callback in (self._provider.quiesce, self._provider.stop):
+                    try:
+                        async with asyncio.timeout(self._timeout):
+                            await callback()
+                    except BaseException as error:
+                        clean = False
+                        logger.error("Physical provider cleanup failed: %s", type(error).__name__)
+            # Failed startup may still have clean physical retirement.
+            # An effect failure after publication retains queue failure;
+            # cleanup failure remains separate and cannot be erased.
+            self._cleanup_ok = clean
+            if clean:
+                self._provider = None
+
+    def close(self) -> bool:
+        self._request_stop()
+        if self._thread_started:
+            self._worker.join(timeout=self._timeout)
+            if self._worker.is_alive():
+                logger.error("Physical provider cleanup receipt deadline expired")
+                return False
+        if not self._queue_closed:
+            self._queue_clean = self.queue.close()
+            self._queue_closed = self.queue.closed
+        return self._cleanup_ok and self._queue_clean
+
+
+class PhysicalProviderRegistry:
+    """Physical effect handles only, keyed by the exact Native mount ticket."""
+
+    def __init__(self, registrations: tuple[PhysicalRegistration, ...], *, timeout: float = 5.0) -> None:
+        self._registrations: dict[str, PhysicalRegistration] = {}
+        kinds: set[str] = set()
+        for registration in registrations:
+            if (
+                not registration.provider or not registration.version or not registration.kinds
+                or registration.provider in self._registrations
+                or len(set(registration.kinds)) != len(registration.kinds)
+                or kinds.intersection(registration.kinds)
+            ):
+                raise ValueError("conflicting physical provider registration")
+            self._registrations[registration.provider] = registration
+            kinds.update(registration.kinds)
+        self._instances: dict[str, PhysicalProviderRuntime] = {}
+        self._last_ticket = 0
+        self._timeout = timeout
+
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:
+        # Native allocates non-wrapping process-scoped tickets. A
+        # watermark fences stale/malformed attempts without a retired
+        # object or unbounded per-generation membership set.
+        digits = ticket.removeprefix("physical-")
+        if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
+            return -1
+        number = int(digits)
+        if str(number) != digits or not self._last_ticket < number < (1 << 64):
+            return -1
+        self._last_ticket = number
+        registration = self._registrations.get(provider)
+        if (
+            not root or not endpoint or ticket in self._instances
+            or any(instance.binding.endpoint == endpoint for instance in self._instances.values())
+            or registration is None or registration.version != version or kind not in registration.kinds
+        ):
+            return -1
+        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
+        owner = PhysicalProviderRuntime(binding, registration.factory, self._timeout)
+        self._instances[ticket] = owner
+        return owner.open()
+
+    def take_input(self, ticket: str) -> NativeInput | None:
+        return self._instances[ticket].queue.take_input()
+
+    def submit(self, ticket: str, presentation: NativePresentation) -> int:
+        return self._instances[ticket].queue.submit(presentation)
+
+    def take_receipt(self, ticket: str) -> NativeReceipt | None:
+        return self._instances[ticket].queue.take_receipt()
+
+    def close_queue(self, ticket: str) -> int:
+        owner = self._instances.get(ticket)
+        if owner is None:
+            return 0  # this exact attempted ticket has no physical owner
+        if not owner.close():
+            return 1
+        del self._instances[ticket]
+        return 0

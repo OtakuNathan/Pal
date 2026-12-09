@@ -47,7 +47,8 @@ def _edge_environment(mode="normal"):
     return env
 
 
-@pytest.mark.parametrize("mode", ["normal", "bad-input", "bad-receipt", "lost-receipt", "render-failure"])
+@pytest.mark.parametrize("mode", ["normal", "bad-input", "bad-receipt", "lost-receipt", "render-failure",
+                                  "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode):
     build = _build()
     executable = build / "native_python_channel_driver"
@@ -61,6 +62,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode):
         _external_row(connection, root)
         before = connection.execute("SELECT * FROM channel_endpoints").fetchall()
     env = _edge_environment(mode)
+    previous_trace = 0
     for iteration in range(2 if mode == "normal" else 1):
         args = [str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
         memcheck = os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1"
@@ -71,6 +73,24 @@ def test_optional_python_physical_edge(tmp_path, provider, mode):
         if memcheck:
             print(result.stderr)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
+        trace = [json.loads(line) for line in (root / "physical-lifecycle.jsonl").read_text().splitlines()]
+        observed, previous_trace = trace[previous_trace:], len(trace)
+        phases = [item["phase"] for item in observed]
+        assert phases[:2] == ["portal-open", "start"] and phases[-2:] == ["quiesce", "stop"], observed
+        assert len({item["ticket"] for item in observed}) == 1
+        assert len({item["thread"] for item in observed[1:]}) == 1
+        assert observed[0]["thread"] != observed[1]["thread"]
+        if mode == "start-failure":
+            assert result.returncode == 1 and not seen, (messages, result.stderr)
+            assert phases == ["portal-open", "start", "quiesce", "stop"]
+            assert messages[0]["stage"] == "common_socket_start"
+            assert not any(item["event"] == "ready" for item in messages)
+            return
+        if mode in ("quiesce-failure", "stop-failure"):
+            assert result.returncode == 1 and len(seen) == 1, (messages, result.stderr)
+            assert any(item.get("remaining_hubs") == 1 for item in messages), messages
+            assert "Physical provider cleanup failed: OSError" in result.stderr
+            return
         if mode == "render-failure":
             assert result.returncode == 0, (messages, result.stderr)
             assert len(seen) == 1

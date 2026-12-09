@@ -1,14 +1,17 @@
-"""Local physical-language fixture. Only channel normalization and render."""
+"""Local physical-language fixture; production facade owns the event loop."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
-import time
 from typing import Any
 
 from pal.channel.channel_endpoint_queue_base import ChannelEndpointQueueBase
-from pal.channel.native_physical_queue import NativePhysicalQueue
+from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
+from pal.channel.native_physical_provider import (
+    IngressOffer, PhysicalBinding, PhysicalProviderRegistry, PhysicalRegistration,
+)
 from pal.shared.agent_io import EndpointConfig, ResponseHandle
 from pal.shared.enums import EventKind
 
@@ -27,18 +30,23 @@ class Endpoint(ChannelEndpointQueueBase):
         return {"local": True}
 
 
-class Provider:
-    def __init__(self, endpoint: str, kind: str) -> None:
-        self.endpoint = Endpoint(EndpointConfig(endpoint, kind, "private-provider-binding"))
-        self.endpoint.defer_control_classification = True
-        self.ready = threading.Event()
-        self.stop = threading.Event()
-        self.queue = NativePhysicalQueue(endpoint, self.ready.set)
+def _trace(binding: PhysicalBinding, phase: str) -> None:
+    with (binding.runtime_root / "physical-lifecycle.jsonl").open("a") as file:
+        file.write(json.dumps({"ticket": binding.ticket, "phase": phase, "thread": threading.get_ident()}) + "\n")
+
+
+class Provider(NativeEndpointAdapter):
+    def __init__(self, binding: PhysicalBinding, offer: IngressOffer) -> None:
         self.mode = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "normal")
         self.partial: dict[str, str] = {}
-        self.endpoint.offer_ingress = lambda _, envelope: self.queue.offer(
-            envelope, "fixture-actor", envelope.event.payload["body"]
-        )
+        endpoint = Endpoint(EndpointConfig(binding.endpoint, binding.kind, "private-provider-binding"))
+        super().__init__(binding, endpoint, offer, lambda envelope: ("fixture-actor", envelope.event.payload["body"]), self._present)
+
+    async def start(self) -> None:
+        _trace(self.binding, "start")
+        await super().start()
+        if self.mode == "start-failure":
+            raise OSError("fixture partial startup failed")
         for i, body in enumerate(((("text", "/status as ordinary user text"), ("text", " external fixture question")), "/status", "/quit")):
             self.endpoint.accept_raw(
                 {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
@@ -47,10 +55,9 @@ class Provider:
                 reply_target={"opaque_peer": "private-fixture-peer", "request": f"python-private-{i}"},
             )
         assert not self.endpoint.mailbox.has_pending()
-        self.worker = threading.Thread(target=self.run, name="physical-provider", daemon=True)
-        self.worker.start()
 
-    def render(self, handle: ResponseHandle, frames: tuple[tuple[str, ...], ...], kind: str) -> None:
+    async def _present(self, handle: ResponseHandle, frames: tuple[tuple[str, ...], ...], kind: str) -> None:
+        _trace(self.binding, "render")
         request = handle.reply_target["request"]
         text = self.partial.get(request, "")
         for frame in frames:
@@ -58,9 +65,8 @@ class Provider:
                 text += frame[1]
             elif frame[0] == "failure":
                 text += frame[2]
-        # The physical receipt intentionally arrives after the native
-        # business route settles. Buffered ordinary input must wait.
-        time.sleep(0.03)
+        # Physical receipt intentionally arrives after business settlement.
+        await asyncio.sleep(0.03)
         if kind == "preview":
             self.partial[request] = text
         else:
@@ -69,55 +75,48 @@ class Provider:
                 raise OSError("fixture presentation refused")
             self.endpoint.send_reply(handle, text)
 
-    def run(self) -> None:
-        while not self.stop.is_set():
-            self.ready.wait()
-            self.ready.clear()
-            while not self.stop.is_set() and self.queue.render_one(self.render):
-                pass
+    async def quiesce(self) -> None:
+        _trace(self.binding, "quiesce")
+        await super().quiesce()
+        if self.mode == "quiesce-failure":
+            raise OSError("fixture quiesce failed")
 
-    def close(self) -> bool:
-        self.stop.set()
-        self.ready.set()
-        self.worker.join(timeout=5)
-        if self.worker.is_alive():
-            return False
-        return self.queue.close()
+    async def stop(self) -> None:
+        _trace(self.binding, "stop")
+        await super().stop()
+        if self.mode == "stop-failure":
+            raise OSError("fixture stop failed")
 
 
-_providers: dict[str, Provider] = {}
+_registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider),))
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str) -> int:
-    if not root or kind != "fixture_provider" or provider != "fixture-provider" or version != "1.0.0" or endpoint in _providers:
-        return -1
-    instance = Provider(endpoint, kind)
-    _providers[endpoint] = instance
-    return instance.queue.wake_fd
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:
+    from pathlib import Path
+    _trace(PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket), "portal-open")
+    return _registry.open_queue(root, endpoint, kind, provider, version, ticket)
 
 
-def take_input(endpoint: str):
-    provider = _providers[endpoint]
-    value = provider.queue.take_input()
-    if value is not None and provider.mode == "bad-input":
+def take_input(ticket: str):
+    value = _registry.take_input(ticket)
+    if value is not None and os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "bad-input":
         return ("bad",)
     return value
 
 
-def submit(endpoint: str, presentation):
-    return _providers[endpoint].queue.submit(presentation)
+def submit(ticket: str, presentation):
+    return _registry.submit(ticket, presentation)
 
 
-def take_receipt(endpoint: str):
-    provider = _providers[endpoint]
-    receipt = provider.queue.take_receipt()
-    if receipt and provider.mode == "lost-receipt":
+def take_receipt(ticket: str):
+    mode = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE")
+    receipt = _registry.take_receipt(ticket)
+    if receipt and mode == "lost-receipt":
         return None
-    if receipt and provider.mode == "bad-receipt":
+    if receipt and mode == "bad-receipt":
         return (receipt[0] + 1, receipt[1], receipt[2])
     return receipt
 
 
-def close_queue(endpoint: str) -> int:
-    provider = _providers.pop(endpoint, None)
-    return 0 if provider is None or provider.close() else 1
+def close_queue(ticket: str) -> int:
+    return _registry.close_queue(ticket)

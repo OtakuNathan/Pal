@@ -3,6 +3,7 @@
 #include <limits>
 #include <cstdio>
 #include <set>
+#include <atomic>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
@@ -125,7 +126,7 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
   return failure;
 }
 class PythonPort final : public HumanQueuePort {
-  std::string module_, endpoint_;
+  std::string module_, ticket_;
   Backend::context_t open_, input_, submit_, receipt_, close_;
   int fd_ = -1;
   bool attempted_ = false;
@@ -138,7 +139,7 @@ class PythonPort final : public HumanQueuePort {
   }
 
 public:
-  explicit PythonPort(std::string module) : module_(std::move(module)) {}
+  explicit PythonPort(std::string module, std::string ticket) : module_(std::move(module)), ticket_(std::move(ticket)) {}
   ~PythonPort() override {
     if(attempted_) (void)close();
     Gil gil;
@@ -146,7 +147,6 @@ public:
   }
   bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept override {
     return checked(false, [&] {
-      endpoint_ = std::move(value.endpoint);
       auto module = module_.c_str();
       open_ = portal::import_from<portal::import_symbols::open_queue, Backend::context_t>(module);
       input_ = portal::import_from<portal::import_symbols::take_input, Backend::context_t>(module);
@@ -154,27 +154,38 @@ public:
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
       attempted_ = true;
-      fd_ = portal::call_open_queue(open_, std::move(root), endpoint_, std::move(value.kind), std::move(value.provider), std::move(value.version));
+      fd_ = portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
+                                    std::move(value.version), ticket_);
       return fd_ >= 0;
     });
   }
   int wake_fd() noexcept override { return fd_; }
   QueuedHumanIngress take_input() noexcept override {
-    return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, endpoint_); });
+    return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });
   }
   LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
-    auto result = checked(-1, [&] { return portal::call_submit(submit_, endpoint_, std::move(value)); });
+    auto result = checked(-1, [&] { return portal::call_submit(submit_, ticket_, std::move(value)); });
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
   QueuedHumanDelivery take_receipt() noexcept override {
-    return checked(QueuedHumanDelivery{QueueRead::failed}, [&] { return portal::call_take_receipt(receipt_, endpoint_); });
+    return checked(QueuedHumanDelivery{QueueRead::failed}, [&] { return portal::call_take_receipt(receipt_, ticket_); });
   }
   bool close() noexcept override {
     if(!attempted_) return true;
     attempted_ = false;
-    return checked(false, [&] { return portal::call_close_queue(close_, endpoint_) == 0; });
+    return checked(false, [&] { return portal::call_close_queue(close_, ticket_) == 0; });
   }
 };
+// Process-scoped, cold-only incarnation allocation. A subsequent factory in
+// the same interpreter cannot reuse a previous physical owner ticket.
+std::atomic<std::uint64_t> next_ticket{1};
+std::optional<std::string> allocate_ticket() noexcept {
+  auto current = next_ticket.load(std::memory_order_relaxed);
+  while(current != std::numeric_limits<std::uint64_t>::max()) {
+    if(next_ticket.compare_exchange_weak(current, current + 1, std::memory_order_relaxed)) return "physical-" + std::to_string(current);
+  }
+  return {};
+}
 class PythonFactory final : public ExternalChannelFactoryPort {
   std::vector<PythonProviderRegistration> registrations_;
 
@@ -186,7 +197,9 @@ public:
              std::ranges::find(value.kinds, declaration.kind) != value.kinds.end();
     });
     if(found == registrations_.end()) return {};
-    auto port = std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(found->module));
+    auto ticket = allocate_ticket();
+    if(!ticket) return {};
+    auto port = std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(found->module, std::move(*ticket)));
     return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
   }
 };

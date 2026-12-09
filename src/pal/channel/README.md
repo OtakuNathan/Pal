@@ -249,3 +249,18 @@ physical adapter. Its native-facing methods transfer bounded queue values
 only. A provider lane renders and returns a distinct delivery receipt;
 the native Resident owns human control routing and turn lifecycle.
 This facade is not yet installed by the production provider manager.
+
+`native_physical_provider.PhysicalProviderRegistry` and
+`native_endpoint_adapter.NativeEndpointAdapter` now supply the reusable
+provider-local effects for that boundary. Native passes an exact,
+non-reused physical mount ticket; the registry retains only that
+instance's resources and never acts as a core/plugin lifecycle owner.
+A provider explicitly supplies its normalized actor/body projection and
+actual async physical render callback. The provider-owned event loop
+executes startup, presentation, quiesce and stop on one lane. The Native
+Portal caller exchanges bounded values only in steady state. A startup
+failure still joins cleanup; a failed or unconfirmed cleanup retains
+the exact owner and refuses success. Exclusive physical ingress on the
+existing endpoint base reports refused offers instead of putting them
+back into the portable business mailbox. It is a distinct opt-in
+provider facade, not a second Native core or the old ChannelRuntime.

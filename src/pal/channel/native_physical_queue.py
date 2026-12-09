@@ -7,7 +7,7 @@ lane only dequeues/queues bounded values through the Portal contract.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 import json
 import logging
 import os
@@ -41,7 +41,11 @@ class NativePhysicalQueue:
         self._receipts: deque[NativeReceipt] = deque()
         self._routes: dict[str, tuple[ResponseHandle, str]] = {}
         self._inflight = 0
+        # Only the Native caller submits and takes receipts. Count that
+        # credit independently of provider-lane dequeue/render timing.
+        self._outstanding = 0
         self._closed = False
+        self._failed = False
         self._read, self._write = os.pipe()
         try:
             os.set_blocking(self._read, False)
@@ -61,6 +65,17 @@ class NativePhysicalQueue:
         except BlockingIOError:
             # A saturated pipe already has a pending notification.
             pass
+        except OSError:
+            # A broken notification must not strand the Native observer
+            # with an assumed live writer. EOF is a physical fault.
+            self._failed = True
+            fd, self._write = self._write, -1
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    logging.getLogger(__name__).error("Physical wake cleanup failed: %s", type(error).__name__)
+            raise
 
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
@@ -68,6 +83,7 @@ class NativePhysicalQueue:
         request = event.correlation_id or event.event_id
         if (
             self._closed
+            or self._failed
             or envelope.endpoint.endpoint_id != self.endpoint_id
             or envelope.response_handle.endpoint_id != self.endpoint_id
             or event.source_kind != SourceKind.CHANNEL
@@ -85,54 +101,105 @@ class NativePhysicalQueue:
         self._wake()
         return True
 
+    def provider_failed(self) -> None:
+        """Wake the Native observer; no additional ingress can be admitted."""
+        self._failed = True
+        self._wake()
+
     def take_input(self) -> NativeInput | None:
+        if self._failed:
+            raise RuntimeError("physical provider lane failed")
         return self._input.popleft() if self._input else None
 
     def submit(self, presentation: NativePresentation) -> int:
         _, request, target, _, _, _ = presentation
         route = self._routes.get(request)
-        if self._closed or route is None or route[1] != target:
+        if self._closed or self._failed or route is None or route[1] != target:
             return -1
-        if len(self._output) + self._inflight + len(self._receipts) >= self.CAPACITY:
+        if self._outstanding >= self.CAPACITY:
             return 1
         self._output.append(presentation)
+        self._outstanding += 1
         # Wake the real provider's own lane, not a native turn callback.
-        self._notify_output()
+        try:
+            self._notify_output()
+        except Exception as error:
+            # The single producer owns the last append until the provider
+            # consumes it. Never claim not-admitted after the effect escaped.
+            logging.getLogger(__name__).error("Physical output wake failed: %s", type(error).__name__)
+            try:
+                # Exact ticket values are unique; deque.remove performs
+                # one bounded removal, not a check/pop across bytecodes.
+                self._output.remove(presentation)
+            except ValueError:
+                pass  # already taken: admission is not known absent
+            else:
+                self._outstanding -= 1
+                return -1
         return 0
 
     def take_receipt(self) -> NativeReceipt | None:
-        return self._receipts.popleft() if self._receipts else None
+        if self._receipts:
+            value = self._receipts.popleft()
+            self._outstanding -= 1
+            return value
+        if self._failed:
+            raise RuntimeError("physical provider lane failed")
+        return None
 
-    def render_one(self, render: Callable[[ResponseHandle, tuple[NativeFrame, ...], str], None]) -> bool:
+    @property
+    def has_output(self) -> bool:
+        return bool(self._output)
+
+    async def render_one(self, render: Callable[[ResponseHandle, tuple[NativeFrame, ...], str], Awaitable[None]]) -> bool:
         """Run at most one physical presentation on the provider's lane."""
         if self._closed or not self._output:
             return False
         ticket, request, _, frames, extent, kind = self._output.popleft()
         self._inflight += 1
         try:
-            render(self._routes[request][0], frames, kind)
+            await render(self._routes[request][0], frames, kind)
         except Exception as error:
             # A failed effect is not an accepted delivery. Keep the diagnostic
             # type local to the provider; do not send raw exception text to the model.
             logging.getLogger(__name__).error("Physical presentation failed: %s", type(error).__name__)
             receipt = (ticket, 1, 0)
+        except BaseException:
+            # Cancellation/owner failure cannot prove physical completion.
+            # Keep the accepted ticket unresolved; the native deadline
+            # and hub-retirement contract own its failure disposition.
+            self._inflight -= 1
+            self.provider_failed()
+            raise
         else:
             receipt = (ticket, 0, extent)
-        finally:
-            if kind == "terminal":
-                self._routes.pop(request, None)
+        if kind == "terminal":
+            self._routes.pop(request, None)
         self._receipts.append(receipt)
         self._inflight -= 1
         self._wake()
         return True
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def close(self) -> bool:
         if self._closed or self._inflight:
             return False
         self._closed = True
-        clean = not self._output and not self._receipts and not self._inflight
+        clean = not self._failed and not self._outstanding and not self._output and not self._receipts and not self._inflight
         self._input.clear()
+        self._output.clear()
+        self._receipts.clear()
         self._routes.clear()
-        os.close(self._read)
-        os.close(self._write)
+        descriptors = (self._read, self._write)
+        self._read = self._write = -1
+        for fd in descriptors:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    clean = False
+                    logging.getLogger(__name__).error("Physical pipe cleanup failed: %s", type(error).__name__)
         return clean

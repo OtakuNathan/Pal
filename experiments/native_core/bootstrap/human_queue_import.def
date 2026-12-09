@@ -1,6 +1,6 @@
 // Physical provider queue operations only. No model, execution, or control RPC.
 BEGIN_CALLABLE_GROUP(open_queue)
-    DECL_CALLABLE(int, std::string, std::string, std::string, std::string, std::string)
+    DECL_CALLABLE(int, std::string, std::string, std::string, std::string, std::string, std::string)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(take_input)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueuedHumanIngress, std::string)

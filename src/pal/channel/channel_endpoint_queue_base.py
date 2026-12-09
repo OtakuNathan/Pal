@@ -58,6 +58,9 @@ class ChannelEndpointQueueBase(ABC):
     on_ready: Callable[[], None] | None = None
     offer_ingress: Callable[[ChannelEndpointQueueBase, ChannelEnvelope], bool] | None = field(default=None, init=False, repr=False)
     defer_control_classification: bool = field(default=False, init=False, repr=False)
+    # Set only by an independent physical adapter; never silently fall
+    # through to the portable core mailbox in this mode.
+    physical_ingress_only: bool = field(default=False, init=False, repr=False)
     _stream_sessions: dict[int, dict[str, Any]] = field(default_factory=dict)
     _interactive_messages: dict[str, dict[str, Any]] = field(default_factory=dict)
     _interactive_default_ttl_seconds: float = 60.0
@@ -507,6 +510,12 @@ class ChannelEndpointQueueBase(ABC):
             response_handle=response_handle or self.build_response_handle(),
         )
         offer = self.offer_ingress
+        if self.physical_ingress_only:
+            if offer is None or self.mailbox.has_pending():
+                raise ChannelDeliveryError("Native physical ingress ownership unavailable.", permanent=True, reason="native_ingress_owner")
+            if not offer(self, normalized):
+                raise ChannelDeliveryError("Native physical ingress refused.", reason="native_ingress_refused")
+            return normalized
         if offer is not None and not self.mailbox.has_pending() and offer(self, normalized):
             return normalized
         self.mailbox.put(normalized)
