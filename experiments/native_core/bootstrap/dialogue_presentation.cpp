@@ -339,8 +339,7 @@ Json configuration_response(ConfigurationReply reply) {
         return refused(refresh->diagnostic.empty() ? "Native index refresh outcome unconfirmed" : std::move(refresh->diagnostic),
                        {{"extent", static_cast<int>(refresh->code == memory::index_refresh::Code::refused ? persistence::Extent::not_applied
                                                                                                           : persistence::Extent::unknown)}});
-      if(refresh->provider != "sqlite_vec_l3")
-        return refused("Native index refresh provider mismatch", {{"extent", static_cast<int>(persistence::Extent::unknown)}});
+      if(refresh->provider.empty()) return refused("Native index refresh provider mismatch", {{"extent", static_cast<int>(persistence::Extent::unknown)}});
       auto parsed = ir::parse_json(refresh->state);
       auto* state = std::get_if<Json>(&parsed);
       if(!state || !state->is_object() || !state->contains("refreshed") || !(*state)["refreshed"].is_number_integer() || (*state)["refreshed"] < 0 ||

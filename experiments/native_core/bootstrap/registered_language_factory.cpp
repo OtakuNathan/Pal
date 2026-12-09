@@ -62,9 +62,6 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
   std::set<std::string> review_ids;
   for(auto const& review : reviews) {
     if(!field(review.provider) || !memory::valid_provider_id(review.provider) || !field(review.module)) return LanguageRegistryCode::invalid;
-    // The generic declaration currently mounts a review facet. The
-    // legacy SQLite index protocol remains a separate capability.
-    if(review.index_refresh && review.provider != "sqlite_vec_l3") return LanguageRegistryCode::invalid;
     if(!review_ids.insert(review.provider).second) return LanguageRegistryCode::conflicting;
   }
   result.registrations = std::move(registrations);

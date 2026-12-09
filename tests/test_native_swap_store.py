@@ -653,3 +653,51 @@ def test_noexcept_prepublication_cold_selection_and_exact_failure(tmp_path):
     receipt, _ = invoke(14, {**error, "job_json": chosen["row"]})
     assert receipt[0] == SwapStage.STALE and receipt[4] == 0
     assert store.load(pre.job_id) == changed
+
+
+def test_noexcept_recovery_scope_pins_actual_index_provider_and_generation(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if not driver or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    provider = "fixture-alternate"
+    profile = {"profile": "fixture"}
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id=?,profile_json=? WHERE generation_id='initial'",
+                   (provider, json.dumps(profile)))
+    store = SwapStore(storage)
+    pre = SwapJob("pre", provider, provider, "initial", "future", phase=SwapPhase.COPYING, profile=profile)
+    post = SwapJob("post", "sqlite_vec_l3", provider, "prior", "initial", phase=SwapPhase.COMMITTED, profile=profile)
+    stale = SwapJob("old", provider, "retired-provider", "prior", "retired", phase=SwapPhase.COMMITTED, paused=True)
+    for job in (pre, post, stale):
+        store.save(job)
+
+    def invoke(op, value):
+        command = [str(driver), str(tmp_path), str(op), json.dumps(value), "fixture-recovery", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode in (0, 1), result.stderr
+        header, *rows = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(row) for row in rows]
+
+    scope = {"provider": provider, "generation": "initial", "allow_prepublication": False, "notice_free": True}
+    for bad in ({**scope, "provider": "sqlite_vec_l3"}, {**scope, "generation": "retired"}):
+        receipt, rows = invoke(13, bad)
+        assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_MISMATCH and receipt[4] == 0
+        assert not rows and all(store.load(job.job_id) == job for job in (pre, post, stale))
+    receipt, rows = invoke(13, {**scope, "allow_prepublication": True})
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_CONSTRAINT and receipt[4] == 0 and not rows
+    receipt, (plan,) = invoke(13, scope)
+    assert receipt == (0, 0, 0, 0, 1)
+    chosen = plan["selected"]
+    assert chosen["id"] == post.job_id and chosen["head"] == "initial" and json.loads(chosen["row"]) == asdict(post)
+    assert plan["deferred"] == [{"id": pre.job_id, "reason": 0}]
+    assert plan["superseded"] == [stale.job_id]
+    error = {"job_id": post.job_id, "head": "initial", "job_json": chosen["row"], "error": "physical refusal"}
+    receipt, (updated,) = invoke(14, error)
+    assert receipt == (0, 0, 0, 0, 1) and updated == {**asdict(post), "error": "physical refusal"}

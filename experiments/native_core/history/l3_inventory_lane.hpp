@@ -103,7 +103,21 @@ public:
     Task task{[this, ticket, job = std::move(job)]() mutable noexcept {
       Outcome value;
       if(job.kind == InspectionKind::refresh) {
-        value = job.operation->invoke(std::move(*job.refresh));
+        auto binding = job.operation->binding();
+        auto observed = [&] {
+          auto selected = providers(job.root, p::Descriptor(::fcntl(job.directory.get(), F_DUPFD_CLOEXEC, 0)));
+          auto* roster = std::get_if<ProviderSnapshot>(&selected);
+          return roster && roster->provider == binding.provider && roster->generation == binding.generation;
+        };
+        if(binding.root != job.root || (job.refresh->provider && *job.refresh->provider != binding.provider) || !observed())
+          value = index_refresh::Receipt{index_refresh::Code::refused, {}, {}, "Memory index refresh provider generation changed."};
+        else {
+          job.refresh->provider = binding.provider;
+          auto receipt = job.operation->invoke(std::move(*job.refresh));
+          if(receipt.code == index_refresh::Code::completed && (receipt.provider != binding.provider || !receipt.diagnostic.empty() || !observed()))
+            receipt = {index_refresh::Code::unconfirmed, {}, {}, "Native index refresh provider binding or receipt changed"};
+          value = std::move(receipt);
+        }
         // The provider operation's vtable belongs to the optional image.
         // Retire it on this worker before publishing the joined receipt.
         job.operation.reset();

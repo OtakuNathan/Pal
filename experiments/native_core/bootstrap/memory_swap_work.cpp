@@ -67,13 +67,18 @@ Receipt execute(Command command) noexcept {
           if(fence.stage != memory::fence::Stage::complete || fence.system || fence.sqlite || fence.cleanup || fence.guard == memory::fence::Extent::unknown ||
              fence.catalogue == memory::fence::Extent::unknown)
             return receipt;
-          if(!value.scan_jobs) return receipt;
-          std::string scope;
-          if(value.generation_provider) {
-            channel::UserRouteOwner routes(value.root);
-            auto route = routes.read();
-            scope = memory::swap::Json{{"provider", std::move(*value.generation_provider)}, {"notice_free", route.failure.ok() && !route.value}}.dump();
+          if(!value.index) return receipt;
+          if(value.index->root != value.root) {
+            receipt.result.diagnostic = "Native recovery facet root binding changed";
+            return receipt;
           }
+          channel::UserRouteOwner routes(value.root);
+          auto route = routes.read();
+          auto scope = memory::swap::Json{{"provider", std::move(value.index->provider)},
+                                          {"generation", std::move(value.index->generation)},
+                                          {"allow_prepublication", value.allow_prepublication},
+                                          {"notice_free", route.failure.ok() && !route.value}}
+                           .dump();
           auto stored =
               memory::swap::run(std::move(value.root), static_cast<unsigned>(memory::swap::Operation::recovery_prepare), std::move(scope), *now, 0, 0);
           receipt.result.code = stored.stage == memory::swap::Stage::complete && stored.recovery ? runner::Code::terminal : runner::Code::refused;

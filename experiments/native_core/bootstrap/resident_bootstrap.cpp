@@ -32,12 +32,12 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
     return watch.take();
   }
-  std::optional<swap_work::Receipt> scan_recovery(std::string root, std::optional<std::string> generation_provider, bool scan_jobs) noexcept {
+  std::optional<swap_work::Receipt> scan_recovery(std::string root, std::optional<memory::index_refresh::Binding> index, bool allow_prepublication) noexcept {
     if(!ready_) return {};
     std::optional<swap_work::Receipt> joined;
     // A cold synchronous join scope, not a second resident consumer.
     // The FF result callback runs on this loop before the cell retires.
-    if(swap_work::submit(loop_, swap_work::Scan{std::move(root), std::move(generation_provider), scan_jobs},
+    if(swap_work::submit(loop_, swap_work::Scan{std::move(root), std::move(index), allow_prepublication},
                          [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) != Enqueue::queued)
       return {};
     while(!joined)
@@ -88,6 +88,7 @@ class CommonTextService final : public LoopService {
   std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
   std::optional<ConfigurationReadWait> configuration_wait_;
   LocalConfigurationDone configuration_done_;
+  std::optional<memory::l3_inventory::SwapStatusQuery> status_recheck_;
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
@@ -199,11 +200,17 @@ class CommonTextService final : public LoopService {
   }
   void finish_configuration(ConfigurationReply reply, swap_work::GenerationBackground::Notice notice = {}) {
     configuration_wait_.reset();
+    auto recheck = std::exchange(status_recheck_, {});
     if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
       if(auto* outcome = std::get_if<memory::l3_inventory::Outcome>(&inspection->outcome))
-        if(auto* status = std::get_if<memory::l3_inventory::SwapStatusSnapshot>(outcome))
-          status->running = (swap_background_ && swap_background_->running(status->identity)) ||
-                            (generation_background_ && generation_background_->running(status->identity));
+        if(auto* status = std::get_if<memory::l3_inventory::SwapStatusSnapshot>(outcome)) {
+          status->running = swap_running(status->identity);
+          // The storage snapshot may predate terminal delivery by the
+          // background slot. Join one fresh read after that retirement
+          // before reporting an idle job. This never repeats a mutation.
+          if(recheck && recheck->job_id == status->identity && !status->running)
+            return advance_configuration(host_->begin_text_configuration(*ticket_, inspection->query, {}, false, {}, {}, std::move(recheck)));
+        }
     if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
       if(auto* outcome = std::get_if<memory::l3_inventory::Outcome>(&inspection->outcome))
         if(auto* roster = std::get_if<memory::l3_inventory::ProviderSnapshot>(outcome)) {
@@ -270,6 +277,9 @@ class CommonTextService final : public LoopService {
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
   bool swap_busy() const noexcept { return (swap_background_ && swap_background_->busy()) || (generation_background_ && generation_background_->busy()); }
+  bool swap_running(std::string_view id) const noexcept {
+    return (swap_background_ && swap_background_->running(id)) || (generation_background_ && generation_background_->running(id));
+  }
   bool mount_generation(memory::swap_generation::Result const& value) {
     auto row = memory::swap::detail::decode_job(value.job);
     if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_selection_ || !language_ ||
@@ -351,6 +361,7 @@ class CommonTextService final : public LoopService {
     if(resume && (same_generation || same_index)) {
       // An exact active resume is an observation, not another writer.
       swap.action = l3::SwapControl::inspect;
+      status_recheck_ = swap;
       return advance_configuration(host_->begin_text_configuration(*ticket_, query, {}, cache_idle, {}, {}, std::move(swap)));
     }
     const bool joined_pause = !resume && !create && (same_generation || same_index);
@@ -398,8 +409,16 @@ class CommonTextService final : public LoopService {
       else background_control(query, std::move(*swap), cache_idle);
       return Enqueue::queued;
     }
+    if(refresh && refresh->provider && review_selection_ && *refresh->provider != review_selection_->provider) {
+      finish_configuration(
+          MemoryInspectionReceipt{query, memory::l3_inventory::Outcome{memory::index_refresh::Receipt{
+                                             memory::index_refresh::Code::refused, {}, {}, "Invalid index refresh arguments: provider is not mounted"}}});
+      return Enqueue::queued;
+    }
     auto operation = refresh && review_provider_ && cache_idle && !review_active_ && !swap_busy() ? review_provider_->make_refresh() : nullptr;
     auto owner_idle = cache_idle && (!refresh || !swap_busy());
+    if(swap && query == ConfigurationQuery::memory_swap_status && swap->action == memory::l3_inventory::SwapControl::inspect && swap_running(swap->job_id))
+      status_recheck_ = *swap;
     advance_configuration(
         host_->begin_text_configuration(*ticket_, query, std::move(patch), owner_idle, std::move(refresh), std::move(operation), std::move(swap)));
     return Enqueue::queued;
@@ -610,10 +629,9 @@ public:
     auto recovery_facet = review_provider_ ? review_provider_->make_swap_index() : nullptr;
     auto generation_recovery_facet = recovery_facet && review_provider_ ? review_provider_->make_swap_generation() : nullptr;
     auto recovery_scan =
-        review_provider_
-            ? cold.scan_recovery(root_, generation_recovery_facet && review_selection_ ? std::optional<std::string>(review_selection_->provider) : std::nullopt,
-                                 bool(recovery_facet))
-            : std::optional<swap_work::Receipt>{};
+        review_provider_ ? cold.scan_recovery(root_, recovery_facet ? std::optional<memory::index_refresh::Binding>(recovery_facet->binding()) : std::nullopt,
+                                              bool(generation_recovery_facet))
+                         : std::optional<swap_work::Receipt>{};
     // The root lease precedes abandoned fence recovery. An uncertain
     // physical guard cannot be treated as a ready Memory provider.
     if(review_provider_ && (!recovery_scan || !recovery_scan->recovered_fence || recovery_scan->recovered_fence->stage != memory::fence::Stage::complete ||

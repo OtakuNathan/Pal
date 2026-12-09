@@ -1,4 +1,5 @@
 #pragma once
+#include "l3_provider_id.hpp"
 #include "memory_swap_policy.hpp"
 #include "catalogue_metadata.hpp"
 #include "generation_import.hpp"
@@ -33,6 +34,8 @@ struct RecoverySelection {
 struct RecoveryScope {
   std::string provider;
   bool notice_free = false;
+  std::optional<std::string> generation{};
+  bool allow_prepublication = true;
 };
 enum class RecoveryReason { prepublication, foreign_owner, target_binding, notice_required };
 struct RecoveryDeferral {
@@ -442,8 +445,7 @@ inline std::variant<PausedJob, RecoveryFault> record_recovery_failure(sqlite3* d
   if(auto* error = std::get_if<int>(&binding)) return RecoveryFault{Stage::read, *error};
   auto target = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
   if(!target || target->provider != job->target_provider ||
-     (needs_source ? target->provider != job->source_provider
-                   : (target->provider != "sqlite_vec_l3" || Json::parse(target->json, nullptr, false) != job->value["profile"])))
+     (needs_source ? target->provider != job->source_provider : Json::parse(target->json, nullptr, false) != job->value["profile"]))
     return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
   auto updated = update_error(db, std::move(*job), std::move(diagnostic), std::move(stamp));
   if(auto* error = std::get_if<int>(&updated)) return RecoveryFault{Stage::write, *error};
@@ -468,6 +470,8 @@ inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, s
   if(!target) return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
   auto profile = Json::parse(target->json, nullptr, false);
   if(!valid_profile(profile)) return RecoveryFault{Stage::read, SQLITE_CORRUPT};
+  if(scope && (scope->provider != target->provider || (scope->generation && *scope->generation != generation)))
+    return RecoveryFault{Stage::guard, SQLITE_MISMATCH};
   auto prepared = statement(db, "SELECT job_id FROM memory_swap_jobs WHERE phase NOT IN ('complete','superseded') ORDER BY updated_at,job_id");
   if(auto* error = std::get_if<int>(&prepared)) return RecoveryFault{Stage::read, *error};
   auto stmt = std::get<sqlite::Statement>(std::move(prepared));
@@ -493,7 +497,8 @@ inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, s
       continue;
     }
     if(needs_source) {
-      if(!scope || scope->provider != job->target_provider || target->provider != job->source_provider || scope->provider != target->provider) {
+      if(!scope || !scope->allow_prepublication || scope->provider != job->target_provider || target->provider != job->source_provider ||
+         scope->provider != target->provider) {
         plan.deferred.push_back({std::move(job->id), RecoveryReason::prepublication});
         continue;
       }
@@ -501,7 +506,8 @@ inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, s
         plan.deferred.push_back({std::move(job->id), RecoveryReason::notice_required});
         continue;
       }
-    } else if(!facts.published || target->provider != "sqlite_vec_l3" || target->provider != job->target_provider || profile != job->value["profile"]) {
+    } else if(!facts.published || (scope && scope->provider != target->provider) || target->provider != job->target_provider ||
+              profile != job->value["profile"]) {
       plan.deferred.push_back({std::move(job->id), RecoveryReason::target_binding});
       continue;
     }
@@ -749,11 +755,18 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
   std::optional<RecoveryScope> recovery_scope;
   if(op == Operation::recovery_prepare && !payload.empty()) {
     auto scope = Json::parse(payload, nullptr, false);
-    if(!scope.is_object() || scope.size() != 2 || !scope.contains("notice_free") || !scope["notice_free"].is_boolean())
+    if(!scope.is_object() || (scope.size() != 2 && scope.size() != 4) || !scope.contains("notice_free") || !scope["notice_free"].is_boolean())
       return finish(Stage::input, SQLITE_MISUSE);
     auto provider = string(scope, "provider");
-    if(!provider || provider->empty() || !text(*provider)) return finish(Stage::input, SQLITE_MISUSE);
+    if(!provider || !valid_provider_id(*provider)) return finish(Stage::input, SQLITE_MISUSE);
     recovery_scope = RecoveryScope{std::move(*provider), scope["notice_free"].get<bool>()};
+    if(scope.size() == 4) {
+      auto generation = string(scope, "generation");
+      if(!generation || !identifier(*generation) || !scope.contains("allow_prepublication") || !scope["allow_prepublication"].is_boolean())
+        return finish(Stage::input, SQLITE_MISUSE);
+      recovery_scope->generation = std::move(*generation);
+      recovery_scope->allow_prepublication = scope["allow_prepublication"].get<bool>();
+    }
   }
   if(!connection.open(root, writable)) return finish(Stage::open, connection.code);
   auto db = connection.db.get();

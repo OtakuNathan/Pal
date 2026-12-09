@@ -54,7 +54,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     return detail::same_entry(directory.get(), "memory", memory.get()) && detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get());
   };
   if(!exact_scope()) return fail({Stage::catalogue, 0, ESTALE});
-  auto binding = detail::committed(db.get());
+  auto binding = detail::committed_binding(db.get());
   if(auto* fault = std::get_if<Fault>(&binding)) return fail(*fault);
   auto loaded = swap::detail::read_job(db.get(), std::move(query.job_id), true);
   if(auto* error = std::get_if<int>(&loaded)) return fail({Stage::swap_job, *error});
@@ -95,7 +95,8 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     possible_write = changed;
     job = std::move(value.job);
   }
-  auto generation = std::get<std::string>(std::move(binding));
+  auto selected = std::get<ProviderSnapshot>(std::move(binding));
+  auto generation = std::move(selected.generation);
   auto activated = generation == job->candidate;
   auto failed = !job->value["error"].get_ref<std::string const&>().empty();
   if(!exact_scope()) return fail({Stage::catalogue, 0, ESTALE});
@@ -108,6 +109,6 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
   } else if(auto fault = detail::close_read(std::move(db))) return *fault;
   for(auto* fd : {&catalog_file, &memory, &directory})
     if(auto error = fd->close()) return Fault{Stage::close, 0, error, 0, committed ? p::Extent::committed : p::Extent::not_applied};
-  return SwapStatusSnapshot{std::move(job->original), std::move(generation), "sqlite_vec_l3", activated, failed, committed, std::move(job->id)};
+  return SwapStatusSnapshot{std::move(job->original), std::move(generation), std::move(selected.provider), activated, failed, committed, std::move(job->id)};
 }
 }

@@ -979,8 +979,33 @@ validator is shared with the Native L3 directory. The online human
 identity, and the actual factory bound to that exact committed
 generation; an unmounted or changed binding never masquerades as a
 mounted provider. Review proposal staging uses the committed provider
-instead of a constant. SQLite-specific inventory, embedding and
-index/generation capabilities still enforce their own schema and
-provider conditions; schema 3 currently rejects index refresh for
-other provider identities until those operation contracts are
-generalized. Dynamic registration/retirement remains separate work.
+instead of a constant. SQLite-specific inventory and offline embedding
+migration still enforce their own schema and provider conditions.
+Dynamic registration/retirement remains separate work.
+
+Physical language image ABI 11 makes each index operation carry an
+owning runtime root, provider and committed generation binding. The
+human refresh worker checks that binding against the actual catalogue
+before invoking an operation, and validates a successful receipt and
+the catalogue again after the join. A changed binding before the call
+is refused without effects; a mismatched or stale successful receipt
+is unconfirmed, even if the physical effect did occur. The generic
+core dispatch and presentation no longer hard-code SQLiteVec.
+The declared index refresh facet must resolve at mount; optional swap
+index and generation facets are independently resolved by the factory.
+The cold worker scans only the actual index capability's provider and
+generation, with prepublication admission enabled only when the
+distinct generation facet exists. It refuses a stale scope before
+changing any journal row. Postpublication launch checks the same
+operation binding against the exact durable job and head before
+describe, and the catalogue claim verifies the physical profile.
+Swap status reports the actual committed provider. A status read
+admitted while its job is running can join after background retirement;
+the resident then joins one fresh read before reporting an idle job,
+rather than combining a pre-terminal journal snapshot with a terminal
+slot observation. This repeats only read-only status, never a launch,
+resume or pause effect. The SQLiteVec
+implementation continues to own all its physical embedding/index
+rules; another declared provider can implement the same typed receipt
+contract without a new core branch. Cross-provider prepublication
+generation transfer and generic live attach/detach are still open.

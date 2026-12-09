@@ -24,12 +24,13 @@ from tests.isolated_demo.developer.test_native_memory_review_control import _leg
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
 
 
-@pytest.mark.parametrize("mode", ["complete", "pause", "cancel_terminal", "pause_shutdown", "shutdown", "failure", "no_provider", "precommit"])
+@pytest.mark.parametrize("mode", ["complete", "pause", "cancel_terminal", "pause_shutdown", "shutdown", "failure", "failure-fast-status", "no_provider", "precommit"])
 def test_actual_common_memory_swap_background(tmp_path, provider, mode):
     url, model_calls = provider
     entered, release = Event(), Event()
     calls = []
-    broken = mode == "failure"
+    failure = mode in ("failure", "failure-fast-status")
+    broken = failure
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -111,7 +112,7 @@ def test_actual_common_memory_swap_background(tmp_path, provider, mode):
                                 pytest.fail(f"status receipt: {exc.payload}")
                             if not state["state"]["running"]:
                                 return state
-                            await asyncio.sleep(.02)
+                            await asyncio.sleep(0 if mode == "failure-fast-status" else .02)
                 for invalid in ({}, {"job_id": True}, {"job_id": job.job_id, "extra": 1}):
                     with pytest.raises(SidecarRpcError, match="job_id"):
                         await client.request("memory.swap-resume", invalid)
@@ -199,7 +200,7 @@ def test_actual_common_memory_swap_background(tmp_path, provider, mode):
                             await client.request("memory.swap-resume", {"job_id": job.job_id})
                     else:
                         release.set()
-                    if mode == "failure":
+                    if failure:
                         failed = await settled()
                         assert failed["status"] == "error" and failed["state"]["phase"] == "indexing" and failed["state"]["error"]
                         assert len(calls) == 1
@@ -209,7 +210,7 @@ def test_actual_common_memory_swap_background(tmp_path, provider, mode):
                     assert finished["state"]["phase"] == "complete" and finished["state"]["indexes_ready"] and not finished["state"]["running"]
                     assert all(row[1] == "ready" for row in _index_rows(root))
                     assert storage.current() == "initial"
-                    assert len(calls) == (3 if mode == "failure" else 1 if mode == "cancel_terminal" else 2)
+                    assert len(calls) == (3 if failure else 1 if mode == "cancel_terminal" else 2)
                 proc.send_signal(signal.SIGTERM)
                 await asyncio.wait_for(proc.wait(), 15)
                 assert proc.returncode == 0, await err_task

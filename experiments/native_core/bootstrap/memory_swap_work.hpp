@@ -19,8 +19,8 @@ struct Probe {
 };
 struct Scan {
   std::string root;
-  std::optional<std::string> generation_provider;
-  bool scan_jobs = true;
+  std::optional<memory::index_refresh::Binding> index;
+  bool allow_prepublication = false;
 };
 struct Next {
   memory::swap_runner::Batch batch;

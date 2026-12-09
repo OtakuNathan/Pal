@@ -86,7 +86,7 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   using namespace detail;
   Json preparation{{"job_id", id}, {"resume", resume}};
   if(recovery) {
-    if(resume || recovery->id != id) return refused({}, "Native cold recovery selection identity invalid");
+    if(resume || recovery->needs_source || recovery->id != id) return refused({}, "Native cold recovery selection identity invalid");
     preparation["head"] = std::move(recovery->head);
     preparation["job_json"] = std::move(recovery->row);
   }
@@ -100,7 +100,7 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   if(*action != "run" || (*plan)["needs_source"].get<bool>() || !facet)
     return refused(std::move(stored), "Native committed migration provider unavailable for this job");
   auto job = swap::detail::decode_job(*row);
-  if(!job || job->candidate != *head || job->target_provider != "sqlite_vec_l3")
+  if(!job || job->candidate != *head || facet->binding() != index_refresh::Binding{root, job->target_provider, *head})
     return refused(std::move(stored), "Native committed migration provider binding unavailable");
   auto settle_refusal = [&](Result result) -> Result {
     if(recovery && result.storage.extent == swap::Extent::not_applied) {

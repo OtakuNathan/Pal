@@ -16,8 +16,13 @@ struct Receipt {
   Code code = Code::unconfirmed;
   std::string provider, state, diagnostic;
 };
+struct Binding {
+  std::string root, provider, generation;
+  bool operator==(Binding const&) const = default;
+};
 class Operation {
 public:
+  virtual Binding binding() const noexcept = 0;
   virtual Receipt invoke(Request) noexcept = 0;
   virtual ~Operation() = default;
 };

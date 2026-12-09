@@ -253,9 +253,10 @@ def main() -> int:
         check(cold_prepublication, "cold_prepublication")
         source = cold_prepublication.read_text()
         for name, before, after, invariant in (
-            ("cold_prepublication_route", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ ~paused[j] /\ (j="B" \/ mounted)}', "SelectionEligible"),
-            ("cold_prepublication_unmounted", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ ~paused[j] /\ (j="B" \/ routeFree)}', "SelectionEligible"),
-            ("cold_prepublication_mixed_ambiguity", "stale'=(IF Cardinality(candidates)>1 THEN stale ELSE TRUE)", "stale'=TRUE", "MixedAmbiguity"),
+            ("cold_prepublication_route", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ scopeCurrent /\ ~paused[j] /\ (j="B" \/ mounted)}', "SelectionEligible"),
+            ("cold_prepublication_unmounted", "candidates == Eligible", r'candidates == {j \in Jobs: head=0 /\ scopeCurrent /\ ~paused[j] /\ (j="B" \/ routeFree)}', "SelectionEligible"),
+            ("cold_prepublication_mixed_ambiguity", r"stale'=(IF ~scopeCurrent \/ Cardinality(candidates)>1 THEN stale ELSE TRUE)", "stale'=TRUE", "MixedAmbiguity"),
+            ("cold_prepublication_stale_scope", r"stale'=(IF ~scopeCurrent \/ Cardinality(candidates)>1 THEN stale ELSE TRUE)", "stale'=TRUE", "ScopeRefusal"),
             ("cold_prepublication_stale_row", r"/\ row[chosen]=token.row", "", "ExactAdmission"),
             ("cold_prepublication_route_changed", r'active="A" /\ routeFree', 'active="A"', "FreezeNotice"),
         ):
@@ -267,6 +268,18 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION ColdSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        status_observation = SPEC / "MemorySwapStatusObservation.tla"
+        check(status_observation, "status_observation")
+        mutant = Path(work) / "status_stale_join"
+        mutant.mkdir()
+        module = mutant / status_observation.name
+        before = r"/\ ~(readingActive /\ ~running)"
+        source = status_observation.read_text()
+        if before not in source:
+            raise RuntimeError("missing status recheck guard")
+        module.write_text(source.replace(before, "", 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION ObserveSpec\nINVARIANT IdleObservation\nCHECK_DEADLOCK FALSE\n")
+        check(module, "status_stale_join", "IdleObservation")
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain

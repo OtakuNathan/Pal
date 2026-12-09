@@ -359,6 +359,7 @@ class PythonRefreshOperation final : public memory::index_refresh::Operation {
 public:
   PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap = false)
       : module_(std::move(module)), selection_(std::move(selection)), swap_(swap) {}
+  memory::index_refresh::Binding binding() const noexcept override { return {selection_.root, selection_.provider, selection_.generation}; }
   memory::index_refresh::Receipt invoke(memory::index_refresh::Request request) noexcept override {
     using memory::index_refresh::Receipt;
     if(request.provider && *request.provider != selection_.provider) return {memory::index_refresh::Code::refused, {}, {}, "Unknown memory provider"};
@@ -415,6 +416,12 @@ public:
   }
   std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
     if(!refresh_) return {};
+    if(!checked(false, [&] {
+         auto module = module_.c_str();
+         auto port = portal::import_from<portal::import_symbols::swap_index_facet, Backend::context_t>(module);
+         return true;
+       }))
+      return {};
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_, true));
   }
 };

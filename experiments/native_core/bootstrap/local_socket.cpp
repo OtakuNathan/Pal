@@ -1,5 +1,6 @@
 #include <set>
 #include "local_socket.hpp"
+#include "../history/l3_provider_id.hpp"
 #include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
 #include "../channel/hub_directory.hpp"
@@ -358,7 +359,8 @@ Parsed parse_configuration_frame(std::string bytes) {
   if(*query == ConfigurationQuery::memory_refresh) {
     memory::index_refresh::Request refresh;
     for(auto item = params->begin(); item != params->end(); ++item) {
-      if(item.key() == "name" && item->is_string() && *item == "sqlite_vec_l3") refresh.provider = item->get<std::string>();
+      if(item.key() == "name" && item->is_string() && memory::valid_provider_id(item->get_ref<std::string const&>()))
+        refresh.provider = item->get<std::string>();
       else if(item.key() == "limit" && item->is_number_integer() && *item >= 1 && *item <= 10000) refresh.limit = item->get<std::uint32_t>();
       else if(item.key() == "retry_failed" && item->is_boolean()) refresh.retry_failed = item->get<bool>();
       else return Refusal{std::move(request), "Invalid index refresh arguments"};

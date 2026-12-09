@@ -14115,3 +14115,55 @@ Remaining Memory work: exact scoped physical binding/retirement and
 live registration and attach/detach, provider-neutral index and
 generation operation custody, unsolicited external notice and final
 independent composition. No deployment or remote CI.
+
+### Exact provider-neutral index operation binding and status observation
+
+Physical language ABI 11 makes every index operation own its exact
+runtime root, provider and generation. The native inventory lane
+observes the actual committed catalogue binding before a refresh,
+passes the exact provider to the operation, and validates the
+successful receipt and catalogue after the effect joins. A changed
+binding before the effect is a refusal; a changed binding or wrong
+successful receipt after it is an unconfirmed outcome. No core
+branch chooses SQLiteVec for human index refresh, committed migration
+launch or status presentation. The explicit declared refresh capability
+is verified at mount; the optional swap-index and generation
+contributions are independently resolved. The cold scan now carries
+the actual index operation binding and a distinct prepublication
+capability bit, and refuses a mismatched scope before any stale-row
+mutation. The committed index runner checks the exact operation binding
+before physical describe and verifies the profile in the launch claim.
+The SQLite-specific inventory and embedding migration schema are kept
+separate from this provider-neutral operation contract.
+
+A real alternate physical index fixture owns a different local index
+table, and demonstrates human bounded refresh and cold continuation
+through the actual common Resident; wrong-name requests do not invoke
+the fixture, wrong successful receipts and changed post-effect binding
+report unknown extent, and subsequent stale binding refuses before
+another write. The physical fixture does not stand in for a production
+alternate provider or claim generic cross-provider generation transfer.
+
+The first related 71-test run found a genuine status observation race:
+an Indexing row was read before terminal commit, but its callback
+joined after the background slot retired, reporting that old row as
+not running. The actual durable row was Complete. Native status now
+carries the read's active admission, and joins one fresh read if that
+exact slot retires before the callback. Idempotent active-resume
+observations use the same rule; no mutation is repeated. Final
+coherent actual regressions passed (60, including all provider roster,
+index refresh, background, generation and cold recovery cases).
+Five additional fast status retry races passed. Independent worker and
+other related cases passed in the initial run (69 passes, one selected
+extension skip, one status race as described). Rebuilt selected
+extension: 45 store/directory tests passed. Direct exact scope guard
+tests passed unsuppressed Memcheck. The full Native swap checker
+verified 2816 exact generated transition/guard observations and actual
+TLC models, including stale scope atomic refusal and the new status
+observation model, with both new expected counterexamples. Contract
+mypy (128 files), formal inventory and diff checks passed.
+
+Remaining Memory: actual scoped physical binding/retirement and live
+attach/detach, cross-provider prepublication generation effects,
+unsolicited external notice and final independent composition. Strict
+production source gate is still refused; no deployment or remote CI.
