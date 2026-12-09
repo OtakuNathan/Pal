@@ -126,6 +126,14 @@ def launch_configuration(argv: list[str]) -> int | None:
             command.append("--retry-failed")
     elif route == ("memory", "embedding", "plan"):
         command.extend(["--patch-file", str(args.patch_file)])
+    elif route in {("memory", "embedding", "migrate"), ("memory", "embedding", "resume")}:
+        if route[-1] == "migrate":
+            command.extend(["--patch-file", str(args.patch_file)])
+        # Fixed built-in provider image, using this installation's actual
+        # interpreter and package root. Preserve the venv launcher spelling.
+        command.extend(["--batch-size", str(args.batch_size), "--python-executable",
+                        str(Path(sys.executable).absolute()), "--python-import-root",
+                        str(Path(__file__).resolve().parents[1])])
     elif route == ("llm", "list") and args.all:
         command.append("--all")
     elif route == ("core", "cache-reminder", "configure"):

@@ -1,5 +1,6 @@
 #pragma once
 #include "embedding_journal.hpp"
+#include "embedding_facet.hpp"
 #include "generation_reindex.hpp"
 #include "generation_data.hpp"
 #include "l3_inventory_record.hpp"
@@ -14,27 +15,6 @@ namespace p = persistence;
 namespace l3 = l3_inventory;
 using Json = ir::Json;
 
-// One explicit provider facet, bound for the duration of this offline
-// human operation. It cannot select the generation, commit the head,
-// change the journal or update runtime configuration.
-enum class Action { open, prepare, refresh, retrieval, close, describe };
-struct Request {
-  Action action;
-  std::string generation{}, patch{}, digest{}, document{}, text{};
-  bool remote_only = false, rebuild = false;
-  std::uint64_t batch = 0;
-  std::optional<config::RuntimeConfig> configuration{};
-};
-struct Reply {
-  bool ok = false;
-  std::string error{}, identity{}, digest{};
-  std::uint64_t refreshed = 0;
-};
-class Facet {
-public:
-  virtual ~Facet() = default;
-  virtual Reply invoke(Request request) = 0;
-};
 enum class Stage {
   complete,
   input,

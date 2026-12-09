@@ -2370,7 +2370,7 @@ declares the capability; the legacy integer receipt means unsupported.
 Only normalized authenticated interaction selections cross Portal,
 not action arguments. Non-opted-in adapters receive read-only review
 text with an explicit unsupported-interaction notice. The optional
-language image ABI is 5. The common Resident, rather than the
+language image ABI is 6. The common Resident, rather than the
 Channel group, owns the image lifetime. All physical channels and any
 in-flight FF review operation must join before interpreter retirement.
 
@@ -2475,3 +2475,35 @@ receipt. Shutdown holds the root and language image until provider and
 configuration work have joined. No automatic refresh retry. The
 synchronous older private dialogue graph and unbound storage-only
 graph refuse rather than route to a Python business owner.
+
+### Offline embedding migration is an actual Native CLI owner
+
+`pal memory embedding migrate --patch-file <file> [--batch-size N]`
+and `pal memory embedding resume [--batch-size N]` on the selected
+Native installation launch `pal-native` rather than its Python Memory
+CLI. The thin launcher transfers the exact installed interpreter
+spelling and package import root. Direct invocation spells them as
+`--python-executable` and `--python-import-root`. The image path and
+built-in SQLiteVec migration facet module are fixed by the Native
+installation, not by a migration patch. No configuration metadata can
+select another language implementation.
+
+The executable owns the exclusive runtime-directory and package leases
+before recovering a journal or observing a generation. It reuses the
+same native migration coordinator and generated transition relation as
+the existing binding. The physical language image (ABI 6) is loaded
+only on the first actual provider request, not for a pure recovery of an
+already published candidate. The scoped provider owns one candidate
+SQLite/index/embedding facet. It cannot create absent candidate storage
+or initialize Python MemoryService or L2. Both the live binding and the
+optional physical image share the one typed Portal request/reply
+converter.
+
+The exact facet and interpreter are retired before releasing the
+runtime lease. A cleanup refusal carries the existing durable migration
+evidence and ends the offline process with the leases retained until
+process exit. The public result projects only the original public
+journal fields and preserves explicit failure/effect evidence. Neither
+a failed language load nor a provider failure triggers a portable
+retry. The general resident Memory owner and model/tool loop are
+separate admission gates.

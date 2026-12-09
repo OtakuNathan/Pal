@@ -80,6 +80,25 @@ def main() -> int:
             module.write_text(source.replace(old, new, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION JournalSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        lifetime = SPEC / "EmbeddingCliLifetimeSafety.tla"
+        check(lifetime, "cli_lifetime")
+        source = lifetime.read_text()
+        for name, old, new, invariant in (
+            ("cli_busy", r"/\ ~busy /\ ~held", r"/\ ~held", "NoBusyEffects"),
+            ("cli_eager_provider", r"/\ held /\ needsProvider /\ attempts=0", r"/\ held /\ attempts=0", "LazyProvider"),
+            ("cli_provider_without_lease", r"/\ held /\ needsProvider /\ attempts=0", r"/\ needsProvider /\ attempts=0", "NoPhysicalWithoutLease"),
+            ("cli_repeated_open", r"/\ needsProvider /\ attempts=0", r"/\ needsProvider /\ attempts<2", "NoRepeatedOpen"),
+            ("cli_release_unjoined", r"/\ held /\ finished /\ retired", r"/\ held /\ finished", "ExactRetirement"),
+            ("cli_success_unbound", r"/\ released /\ retired /\ (~needsProvider \/ bound)", r"/\ released /\ retired", "SuccessJoined"),
+        ):
+            if old not in source:
+                raise RuntimeError(f"mutant source missing: {name}")
+            path = directory / name
+            path.mkdir()
+            module = path / lifetime.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     return 0
 
 

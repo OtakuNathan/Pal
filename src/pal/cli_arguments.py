@@ -32,6 +32,8 @@ NATIVE_CONFIGURATION_ROUTES = {
     ("memory", "refresh-indexes"): True,
     ("memory", "embedding", "plan"): False,
     ("memory", "embedding", "status"): False,
+    ("memory", "embedding", "migrate"): False,
+    ("memory", "embedding", "resume"): False,
     ("core", "cache-reminder", "show"): True,
     ("core", "cache-reminder", "configure"): True,
     ("llm", "list"): False,
@@ -72,8 +74,11 @@ def configure_native_configuration_arguments(parser: argparse.ArgumentParser, ro
         parser.add_argument("name", nargs="?")
         parser.add_argument("--limit", type=int, default=32)
         parser.add_argument("--retry-failed", action="store_true")
-    elif route == ("memory", "embedding", "plan"):
-        parser.add_argument("--patch-file", type=Path, required=True)
+    elif route in {("memory", "embedding", "plan"), ("memory", "embedding", "migrate"), ("memory", "embedding", "resume")}:
+        if route[-1] in {"plan", "migrate"}:
+            parser.add_argument("--patch-file", type=Path, required=True)
+        if route[-1] in {"migrate", "resume"}:
+            parser.add_argument("--batch-size", type=int, default=32)
     elif route == ("core", "cache-reminder", "configure"):
         parser.add_argument("--mode", choices=("reminder", "keep-alive"))
         parser.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=None)

@@ -74,6 +74,21 @@ std::optional<std::vector<std::string>> strings(Json const& value, std::string_v
   }
   return result;
 }
+bool validate_runtime_options(LanguageRuntimeOptions& options) {
+  std::error_code error;
+  if(options.python_executable.empty() || options.python_executable.size() > 4096 || options.python_executable.find('\0') != options.python_executable.npos ||
+     !fs::path(options.python_executable).is_absolute() || !fs::is_regular_file(options.python_executable, error) || error ||
+     options.search_paths.size() > max_count)
+    return false;
+  // Preserve venv interpreter spelling while canonicalizing import roots.
+  for(auto& path : options.search_paths) {
+    if(path.empty() || path.size() > 4096 || path.find('\0') != path.npos || !fs::path(path).is_absolute()) return false;
+    auto canonical = fs::canonical(path, error);
+    if(error || !fs::is_directory(canonical, error) || error) return false;
+    path = canonical.string();
+  }
+  return true;
+}
 std::optional<Registry> parse_registry(std::string text) {
   if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(text))) return {};
   auto parsed = ir::parse_json(text);
@@ -88,17 +103,8 @@ std::optional<Registry> parse_registry(std::string text) {
   auto providers = value->find("providers");
   if(!executable || !paths || providers == value->end() || !providers->is_array() || (!review_registry && providers->empty()) || providers->size() > max_count)
     return {};
-  std::error_code error;
-  // Preserve the explicit venv launcher spelling, rather than canonicalizing
-  // its symlink to the system interpreter and losing the venv identity.
-  if(!fs::path(*executable).is_absolute() || !fs::is_regular_file(*executable, error) || error) return {};
-  for(auto& path : *paths) {
-    if(!fs::path(path).is_absolute()) return {};
-    auto canonical = fs::canonical(path, error);
-    if(error || !fs::is_directory(canonical, error) || error) return {};
-    path = canonical.string();
-  }
   Registry result{{std::move(*executable), std::move(*paths)}, {}};
+  if(!validate_runtime_options(result.runtime)) return {};
   for(auto const& provider : *providers) {
     if(!provider.is_object() || provider.size() != 4) return {};
     auto id = field(provider, "provider"), version = field(provider, "version"), module = field(provider, "module");
@@ -177,6 +183,10 @@ public:
     if(!initialize()) return {};
     return ports_->create_review(std::move(module), std::move(selection), index_refresh);
   }
+  EmbeddingScope create_embedding(std::string root) noexcept override {
+    if(!initialize()) return {};
+    return ports_->create_embedding(std::move(root));
+  }
   bool retire(bool all_joined) noexcept override {
     if(!ports_) return all_joined && !failed_;
     if(!ports_->retire(all_joined)) {
@@ -193,6 +203,15 @@ public:
   }
   ~DynamicLanguagePorts() override = default;
 };
+}
+EmbeddingLanguageLoad load_builtin_embedding_language(LanguageRuntimeOptions options) noexcept {
+  if(!validate_runtime_options(options) || options.search_paths.empty()) return LanguageLoadCode::invalid_registry;
+  auto located = native_bundle_directory();
+  if(std::holds_alternative<BundleFailure>(located)) return LanguageLoadCode::bundle;
+  auto path = fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
+  auto ports = std::unique_ptr<LanguagePortFactory>(new(std::nothrow) DynamicLanguagePorts(path.string(), std::move(options)));
+  if(!ports) return LanguageLoadCode::allocation;
+  return ports;
 }
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
   auto contents = read_descriptor(std::move(descriptor));

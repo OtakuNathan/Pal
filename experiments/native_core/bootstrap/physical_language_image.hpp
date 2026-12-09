@@ -1,16 +1,27 @@
 #pragma once
 #include "queued_human_transport.hpp"
 #include "review_provider.hpp"
+#include "../history/embedding_facet.hpp"
 #include <lease/lease.hpp>
 
 namespace pal::native_v1::bootstrap {
 // Host owns the physical queue transport, the image owns only the language
 // port implementation and its interpreter. The C entry identifies a pinned
 // C++ ABI; all owning values cross the single exact-build boundary.
+class EmbeddingRetirement {
+public:
+  virtual bool close() noexcept = 0;
+  virtual ~EmbeddingRetirement() = default;
+};
+struct EmbeddingScope {
+  std::unique_ptr<memory::embedding_resume::Facet> facet;
+  std::unique_ptr<EmbeddingRetirement> retirement;
+};
 class LanguagePortFactory {
 public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept = 0;
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
+  virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -18,7 +29,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 5;
+inline constexpr std::uint32_t physical_language_abi = 6;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

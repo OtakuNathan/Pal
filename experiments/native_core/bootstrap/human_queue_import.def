@@ -27,3 +27,14 @@ BEGIN_CALLABLE_GROUP(refresh_facet)
     DECL_CALLABLE(::pal::native_v1::memory::index_refresh::Receipt, std::string, std::string,
                   ::pal::native_v1::memory::index_refresh::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
 END_CALLABLE_GROUP
+
+// Scoped offline embedding provider facade, distinct from channel queues.
+BEGIN_CALLABLE_GROUP(open_embedding_facet)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(invoke_embedding_facet)
+    DECL_CALLABLE(::pal::native_v1::memory::embedding_resume::Reply, std::string, ::pal::native_v1::memory::embedding_resume::Request)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(close_embedding_facet)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP

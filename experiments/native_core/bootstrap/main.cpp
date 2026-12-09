@@ -48,6 +48,9 @@ int configure_cache_reminder(std::string root, model::cache_configuration::Patch
 namespace pal::native_v1::bootstrap {
 int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms);
 int inspect_embedding_migration(std::string root, std::optional<std::string> patch, bool json);
+#ifdef PAL_NATIVE_EMBEDDING_MIGRATE
+int run_embedding_migration(std::string root, std::optional<std::string> patch, unsigned batch, std::string interpreter, std::string import_root, bool json);
+#endif
 }
 #endif
 
@@ -88,6 +91,10 @@ constexpr char usage[] =
     "       pal-native memory embedding status --runtime-root <directory> [--json]\n"
 #ifdef PAL_NATIVE_EMBEDDING_PLAN
     "       pal-native memory embedding plan --patch-file <file> --runtime-root <directory> [--json]\n"
+#ifdef PAL_NATIVE_EMBEDDING_MIGRATE
+    "       pal-native memory embedding migrate --patch-file <file> --runtime-root <directory> [--batch-size <integer>] --python-executable <file> --python-import-root <directory> [--json]\n"
+    "       pal-native memory embedding resume --runtime-root <directory> [--batch-size <integer>] --python-executable <file> --python-import-root <directory> [--json]\n"
+#endif
 #endif
 #endif
 #ifdef PAL_NATIVE_STORAGE_INIT
@@ -305,21 +312,38 @@ int main(int argc, char** argv) {
     if(operation == "embedding" && argc >= 4) {
       auto action = std::string_view(argv[3]);
       bool plan = action == "plan";
+      bool write = action == "migrate" || action == "resume";
       bool valid = action == "status";
+#ifdef PAL_NATIVE_EMBEDDING_MIGRATE
+      valid = valid || write;
+#endif
 #ifdef PAL_NATIVE_EMBEDDING_PLAN
       valid = valid || plan;
 #endif
-      std::string root;
+      std::string root, interpreter, import_root;
       std::optional<std::string> patch;
-      bool json = false;
+      unsigned batch = 32;
+      bool json = false, batch_set = false;
       for(int i = 4; i < argc && valid; ++i) {
         auto flag = std::string_view(argv[i]);
         if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
-        else if(plan && flag == "--patch-file" && !patch && i + 1 < argc && argv[i + 1][0]) patch = argv[++i];
-        else if(flag == "--json" && !json) json = true;
+        else if((plan || action == "migrate") && flag == "--patch-file" && !patch && i + 1 < argc && argv[i + 1][0]) patch = argv[++i];
+        else if(write && flag == "--python-executable" && interpreter.empty() && i + 1 < argc && argv[i + 1][0]) interpreter = argv[++i];
+        else if(write && flag == "--python-import-root" && import_root.empty() && i + 1 < argc && argv[i + 1][0]) import_root = argv[++i];
+        else if(write && flag == "--batch-size" && !batch_set && i + 1 < argc) {
+          auto raw = std::string_view(argv[++i]);
+          auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), batch);
+          valid = parsed.ec == std::errc{} && parsed.ptr == raw.data() + raw.size() && batch >= 1 && batch <= 10000;
+          batch_set = true;
+        } else if(flag == "--json" && !json) json = true;
         else valid = false;
       }
-      if(valid && !root.empty() && plan == patch.has_value())
+#ifdef PAL_NATIVE_EMBEDDING_MIGRATE
+      if(valid && write && !root.empty() && !interpreter.empty() && !import_root.empty() && (action == "migrate") == patch.has_value())
+        return pal::native_v1::bootstrap::run_embedding_migration(std::move(root), std::move(patch), batch, std::move(interpreter), std::move(import_root),
+                                                                  json);
+#endif
+      if(valid && !write && !root.empty() && plan == patch.has_value())
         return pal::native_v1::bootstrap::inspect_embedding_migration(std::move(root), std::move(patch), json);
     }
     if(operation == "inspect" || operation == "providers" || operation == "refresh-indexes") {

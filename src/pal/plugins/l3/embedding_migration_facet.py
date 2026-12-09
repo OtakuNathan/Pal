@@ -3,14 +3,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
-from typing import Protocol, cast
+from pathlib import Path
+import stat
+from typing import Any, Protocol, cast
 
 from pal.core.runtime_config import RuntimeConfig
-
-from pal.memory.embedding import EmbeddingProviderPort, OllamaEmbeddingProvider, OllamaFallbackEmbeddingProvider
+from pal.memory.contracts import L2Entry, L3MutationResult
+from pal.memory.embedding import (
+    EmbeddingProviderPort, OllamaEmbeddingProvider, OllamaFallbackEmbeddingProvider,
+    build_ollama_embedding_provider_from_config,
+)
 from pal.memory.native_embedding_resume import Action, Reply, Request
 from pal.memory.repository import MemoryDurableRepository
-from pal.memory.service import MemoryService
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 
@@ -18,6 +22,22 @@ from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 class _IdentityProvider(EmbeddingProviderPort, Protocol):
     model_revision: str | None
     text_processing_version: str
+
+
+class _OfflineProjection:
+    """No conversation or L2 owner exists in an unpublished generation."""
+
+    def project_mutation(self, result: L3MutationResult) -> None:
+        raise RuntimeError("Embedding migration does not admit L3 mutation projection")
+
+    def remove_projected_entries(self, entry_ids: list[str]) -> None:
+        raise RuntimeError("Embedding migration does not admit L3 removal")
+
+    def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
+        raise RuntimeError("Embedding migration does not admit L2 projection")
+
+    def record_l3_recall(self, entries: list[L2Entry], hits: list[dict[str, Any]]) -> None:
+        raise RuntimeError("Embedding migration does not admit recall")
 
 
 class EmbeddingIndexFacet:
@@ -59,6 +79,13 @@ class EmbeddingIndexFacet:
                                "model_revision": identity.model_revision, "text_processing_version": identity.text_processing_version,
                                "configuration_fingerprint": identity.configuration_fingerprint}
                     return True, "", json.dumps(profile), "", 0
+                path = self._storage.path(generation)
+                if (not stat.S_ISREG(path.lstat().st_mode)
+                        or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+                        or not stat.S_ISDIR(path.parent.lstat().st_mode)
+                        or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+                        or not stat.S_ISDIR(self._storage.root.lstat().st_mode)):
+                    raise RuntimeError("Native embedding candidate storage is unavailable")
                 self._repo = self._storage.open(generation)
                 providers = embedder.providers if isinstance(embedder, OllamaFallbackEmbeddingProvider) else (embedder,)
                 ollama = tuple(provider for provider in providers if isinstance(provider, OllamaEmbeddingProvider))
@@ -68,7 +95,7 @@ class EmbeddingIndexFacet:
                         endpoint.expected_model_digest = digest
                 elif digest:
                     raise RuntimeError("Pinned embedding model unavailable")
-                self._provider = SQLiteVecL3Plugin(service=MemoryService(), repository=self._repo, embedding_provider=embedder)
+                self._provider = SQLiteVecL3Plugin(service=_OfflineProjection(), repository=self._repo, embedding_provider=embedder)
                 return True, "", json.dumps(self._provider.migration_identity), digest, 0
             repo, provider = self._repo, self._provider
             if repo is None or provider is None:
@@ -96,8 +123,37 @@ class EmbeddingIndexFacet:
             return False, str(exc), "", "", 0
 
     def close(self) -> None:
-        repo = self._repo
-        if repo is not None:
+        provider, repo = self._provider, self._repo
+        if provider is not None:
+            provider.close()
+        elif repo is not None:
             repo.close()
         self._provider = None
         self._repo = None
+
+# These entries belong only to the optional physical language image. The
+# native offline CLI holds the exclusive runtime-root lease throughout.
+_native_facets: dict[str, EmbeddingIndexFacet] = {}
+
+
+def open_embedding_facet(root: str) -> int:
+    if root in _native_facets:
+        return 1
+    _native_facets[root] = EmbeddingIndexFacet(MemoryStorage(Path(root)), build_ollama_embedding_provider_from_config)
+    return 0
+
+
+def invoke_embedding_facet(root: str, request: Request) -> Reply:
+    facet = _native_facets.get(root)
+    if facet is None:
+        return False, "Embedding provider facet is unavailable", "", "", 0
+    return facet(request)
+
+
+def close_embedding_facet(root: str) -> int:
+    facet = _native_facets.get(root)
+    if facet is None:
+        return 0
+    facet.close()
+    del _native_facets[root]
+    return 0

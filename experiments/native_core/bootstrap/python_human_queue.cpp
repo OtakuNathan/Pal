@@ -7,6 +7,7 @@
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
+#include "../live/embedding_facet_converters.hpp"
 
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
@@ -335,6 +336,34 @@ public:
     return std::unique_ptr<memory::index_refresh::Operation>(new(std::nothrow) PythonRefreshOperation(module_, selection_));
   }
 };
+namespace embedding = memory::embedding_resume;
+constexpr char embedding_module[] = "pal.plugins.l3.embedding_migration_facet";
+class PythonEmbeddingFacet final : public embedding::Facet {
+  const std::string root_;
+
+public:
+  explicit PythonEmbeddingFacet(std::string root) : root_(std::move(root)) {}
+  embedding::Reply invoke(embedding::Request request) noexcept override {
+    return checked(embedding::Reply{false, "Embedding provider facet receipt unavailable"}, [&] {
+      const char* module = embedding_module;
+      auto port = portal::import_from<portal::import_symbols::invoke_embedding_facet, Backend::context_t>(module);
+      return portal::call_invoke_embedding_facet(port, root_, std::move(request));
+    });
+  }
+};
+class PythonEmbeddingRetirement final : public EmbeddingRetirement {
+  const std::string root_;
+
+public:
+  explicit PythonEmbeddingRetirement(std::string root) : root_(std::move(root)) {}
+  bool close() noexcept override {
+    return checked(false, [&] {
+      const char* module = embedding_module;
+      auto port = portal::import_from<portal::import_symbols::close_embedding_facet, Backend::context_t>(module);
+      return portal::call_close_embedding_facet(port, root_) == 0;
+    });
+  }
+};
 // Lazy image-owned interpreter. The native physical owner lane invokes
 // both creation and retirement. The injected test host may instead borrow
 // its explicitly initialized interpreter.
@@ -395,6 +424,26 @@ public:
        }))
       return {};
     return std::unique_ptr<ReviewProviderFactory>(new(std::nothrow) PythonReviewFactory(std::move(module), std::move(selection), index_refresh));
+  }
+  EmbeddingScope create_embedding(std::string root) noexcept override {
+    if(!initialize()) return {};
+    auto facet = std::unique_ptr<embedding::Facet>(new(std::nothrow) PythonEmbeddingFacet(root));
+    auto retirement = std::unique_ptr<EmbeddingRetirement>(new(std::nothrow) PythonEmbeddingRetirement(root));
+    if(!facet || !retirement) return {};
+    bool opened = checked(false, [&] {
+      const char* module = embedding_module;
+      auto open = portal::import_from<portal::import_symbols::open_embedding_facet, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::invoke_embedding_facet, Backend::context_t>(module);
+      auto close = portal::import_from<portal::import_symbols::close_embedding_facet, Backend::context_t>(module);
+      return portal::call_open_embedding_facet(open, std::move(root)) == 0;
+    });
+    if(!opened) {
+      // An unconfirmed opening is not proof that this owner acquired a
+      // root registration. Do not close a possibly older registration.
+      cleanup_ok_ = false;
+      return {};
+    }
+    return {std::move(facet), std::move(retirement)};
   }
   bool retire(bool all_joined) noexcept override {
     if(!options_) return all_joined;

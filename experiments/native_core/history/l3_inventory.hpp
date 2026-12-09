@@ -100,6 +100,23 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db) {
   if(code != SQLITE_DONE) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
   return out;
 }
+inline std::optional<std::string> migration_public(std::string data) {
+  auto parsed = ir::split_json_object_strict(data);
+  auto* values = std::get_if<ir::JsonObjectMembers>(&parsed);
+  if(!values) return {};
+  // Existing public journal projection. Preserve exact raw JSON, including
+  // arbitrary-width numbers, without returning private journal fields.
+  constexpr std::string_view keys[] = {"run_id",    "stage", "source_generation", "candidate_generation", "target_identity", "refreshed",
+                                       "inventory", "error", "verification",      "model_digest",         "remote_only"};
+  std::string output = "{";
+  for(auto& member : *values) {
+    if(std::ranges::find(keys, member.key) == std::end(keys)) continue;
+    if(output.size() != 1) output += ',';
+    output += Json(member.key).dump() + ':' + member.value;
+  }
+  output += '}';
+  return output;
+}
 inline std::variant<std::string, Fault> migration(int memory_dir) {
   constexpr char name[] = "embedding-migration.json";
   constexpr std::size_t limit = 16 * 1024 * 1024;
@@ -121,21 +138,9 @@ inline std::variant<std::string, Fault> migration(int memory_dir) {
   }
   if(!same_entry(memory_dir, name, file.get())) return Fault{Stage::migration, 0, ESTALE};
   if(auto error = file.close()) return Fault{Stage::close, 0, error};
-  auto parsed = ir::split_json_object_strict(data);
-  auto* values = std::get_if<ir::JsonObjectMembers>(&parsed);
-  if(!values) return Fault{Stage::migration};
-  // Existing public journal projection. Preserve exact raw JSON, including
-  // arbitrary-width numbers, without returning private journal fields.
-  constexpr std::string_view keys[] = {"run_id",    "stage", "source_generation", "candidate_generation", "target_identity", "refreshed",
-                                       "inventory", "error", "verification",      "model_digest",         "remote_only"};
-  std::string output = "{";
-  for(auto& member : *values) {
-    if(std::ranges::find(keys, member.key) == std::end(keys)) continue;
-    if(output.size() != 1) output += ',';
-    output += Json(member.key).dump() + ':' + member.value;
-  }
-  output += '}';
-  return output;
+  auto output = migration_public(std::move(data));
+  if(!output) return Fault{Stage::migration};
+  return std::move(*output);
 }
 inline std::optional<Fault> close_read(sqlite::Database db) {
   auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);

@@ -13232,3 +13232,66 @@ This is actual independent human Memory maintenance, not a general
 model tool loop, provider lifecycle or complete MemoryService replacement.
 The release source gate remains refused with 18 legacy construction/
 effect sites. No production activation or remote CI.
+
+### Actual offline embedding CLI no longer enters the Python Memory owner
+
+The selected Native launcher now forwards the original
+`memory embedding migrate/resume` command to the actual independent
+executable. The native CLI acquires the same root and legacy package
+lease before journal recovery or provider observation. It consumes
+the existing Native coordinator, migration journal, storage and
+configuration owners, rather than invoking Python migration logic.
+The fixed optional physical image (ABI 6) is loaded lazily on the
+first real provider request; the launcher only supplies the installed
+interpreter spelling and package import root. Pure published-generation
+recovery and already-completed resume need no interpreter at all.
+Malformed input and held-root refusal do not enter the provider.
+
+Both the transitional binding and independent physical image share the
+same typed Portal facet contract/converters. The scoped SQLiteVec
+physical facet checks that the exact candidate database and reader
+lock exist before opening it. It does not provision a missing candidate
+or construct Python MemoryService or L2. A second registration of the
+same scope refuses. The native coordinator retains ownership of
+journal, candidate reservation, verification, publication and config.
+No Python fallback or automatic provider retry is introduced.
+The provider scope is closed, its image-owned interfaces are destroyed,
+and the interpreter is retired before explicit root lease release.
+Unconfirmed physical retirement reports the original durable evidence
+and exits the offline process with its OS leases held through exit.
+Public journal projection is shared with the existing Native status
+owner and does not expose private journal fields.
+
+Final focused verification on the actual standalone artifact:
+47 cases passed, including eight actual CLI/physical-scope tests,
+existing recovery driver cases and launcher selection. Independent
+pinned Python legacy migration and the Native CLI agree on final
+public target identity, document/index facts and configuration. Tested
+real local fixture embedding failure, resume with wrong pinned model
+digest, successful recovery, original generation/pin retention, pure
+published recovery with nonexistent interpreter/import root, held-root
+refusal, concurrent offline operation refusal during an actual provider
+request, malformed patch, missing language binding and missing candidate
+refusal. The rebuilt full Portal bridge passed 65 Memory maintenance/
+Recall/paging tests. Native physical image regressions: 55 passed,
+eight embedded-driver variants deselected. Contract mypy 128 files,
+targeted facade mypy and formal inventory passed.
+
+Actual generated embedding journal relation conformance verified
+48 observations; TLC passed three positive models and nine expected
+counterexamples, including the new offline lease/lazy-provider/
+retirement guard abstraction. Actual provider-free native CLI recovery
+Memcheck had zero definite, indirect or possible loss and zero reported
+errors. The full physical migration committed successfully but its
+unsuppressed whole-process Memcheck returned exit 99: 240 bytes
+definitely lost (three pydantic-core allocation traces), 1,696 possible,
+zero indirect and no reported invalid accesses; only standard FDs
+remained. Independent import-only of the exact facade reproduces 240
+definite/1,776 possible bytes. No whole-process leak-free claim and no
+suppressions added. Logs:
+`build/native-resident-cutover-direct/embedding-cli-{memcheck,import-memcheck,tlc-final}*`.
+
+This closes the separate admitted offline Native embedding CLI path,
+not the general resident Memory provider/tool execution graph, Bunshin
+or public `run` cutover. Source gate remains refused at 18 legacy
+construction/effect sites. No production activation or remote CI.

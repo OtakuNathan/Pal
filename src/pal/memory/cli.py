@@ -27,16 +27,9 @@ def configure_memory_parser(parser: argparse.ArgumentParser) -> None:
         add_config_options(command, online=True)
     embedding = commands.add_parser("embedding", help="Plan or resume an offline embedding-space migration")
     operations = embedding.add_subparsers(dest="embedding_command", required=True)
-    from pathlib import Path
     for name in ("plan", "migrate", "resume", "status"):
         command = operations.add_parser(name)
-        if name in {"plan", "status"}:
-            configure_native_configuration_arguments(command, ("memory", "embedding", name))
-        else:
-            if name == "migrate":
-                command.add_argument("--patch-file", type=Path, required=True)
-            command.add_argument("--batch-size", type=int, default=32)
-            add_config_options(command)
+        configure_native_configuration_arguments(command, ("memory", "embedding", name))
 
 
 async def run_memory_cli_async(args: argparse.Namespace) -> int:

@@ -76,6 +76,8 @@ def test_native_declaration_route_does_not_intercept_legacy_add(monkeypatch):
     (("memory", "refresh-indexes"), ("sqlite_vec_l3", "--limit", "7", "--retry-failed")),
     (("memory", "embedding", "status"), ()),
     (("memory", "embedding", "plan"), ("--patch-file", "fixture.json")),
+    (("memory", "embedding", "migrate"), ("--patch-file", "fixture.json", "--batch-size", "3")),
+    (("memory", "embedding", "resume"), ("--batch-size", "5")),
     (("core", "cache-reminder", "show"), ()),
     (("core", "cache-reminder", "configure"), ("--enabled",)),
     (("llm", "list"), ("--all",)),
