@@ -198,6 +198,22 @@ def relocated_bundle(tmp_path):
         yield relocated / "bin/pal-native", relocated / "lib/pal-native"
 
 
+def test_model_advice_retains_target_when_fixed_prompt_cannot_fit(tmp_path, provider):
+    root = tmp_path / "r"
+    url, seen = provider
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        _insert_endpoint(connection, url, "mirror")
+        connection.execute("UPDATE llm_endpoints SET context_window=128 WHERE endpoint_id='mirror-offline'")
+    events = _run(_build() / "pal-native", root, "/model mirror-offline low\n/quit\n")
+    advice = next(item for item in events if item["event"] == "advice")
+    assert (advice["target_endpoint"], advice["target_effort"]) == ("mirror-offline", "low")
+    assert not advice["fixed_fits"] and not advice["confirmable"] and not advice.get("compact_confirmable")
+    assert not seen
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("fixture-offline",)
+
+
 @pytest.mark.parametrize("installed", [False, True])
 def test_bundle_deployment_without_manifest_actual_dialogue_restore_and_refresh(tmp_path, provider, request, installed):
     executable = request.getfixturevalue("relocated_bundle")[0] if installed else _build() / "pal-native"
@@ -557,6 +573,7 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
                 assert refreshed["event"] == "model_refreshed" and refreshed["generation"] == 2 and refreshed["ready"]
                 advice = await control("/model mirror-offline low")
                 assert advice["event"] == "advice" and advice["confirmable"]
+                assert (advice["target_endpoint"], advice["target_effort"]) == ("mirror-offline", "low")
                 selected = await control("/confirm")
                 assert selected["endpoint"] == "mirror-offline" and selected["effort"] == "low"
                 think = await control("/think high")

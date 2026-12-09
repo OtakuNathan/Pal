@@ -393,7 +393,8 @@ b::DialogueSwitchRequest switch_request(b::DialogueOwner& owner, std::uint64_t g
           std::move(fixed)};
 }
 b::DialogueControlReceipt advice(Consumer& consumer, b::DialogueOwner& owner, std::uint64_t generation, char target, std::string level, bool expected) {
-  auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(switch_request(owner, generation, target, std::move(level)))));
+  auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(switch_request(owner, generation, target, level))));
+  check(result.target && result.target->endpoint == std::string("endpoint-") + target && result.target->level == level);
   auto const& assessed = std::get<m::HostCatalogueSwitchReceipt>(result.value);
   if(assessed.admission.code != m::HostCatalogCode::ok || !assessed.assessment || assessed.assessment->code != m::budget::Code::ok) {
     std::cerr << "switch advice " << static_cast<int>(assessed.admission.code) << " "
@@ -1485,8 +1486,8 @@ void composed_human_host(std::string root, std::string manifest) {
   check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
   auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner));
   check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && status.alias_count == 2 &&
-        status.commands == std::vector<std::string>({"btw", "compact", "confirm", "control", "interrupt", "log", "model", "quit", "refresh_llm_endpoint",
-                                                     "reset", "status", "think"}));
+        status.commands == std::vector<std::string>({"btw", "cache_policy", "compact", "confirm", "control", "interrupt", "log", "model", "quit",
+                                                     "refresh_llm_endpoint", "reset", "status", "think"}));
   joiner.host = first.host.get();
   joiner.probe_configuration = true;
   auto observation = take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, joiner));

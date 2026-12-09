@@ -730,6 +730,7 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             advice = await send(first, "/model mirror-offline low")
                             advised = json.loads(advice[0]["text"].splitlines()[0])
                             assert advised["compact_required"] and advised["compact_confirmable"] and not advised["confirmable"]
+                            assert (advised["target_endpoint"], advised["target_effort"]) == ("mirror-offline", "low")
                             assert "/confirm" in advice[0]["text"] and len(seen) == (5 if persisted else 1)
                             if persisted:
                                 failed = await send(first, "/confirm")

@@ -186,6 +186,7 @@ channel::HumanFrame control_text(Json event) {
     else if(!event.value("fixed_fits", false)) human = "Model switch unavailable: the fixed prompt does not fit the target model.";
     else if(event.value("compact_required", false)) human = "Model switch requires compaction, but cannot be confirmed for this target.";
     else human = "Model switch is not available for confirmation.";
+    human += "\nTarget model: " + display_field(event, "target_endpoint") + "\nTarget thinking level: " + display_field(event, "target_effort");
     if(event.value("confirmable", false) || event.value("compact_confirmable", false)) diagnostic += "\nConfirm with /confirm.";
   } else if(name == "selected") {
     human = "Active model: " + display_field(event, "endpoint") + "\nThinking level: " + display_field(event, "effort");
@@ -836,8 +837,10 @@ DisplayResult present(EventSink const& output, HumanReply value) {
           return rendered(output(item.code == m::HostCatalogueRefreshCode::ok ? DisplayKind::control : DisplayKind::failure, std::move(event)) && item.ready);
         } else if constexpr(std::is_same_v<T, HumanAdvice>) {
           auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
-          if(!result || !result->assessment) return DisplayResult::failed;
+          if(!result || !result->assessment || !item.receipt.target) return DisplayResult::failed;
           Json advice{{"event", "advice"},
+                      {"target_endpoint", std::move(item.receipt.target->endpoint)},
+                      {"target_effort", std::move(item.receipt.target->level)},
                       {"confirmable", item.direct},
                       {"compact_required", result->assessment->advice.compact_required},
                       {"fixed_fits", result->assessment->advice.fixed_fits}};

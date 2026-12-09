@@ -2097,6 +2097,7 @@ public:
   DialogueStep controlled(DialogueTicket ticket, m::ModelControlResult result) {
     bool confirmable = false, compact_confirmable = false;
     std::optional<DialogueFault> refusal;
+    std::optional<DialogueAdviceTarget> advice_target;
     if(auto* bound = std::get_if<m::settings::Reply>(&result)) {
       settings_bound_ = bool(*bound);
       settings_observed_ = false;
@@ -2142,9 +2143,9 @@ public:
         if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
         return fault(DialogueCode::invariant);
       }
+      advice_target.emplace(DialogueAdviceTarget{pending_proposal_->request.endpoint, pending_proposal_->request.level});
       if(assessed->admission.code == m::HostCatalogCode::ok && assessed->admission.storage && assessed->admission.result.decision.code == m::policy::Code::ok &&
-         assessed->admission.replay_pin && assessed->assessment && assessed->assessment->code == m::budget::Code::ok &&
-         assessed->assessment->advice.fixed_fits) {
+         assessed->admission.replay_pin && assessed->assessment && assessed->assessment->code == m::budget::Code::ok) {
         auto const& proposal = *pending_proposal_;
         auto const& policy = assessed->admission.replay_pin->policy();
         auto const& target = policy.target;
@@ -2153,7 +2154,7 @@ public:
            policy.catalog->generation != proposal.request.generation || policy.catalog->digest != proposal.request.digest || !level ||
            assessed->admission.result.decision.level != level)
           refusal = fault(DialogueCode::invalid);
-        else {
+        else if(assessed->assessment->advice.fixed_fits) {
           auto selection = m::HostBoundSelectionPrepare{*policy.catalog, proposal.expected_active, proposal.request.level};
           if(!assessed->assessment->advice.compact_required) {
             confirmable = true;
@@ -2167,7 +2168,7 @@ public:
     }
     pending_proposal_.reset();
     if(!phase_.dispatch<E::Finish>()) return fault(DialogueCode::invariant);
-    return DialogueControlReceipt{ticket, std::move(result), confirmable, std::move(refusal), compact_confirmable};
+    return DialogueControlReceipt{ticket, std::move(result), confirmable, std::move(refusal), compact_confirmable, std::move(advice_target)};
   }
   bool side_waiting(DialogueTicket ticket, int fd) const noexcept { return on_owner() && side_.waiting(ticket, fd); }
   DialogueStep advance(DialogueTicket ticket) {

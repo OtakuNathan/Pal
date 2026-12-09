@@ -199,12 +199,18 @@ using DialogueControlInput =
     std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery, model::HostCatalogueRouteQuery,
                  model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection,
                  DialogueCatalogueRefreshRequest, model::cache_configuration::Command>;
+// Detached display facts from the exact pending assessment request, not
+// a permit, new setting or provider-specific model descriptor.
+struct DialogueAdviceTarget {
+  std::string endpoint, level;
+};
 struct DialogueControlReceipt {
   DialogueTicket ticket;
   model::ModelControlResult value;
   bool confirmable = false;
   std::optional<DialogueFault> confirmation_refusal;
   bool compact_confirmable = false;
+  std::optional<DialogueAdviceTarget> target{};
 };
 // One human-selected semantic checkpoint request, no tools or automatic retry.
 struct DialogueCompactInput {

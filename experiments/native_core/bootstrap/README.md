@@ -2691,3 +2691,13 @@ be silently ignored if their image is unavailable. The standalone
 bootstrap driver exercises the actual configured Native graph without
 supplying a language factory or mapping a Python image. This is
 independent composition evidence, not admission of public `run`.
+
+Model-switch advice carries the exact requested endpoint and thinking
+level as detached display facts from the owning pending assessment.
+The returned policy pin must match that target and its retained
+catalogue generation/digest before any successful assessment is shown,
+including a fixed-prompt fit refusal. A mismatch is an explicit control
+failure; it cannot publish a pending confirmation. The native socket
+advice and human physical presentation both identify the target, and
+only an actual admitted permit offers `/confirm`. The display facts
+are not a new setting, permit or provider-specific descriptor.

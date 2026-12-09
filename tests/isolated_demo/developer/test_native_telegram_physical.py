@@ -135,6 +135,7 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     assert "off, low, high" in sends[2]
     assert "mirror-offline" in sends[3] and "off, low, high" in sends[3]
     assert "/confirm" in sends[4]
+    assert "Target model: mirror-offline" in sends[4] and "Target thinking level: low" in sends[4]
     assert "mirror-offline" in sends[5] and "low" in sends[5]
     assert "high" in sends[6]
     assert "mirror-offline" in sends[7] and "high" in sends[7] and "Usage" in sends[7]

@@ -14724,3 +14724,57 @@ loss, zero memory-access errors, 3523 reachable bytes (existing loader
 and CCTZ allocations). Strict contract mypy (132), formal inventory and
 diff checks passed. No new state topology; production public `run`
 and all remaining legacy owner paths are still unadmitted.
+
+### Current completion boundary (source audit)
+
+The original plan remains the acceptance authority; the 18 source probe
+findings are construction/call sites, not 18 equally sized modules.
+Actual `pal-native --help` still does not advertise production `run`,
+and `main.cpp` refuses it instead of selecting a partial graph. The
+independent Native graph connects the human model/History/checkpoint,
+identity and human control owners and the installed physical Memory and
+Channel contributions tested above. It is not the entire production
+agent: `dialogue_session.cpp` still constructs the ordinary human
+surface with `tool_choice = "none"`, and `dialogue_effects.cpp` requires
+that bounded surface. Full model-facing execution, generic extension
+publication/retirement, non-image Artifact Exposure and the independent
+Bunshin composition are not proven by ordinary-human dogfood. The old
+explicit Python runtime and mixed development composition remain in the
+checkout. Do not remove source probes or activate `run` merely because
+standalone tests pass. The full release gates in section 5 of the plan
+remain required, including actual loaded-image and complete behavior
+parity, the independently measured whole-runtime memory gate and
+exact release artifact provenance.
+
+### Exact switch-advice presentation and full formal inventory run
+
+The native Dialogue owner retains the requested endpoint and thinking
+level from the exact assessment request in its detached advice receipt.
+The successful receipt's policy pin, catalogue generation/digest and
+level are validated even if the fixed prompt cannot fit. Mismatched
+assessment evidence returns an explicit control failure rather than
+an unavailable-looking confirmation. No setting, permit or provider
+submission is created by the display facts. The existing native socket
+advice and actual installed Telegram text identify the target while
+retaining the same pending confirmation and compaction transactions.
+The coherent focused integration subset passed 17/17, plus the direct
+C++ controls driver; cases cover direct selection, compact selection,
+fixed-prompt refusal without submission, unselected model recovery,
+refresh and the actual Telegram `/model`/`think` sequence. The wider
+host regression exposed one stale fixture expectation missing the
+already mounted cache-policy command; corrected it to the actual
+human-only registry (Memory review not mounted in this fixture).
+Strict mypy (132) and diff checks passed. No new transition topology.
+
+The complete formal inventory was actually run using the pinned
+TLC v1.7.4 jar and `scripts/run_tlc.py` against the current unchanged
+formal sources. 173/173 active cases passed (81 positive, 82 expected
+counterexamples, 10 witnesses); seven retired entries excluded by
+inventory, seven generated topology relations checked. Summary:
+`build/native-resident-cutover-direct/full-stage-tlc/summary.json`,
+manifest SHA-256
+`a9649dcc566019d9503d873fa9b367cb8635774469d05981c22b4aba5650be97`,
+base commit 9b6e09e0, dirty tree explicitly reported. This verifies the
+formal inventory, not the remaining actual C++/Python composition
+and payload invariants. Source gate remained refused at 18 known sites.
+No production activation or remote CI.

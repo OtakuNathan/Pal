@@ -723,10 +723,17 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   }
   HumanReply switch_result(HumanControlEvidence exchange) {
     auto* assessed = receipt<m::HostCatalogueSwitchReceipt>(exchange);
-    if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->assessment || assessed->assessment->code != m::budget::Code::ok)
+    if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->admission.storage ||
+       assessed->admission.result.decision.code != m::policy::Code::ok || !assessed->admission.replay_pin || !assessed->assessment ||
+       assessed->assessment->code != m::budget::Code::ok)
       return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
     auto& result = *exchange.receipt;
-    const bool available = (result.confirmable || result.compact_confirmable) && !result.confirmation_refusal;
+    if(result.confirmation_refusal) {
+      exchange.fault = std::move(result.confirmation_refusal);
+      return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
+    }
+    if(!result.target) return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
+    const bool available = result.confirmable || result.compact_confirmable;
     if(available) {
       auto code = publish(DraftKind::selection, std::to_string(result.ticket.sequence), result.ticket,
                           result.compact_confirmable ? control::PendingStage::confirm : control::PendingStage::think);
