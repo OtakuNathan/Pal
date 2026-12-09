@@ -658,6 +658,14 @@ struct GenerationBudget {
   GenerationBudget(CountPlan p, UsagePrefix u) noexcept : count(std::move(p)), usage(std::move(u)) {}
   GenerationBudget(Code error, std::string_view diagnostic) noexcept : count{{{error, diagnostic}, {}}, {}} {}
 };
+// Detached paid semantic-compaction identity. Preparation may validate
+// this deadline without consuming the exact Book claim or carrier.
+struct PaidHotCompact {
+  keepalive::DeadlineKey key;
+  double expires_at;
+  bool operator==(PaidHotCompact const&) const = default;
+};
+enum class PaidHotCompactCheck { ok, stale, not_due, expired, unavailable, no_action };
 struct GenerateSeed {
   std::string endpoint;
   ir::RequestRef right;
@@ -672,6 +680,7 @@ struct GenerateSeed {
   ir::FrozenInput opaque_prefix{};
   std::optional<HostPortableHandoff> semantic_handoff{};
   ir::FrozenInput opaque_successor{}; // exact detached fixed preamble and optional ordinary R
+  std::optional<PaidHotCompact> hot_compact{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -1086,12 +1095,14 @@ struct HostCataloguePreparation {
   bool opaque_checkpoint = false;
   std::optional<HostPortableHandoff> portable_handoff{};
   ir::FrozenInput opaque_successor{};
+  std::optional<budget::PaidHotCompact> hot_compact{};
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;
   std::optional<budget::PreparedGeneration> prepared{};
   compact::AttemptId attempt{0};
   std::optional<Failure> failure{};
+  std::optional<budget::PaidHotCompactCheck> hot_compact{};
 };
 struct CompactStart {
   budget::GenerateSeed seed;

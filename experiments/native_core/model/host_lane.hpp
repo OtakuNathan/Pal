@@ -1132,6 +1132,34 @@ public:
     keepalive::DeadlineKey key{plan->key, paid.account, paid.token, source.turn};
     return keepalive::plan_deadline(std::move(settings), std::move(*plan), std::move(key), std::move(account), now);
   }
+  // Read-only economic admission, tied to the already paid physical
+  // carrier and committed catalogue. The actual submit edge rechecks it.
+  budget::PaidHotCompactCheck check_hot_compact(budget::PaidHotCompact input, replay::CatalogBinding binding) {
+    using Check = budget::PaidHotCompactCheck;
+    if(paid_work_ || !std::isfinite(input.expires_at)) return Check::unavailable;
+    if(!paid_carrier_ || !paid_carrier_->source || binding.generation != input.key.anchor.catalogue || binding.endpoint != input.key.anchor.endpoint)
+      return Check::stale;
+    auto const& current = paid_carrier_->source->catalog;
+    if(current.owner != binding.owner || current.generation != binding.generation || current.endpoint != binding.endpoint || current.digest != binding.digest)
+      return Check::stale;
+    if(reminder::clock_now() >= input.expires_at) return Check::expired;
+    auto observation = configure_cache_observed({});
+    if(!observation.configuration.storage || !observation.paid_deadline) return Check::unavailable;
+    auto* plan = std::get_if<keepalive::DeadlinePlan>(&*observation.paid_deadline);
+    if(!plan) {
+      auto refusal = std::get<keepalive::DeadlineRefusal>(*observation.paid_deadline);
+      if(refusal == keepalive::DeadlineRefusal::unavailable || refusal == keepalive::DeadlineRefusal::invalid) return Check::unavailable;
+      if(refusal == keepalive::DeadlineRefusal::expired) return Check::expired;
+      if(refusal == keepalive::DeadlineRefusal::stale || refusal == keepalive::DeadlineRefusal::absent) return Check::stale;
+      return Check::no_action;
+    }
+    if(plan->key != input.key || plan->expires_at != input.expires_at) return Check::stale;
+    if(plan->action != keepalive::Decision::compact || !plan->renewals) return Check::no_action;
+    const auto at = reminder::clock_now();
+    if(at >= plan->expires_at) return Check::expired;
+    if(at < plan->notice_at) return Check::not_due;
+    return Check::ok;
+  }
   HostCacheConfigurationObservation configure_cache_observed(cache_configuration::Command value) noexcept {
     auto configured = configure_cache(std::move(value));
     std::optional<HostCatalogueReminderReceipt> observed;
@@ -3886,7 +3914,9 @@ class ModelHostLane {
   std::optional<Executor> ff_;
   std::unique_ptr<ModelHostState> state_;
   std::size_t capacity_;
-  ::pal::native_v1::detail::BlockingReplies<> replies_;
+  // Legacy blocking edge retains a bounded inline pool. Size it from
+  // the actual largest catalogue preparation value, not a hidden heap.
+  ::pal::native_v1::detail::BlockingReplies<256, std::max<std::size_t>(2048, sizeof(HostCataloguePrepared))> replies_;
   HostInit init_{};
   bool started_ = false;
   std::atomic<bool> accepting_{true};
@@ -4311,6 +4341,7 @@ private:
     auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
     if(((input.semantic_checkpoint || input.opaque_checkpoint) && input.policy.persist) || (input.semantic_checkpoint && input.opaque_checkpoint) ||
        (input.portable_handoff && !input.semantic_checkpoint) || (input.opaque_successor && !input.opaque_checkpoint) ||
+       (input.hot_compact && (!input.semantic_checkpoint || input.portable_handoff || input.budget.limits.verify)) ||
        request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
        request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
        (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
@@ -4342,10 +4373,18 @@ private:
       auto const& policy = admission.replay_pin->policy();
       auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
       auto handoff = input.portable_handoff && policy.catalog && state.valid_handoff(*policy.catalog, *input.portable_handoff);
-      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff) || (input.portable_handoff && !handoff) || !input.require_active_route ||
-         !input.retain_input || input.retain_usage || !input.check_route || !input.check_history || input.compact || input.generation_call.value ||
-         !request.frozen_input || request.active_input || request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() ||
-         request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
+      if(input.hot_compact) {
+        auto checked = policy.catalog ? state.check_hot_compact(*input.hot_compact, *policy.catalog) : budget::PaidHotCompactCheck::stale;
+        if(checked != budget::PaidHotCompactCheck::ok) {
+          done(HostCataloguePrepared{{HostCatalogCode::stale}, {}, {0}, {}, checked});
+          return;
+        }
+      }
+      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff && !input.hot_compact) || (input.portable_handoff && !handoff) ||
+         !input.require_active_route || !input.retain_input || input.retain_usage || !input.check_route || !input.check_history || input.compact ||
+         input.generation_call.value || !request.frozen_input || request.active_input || request.right_batch || request.frozen_tools ||
+         !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" ||
+         (input.hot_compact ? request.key.scope != "pal:resident" : !request.key.scope.starts_with("compact:")) ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() ||
          !replay::ordinary_compact_source(request.frozen_input)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
@@ -4391,7 +4430,8 @@ private:
         state, std::move(input.budget), input.retain_usage, input.retain_input,
         [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
          semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix), opaque_successor = std::move(input.opaque_successor),
-         handoff = std::move(input.portable_handoff), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+         handoff = std::move(input.portable_handoff), hot = std::move(input.hot_compact), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+          const auto hot_checked = hot ? std::optional(budget::PaidHotCompactCheck::ok) : std::nullopt;
           if(opaque_prefix && prepared.input) {
             prepared.input->opaque_prefix = std::move(opaque_prefix);
             prepared.input->opaque_successor = std::move(opaque_successor);
@@ -4399,6 +4439,7 @@ private:
           if(semantic_prefix && prepared.input) {
             prepared.input->semantic_prefix = std::move(semantic_prefix);
             prepared.input->semantic_handoff = std::move(handoff);
+            prepared.input->hot_compact = std::move(hot);
             prepared.input->recovery.reset();
           }
           if(call.value && !state.seal_generation_budget(call, prepared)) {
@@ -4417,7 +4458,7 @@ private:
             done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
             return;
           }
-          done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
+          done(HostCataloguePrepared{std::move(admission), std::move(prepared), {0}, {}, hot_checked});
         });
   }
 
@@ -4906,6 +4947,10 @@ private:
   template <class Done>
   static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
                                         bool prompt_debug = false, std::string human_turn = {}) {
+    if(value.opening.seed.hot_compact) {
+      done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted")));
+      return;
+    }
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
       return;
@@ -4973,6 +5018,10 @@ private:
                                      GenerationAccounting accounting = GenerationAccounting::none, GenerationPurpose purpose = GenerationPurpose::conversation,
                                      bool prompt_debug = false, std::string human_turn = {}) {
     auto& opening = value.opening;
+    if(opening.seed.hot_compact) {
+      done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted")));
+      return;
+    }
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
       return;
@@ -5009,6 +5058,8 @@ private:
 
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
+    if(value.opening.seed.hot_compact)
+      return host_failure(FailureKind::unavailable, Extent::not_submitted, "native paid hot compact submission is not mounted");
     if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority");
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");

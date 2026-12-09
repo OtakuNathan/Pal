@@ -37,13 +37,16 @@ public:
   using Prepared = std::variant<SemanticCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run,
-                                        std::optional<model::HostPortableHandoff> handoff = {}, bool accepts_candidates = false) {
+                                        std::optional<model::HostPortableHandoff> handoff = {}, bool accepts_candidates = false,
+                                        std::optional<model::budget::PaidHotCompact> hot = {}) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
-       (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff) || !selected.compact_route->visible_tokens)
+       (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff && !hot) || !selected.compact_route->visible_tokens)
       return h::TableOutcome{h::TableCode::unsupported, "selected assembly requires a different compact strategy"};
     auto binding = std::move(*selected.binding);
     auto route = *selected.compact_route;
+    if(hot && (handoff || source.active_tail || hot->key.anchor.catalogue != binding.generation || hot->key.anchor.endpoint != binding.endpoint))
+      return h::TableOutcome{h::TableCode::invalid, "invalid paid semantic compact source"};
     if(handoff && (handoff->target.owner != binding.owner || handoff->target.generation != binding.generation || handoff->target.endpoint == binding.endpoint))
       return h::TableOutcome{h::TableCode::invalid, "invalid portable compact handoff binding"};
     if(handoff && handoff->history_budget) route.visible_tokens = std::max<std::uint64_t>(1, std::min(route.visible_tokens, handoff->history_budget / 2));
@@ -68,8 +71,8 @@ public:
                      "optional why_durable, confidence, task_id, topics. Cases require star with non-empty situation, task, action, result. "
                      "Facts omit star. Do not extract jokes, speculation, temporary progress, unconfirmed intent or behavior rules; "
                      "do not propose tasks or procedures unless explicitly requested as memory. Include memory_candidates in the same JSON object.";
-    auto scope = "compact:" + run;
-    ir::Message tail{ir::Role::user, {ir::Text{std::move(instruction)}}, scope + ":request"};
+    auto scope = hot ? std::string("pal:resident") : "compact:" + run;
+    ir::Message tail{ir::Role::user, {ir::Text{std::move(instruction)}}, "compact:" + run + ":request"};
     tail.semantic_kind = "compaction_request";
     auto encoded = ir::encode_message(tail);
     if(auto* failure = std::get_if<ir::Error>(&encoded)) return h::table_error(*failure);
@@ -82,6 +85,7 @@ public:
     input.require_active_route = true;
     input.semantic_checkpoint = true;
     input.portable_handoff = std::move(handoff);
+    input.hot_compact = std::move(hot);
     return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(input), accepts_candidates);
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
@@ -96,6 +100,8 @@ public:
       return receipt;
     auto seed = std::move(*receipt.prepared->input);
     auto const& expected = preparation_.portable_handoff;
+    if(seed.hot_compact != preparation_.hot_compact || (preparation_.hot_compact && receipt.hot_compact != m::budget::PaidHotCompactCheck::ok))
+      return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "paid semantic compact measured deadline changed");
     if(bool(seed.semantic_handoff) != bool(expected) ||
        (expected && (seed.semantic_handoff->target.owner != expected->target.owner || seed.semantic_handoff->target.generation != expected->target.generation ||
                      seed.semantic_handoff->target.endpoint != expected->target.endpoint || seed.semantic_handoff->target.digest != expected->target.digest ||

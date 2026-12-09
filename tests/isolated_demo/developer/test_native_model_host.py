@@ -1680,7 +1680,7 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, sha
 
 
 @pytest.mark.parametrize("shape,outcome", [
-    ("openai_response", "success"), ("anthropic_messages", "success"),
+    ("openai_response", "success"), ("anthropic_messages", "success"), ("openai_response", "hot_preflight"),
     ("openai_response", "missing_usage"), ("anthropic_messages", "provider_failure"),
     ("openai_response", "cancel"), ("anthropic_messages", "drain"),
 ])

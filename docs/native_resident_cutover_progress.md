@@ -15450,3 +15450,49 @@ account cases; owner/lifetime CTest 3/3, actual driver unsuppressed
 Memcheck 0 bytes in use and zero errors. No state topology changed;
 existing verified notice and paid-deadline relations are reused.
 Automatic hot Compact is still outstanding; no deployment.
+
+### Read-only paid hot Compact preparation and exact deadline identity
+
+The semantic Compact preparation now accepts a distinct typed
+PaidHotCompact key and immutable expiry. It is available only for
+the already committed resident catalogue, the same observed paid
+account/physical carrier, at the actual due time, with confirmed
+previous renewal and an economic decision of Compact. Missing,
+foreign, early, expired and policy-disabled observations receive
+typed refusal. The hot-only semantic route must use the resident
+scope and fixed tool-free Compact projection, with no provider count,
+opaque/handoff mixing or active tail. Cold semantic Compact retains
+its separate compact scope. The measured seed must carry exactly the
+same deadline identity and is not a claim. The actual generation
+entry explicitly refuses a hot seed until its submission transaction
+is mounted. No provider request is made by this preflight.
+
+ModelHost SONAME 165; the synchronous legacy reply pool is sized from
+the actual measured catalogue receipt (2056 bytes rather than the
+old 2048-byte bound), still a fixed bounded inline pool. Native
+asynchronous consumers do not enter that pool. Checked Release
+ModelHost, actual standalone resident and Dialogue driver rebuilt.
+The private actual Responses fixture uses shorter synthetic economic
+terms to produce a true Compact decision after one renewal. It
+verifies foreign, early, nonsemantic, provider-count, disabled and
+expired refusals, exact due preparation, unchanged unclaimed Book
+and explicit proof of no hot submission. The two provider requests
+are ordinary and heartbeat only. Both normal semantic Compact owner
+fixtures (with and without passive modules) and two independent
+deadline oracles passed (5/5). Actual new preflight fixture under
+Memcheck: zero definite/indirect/possible loss, zero errors, 528
+still-reachable bytes.
+
+The next submission transaction has a separate composed obligation
+model PaidHotCompactClaimSafety, instantiating the *existing*
+generated Book and HostStream relations. Current generator
+conformance passed; TLC 3 positive checks and 3 expected mutants
+(claim without preflight, submit expired, release before join).
+This is a contract for the pending claim/proof/first-pull path,
+not evidence that that path has been implemented. No new runtime
+state machine topology. Actual hot Compact submission and Resident
+scheduler composition remain open. No production activation.
+
+Additional checked-165 focused regression: actual Responses and
+Anthropic heartbeat renewals and installed Telegram failed-renewal
+reminder passed 3/3. Total focused evidence for this change 8/8.

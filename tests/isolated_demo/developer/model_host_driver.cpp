@@ -319,7 +319,9 @@ int human_reminder_generation(std::string image, std::string url, std::string db
   const auto retired_path = assembly_path.string() + ".private-fixture";
   endpoint.cache_declaration = m::HostCacheDeclaration{anthropic ? "anthropic" : "openai",
                                                        url,
-                                                       {{"reminder_ttl_seconds", heartbeat_mode.empty() ? 600 : 10}},
+                                                       {{"reminder_ttl_seconds", heartbeat_mode.empty()              ? 600
+                                                                                 : heartbeat_mode == "hot_preflight" ? 11
+                                                                                                                     : 10}},
                                                        m::HostCacheReminderDeclaration{scoped ? "explicit" : "implicit", std::string(64, 'c'), paid, scoped}};
   endpoint.access = m::HostAccessSelection{source.assembly_image,
                                            {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
@@ -481,7 +483,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       if(result.failure) std::cerr << "heartbeat failure: " << result.failure->diagnostic << "\n";
       check(result.accounting == m::usage::Code::ok && result.accounted && result.account.id == first.id && result.account.attempts == 1 &&
             !result.physical_cleanup && !result.carrier_cleanup);
-      if(heartbeat_mode == "success") {
+      if(heartbeat_mode == "success" || heartbeat_mode == "hot_preflight") {
         check(result.code == m::PaidHeartbeatCode::renewed && result.account.accepted && result.account.renewals == 1 &&
               result.extent == m::Extent::submitted && result.account.expires > first.expires && !result.account.release_carrier);
         auto renewed = configure_deadline({});
@@ -489,6 +491,67 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         check(next.key == plan.key && next.expires_at == result.account.expires && next.renewals == 1 && next.attempts == 1);
         check(renewed.reminder->observation.remaining > 7.);
         check(result.account.last_cost == (anthropic ? 7125. : 7128.));
+        if(heartbeat_mode == "hot_preflight") {
+          using Check = m::budget::PaidHotCompactCheck;
+          check(next.action == m::keepalive::Decision::compact);
+          m::budget::PaidHotCompact hot{next.key, next.expires_at};
+          ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
+          fixed.prompt_region = ir::Region::stable_system;
+          ir::Message user{ir::Role::user, {ir::Text{"ordinary"}}, "u"};
+          user.prompt_region = ir::Region::settled_history;
+          ir::Message answer{ir::Role::assistant, {ir::Text{"fixture answer"}}, "a"};
+          answer.prompt_region = ir::Region::settled_history;
+          auto batch = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(fixed), std::move(user), std::move(answer)}));
+          auto selected = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(batch), 0, 3));
+          auto prefix = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(selected)}));
+          ir::Message tail{ir::Role::user, {ir::Text{"Produce a bounded continuity checkpoint for the preceding conversation."}}, "compact:request"};
+          tail.semantic_kind = "compaction_request";
+          auto encoded = std::get<ir::Json>(ir::encode_message(tail));
+          m::budget::Input budget{{"endpoint", "pal:resident"}, m::budget::BoundaryProfile{1, digest}, "[]", {}, ""};
+          budget.frozen_input = prefix;
+          ir::Policy surface;
+          surface.tool_choice = "none";
+          budget.surface = m::budget::Surface{std::move(surface), {}, "pal:resident", "", ir::Json::array({std::move(encoded)}).dump()};
+          m::HostGenerationPolicyQuery policy{
+              "endpoint", digest, 1, {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}}, {}, false, "fixture-time"};
+          m::HostCataloguePreparation request{std::move(policy), {std::move(budget), {0, 0, 0, 16, 0, 0, false, false, false, true}}, false, true, true, true};
+          request.require_active_route = true;
+          request.semantic_checkpoint = true;
+          request.hot_compact = hot;
+          auto early = consumer.call<m::HostCataloguePrepared>(request);
+          check(early.hot_compact == Check::not_due && !early.prepared && !account().claimed);
+          auto foreign = request;
+          ++foreign.hot_compact->key.carrier;
+          check(consumer.call<m::HostCataloguePrepared>(std::move(foreign)).hot_compact == Check::stale);
+          auto unbound = request;
+          unbound.semantic_checkpoint = false;
+          check(consumer.call<m::HostCataloguePrepared>(std::move(unbound)).admission.code == m::HostCatalogCode::invalid);
+          auto verification = request;
+          verification.budget.limits.verify = true;
+          check(consumer.call<m::HostCataloguePrepared>(std::move(verification)).admission.code == m::HostCatalogCode::invalid);
+          std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., next.notice_at - now()) + .03));
+          auto cold = request;
+          cold.hot_compact.reset();
+          check(consumer.call<m::HostCataloguePrepared>(std::move(cold)).admission.code == m::HostCatalogCode::invalid);
+          auto disabled = m::cache_configuration::Patch{};
+          disabled.enabled = false;
+          configure_deadline({std::move(disabled), "fixture-time"});
+          check(consumer.call<m::HostCataloguePrepared>(request).hot_compact == Check::no_action);
+          auto enabled = m::cache_configuration::Patch{};
+          enabled.enabled = true;
+          configure_deadline({std::move(enabled), "fixture-time"});
+          auto expiry_probe = request;
+          auto prepared = consumer.call<m::HostCataloguePrepared>(std::move(request));
+          check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && prepared.hot_compact == Check::ok &&
+                prepared.prepared->input->hot_compact == hot && !account().claimed);
+          m::CountProjection layout{0, "", {}, {}, prefix, {}};
+          auto opening = consumer.call<m::HostGenerateResult>(m::BoundHumanGenerate{
+              {{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, "hot", false}, m::HumanGenerateKind::semantic_compact});
+          auto* failure = std::get_if<m::Failure>(&opening);
+          check(failure && failure->extent == m::Extent::not_submitted && !account().claimed);
+          std::this_thread::sleep_for(std::chrono::duration<double>(std::max(0., hot.expires_at - now()) + .03));
+          check(consumer.call<m::HostCataloguePrepared>(std::move(expiry_probe)).hot_compact == Check::expired);
+        }
       } else {
         check(result.code == m::PaidHeartbeatCode::stopped && !result.account.accepted && !result.account.renewals && result.account.release_carrier);
         auto stopped = configure_deadline({});

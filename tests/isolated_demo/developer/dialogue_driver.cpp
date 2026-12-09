@@ -803,6 +803,11 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   auto wrong_mode = binding;
   wrong_mode.compact_route->mode = m::HostCompactMode::opaque_window;
   check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run)));
+  m::budget::PaidHotCompact hot{{{binding.binding->generation, "pal:resident", "binding", "epoch", binding.binding->endpoint}, 1, 1, "turn"}, 1e12};
+  auto hot_projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run, {}, false, hot));
+  auto hot_request = hot_projection.preparation();
+  check(hot_request.hot_compact == hot && hot_request.semantic_checkpoint && hot_request.budget.request.key.scope == "pal:resident" &&
+        hot_request.budget.request.surface->logical_scope_id == "pal:resident");
   auto projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, binding, policy, limits, run));
   auto call = [&](m::ModelAsyncInput input) -> m::ModelAsyncResult {
     auto opened = host.begin_native_async(std::move(input));
@@ -817,6 +822,8 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
       return std::move(*got.value);
     }
   };
+  auto missing_paid = take<m::HostCataloguePrepared>(call(std::move(hot_request)));
+  check(missing_paid.hot_compact == m::budget::PaidHotCompactCheck::stale && !missing_paid.prepared);
   auto bad = projection.preparation();
   bad.budget.request.surface->policy.tool_choice = "auto";
   auto refused = take<m::HostCataloguePrepared>(call(std::move(bad)));

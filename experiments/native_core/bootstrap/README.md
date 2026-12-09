@@ -2872,3 +2872,13 @@ automatic retry. The new observation must prove the same anchor and
 an explicitly ineligible paid account, including at physical notice
 delivery. The two fixed reasons are unconfirmed renewal and provider
 reasoning removal. Automatic hot Compact remains unmounted.
+
+Paid Hot Compact preparation is now a distinct read-only Model
+receipt. The exact economic deadline authorizes only the semantic
+measurement under the resident scope. Its identity is retained in the
+measured seed and checked at the projection boundary; no Book claim
+or physical submission occurs. The hot generation entry is still
+explicitly refused until the actual claim/shape proof/first-pull
+transaction lands. Its composed Book/HostStream safety contract is
+checked using `spec/check_paid_hot_compact_claim.py`; the currently
+verified model is not a claim of implemented hot submission.
