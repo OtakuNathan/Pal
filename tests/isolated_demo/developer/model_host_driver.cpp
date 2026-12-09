@@ -438,15 +438,40 @@ int human_reminder_generation(std::string image, std::string url, std::string db
     if(paid) check(last_token && first.accepted && first.target == 49000 && first.uncached == 1000 && first.terms.ttl == 77);
     else check(!last_token && !first.accepted);
     auto first_token = last_token;
+    m::cache_configuration::Patch paid_mode;
+    paid_mode.mode = m::cache_configuration::Mode::keep_alive;
+    auto selected_paid = configure_deadline({std::move(paid_mode), "fixture-time"});
+    check(selected_paid.paid_deadline.has_value());
+    if(paid) {
+      auto* plan = std::get_if<m::keepalive::DeadlinePlan>(&*selected_paid.paid_deadline);
+      check(plan && plan->key.anchor.catalogue == 1 && plan->key.anchor.epoch == "ordinary" && plan->key.turn == "ordinary:turn" &&
+            plan->key.account == first.id && plan->key.carrier == first_token && plan->action == m::keepalive::Decision::heartbeat && plan->target == 49000 &&
+            plan->expires_at == first.expires && plan->notice_at == first.expires - 15.);
+    } else check(std::get<m::keepalive::DeadlineRefusal>(*selected_paid.paid_deadline) == m::keepalive::DeadlineRefusal::absent);
+    m::cache_configuration::Patch disabled_paid;
+    disabled_paid.enabled = false;
+    auto disabled = configure_deadline({std::move(disabled_paid), "fixture-time"});
+    check(disabled.paid_deadline && std::get<m::keepalive::DeadlineRefusal>(*disabled.paid_deadline) == m::keepalive::DeadlineRefusal::disabled);
+    m::cache_configuration::Patch enabled_paid;
+    enabled_paid.enabled = true;
+    auto enabled = configure_deadline({std::move(enabled_paid), "fixture-time"});
+    if(paid) check(std::get<m::keepalive::DeadlinePlan>(*enabled.paid_deadline).expires_at == first.expires);
     run("ordinary", m::HumanGenerateKind::ordinary, false, true);
     check(account().id == first.id); // retired turn cannot displace an anchor
     run("side", m::HumanGenerateKind::side_question, true);
     check(!last_token && account().id == first.id);
     run("replacement", m::HumanGenerateKind::ordinary, true);
-    if(paid) check(last_token && last_token != first_token && account().id != first.id);
-    else check(!last_token && !account().accepted);
+    if(paid) {
+      check(last_token && last_token != first_token && account().id != first.id);
+      auto replaced = configure_deadline({});
+      auto& plan = std::get<m::keepalive::DeadlinePlan>(*replaced.paid_deadline);
+      check(plan.key.anchor.epoch == "replacement" && plan.key.turn == "replacement:turn" && plan.key.carrier == last_token &&
+            plan.key.account == account().id);
+    } else check(!last_token && !account().accepted);
     run("unreported", m::HumanGenerateKind::ordinary, true);
     check(!last_token && !account().accepted);
+    auto no_paid = configure_deadline({});
+    check(no_paid.paid_deadline && std::holds_alternative<m::keepalive::DeadlineRefusal>(*no_paid.paid_deadline));
     run("cancelled", m::HumanGenerateKind::ordinary, true);
     check(!last_token && !account().accepted);
     run("failed", m::HumanGenerateKind::ordinary, false);

@@ -34,6 +34,7 @@
 #include "keepalive_account.hpp"
 #include "cache_reminder_book.hpp"
 #include "cache_deadline.hpp"
+#include "paid_cache_deadline.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
 #include "recovery_transaction.hpp"
@@ -608,9 +609,14 @@ class ModelHostState {
   }
   DelayBook delays_;
   keepalive::Book keepalive_account_;
+  struct PaidSource {
+    replay::CatalogBinding catalog;
+    std::string turn;
+  };
   struct PaidCarrier {
     std::uint64_t account, token;
     std::string epoch, binding;
+    std::optional<PaidSource> source;
   };
   std::optional<PaidCarrier> paid_carrier_;
   reminder::Book reminders_;
@@ -1095,18 +1101,39 @@ public:
     if(!request) return {{settings::Code::invalid}};
     return cache_configuration::complete(settings_.snapshot(std::move(*request)), writing);
   }
+  keepalive::DeadlineResult observe_paid_deadline(cache_configuration::View settings, std::optional<reminder::DeadlineResult> estimated, double now) {
+    using Refusal = keepalive::DeadlineRefusal;
+    if(!settings.enabled) return Refusal::disabled;
+    auto* plan = estimated ? std::get_if<reminder::DeadlinePlan>(&*estimated) : nullptr;
+    if(!plan) return Refusal::no_estimate;
+    if(!paid_carrier_ || !paid_carrier_->source) return Refusal::absent;
+    auto const& paid = *paid_carrier_;
+    auto const& source = *paid.source;
+    if(pending_catalog_ || pending_selection_ || !endpoint_configuration_.matches(source.catalog) || source.catalog.generation != plan->key.catalogue ||
+       source.catalog.endpoint != plan->key.endpoint || paid.epoch != plan->key.epoch || paid.binding != plan->key.binding)
+      return Refusal::stale;
+    if(!heartbeat_current({paid.token})) return Refusal::stale;
+    auto account = keepalive_account_.apply({keepalive::Action::snapshot, paid.account, paid.epoch, paid.binding, now});
+    keepalive::DeadlineKey key{plan->key, paid.account, paid.token, source.turn};
+    return keepalive::plan_deadline(std::move(settings), std::move(*plan), std::move(key), std::move(account), now);
+  }
   HostCacheConfigurationObservation configure_cache_observed(cache_configuration::Command value) noexcept {
     auto configured = configure_cache(std::move(value));
     std::optional<HostCatalogueReminderReceipt> observed;
     std::optional<reminder::DeadlineResult> deadline;
+    std::optional<keepalive::DeadlineResult> paid;
     if(configured.storage && configured.current) {
       const auto sampled = reminder::clock_now();
       const auto generation = endpoint_configuration_.generation();
       observed = read_catalogue_reminder({generation, sampled});
+      const auto now = reminder::clock_now();
       if(observed->code == HostCatalogCode::ok && observed->generation == generation)
-        deadline = reminder::plan_deadline(*configured.current, observed->observation, generation, sampled, reminder::clock_now());
+        deadline = reminder::plan_deadline(*configured.current, observed->observation, generation, sampled, now);
+      if(configured.current->mode == cache_configuration::Mode::keep_alive)
+        paid = observed->code == HostCatalogCode::ok ? observe_paid_deadline(*configured.current, deadline, now)
+                                                     : keepalive::DeadlineResult(keepalive::DeadlineRefusal::unavailable);
     }
-    return {std::move(configured), std::move(observed), std::move(deadline)};
+    return {std::move(configured), std::move(observed), std::move(deadline), std::move(paid)};
   }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
@@ -3059,9 +3086,11 @@ public:
   // response has been accepted by the existing usage owner. Diagnostic
   // failures are reported independently from the generation outcome.
   bool record_human_reminder(BoundService service, reminder::Capture value, bool reported, std::uint64_t input, std::uint64_t token,
-                             std::optional<keepalive::Usage> paid, std::string provider) {
+                             std::optional<keepalive::Usage> paid, std::string provider, std::string turn) {
     if(pending_catalog_ || !endpoint_configuration_.matches(value.source.catalog)) return false;
-    const bool eligible = token && paid && value.source.paid_carrier_capture && !value.source.lifetime.requested_ttls.empty() && heartbeat_current({token});
+    const bool eligible =
+        token && paid && !turn.empty() && value.source.paid_carrier_capture && !value.source.lifetime.requested_ttls.empty() && heartbeat_current({token});
+    auto source = eligible ? std::optional<PaidSource>(PaidSource{value.source.catalog, std::move(turn)}) : std::nullopt;
     auto lifetime = eligible ? service.describe_cache_descriptor(value.source.lifetime) : service.describe_cache(value.source.lifetime);
     if(!lifetime) {
       std::fputs("native cache reminder lifetime descriptor refused\n", stderr);
@@ -3086,7 +3115,10 @@ public:
     auto receipt = keepalive_account(
         {keepalive::Action::capture, 0, std::move(epoch), std::move(binding), now, planned, terms, *paid, false, std::move(provider), {}, token});
     if(receipt.code != keepalive::Code::ok) std::fputs("native paid cache capture refused\n", stderr);
-    if(receipt.accepted && !receipt.release_carrier) return true;
+    if(receipt.accepted && !receipt.release_carrier && paid_carrier_ && paid_carrier_->account == receipt.id && paid_carrier_->token == token) {
+      paid_carrier_->source = std::move(source);
+      return true;
+    }
     if(receipt.accepted && keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok)
       std::fputs("native inactive paid cache account retirement refused\n", stderr);
     return false;
@@ -3103,7 +3135,7 @@ public:
       if(receipt.accounting.code == usage::Code::ok && receipt.accounting.accepted && evidence->success && evidence->extent == Extent::submitted &&
          evidence->reminder)
         retained = record_human_reminder(std::move(service), std::move(*evidence->reminder), reported, input, retired ? joined->keepalive_token : 0,
-                                         std::move(evidence->paid_usage), std::move(evidence->actual_provider));
+                                         std::move(evidence->paid_usage), std::move(evidence->actual_provider), std::move(evidence->cache_turn));
       if(joined->keepalive_token && !retained) {
         auto token = HostNumber{joined->keepalive_token};
         joined->keepalive_token = 0;
@@ -3138,7 +3170,7 @@ public:
           // One ordinary human request per turn. The exact bound shape
           // retires its turn plan; the independent retained carrier survives.
           closed_cache_turns_.write([turn = evidence->cache_turn](auto& guard) { guard.insert(turn); });
-          auto operation = service.retire_cache_turn({std::move(evidence->cache_turn)});
+          auto operation = service.retire_cache_turn({evidence->cache_turn});
           invoke(std::move(operation), Extent::not_submitted,
                  [this, service = std::move(service), evidence = std::move(evidence), receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)),
                   done = std::move(done)](CacheRetireResult result) mutable {

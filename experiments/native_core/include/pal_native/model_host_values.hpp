@@ -3,6 +3,7 @@
 #include "pal_native/keepalive_account_values.hpp"
 #include "pal_native/cache_reminder_values.hpp"
 #include "pal_native/cache_deadline_values.hpp"
+#include "pal_native/paid_cache_deadline_values.hpp"
 #include "pal_native/model_cache_lifetime.hpp"
 #include "pal_native/model_binding_policy.hpp"
 #include "pal_native/cache_anchor_values.hpp"
@@ -256,6 +257,7 @@ struct HostCacheConfigurationObservation {
   // Exact monotonic plan made by the same model lane at observation.
   // It is detached timing evidence, never paid-action authority.
   std::optional<reminder::DeadlineResult> deadline;
+  std::optional<keepalive::DeadlineResult> paid_deadline;
 };
 struct HostCatalogueSettingsQuery {
   std::uint64_t generation;

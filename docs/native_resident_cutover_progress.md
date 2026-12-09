@@ -15218,3 +15218,44 @@ possible loss, zero errors; 528 still-reachable bytes per fixture.
 Logs under build/native-resident-cutover-direct/cache-turn-plan-*.
 Source gate remains refused (18 construction/effect sites). No
 production activation.
+
+### Actual Model settings receipt includes the economic deadline
+
+The native paid carrier now retains its exact committed catalogue
+binding and actual ordinary turn identity, captured only after the
+physical join, scoped-plan retirement and economic Book acceptance.
+Legacy raw captures cannot synthesize this native identity. The
+coherent Model cache configuration receipt now includes a separate
+typed paid deadline (or explicit refusal) when keep-alive is selected.
+The Model lane rechecks the current committed catalogue, matching
+estimated epoch, exact account and live physical carrier, and the
+actual Book decision. Both estimated context and paid target must
+satisfy the configured minimum. The timer lead is capped at the
+integer fifth of the paid TTL, and its expiry is the real Book
+expiry, not the time at which a settings or timer receipt arrives.
+In-flight/claimed/stopped, absent, disabled, stale and expired accounts
+cannot produce an actionable plan. This is detached timing evidence,
+not a provider submission permit.
+
+The actual checked Release/no-exceptions ModelHost SONAME 162 and
+standalone resident were rebuilt. Three actual independent model
+carrier fixtures test mode activation, exact catalogue/epoch/turn/
+account/token, replacement, disable/re-enable without extending expiry,
+and absent unpriced/incomplete-usage accounts. The two deadline
+oracles independently execute the pinned Python legacy manager for
+14 estimated and 14 paid timing cases. Native no-exceptions driver
+also checks delayed observation, expired and in-flight accounts,
+compact before confirmed renewal, and zero-lead refusal. Focused
+deadline/ordinary/installed Telegram regressions passed 13/13;
+native deadline CTest 1/1. All three actual carrier fixtures under
+unsuppressed Valgrind: zero definite/indirect/possible loss and zero
+errors, 528 still-reachable bytes each. No state-machine topology
+changed. Source gate still refuses 18 old construction/effect sites.
+
+This completes the coherent paid timer observation, not the scheduler
+or paid heartbeat transaction: the next step must revalidate the exact
+deadline on the Model lane, admit one economic action, join physical
+submission/usage and retire or renew the same anchor before rearming.
+Confirmed economic renewal must also refresh the observer's epoch
+lifetime, and any fallback card must explicitly distinguish the reason.
+No external provider request, background paid schedule, or activation.
