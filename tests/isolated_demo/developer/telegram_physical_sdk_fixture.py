@@ -62,6 +62,8 @@ class Bot:
         identity = self.next_message
         self.next_message += 1
         if isinstance(markup, InlineKeyboardMarkup):
+            if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-fallback-dismiss":
+                assert "There is no eligible cache anchor to renew" in kwargs["text"].replace("\\", ""), kwargs["text"]
             buttons = {button.text: button.callback_data for row in markup.keyboard for button in row}
             _event("telegram_keyboard", message_id=identity, labels=list(buttons))
             self.app.cards.put_nowait(("keyboard", identity, buttons))

@@ -15310,3 +15310,26 @@ explicitly reports its abandoned consumer receipt after producer join.
 No automatic Resident scheduling, hot compact, external provider
 request or production activation. The production source gate
 still refuses 18 old construction/effect sites.
+
+### Native estimated fallback for explicitly ineligible paid anchors
+
+The existing resident notice owner now admits an estimated human
+reminder in keep-alive mode only when the coherent Model observation
+explicitly reports an absent, stale, expired or insufficient-context
+paid anchor. The card identifies the fallback reason. Missing paid
+evidence, unavailable/invalid observations, actionable paid deadlines
+and ambiguous no-action (including in-flight) receipts do not admit
+this fallback. The due-time observation must still admit the same
+policy and exact estimate identity, otherwise the timers retire
+without physical presentation. There is no paid submission on this
+route. The existing generated CacheNoticePhase owns its unchanged
+lifetime and receipt topology.
+
+Rebuilt the checked Release standalone resident and focused owner
+driver. Owner CTest 1/1; eight actual installed Telegram reminder
+cases and two independent deadline oracles 10/10, including two
+successive fallback cards and exact withdrawal on the unpriced
+loopback endpoint. The fixture verifies the physical fallback reason
+and counts only ordinary provider requests. Paid heartbeat scheduling
+and hot Compact remain unmounted; the keep-alive paid timer status
+continues to report not_mounted. No production activation.

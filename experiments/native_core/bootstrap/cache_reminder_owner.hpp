@@ -103,9 +103,22 @@ private:
     requested_ = !forget && latest_.has_value() && !stopping_;
     retire();
   }
-  void open(channel::UserRoute route, model::reminder::DeadlinePlan plan) {
+  static std::optional<CacheNoticeFallback> notice_policy(model::cache_configuration::Mode mode,
+                                                          std::optional<model::keepalive::DeadlineResult> paid) noexcept {
+    if(mode == model::cache_configuration::Mode::reminder) return CacheNoticeFallback::none;
+    if(!paid) return {};
+    auto* refusal = std::get_if<model::keepalive::DeadlineRefusal>(&*paid);
+    if(!refusal) return {};
+    using R = model::keepalive::DeadlineRefusal;
+    // A missing/ineligible account is distinct from absent evidence,
+    // a pending economic action, or an unavailable Model owner.
+    if(*refusal == R::absent || *refusal == R::stale || *refusal == R::expired || *refusal == R::insufficient_context)
+      return CacheNoticeFallback::no_eligible_keepalive_anchor;
+    return {};
+  }
+  void open(channel::UserRoute route, model::reminder::DeadlinePlan plan, CacheNoticeFallback fallback) {
     // Estimated human reminders never authorize automatic paid actions.
-    if(plan.mode != model::cache_configuration::Mode::reminder || plan.expires_at - now() < 1.) return;
+    if(plan.expires_at - now() < 1.) return;
     if(!next_physical_ || next_physical_ == std::numeric_limits<std::uint64_t>::max()) {
       warn("Cache reminder physical identity exhausted.", true);
       return;
@@ -115,7 +128,7 @@ private:
       warn("Cache reminder identity unavailable.");
       return;
     }
-    CacheNoticeCard card{"cache_warm_" + *id, std::move(*compact), std::move(*dismiss), std::move(*disable), plan.context_tokens, 1};
+    CacheNoticeCard card{"cache_warm_" + *id, std::move(*compact), std::move(*dismiss), std::move(*disable), plan.context_tokens, 1, fallback};
     auto expiry = offer(plan.expires_at);
     if(!expiry) {
       warn("Cache reminder expiry timer refused.");
@@ -224,13 +237,14 @@ private:
       return;
     }
     auto* fresh = receipt && receipt->deadline ? std::get_if<model::reminder::DeadlinePlan>(&*receipt->deadline) : nullptr;
+    auto policy = fresh ? notice_policy(fresh->mode, std::move(receipt->paid_deadline)) : std::nullopt;
     if(request.initial) {
-      if(fresh && idle && !entry_) open(std::move(request.route), std::move(*fresh));
-      else if(fresh && !entry_) requested_ = true;
+      if(fresh && policy && idle && !entry_) open(std::move(request.route), std::move(*fresh), *policy);
+      else if(fresh && policy && !entry_) requested_ = true;
       return;
     }
     if(!entry_ || entry_->life->state() != S::Due) return;
-    if(!fresh) {
+    if(!fresh || !policy || *policy != entry_->card.fallback) {
       retire();
       return;
     }

@@ -464,7 +464,7 @@ def test_native_telegram_fixed_cache_notice_and_withdrawal(tmp_path, lost):
 
 @pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)
 @pytest.mark.parametrize("mode", ["cache-owner-dismiss", "cache-owner-disable", "cache-owner-expire", "cache-owner-compact",
-                                   "cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"])
+                                   "cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown", "cache-owner-fallback-dismiss"])
 def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
     from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
     root = tmp_path / "runtime"
@@ -481,6 +481,8 @@ def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
         connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
             [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
              ("cache_warm_deadline_lead_seconds", "30", "fixture")])
+        if mode == "cache-owner-fallback-dismiss":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("cache_policy_mode", "keep-alive", "fixture"))
     result = _installed_run(tmp_path, root, mode, derived=True)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     if mode.endswith("unknown"):

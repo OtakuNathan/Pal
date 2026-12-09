@@ -34,6 +34,7 @@ struct Harness {
   std::function<void(std::optional<c::Owner::Observation>)> probe;
   std::uint64_t next = 1, refuse_at = 0;
   unsigned busy = 0, shows = 0;
+  std::optional<b::CacheNoticeFallback> shown_reason;
   std::optional<b::CacheNoticeSubmission> show_result, withdrawal_result;
   c::Owner owner;
   Harness()
@@ -60,6 +61,7 @@ struct Harness {
             },
             [this](p::channel::UserRoute, b::CacheNoticeProjection value, std::function<void(bool)> done) {
               ++shows;
+              if(auto* card = std::get_if<b::CacheNoticeCard>(&value)) shown_reason = card->fallback;
               auto result = std::holds_alternative<b::CacheNoticeCard>(value) ? show_result : withdrawal_result;
               if(result) return *result;
               done(true);
@@ -129,6 +131,51 @@ int main() {
     Harness h;
     h.start();
     h.observed(observation(m::cache_configuration::Mode::keep_alive));
+    h.owner.pump(true);
+    REQUIRE(h.timers.empty() && !h.shows);
+    h.stop();
+  }
+  {
+    Harness h;
+    auto fallback = [] {
+      auto value = observation(m::cache_configuration::Mode::keep_alive);
+      value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
+      return value;
+    };
+    h.start();
+    h.observed(fallback());
+    h.owner.pump(true);
+    REQUIRE(h.timers.size() == 2);
+    h.complete(2, p::TimerDisposition::due);
+    h.owner.pump(true);
+    h.observed(fallback());
+    h.owner.pump(true);
+    REQUIRE(h.shows == 1 && h.shown_reason == b::CacheNoticeFallback::no_eligible_keepalive_anchor);
+    h.stop();
+  }
+  {
+    Harness h;
+    h.start();
+    auto value = observation(m::cache_configuration::Mode::keep_alive);
+    value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
+    h.observed(std::move(value));
+    h.owner.pump(true);
+    h.complete(2, p::TimerDisposition::due);
+    h.owner.pump(true);
+    auto pending = observation(m::cache_configuration::Mode::keep_alive);
+    pending.paid_deadline = m::keepalive::DeadlineRefusal::no_action;
+    h.observed(std::move(pending));
+    h.owner.pump(true);
+    h.owner.pump(true);
+    REQUIRE(h.timers.empty() && !h.shows);
+    h.stop();
+  }
+  {
+    Harness h;
+    h.start();
+    auto value = observation(m::cache_configuration::Mode::keep_alive);
+    value.paid_deadline = m::keepalive::DeadlineRefusal::unavailable;
+    h.observed(std::move(value));
     h.owner.pump(true);
     REQUIRE(h.timers.empty() && !h.shows);
     h.stop();
