@@ -1677,3 +1677,63 @@ def test_bundle_refuses_noncanonical_legacy_memory_identity(tmp_path, provider, 
     assert refused[0]["stage"] == "restore"
     assert refused[0]["fault"]["recovery_stage"] == ("memory_metadata" if mode == "invalid_retired_projection" else "manifest")
     assert len(seen) == 1 and open_resident_journal(root, read_only=True).read() == before
+
+
+def test_resident_bootstrap_library(tmp_path, provider):
+    """Independent executable links the actual composition, not the old CLI consumer."""
+    import select
+    import socket
+
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+
+    images = _build()
+    executable = images / "native_resident_bootstrap_driver"
+    assert executable.is_file(), "independent Resident Bootstrap driver is required"
+    url, seen = provider
+    root = tmp_path / "r"
+    _seed(root, url)
+    command = _command(executable, root, entry="dialogue-resident-socket")
+    for iteration in range(2):
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    bufsize=1, env=_environment())
+        try:
+            assert select.select([process.stdout], [], [], 30)[0]
+            ready = json.loads(process.stdout.readline())
+            assert ready["event"] == "ready" and ready["common_resident"], ready
+            assert ready["restored"] == bool(iteration) and ready["checkpoint"] == iteration * 3
+            maps = Path(f"/proc/{process.pid}/maps")
+            if maps.is_file():
+                assert "libpython" not in maps.read_text()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(30)
+                peer.connect(str(root / "pal.sock"))
+                with peer.makefile("rb") as stream:
+                    def send(identity, line):
+                        peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": identity,
+                                                           "text": line, "attachments": []}))
+                        replies = []
+                        while True:
+                            reply = read_sidecar_message_sync(stream)
+                            assert reply["request_id"] == identity
+                            replies.append(reply)
+                            if reply["type"] in ("llm_done", "done", "error"):
+                                return replies
+
+                    status = send("status", "/status")
+                    assert status[-1]["type"] == "done"
+                    reply = send("question", f"independent composition question {iteration}")
+                    assert reply[-1]["type"] == "llm_done" and reply[-1]["finish_reason"] == "stop"
+                    assert "".join(frame.get("text", "") for frame in reply if frame["type"] == "text_delta") == f"answer {iteration + 1}"
+                    assert send("quit", "/quit")[-1]["type"] == "done"
+            assert select.select([process.stdout], [], [], 30)[0]
+            closed = json.loads(process.stdout.readline())
+            assert closed["event"] == "closed" and closed["common_resident"], closed
+            assert closed["outbox_accepted"] == closed["delivered"]
+            assert process.wait(timeout=30) == 0, process.stderr.read()
+            assert not (root / "pal.sock").exists()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+    assert len(seen) == 2 and all(not body.get("tools") for body in seen)
+    assert "independent composition question 0" in json.dumps(seen[1])

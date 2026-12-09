@@ -1890,9 +1890,19 @@ the close contract required by the common local channel composition.
 ### Actual private common Resident human socket composition
 
 The private candidate command `pal-native dialogue-resident-socket
---runtime-root ... [--deployment ...]` now starts the actual
-HumanDialogueHost (real root lease, identity, persisted model
-catalogue/settings and cold checkpoint) on the common Resident owner.
+--runtime-root ... [--deployment ...]` enters the actual common graph
+through `pal_native_resident_bootstrap`. This independent static library
+owns the common Resident composition and its stable effect port and
+returns a typed startup/close/output outcome. The CLI provides only a
+diagnostic sink. The separate `pal_native_dialogue_presentation` adapter
+consumes typed receipts for both the ordinary comparison driver and
+local channel; no duplicate model selection or owner rules live there.
+The independent `native_resident_bootstrap_driver` links the same library
+without the old CLI consumer. The actual HumanDialogueHost (real root
+lease, identity, persisted model catalogue/settings and cold checkpoint)
+starts on the common Resident owner; its cold receipt joiner has only
+physical wake observation and exact ticket advancement, not the normal
+turn loop or a separate human socket.
 Only cold startup joins use the pre-existing initialization consumer.
 The host transfers the unique native DialogueOwner and the same
 selected-model/prompt recipe used by its ordinary text session under

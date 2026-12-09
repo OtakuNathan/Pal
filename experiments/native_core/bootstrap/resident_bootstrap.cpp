@@ -1,0 +1,442 @@
+#include "resident_bootstrap.hpp"
+#include "local_resident_text.hpp"
+#include "receipt_watch.hpp"
+#include <atomic>
+#include <csignal>
+#include <uv.h>
+
+namespace pal::native_v1::bootstrap {
+using namespace presentation;
+namespace m = model;
+namespace {
+// Cold startup joins only existing physical receipt tickets. There is no
+// stdin/socket consumer, normal-turn reducer, or second model dispatcher.
+class ColdDialogueJoiner final : public DialogueJoiner {
+  uv_loop_t loop_{};
+  const bool ready_ = uv_loop_init(&loop_) == 0;
+
+public:
+  ColdDialogueJoiner() = default;
+  ColdDialogueJoiner(ColdDialogueJoiner const&) = delete;
+  ~ColdDialogueJoiner() {
+    if(ready_ && uv_loop_close(&loop_)) std::terminate();
+  }
+  int wait_identity(int fd) override {
+    if(!ready_ || fd < 0) return UV_EINVAL;
+    ReceiptWatch watch(&loop_);
+    if(auto code = watch.arm(fd)) return code;
+    while(!watch.ready())
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !watch.ready()) std::terminate();
+    return watch.take();
+  }
+  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
+    if(!ready_) return {};
+    while(auto* wait = std::get_if<DialogueWait>(&step)) {
+      if(wait->delta || wait_identity(wait->fd)) return {};
+      step = owner.advance(wait->ticket);
+    }
+    return step;
+  }
+};
+class CommonTextTrace final : public Observer {
+  std::atomic<bool> done_{false};
+
+public:
+  void observe(Trace const&) noexcept override {}
+  void stopped() noexcept override {
+    done_.store(true, std::memory_order_release);
+    done_.notify_all();
+  }
+  void wait() noexcept { done_.wait(false, std::memory_order_acquire); }
+};
+class CommonTextService final : public LoopService {
+  DialogueTextEffects effects_;
+  DiagnosticSink output_;
+  std::string root_;
+  std::optional<std::string> deployment_;
+  std::unique_ptr<HumanDialogueHost> host_;
+  std::optional<std::uint64_t> ticket_;
+  std::optional<HumanResidentContinuation> continuation_;
+  struct ConfigurationWatch {
+    uv_poll_t handle{};
+    CommonTextService* owner;
+    int fd;
+  };
+  uv_loop_t* configuration_loop_ = nullptr;
+  std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
+  std::optional<ConfigurationReadWait> configuration_wait_;
+  LocalConfigurationDone configuration_done_;
+  bool attached_ = false;
+  std::unique_ptr<DialogueTextSink> retired_sink_;
+  std::function<void()> stop_;
+  std::array<uv_signal_t, 2> signals_{};
+  std::array<bool, 2> signal_initialized_{};
+  DialogueClose dialogue_{true, {}};
+
+  static std::vector<Json> terminal_frames(DialogueTurn value, std::string prefix) {
+    std::vector<DisplayEvent> events;
+    auto shown = present(
+        [&events](DisplayKind kind, Json event) {
+          // An unanswered common route may be terminated by the actual
+          // domain settlement, not by re-materializing a successful answer
+          // that the common Reply effect never admitted.
+          if(kind == DisplayKind::reply) {
+            events.push_back({DisplayKind::failure, {{"event", "native_reply_effect_missing"}, {"checkpoint", std::move(event["checkpoint"])}}});
+            return false;
+          }
+          events.push_back({kind, std::move(event)});
+          return true;
+        },
+        HumanReply{std::move(value)});
+    return socket_frames(std::move(events), shown, std::move(prefix));
+  }
+  static std::vector<Json> control_frames(HumanResidentReply value) {
+    std::vector<DisplayEvent> events;
+    auto output = [&events](DisplayKind kind, Json body) {
+      events.push_back({kind, std::move(body)});
+      return true;
+    };
+    auto shown = present(output, std::move(value.reply));
+    if(value.followup && present(output, std::move(*value.followup)) == DisplayResult::failed) shown = DisplayResult::failed;
+    if(value.transport) {
+      auto fault = std::move(*value.transport);
+      output(DisplayKind::failure, {{"event", "catalogue_receipt_fault"},
+                                    {"kind", static_cast<int>(fault.kind)},
+                                    {"extent", static_cast<int>(fault.extent)},
+                                    {"diagnostic", std::move(fault.diagnostic)}});
+      shown = DisplayResult::failed;
+    }
+    return socket_frames(std::move(events), shown, {});
+  }
+  std::vector<Json> status(LocalStatusFacts facts) {
+    auto observed = effects_.status();
+    if(auto* failure = std::get_if<DialogueFault>(&observed))
+      return {{{"type", "error"}, {"finish_reason", "error"}, {"error_text", fault_json(*failure).dump()}}};
+    auto value = std::get<DialogueStatus>(std::move(observed));
+    // The dialogue observes native model/usage/record state. The common
+    // Resident may already own an admitted turn whose domain Open has
+    // not yet completed, or a file/profile control awaiting its lane.
+    if(value.activity == "idle") {
+      if(facts.finalizing) value.activity = "finalizing (finishing a turn)";
+      else if(facts.running) value.activity = "in_turn (processing a turn)";
+      else if(facts.control) value.activity = "control";
+    }
+    if(facts.running || facts.finalizing) value.active_turns = std::max<std::uint64_t>(value.active_turns, 1);
+    value.queued_messages = facts.queued;
+    return {{{"type", "text_delta"}, {"text", status_json(std::move(value)).dump()}}, {{"type", "done"}, {"finish_reason", "stop"}}};
+  }
+  Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
+    if(!done) return Enqueue::invalid;
+    return effects_.begin_side(std::move(input), [done = std::move(done)](DialogueSideReceipt receipt) mutable {
+      std::vector<DisplayEvent> events;
+      DisplayResult shown;
+      if(auto* fault = std::get_if<Fault>(&receipt)) {
+        events.push_back({DisplayKind::failure,
+                          {{"event", "side_receipt_fault"},
+                           {"kind", static_cast<int>(fault->kind)},
+                           {"extent", static_cast<int>(fault->extent)},
+                           {"diagnostic", std::move(fault->diagnostic)}}});
+        shown = DisplayResult::failed;
+      } else {
+        shown = present(
+            [&events](DisplayKind kind, Json event) {
+              events.push_back({kind, std::move(event)});
+              return true;
+            },
+            std::holds_alternative<DialogueSideNoModel>(receipt) ? HumanReply{HumanRefused{HumanRefusal::no_active_model}}
+                                                                 : human_text_result(std::get<DialogueStep>(std::move(receipt))));
+      }
+      // All domain and DSO-backed values are consumed above. The local
+      // channel applies its own accepted prefix to these detached events.
+      done([events = std::move(events), shown](std::string prefix) mutable { return socket_frames(std::move(events), shown, std::move(prefix)); });
+    });
+  }
+  void finish_configuration(ConfigurationReply reply) {
+    configuration_wait_.reset();
+    auto done = std::exchange(configuration_done_, {});
+    if(done) done(configuration_response(std::move(reply)));
+  }
+  void configuration_wake(ConfigurationReadWake wake) {
+    if(!configuration_wait_ || *configuration_wait_ != wake.wait || !host_ || !ticket_) return;
+    configuration_wait_.reset();
+    advance_configuration(host_->resume_text_configuration(*ticket_, wake));
+  }
+  void watch_configuration(ConfigurationReadWait wait) {
+    configuration_wait_ = wait;
+    auto slot =
+        std::find_if(configuration_watches_.begin(), configuration_watches_.end(), [fd = wait.fd](auto const& value) { return value && value->fd == fd; });
+    if(slot == configuration_watches_.end()) {
+      slot = std::find_if(configuration_watches_.begin(), configuration_watches_.end(), [](auto const& value) { return !value; });
+      if(slot == configuration_watches_.end()) return configuration_wake({wait, UV_ENOSPC});
+      auto watch = std::unique_ptr<ConfigurationWatch>(new(std::nothrow) ConfigurationWatch);
+      if(!watch) return configuration_wake({wait, UV_ENOMEM});
+      watch->owner = this;
+      watch->fd = wait.fd;
+      if(auto status = uv_poll_init(configuration_loop_, &watch->handle, wait.fd)) return configuration_wake({wait, status});
+      watch->handle.data = watch.get();
+      *slot = std::move(watch);
+    }
+    auto status = uv_poll_start(&(*slot)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+      auto* watch = static_cast<ConfigurationWatch*>(handle->data);
+      auto* owner = watch->owner;
+      auto stopped = uv_poll_stop(handle);
+      if(owner->configuration_wait_ && owner->configuration_wait_->fd == watch->fd)
+        owner->configuration_wake({*owner->configuration_wait_, stopped ? stopped : status});
+    });
+    if(status) configuration_wake({wait, status});
+  }
+  void advance_configuration(ConfigurationStep step) {
+    if(auto* reply = std::get_if<ConfigurationReply>(&step)) return finish_configuration(std::move(*reply));
+    if(auto* wait = std::get_if<ConfigurationReadWait>(&step)) return watch_configuration(*wait);
+    auto command = std::get<m::cache_configuration::Command>(std::move(step));
+    auto admitted =
+        effects_.catalogue(CatalogueControlInput{std::move(command)}, [this](CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
+          auto reply = host_->finish_text_cache(*ticket_, std::move(result));
+          // Cache settings are on-start policy; no model recipe change.
+          return DialogueControlPublication{KeepDialogueRecipe{}, {}, [this, reply = std::move(reply)](std::optional<DialogueCode> failed) mutable {
+                                              if(failed) finish_configuration(ConfigurationUnavailable{});
+                                              else finish_configuration(std::move(reply));
+                                            }};
+        });
+    if(admitted != Enqueue::queued)
+      finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
+  }
+  Enqueue configuration(ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool cache_idle, LocalConfigurationDone done) noexcept {
+    if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
+    if(configuration_done_) return Enqueue::full;
+    configuration_done_ = std::move(done);
+    advance_configuration(host_->begin_text_configuration(*ticket_, query, std::move(patch), cache_idle));
+    return Enqueue::queued;
+  }
+  Enqueue catalogue(HumanLine line, LocalCatalogueFrames done) noexcept {
+    if(!host_ || !ticket_ || !done) return Enqueue::closed;
+    if(continuation_) return Enqueue::full;
+    auto step = host_->begin_text_control(*ticket_, std::move(line));
+    if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
+      // A command panel consumes any pending human draft just as the
+      // ordinary control dispatcher does. Retire the domain reset offer
+      // before publishing the synchronous reply as well.
+      if(std::holds_alternative<HumanCommandCatalog>(reply->reply) && !effects_.retire_reset_offer()) reply->reply = HumanFailed{HumanError::reset_prepare};
+      done(control_frames(std::move(*reply)));
+      return Enqueue::queued;
+    }
+    auto query = std::get<HumanResidentQuery>(std::move(step));
+    continuation_.emplace(std::move(query.next));
+    auto admitted = effects_.catalogue(
+        std::move(query.input),
+        [this, done = std::move(done)](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
+          auto next = std::exchange(continuation_, {});
+          if(!next) return DialogueControlPublication{DropDialogueRecipe{}, {}};
+          auto advanced = host_->resume_text_control(*ticket_, std::move(*next), std::move(result), std::move(observed));
+          if(auto* work = std::get_if<HumanResidentQuery>(&advanced)) {
+            continuation_.emplace(std::move(work->next));
+            return std::move(work->input);
+          }
+          auto final = std::get<HumanResidentReply>(std::move(advanced));
+          auto recipe = std::move(final.recipe);
+          auto generation = final.catalogue_generation;
+          auto frames = control_frames(std::move(final));
+          return DialogueControlPublication{std::move(recipe), generation,
+                                            [done = std::move(done), frames = std::move(frames)](std::optional<DialogueCode> failed) mutable {
+                                              if(failed) {
+                                                Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
+                                                if(!frames.empty()) {
+                                                  if(frames.back().contains("error_text")) diagnostic["prior_error"] = std::move(frames.back()["error_text"]);
+                                                  frames.pop_back(); // replace the single terminal
+                                                }
+                                                frames.push_back({{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostic.dump()}});
+                                              }
+                                              done(std::move(frames));
+                                            }};
+        });
+    if(admitted != Enqueue::queued) {
+      continuation_.reset();
+      if(!host_->abandon_text_control(*ticket_)) return Enqueue::closed;
+    }
+    return admitted;
+  }
+
+public:
+  HumanHostClose host_close;
+  LocalResidentChannelReport channel_close;
+  bool joined = false;
+  int signal_cleanup = 0;
+  std::optional<DialogueCode> unresolved_control;
+  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output)
+      : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)) {}
+  // The Resident ABI borrows this exact stable port until stop_and_join.
+  EffectPort& effect_port() noexcept { return effects_; }
+  bool report(Json value) { return output_ && output_(std::move(value)); }
+  bool attach(uv_loop_s&) noexcept override { return false; }
+  bool attach(uv_loop_s& loop, HumanLoopIngress ingress) noexcept override {
+    // Cold startup only: the same existing native host composition and
+    // its actual identity/settings/checkpoint joins. No independent turn
+    // consumer survives this startup scope.
+    ColdDialogueJoiner cold;
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true);
+    if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
+      (void)startup_error(std::move(*failure), output_);
+      return false;
+    }
+    auto ready = std::get<HumanHostReady>(std::move(startup));
+    host_ = std::move(ready.host);
+    // The host retains the exclusive runtime lease during this cold
+    // configuration transaction. No provider is contacted here.
+    auto configured = channel::ensure_recovery_endpoint(std::move(ready.root));
+    if(auto* failure = std::get_if<channel::RecoveryConfigFailure>(&configured)) {
+      report({{"event", "error"},
+              {"stage", "common_channel_configuration"},
+              {"code", static_cast<int>(failure->stage)},
+              {"sqlite", failure->sqlite_code},
+              {"cleanup", failure->cleanup_code},
+              {"extent", static_cast<int>(failure->extent)}});
+      return false;
+    }
+    auto recovery = std::get<channel::RecoveryEndpoint>(std::move(configured));
+    root_ = recovery.root;
+    auto channel_id = recovery.endpoint;
+    auto unmounted = recovery.unmounted;
+    auto graph = host_->transfer_text_graph(cold);
+    auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
+    if(!transferred) {
+      report({{"event", "error"}, {"stage", "common_text_prepare"}});
+      return false;
+    }
+    ticket_ = transferred->ticket;
+    auto sink = std::make_unique<LocalResidentTextChannel>();
+    auto* socket = sink.get(); // synchronous startup-only borrow
+    if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
+      dialogue_ = {false, DialogueFault{DialogueCode::invariant}};
+      return false;
+    }
+    attached_ = true;
+    if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, std::move(input)); })) return false;
+    configuration_loop_ = &loop;
+    stop_ = ingress.stop;
+    for(std::size_t i = 0; i < signals_.size(); ++i) {
+      auto status = uv_signal_init(&loop, &signals_[i]);
+      if(status) return false;
+      signal_initialized_[i] = true;
+      signals_[i].data = this;
+      if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
+    }
+    if(!socket->start(
+           loop, root_, std::move(recovery), std::move(ingress),
+           [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
+           [this](std::string text) {
+             return host_ && ticket_ ? host_->classify_text_control(*ticket_, std::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
+           },
+           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
+           [this](LocalStatusFacts facts) { return status(facts); },
+           LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(std::move(input), std::move(done)); },
+                         [this](std::string binding, std::string message) { return effects_.stop_side(std::move(binding), std::move(message)); }},
+           [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, bool idle, LocalConfigurationDone done) {
+             return configuration(query, std::move(patch), idle, std::move(done));
+           },
+           terminal_frames)) {
+      report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
+      return false;
+    }
+    return report({{"event", "ready"},
+                   {"restored", ready.restored.restored},
+                   {"checkpoint", ready.restored.sequence},
+                   {"endpoint", ready.selection.setting.view->active.value_or("")},
+                   {"effort", ready.selection.setting.view->effort},
+                   {"common_resident", true},
+                   {"channel_endpoint", std::move(channel_id)},
+                   {"unmounted_channels", unmounted}});
+  }
+  void join_host(LocalResidentChannelReport receipt) noexcept {
+    channel_close = std::move(receipt);
+    for(auto& watch : configuration_watches_) {
+      if(!watch) continue;
+      if(auto status = uv_poll_stop(&watch->handle)) signal_cleanup = status;
+      auto* retired = watch.release();
+      uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
+    }
+    configuration_loop_ = nullptr;
+    if(host_) {
+      if(ticket_ && !host_->join_text_graph(*ticket_, std::move(dialogue_))) {
+        host_close = {false, {false, DialogueFault{DialogueCode::stale}}};
+      } else host_close = host_->close();
+      host_.reset();
+    }
+    joined = true;
+  }
+  void shutdown() noexcept override {
+    for(std::size_t i = 0; i < signals_.size(); ++i)
+      if(signal_initialized_[i]) {
+        if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;
+        uv_close(reinterpret_cast<uv_handle_t*>(&signals_[i]), nullptr);
+        signal_initialized_[i] = false;
+      }
+    stop_ = {};
+    if(attached_) {
+      effects_.quiesce([this] { finish_effect_shutdown(); });
+      return;
+    }
+    join_host({});
+  }
+  void finish_effect_shutdown() noexcept {
+    if(attached_) {
+      auto detached = effects_.detach_sink();
+      dialogue_ = std::move(detached.dialogue);
+      unresolved_control = detached.unresolved_control;
+      retired_sink_ = std::move(detached.sink);
+      attached_ = false;
+      if(retired_sink_) {
+        // This composition installed exactly LocalResidentTextChannel.
+        // The stable service retains it until the actual callback join.
+        static_cast<LocalResidentTextChannel*>(retired_sink_.get())->begin_shutdown([this](LocalResidentChannelReport receipt) {
+          join_host(std::move(receipt));
+        });
+        return;
+      }
+    }
+    join_host({});
+  }
+};
+}
+ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output) {
+  if(!output) return ResidentBootstrapCode::output_failed;
+  CommonTextTrace trace;
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output));
+  auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
+  if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
+    service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});
+    return ResidentBootstrapCode::startup_failed;
+  }
+  auto resident = std::get<std::unique_ptr<Resident>>(std::move(created));
+  trace.wait();
+  auto drained = resident->stop_and_join();
+  if(!service.joined || !drained.clean || !service.channel_close.closed || !service.host_close.controls_closed || !service.host_close.dialogue.closed ||
+     service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory ||
+     service.unresolved_control) {
+    service.report({{"event", "error"},
+                    {"stage", "common_resident_close"},
+                    {"drain_clean", drained.clean},
+                    {"channel_closed", service.channel_close.closed},
+                    {"configuration_closed", service.channel_close.configuration_closed},
+                    {"configuration_failure", service.channel_close.configuration_failure},
+                    {"signal_cleanup", service.signal_cleanup},
+                    {"unresolved_control", service.unresolved_control ? Json(static_cast<int>(*service.unresolved_control)) : Json(nullptr)}});
+    return ResidentBootstrapCode::close_failed;
+  }
+  return service.report({{"event", "closed"},
+                         {"common_resident", true},
+                         {"offered", service.channel_close.offered},
+                         {"outbox_accepted", service.channel_close.outbox_accepted},
+                         {"delivered", service.channel_close.delivered},
+                         {"delivery_failed", service.channel_close.delivery_failed},
+                         {"preview_accepted", service.channel_close.preview_accepted},
+                         {"preview_delivered", service.channel_close.preview_delivered},
+                         {"preview_failed", service.channel_close.preview_failed},
+                         {"preview_refused", service.channel_close.preview_refused},
+                         {"configuration_closed", service.channel_close.configuration_closed},
+                         {"configuration_accepted", service.channel_close.configuration_accepted},
+                         {"configuration_delivered", service.channel_close.configuration_delivered},
+                         {"configuration_failed", service.channel_close.configuration_failed}})
+             ? ResidentBootstrapCode::clean
+             : ResidentBootstrapCode::output_failed;
+}
+}

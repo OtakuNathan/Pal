@@ -1,0 +1,10 @@
+#pragma once
+#include "dialogue_presentation.hpp"
+
+namespace pal::native_v1::bootstrap {
+// The already implemented ordinary-human Native graph. This is a reusable
+// native composition entry, not production admission of the extension graph.
+// The diagnostic sink belongs to the caller and never enters model context.
+enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_failed };
+[[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output);
+}

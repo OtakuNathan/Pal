@@ -10681,3 +10681,42 @@ initial-selection regressions; all 13 dedicated cases passed again
 with native-process Valgrind loss/error gating. No new generated topology and no
 production activation or push; the old flag-based wizard and complete
 resident graph remain open.
+
+### Common Resident composition is a reusable Native library
+
+Extracted the actual already-working common ordinary-dialogue graph
+from the diagnostic CLI translation unit into
+`pal_native_resident_bootstrap`. It now owns its stable Dialogue effect
+port directly, uses the same existing Resident/History/Model/Memory/
+Control/Channel owners, and returns a typed startup/close/output code.
+A caller-supplied detached diagnostic sink handles output. The shared
+presentation library owns only receipt-to-JSON/wire projection; the
+serial comparison CLI no longer contains the common graph. The common
+cold startup uses a small physical receipt joiner, not the serial
+driver's second turn/input/socket consumer. Both use the exact same
+physical ReceiptWatch implementation. There are no new state
+transitions, tool capabilities or execution/transport changes.
+
+The independent `native_resident_bootstrap_driver` links only this
+composition library and its native dependencies; symbol inspection
+shows `run_common_resident` and no old `run_dialogue` or
+`run_common_dialogue` CLI symbol. Loaded dependencies resolve Model
+Host SONAME 153 and IR SONAME 36, with no libpython. This is the same
+graph that the standalone private command calls. The real independent
+driver test performs socket dialogue, status, close and authenticated
+restart on a private root, and verifies no tool submission.
+
+Rebuilt the actual exception-disabled Lease-checked Release artifacts.
+152 focused Native dialogue/bundle/public-launch/initial-selection
+regressions passed, without skips. The independent library and both
+build/relocated installed common graph paths passed the three
+Valgrind-gated runtime tests (each includes a real restart). The
+selected native owner, hub and installed-bundle CTest cases passed
+3/3 after building the owner driver. No production activation or push.
+The complete registered extension graph and public production run
+remain unadmitted; extraction is not release certification.
+The independent pinned legacy dialogue oracle also passed all 16
+functional cases (effort, model selection, handoff, three cross-shape
+routes, reset and checkpoint migration in both serial and common
+graphs). Two explicit performance-only comparisons were deselected;
+no new performance claim is made.

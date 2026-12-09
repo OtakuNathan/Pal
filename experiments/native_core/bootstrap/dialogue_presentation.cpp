@@ -1,0 +1,752 @@
+#include "dialogue_presentation.hpp"
+#include "memory_inspection_presentation.hpp"
+#include "../identity/snapshot_json.hpp"
+#include <charconv>
+
+namespace pal::native_v1::bootstrap::presentation {
+namespace m = model;
+namespace p = persistence;
+Json fault_json(std::optional<DialogueFault> const& fault) {
+  if(!fault) return nullptr;
+  Json result = {{"code", static_cast<int>(fault->code)}};
+  if(auto* usage = std::get_if<m::usage::Code>(&fault->evidence)) result["usage_code"] = static_cast<int>(*usage);
+  if(auto* model = std::get_if<m::Failure>(&fault->evidence)) {
+    result["model_kind"] = static_cast<int>(model->kind);
+    result["model_extent"] = static_cast<int>(model->extent);
+    if(model->http_status) result["http_status"] = *model->http_status;
+  }
+  if(auto* journal = std::get_if<p::Failure>(&fault->evidence)) {
+    result["storage_code"] = static_cast<int>(journal->code);
+    result["storage_extent"] = static_cast<int>(journal->extent);
+    result["system"] = journal->system;
+    result["storage_cleanup"] = journal->cleanup;
+  }
+  if(auto* admission = std::get_if<MemoryCheckpointAdmission>(&fault->evidence)) {
+    result["checkpoint_code"] = static_cast<int>(admission->code);
+    result["history_code"] = static_cast<int>(admission->history.code);
+    result["cut_code"] = static_cast<int>(admission->cut);
+    result["metadata_code"] = static_cast<int>(admission->metadata);
+    result["storage_code"] = static_cast<int>(admission->storage.code);
+    result["storage_extent"] = static_cast<int>(admission->storage.extent);
+    if(admission->contribution_failure) {
+      result["module"] = admission->contribution_failure->module;
+      result["manifest_code"] = static_cast<int>(admission->contribution_failure->code);
+    }
+  }
+  if(auto* recovery = std::get_if<RecoveryEvidence>(&fault->evidence)) {
+    result["recovery_stage"] = cold_restore_stage(recovery->code);
+    result["recovery_sequence"] = recovery->sequence;
+    result["storage_code"] = static_cast<int>(recovery->journal.code);
+    result["storage_extent"] = static_cast<int>(recovery->journal.extent);
+    result["system"] = recovery->journal.system;
+    result["storage_cleanup"] = recovery->journal.cleanup;
+    result["manifest_recovery_code"] = static_cast<int>(recovery->manifest);
+    result["manifest_code"] = static_cast<int>(recovery->manifest_detail.code);
+    if(!recovery->manifest_detail.module.empty()) result["module"] = recovery->manifest_detail.module;
+    if(!recovery->manifest_detail.missing.empty()) result["missing_modules"] = recovery->manifest_detail.missing;
+    if(!recovery->manifest_detail.extra.empty()) result["extra_modules"] = recovery->manifest_detail.extra;
+    if(!recovery->manifest_detail.duplicates.empty()) result["duplicate_modules"] = recovery->manifest_detail.duplicates;
+    result["metadata_code"] = static_cast<int>(recovery->metadata);
+    result["history_code"] = static_cast<int>(recovery->history.code);
+    result["cut_code"] = static_cast<int>(recovery->cut);
+  }
+  if(auto* module = std::get_if<PassiveModuleFault>(&fault->evidence)) {
+    result["module"] = module->module;
+    result["module_stage"] = static_cast<int>(module->stage);
+    if(auto* manifest = std::get_if<p::manifest::Code>(&module->evidence)) result["manifest_code"] = static_cast<int>(*manifest);
+    if(auto* domain = std::get_if<PassiveDomainFailure>(&module->evidence)) {
+      result["module_code"] = domain->code;
+      result["module_item"] = domain->index;
+      result["storage_code"] = static_cast<int>(domain->storage.code);
+      result["storage_extent"] = static_cast<int>(domain->storage.extent);
+      result["system"] = domain->storage.system;
+      result["storage_cleanup"] = domain->storage.cleanup;
+    }
+    if(auto* storage = std::get_if<p::Failure>(&module->evidence)) {
+      result["storage_code"] = static_cast<int>(storage->code);
+      result["storage_extent"] = static_cast<int>(storage->extent);
+      result["system"] = storage->system;
+      result["storage_cleanup"] = storage->cleanup;
+    }
+    if(auto* transaction = std::get_if<p::snapshot_transaction::Code>(&module->evidence)) result["transaction_code"] = static_cast<int>(*transaction);
+  }
+  if(auto* archive = std::get_if<MemoryArchiveReconcileJoin>(&fault->evidence)) {
+    result["archive_transport"] = static_cast<int>(archive->transport.code);
+    result["archive_checkpoint"] = static_cast<int>(archive->checkpoint.code);
+    if(archive->archive) {
+      result["archive_stage"] = static_cast<int>(archive->archive->stage);
+      result["archive_code"] = static_cast<int>(archive->archive->receipt.code);
+      result["archive_extent"] = static_cast<int>(archive->archive->receipt.extent);
+    }
+  }
+  return result;
+}
+Json usage_report(m::usage::Report value) {
+  Json result = Json::object();
+#define PAL_USAGE_TEXT(field) result[#field] = std::move(value.field);
+#define PAL_USAGE_UINT(field) result[#field] = value.field;
+#define PAL_USAGE_BOOL(field) result[#field] = value.field;
+#define PAL_USAGE_DOUBLE(field) result[#field] = value.field;
+#define PAL_USAGE_STRINGS(field) result[#field] = std::move(value.field);
+#include "pal_native/model_usage_report.def"
+#undef PAL_USAGE_TEXT
+#undef PAL_USAGE_UINT
+#undef PAL_USAGE_BOOL
+#undef PAL_USAGE_DOUBLE
+#undef PAL_USAGE_STRINGS
+  return result;
+}
+Json usage_json(std::optional<m::usage::Snapshot> value) {
+  if(!value) return nullptr;
+  Json rows = Json::array();
+  for(auto& row : value->by_endpoint) rows.push_back(usage_report(std::move(row)));
+  return {{"scope", std::move(value->scope)},
+          {"started_at", std::move(value->started_at)},
+          {"total", usage_report(std::move(value->total))},
+          {"by_endpoint", std::move(rows)}};
+}
+Json status_json(DialogueStatus value) {
+  auto available = value.usage.has_value();
+  return {{"event", "status"},
+          {"activity", std::move(value.activity)},
+          {"active_turns", value.active_turns},
+          {"endpoint", value.endpoint ? Json(std::move(*value.endpoint)) : Json(nullptr)},
+          {"effort", value.effort ? Json(std::move(*value.effort)) : Json(nullptr)},
+          {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
+          {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
+          {"usage", usage_json(std::move(value.usage))},
+          {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
+}
+// This consumer registers only the exact outstanding native receipt fd.
+// Stack ABI pointers are scoped to uv_run and physically joined by uv_close.
+Json identity_response(identity::ServiceReply value) {
+  auto failure = [](identity::StorageReply status) {
+    return Json{{"type", "response"},
+                {"ok", false},
+                {"error",
+                 {{"kind", "sidecar"},
+                  {"message", "Native identity configuration refused"},
+                  {"details",
+                   {{"storage_code", static_cast<int>(status.code)},
+                    {"sqlite_code", status.sqlite_code},
+                    {"cleanup_code", status.cleanup_code},
+                    {"extent", static_cast<int>(status.extent)}}}}}};
+  };
+  if(!value.storage) return failure(std::move(value.storage));
+  auto representation_failure = [] {
+    // The projection may already have been refreshed. Do not label loss
+    // of an unrepresentable response as a failed or rolled-back refresh.
+    return Json{{"type", "response"},
+                {"ok", false},
+                {"error",
+                 {{"kind", "sidecar"},
+                  {"message", "Native identity projection is available but its response cannot be represented"},
+                  {"details", {{"projection_available", true}, {"prompt_activation", "next_committed_compact_epoch"}}}}}};
+  };
+  auto snapshot = identity::snapshot_json(std::move(value.snapshot));
+  if(!snapshot) return representation_failure();
+  auto parsed = ir::parse_json(*snapshot);
+  auto* state = std::get_if<Json>(&parsed);
+  // The existing MessagePack RPC cannot represent arbitrary JSON integers
+  // beyond its int64/uint64 domain. Refuse rather than lose precision.
+  if(!state || !state->is_object()) return representation_failure();
+  return {{"type", "response"},
+          {"ok", true},
+          {"result",
+           {{"status", "ok"},
+            {"activation", "live"},
+            {"refresh_scope", "resident_projection"},
+            {"startup_pinned_fields", Json::array()},
+            {"compact_pinned_fields", {"display_name", "core_policy", "language", "tone", "vibe", "preferences"}},
+            {"prompt_activation", "next_committed_compact_epoch"},
+            {"state", std::move(*state)}}}};
+}
+Json configuration_response(ConfigurationReply reply) {
+  if(auto* failure = std::get_if<configuration::Fault>(&reply))
+    return {{"type", "response"},
+            {"ok", false},
+            {"error",
+             {{"kind", "sidecar"},
+              {"message", "Native configuration route refused"},
+              {"details",
+               {{"stage", static_cast<int>(failure->stage)},
+                {"module_code", static_cast<int>(failure->module)},
+                {"port_code", static_cast<int>(failure->port)}}}}}};
+
+  if(auto* identity_value = std::get_if<identity::ServiceReply>(&reply)) return identity_response(std::move(*identity_value));
+  if(auto* failure = std::get_if<identity::ReadFailure>(&reply)) {
+    Json details{{"transport_code", static_cast<int>(failure->transport.code)},
+                 {"system", failure->transport.system},
+                 {"cleanup", failure->transport.cleanup},
+                 {"physical_joined", failure->joined.has_value()}};
+    if(failure->joined) {
+      details["storage_code"] = static_cast<int>(failure->joined->code);
+      details["sqlite_code"] = failure->joined->sqlite_code;
+      details["storage_cleanup"] = failure->joined->cleanup_code;
+    }
+    return {{"type", "response"},
+            {"ok", false},
+            {"error", {{"kind", "sidecar"}, {"message", "Native identity lane receipt failed"}, {"details", std::move(details)}}}};
+  }
+  if(auto* cache = std::get_if<m::cache_configuration::Receipt>(&reply)) {
+    auto failure = [&](std::string_view message) -> Json {
+      return {{"type", "response"},
+              {"ok", false},
+              {"error",
+               {{"kind", "sidecar"},
+                {"message", message},
+                {"details",
+                 {{"storage_code", static_cast<int>(cache->storage.code)},
+                  {"sqlite_code", cache->storage.sqlite_code},
+                  {"cleanup_code", cache->storage.cleanup_code},
+                  {"extent", static_cast<int>(cache->storage.extent)}}}}}};
+    };
+    if(!cache->storage || !cache->current) return failure("Native cache configuration refused");
+    auto view = std::move(*cache->current);
+    auto number = [](std::string text) -> std::optional<std::uint64_t> {
+      std::uint64_t result{};
+      auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
+      if(parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
+      return result;
+    };
+    auto lead = number(std::move(view.lead_seconds)), minimum = number(std::move(view.min_prefix_tokens));
+    if(!lead || !minimum) return failure("Cache configuration values exceed local presentation range");
+    return {{"type", "response"},
+            {"ok", true},
+            {"result",
+             {{"status", "ok"},
+              {"activation", "on_start"},
+              {"state",
+               {{"mode", view.mode == m::cache_configuration::Mode::keep_alive ? "keep-alive" : "reminder"},
+                {"enabled", view.enabled},
+                {"lead_seconds", *lead},
+                {"min_prefix_tokens", *minimum}}},
+              {"timer_owner", "not_mounted"}}}};
+  }
+  if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply)) {
+    namespace l3 = memory::l3_inventory;
+    auto refused = [](std::string message, Json details) -> Json {
+      return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", std::move(message)}, {"details", std::move(details)}}}};
+    };
+    if(auto* failure = std::get_if<l3::InspectionFailure>(&inspection->outcome))
+      return refused("Native memory inventory lane receipt failed", {{"transport_code", static_cast<int>(failure->transport.code)},
+                                                                     {"system", failure->transport.system},
+                                                                     {"cleanup", failure->transport.cleanup},
+                                                                     {"physical_joined", failure->joined.has_value()}});
+    auto outcome = std::get<l3::Outcome>(std::move(inspection->outcome));
+    if(auto* fault = std::get_if<l3::Fault>(&outcome))
+      return refused("Native memory inventory refused",
+                     {{"stage", static_cast<int>(fault->stage)}, {"system", fault->system}, {"sqlite", fault->sqlite}, {"cleanup", fault->cleanup}});
+    // This graph owns storage, not an embedding plugin instance. Never
+    // invent health, a mounted provider, or an active model tool route.
+    Json state;
+    if(inspection->query == ConfigurationQuery::memory_providers) {
+      if(!std::holds_alternative<l3::ProviderSnapshot>(outcome)) return refused("Native memory receipt kind mismatch", Json::object());
+      state = {{"active_provider_id", nullptr},
+               {"committed_provider_id", "sqlite_vec_l3"},
+               {"items", Json::array({Json{{"provider_id", "sqlite_vec_l3"}, {"mounted", false}}})}};
+    } else {
+      auto* value = std::get_if<l3::Snapshot>(&outcome);
+      if(!value) return refused("Native memory receipt kind mismatch", Json::object());
+      auto snapshot = std::move(*value);
+      auto migration = ir::parse_json(snapshot.migration);
+      auto* view = std::get_if<Json>(&migration);
+      if(!view || !view->is_object()) return refused("Memory migration diagnostics exceed local presentation range", Json::object());
+      state = {{"provider_id", "sqlite_vec_l3"},
+               {"mounted", false},
+               {"read_only", true},
+               {"source", "resident_storage"},
+               {"generation_id", std::move(snapshot.generation)},
+               {"embedding_identity", memory_presentation::embedding_identity(std::move(snapshot.embedding_identity))},
+               {"inventory", memory_presentation::inventory(std::move(snapshot.counts))},
+               {"migration", std::move(*view)}};
+    }
+    return {{"type", "response"}, {"ok", true}, {"result", {{"status", "ok"}, {"activation", "live"}, {"state", std::move(state)}}}};
+  }
+  if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
+    if(status->code != execution::GateCode::ok)
+      return {{"type", "response"},
+              {"ok", false},
+              {"error",
+               {{"kind", "sidecar"},
+                {"message", "Native control catalogue unavailable"},
+                {"details", {{"code", static_cast<int>(status->code)}, {"generation", status->generation}}}}}};
+    auto count = status->commands.size();
+    return {{"type", "response"},
+            {"ok", true},
+            {"result",
+             {{"status", "ok"},
+              {"activation", "live"},
+              {"state",
+               {{"command_count", count},
+                {"alias_count", status->alias_count},
+                {"commands", std::move(status->commands)},
+                {"source", "resident_control_registry"}}}}}};
+  }
+  return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", "Native configuration owner unavailable"}}}};
+}
+bool turn_result(EventSink const& output, DialogueTurn value) {
+  if(value.transient) {
+    const bool clean = !value.cleanup && !value.persistence && !value.outstanding_stream && !value.memory_closed && !value.checkpoint;
+    if(clean && value.cancelled && !value.failure && (value.joined || value.extent == m::Extent::not_submitted))
+      return output(DisplayKind::interrupted, {{"event", "side_interrupted"}, {"extent", static_cast<int>(value.extent)}});
+    if(clean && !value.failure && !value.cancelled && value.joined && value.response && value.extent == m::Extent::submitted) {
+      std::string text;
+      for(auto const& part : value.response->message.parts)
+        if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
+      return output(DisplayKind::reply, {{"event", "side_reply"}, {"text", std::move(text)}, {"checkpoint", nullptr}});
+    }
+    auto reported = output(DisplayKind::failure, {{"event", "side_failed"},
+                                                  {"extent", static_cast<int>(value.extent)},
+                                                  {"cancelled", value.cancelled},
+                                                  {"failure", fault_json(value.failure)},
+                                                  {"cleanup", fault_json(value.cleanup)}});
+    return reported && clean;
+  }
+  if(value.cancelled && !value.failure && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint &&
+     (value.joined || value.extent == m::Extent::not_submitted))
+    return output(DisplayKind::interrupted,
+                  {{"event", "turn_interrupted"}, {"extent", static_cast<int>(value.extent)}, {"checkpoint", value.checkpoint->sequence}});
+  if(value.failure || value.cleanup || value.persistence || value.cancelled || !value.memory_closed || !value.joined || value.outstanding_stream ||
+     !value.checkpoint || !value.response || !value.history_accepted || value.extent != m::Extent::submitted) {
+    auto reported =
+        output(DisplayKind::failure, {{"event", "turn_failed"},
+                                      {"extent", static_cast<int>(value.extent)},
+                                      {"cancelled", value.cancelled},
+                                      {"history_accepted", value.history_accepted},
+                                      {"failure", fault_json(value.failure)},
+                                      {"cleanup", fault_json(value.cleanup)},
+                                      {"persistence", fault_json(value.persistence)},
+                                      {"accounting_code", value.accounting_failure ? Json(static_cast<int>(*value.accounting_failure)) : Json(nullptr)},
+                                      {"checkpoint", value.checkpoint ? Json(value.checkpoint->sequence) : Json(nullptr)}});
+    return reported && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint.has_value();
+  }
+  std::string text;
+  for(auto const& part : value.response->message.parts)
+    if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
+  return output(DisplayKind::reply, {{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
+}
+bool compact_result(EventSink const& output, DialogueCompactReport value) {
+  auto sequence =
+      value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
+  bool complete = compact_complete(value);
+  Json event{{"event", complete ? "compacted" : "compact_failed"},
+             {"checkpoint", std::move(sequence)},
+             {"installed", value.installed},
+             {"extent", static_cast<int>(value.extent)},
+             {"ready", value.ready}};
+  if(value.opaque_joins) event["opaque_joins"] = value.opaque_joins;
+  if(!complete) {
+    if(value.opaque_refusal) {
+      event["opaque_refusal"] = {{"action", static_cast<int>(value.opaque_refusal->action)},
+                                 {"target", value.opaque_refusal->target},
+                                 {"diagnostic", value.opaque_refusal->diagnostic}};
+    }
+    if(value.opaque_budget) event["opaque_budget_code"] = static_cast<int>(value.opaque_budget->code);
+    if(value.opaque_settlement) event["opaque_settlement"] = static_cast<int>(*value.opaque_settlement);
+    if(value.outstanding_attempt) event["opaque_unsettled"] = true;
+    event["failure"] = fault_json(value.failure);
+    event["cleanup"] = fault_json(value.cleanup);
+    if(value.accounting_failure) event["accounting_code"] = static_cast<int>(*value.accounting_failure);
+    if(value.candidate_failure) event["candidate_code"] = static_cast<int>(value.candidate_failure->code);
+    if(value.stage && value.stage->storage) {
+      event["archive_code"] = static_cast<int>(value.stage->storage->code);
+      event["archive_extent"] = static_cast<int>(value.stage->storage->extent);
+    }
+    if(value.reconciliation && value.reconciliation->archive) {
+      event["reconciliation_stage"] = static_cast<int>(value.reconciliation->archive->stage);
+      event["reconciliation_code"] = static_cast<int>(value.reconciliation->archive->receipt.code);
+      event["reconciliation_extent"] = static_cast<int>(value.reconciliation->archive->receipt.extent);
+    }
+  }
+  return output(complete ? DisplayKind::control : DisplayKind::failure, std::move(event)) && value.ready;
+}
+bool handoff_result(EventSink const& output, DialogueHandoffReport value) {
+  auto checkpoint = value.compact && value.compact->checkpoint && value.compact->checkpoint->transport.ok() && value.compact->checkpoint->reply.failure.ok()
+                        ? Json(value.compact->checkpoint->reply.sequence)
+                        : Json(nullptr);
+  auto* selection = value.selection ? &*value.selection : nullptr;
+  if(value.ready && !value.failure && selection && selection->code == m::HostSelectionCode::ok && selection->settings_committed && selection->published &&
+     selection->setting.view && checkpoint.is_number())
+    return output(DisplayKind::control, {{"event", "selected"},
+                                         {"endpoint", selection->setting.view->active.value_or("")},
+                                         {"effort", selection->setting.view->effort},
+                                         {"compact_checkpoint", std::move(checkpoint)}});
+  Json result{{"event", "handoff_failed"}, {"ready", value.ready}, {"compact_checkpoint", std::move(checkpoint)}, {"failure", fault_json(value.failure)}};
+  if(value.compact) {
+    result["compact_installed"] = value.compact->installed;
+    result["compact_extent"] = static_cast<int>(value.compact->extent);
+    result["compact_failure"] = fault_json(value.compact->failure);
+    result["compact_cleanup"] = fault_json(value.compact->cleanup);
+    if(value.compact->candidate_failure) result["candidate_code"] = static_cast<int>(value.compact->candidate_failure->code);
+  }
+  if(value.reassessment && value.reassessment->assessment) result["still_requires_compact"] = value.reassessment->assessment->advice.compact_required;
+  if(selection) {
+    result["selection_code"] = static_cast<int>(selection->code);
+    result["settings_committed"] = selection->settings_committed;
+    result["settings_extent"] = static_cast<int>(selection->setting.storage.extent);
+  }
+  return output(DisplayKind::failure, std::move(result)) && value.ready;
+}
+bool reset_result(EventSink const& output, DialogueResetReport value) {
+  Json event{{"event", value.ready ? "reset" : "reset_failed"},
+             {"ready", value.ready},
+             {"published", value.published},
+             {"already_empty", value.already_empty},
+             {"checkpoint", value.checkpoint ? Json(*value.checkpoint) : Json(nullptr)}};
+  if(!value.ready) {
+    event["fault"] = fault_json(value.failure);
+    if(value.storage) {
+      auto& storage = *value.storage;
+      event["storage_phase"] = static_cast<int>(storage.phase);
+      event["source_guard"] = static_cast<int>(storage.source_guard.code);
+      event["source_release"] = static_cast<int>(storage.source_release.code);
+      event["target_guard"] = static_cast<int>(storage.target_guard.code);
+      event["target_release"] = static_cast<int>(storage.target_release.code);
+      if(storage.prior) event["prior_archive_code"] = static_cast<int>(storage.prior->receipt.code);
+      if(storage.staged) {
+        event["archive_stage_code"] = static_cast<int>(storage.staged->code);
+        event["archive_stage_extent"] = static_cast<int>(storage.staged->extent);
+      }
+      if(storage.targeted) {
+        event["archive_target_code"] = static_cast<int>(storage.targeted->code);
+        event["archive_target_extent"] = static_cast<int>(storage.targeted->extent);
+      }
+      if(storage.saved) {
+        event["save_code"] = static_cast<int>(storage.saved->failure.code);
+        event["save_extent"] = static_cast<int>(storage.saved->failure.extent);
+      }
+      if(storage.reconciled) {
+        event["archive_code"] = static_cast<int>(storage.reconciled->receipt.code);
+        event["archive_stage"] = static_cast<int>(storage.reconciled->stage);
+        event["archive_extent"] = static_cast<int>(storage.reconciled->receipt.extent);
+      }
+    }
+  }
+  return output(value.ready ? DisplayKind::control : DisplayKind::failure, std::move(event)) && value.ready;
+}
+// CLI presentation is deliberately separate from the typed human
+// session. No model/control admission or identity selection lives here.
+std::string_view refusal_name(HumanRefusal value) noexcept {
+  switch(value) {
+  case HumanRefusal::unknown_command:
+    return "unknown_command";
+  case HumanRefusal::no_confirmation:
+    return "no_confirmation";
+  case HumanRefusal::identity_profile:
+    return "identity_profile";
+  case HumanRefusal::effort:
+    return "effort";
+  case HumanRefusal::unknown_endpoint:
+    return "unknown_endpoint";
+  case HumanRefusal::switch_advice:
+    return "switch_advice";
+  case HumanRefusal::no_active_model:
+    return "no_active_model";
+  }
+  std::terminate();
+}
+std::string_view error_stage(HumanError value) noexcept {
+  switch(value) {
+  case HumanError::status:
+    return "status";
+  case HumanError::not_ready:
+    return "control_routes";
+  case HumanError::invalid_input:
+    return "stdin";
+  case HumanError::timestamp:
+    return "timestamp";
+  case HumanError::handoff_prepare:
+    return "handoff_prepare";
+  case HumanError::selection_wait:
+    return "selection_wait";
+  case HumanError::selection_commit:
+    return "selection_commit";
+  case HumanError::compact_prepare:
+    return "compact_prepare";
+  case HumanError::compact_wait:
+    return "compact_wait";
+  case HumanError::compact_result:
+    return "compact";
+  case HumanError::effort_read:
+    return "effort_read";
+  case HumanError::catalogue_view:
+    return "catalogue_view";
+  case HumanError::epoch:
+    return "epoch";
+  case HumanError::fixed_prompt:
+    return "fixed_prompt";
+  case HumanError::turn_prepare:
+    return "turn_prepare";
+  case HumanError::turn_wait:
+    return "turn_wait";
+  case HumanError::turn:
+    return "turn";
+  case HumanError::reset_prepare:
+    return "reset_prepare";
+  case HumanError::reset_wait:
+    return "reset_wait";
+  case HumanError::refresh_wait:
+    return "refresh_wait";
+  case HumanError::pending_control:
+    return "pending_control";
+  }
+  std::terminate();
+}
+DisplayResult rendered(bool ok) noexcept { return ok ? DisplayResult::more : DisplayResult::failed; }
+bool render_control_fault(EventSink const& output, HumanControlEvidence const& evidence) {
+  return !evidence.fault || output(DisplayKind::failure, {{"event", "control_fault"}, {"fault", fault_json(*evidence.fault)}});
+}
+DisplayResult present(EventSink const& output, HumanReply value) {
+  return std::visit(
+      [&output](auto item) -> DisplayResult {
+        using T = decltype(item);
+        if constexpr(std::is_same_v<T, HumanEmpty>) return DisplayResult::more;
+        else if constexpr(std::is_same_v<T, HumanQuit>) return DisplayResult::quit;
+        else if constexpr(std::is_same_v<T, DialogueStatus>) return rendered(output(DisplayKind::control, status_json(std::move(item))));
+        else if constexpr(std::is_same_v<T, HumanCommandCatalog>) {
+          Json commands = Json::array();
+          for(auto& command : item.commands)
+            commands.push_back({{"name", std::move(command.name)}, {"usage", std::move(command.usage)}, {"description", std::move(command.description)}});
+          return rendered(output(DisplayKind::control, {{"event", "control_panel"}, {"commands", std::move(commands)}}));
+        } else if constexpr(std::is_same_v<T, HumanInterruptIdle>)
+          return rendered(output(DisplayKind::control, {{"event", "interrupt_idle"}, {"message", "No active turn to interrupt."}}));
+        else if constexpr(std::is_same_v<T, HumanRefused>) {
+          Json refusal{{"event", "refused"}, {"reason", refusal_name(item.reason)}};
+          if(item.reason == HumanRefusal::no_active_model) refusal["message"] = "No active model. Select one with /model.";
+          if(item.identity) {
+            Json facts{{"invalid_profile", item.identity->invalid_profile}};
+            if(item.identity->storage) facts["storage_code"] = static_cast<int>(*item.identity->storage);
+            if(item.identity->extent) facts["storage_extent"] = static_cast<int>(*item.identity->extent);
+            if(item.identity->sqlite) facts["sqlite_code"] = item.identity->sqlite;
+            if(item.identity->cleanup) facts["cleanup_code"] = item.identity->cleanup;
+            if(item.identity->transport) {
+              auto failure = *item.identity->transport;
+              facts["transport"] = {{"code", static_cast<int>(failure.code)},
+                                    {"extent", static_cast<int>(failure.extent)},
+                                    {"system", failure.system},
+                                    {"cleanup", failure.cleanup}};
+            }
+            refusal["identity"] = std::move(facts);
+          }
+          return rendered(render_control_fault(output, item.evidence) && output(DisplayKind::failure, std::move(refusal)));
+        } else if constexpr(std::is_same_v<T, HumanFailed>) {
+          if(item.stage != HumanError::selection_commit && !render_control_fault(output, item.control)) return DisplayResult::failed;
+          Json failure{{"event", "error"}, {"stage", error_stage(item.stage)}};
+          if(item.fault) failure["fault"] = fault_json(item.fault);
+          if(item.pending) failure["pending_code"] = static_cast<unsigned>(*item.pending);
+          output(DisplayKind::failure, std::move(failure));
+          return DisplayResult::failed;
+        } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
+          return rendered(output(DisplayKind::failure, {{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
+        } else if constexpr(std::is_same_v<T, HumanResetOffered>) {
+          return rendered(output(DisplayKind::reset_offer, {{"event", "reset_confirmation"},
+                                                            {"request_id", item.request_id},
+                                                            {"checkpoint", item.sequence},
+                                                            {"expires_in", 60},
+                                                            {"confirm", "/reset confirm " + item.request_id},
+                                                            {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
+        } else if constexpr(std::is_same_v<T, HumanResetRefused>) {
+          return rendered(output(DisplayKind::failure, {{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
+        } else if constexpr(std::is_same_v<T, HumanRefreshSourceRefused>) {
+          return rendered(output(DisplayKind::failure, {{"event", "model_refresh_refused"}, {"source_code", static_cast<int>(item.reason)}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueRefreshReceipt>) {
+          Json event{{"event", item.code == m::HostCatalogueRefreshCode::ok ? "model_refreshed" : "model_refresh_failed"},
+                     {"code", static_cast<int>(item.code)},
+                     {"generation", item.generation},
+                     {"ready", item.ready},
+                     {"published", item.published}};
+          if(item.catalogue) {
+            if(auto* published = std::get_if<m::HostCatalogReceipt>(&*item.catalogue)) {
+              event["catalogue_code"] = static_cast<int>(published->code);
+              event["added"] = std::move(published->added);
+              event["removed"] = std::move(published->removed);
+              event["refused"] = std::move(published->refused);
+              event["transports_retired"] = published->transports_retired;
+              event["keepalive_cleared"] = published->keepalive_cleared;
+              if(published->failure) {
+                event["effect_kind"] = static_cast<int>(published->failure->kind);
+                event["effect_extent"] = static_cast<int>(published->failure->extent);
+              }
+            } else if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(&*item.catalogue)) {
+              event["policy_code"] = static_cast<int>(refused->code);
+              event["diagnostic"] = std::move(refused->diagnostic);
+              event["field"] = static_cast<int>(refused->field);
+              event["refused"] = std::move(refused->refused);
+            }
+          }
+          if(item.storage) {
+            event["storage_code"] = static_cast<int>(item.storage->code);
+            event["storage_extent"] = static_cast<int>(item.storage->extent);
+            event["storage_system"] = item.storage->sqlite_code;
+            event["storage_cleanup"] = item.storage->cleanup_code;
+          }
+          if(item.selection) {
+            event["endpoint"] = item.selection->active.value_or("");
+            event["effort"] = item.selection->effort;
+          }
+          return rendered(output(item.code == m::HostCatalogueRefreshCode::ok ? DisplayKind::control : DisplayKind::failure, std::move(event)) && item.ready);
+        } else if constexpr(std::is_same_v<T, HumanAdvice>) {
+          auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
+          if(!result || !result->assessment) return DisplayResult::failed;
+          Json advice{{"event", "advice"},
+                      {"confirmable", item.direct},
+                      {"compact_required", result->assessment->advice.compact_required},
+                      {"fixed_fits", result->assessment->advice.fixed_fits}};
+          if(item.compact) advice["compact_confirmable"] = true;
+          return rendered(output(DisplayKind::model_advice, std::move(advice)));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReadReceipt>) {
+          Json entries = Json::array();
+          for(auto const& entry : item.entries)
+            entries.push_back({{"endpoint", entry.endpoint}, {"levels", entry.levels}, {"level", entry.effective.value_or("")}, {"updates", entry.updates}});
+          return rendered(output(DisplayKind::control, {{"event", "effort_view"}, {"entries", std::move(entries)}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReceipt>) {
+          return rendered(output(DisplayKind::control, {{"event", "effort"}, {"level", item.setting.view->effort}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueViewReceipt>) {
+          Json entries = Json::array();
+          for(auto const& entry : item.entries) entries.push_back({{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}});
+          return rendered(output(DisplayKind::control, {{"event", "models"}, {"entries", std::move(entries)}, {"selected", item.selected.value_or("")}}));
+        } else if constexpr(std::is_same_v<T, m::HostSelectionReceipt>) {
+          return rendered(output(DisplayKind::control,
+                                 {{"event", "selected"}, {"endpoint", item.setting.view->active.value_or("")}, {"effort", item.setting.view->effort}}));
+        } else if constexpr(std::is_same_v<T, DialogueCompactReport>) return rendered(compact_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueHandoffReport>) return rendered(handoff_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueTurn>) return rendered(turn_result(output, std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueResetReport>) return rendered(reset_result(output, std::move(item)));
+      },
+      std::move(value));
+}
+// Adapt presentation only. Native receipts and admission stay exactly
+// the same for stdin and local TTY; the socket protocol sees no owner metadata.
+std::vector<Json> socket_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
+  std::vector<Json> frames;
+  bool failed = result == DisplayResult::failed, generated = false, interrupted = false;
+  Json diagnostics = Json::array();
+  for(auto& item : events) {
+    auto& event = item.body;
+    auto kind = item.kind;
+    if(kind == DisplayKind::reply) {
+      generated = true;
+      auto text = std::move(event["text"].get_ref<std::string&>());
+      if(!text.starts_with(prefix)) {
+        failed = true;
+        diagnostics.push_back({{"event", "presentation_prefix_mismatch"}});
+      } else if(text.size() > prefix.size()) {
+        text.erase(0, prefix.size());
+        frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+      }
+      prefix.clear();
+    } else if(kind == DisplayKind::reset_offer) {
+      frames.push_back({{"type", "text_delta"}, {"text", event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()}});
+    } else if(kind == DisplayKind::model_advice) {
+      auto text = event.dump();
+      if(event.value("confirmable", false) || event.value("compact_confirmable", false)) text += "\nConfirm with /confirm.";
+      frames.push_back({{"type", "text_delta"}, {"text", std::move(text)}});
+    } else if(kind == DisplayKind::interrupted) {
+      // The historical TTY protocol ends a clean interruption with
+      // llm_error + llm_done(interrupted), never with a successful stop.
+      interrupted = true;
+      prefix.clear();
+      frames.push_back({{"type", "llm_error"}, {"error_text", "interrupted"}});
+    } else if(kind == DisplayKind::failure) {
+      failed = true;
+      diagnostics.push_back(std::move(event));
+    } else {
+      frames.push_back({{"type", "text_delta"}, {"text", event.dump()}});
+    }
+  }
+  if(!prefix.empty() && !failed) {
+    failed = true;
+    diagnostics.push_back({{"event", "presentation_without_terminal"}});
+  }
+  if(failed)
+    frames.push_back(
+        {{"type", "error"}, {"finish_reason", "error"}, {"error_text", diagnostics.empty() ? "Native human request failed." : diagnostics.dump()}});
+  else frames.push_back({{"type", generated || interrupted ? "llm_done" : "done"}, {"finish_reason", interrupted ? "interrupted" : "stop"}});
+  return frames;
+}
+int startup_error(HumanStartupFailure failure, DiagnosticSink const& output) {
+  using Stage = HumanStartupStage;
+  static constexpr std::string_view stages[] = {"root",
+                                                "root_lock",
+                                                "database",
+                                                "deployment",
+                                                "configuration",
+                                                "identity",
+                                                "identity_profile",
+                                                "key",
+                                                "restore_wait",
+                                                "restore",
+                                                "epoch",
+                                                "secret_store",
+                                                "settings",
+                                                "catalogue",
+                                                "timestamp",
+                                                "selection",
+                                                "control_routes",
+                                                "endpoint_migration",
+                                                "memory_inspection",
+                                                "configuration_directory"};
+  Json diagnostic{{"event", "error"}, {"stage", stages[static_cast<unsigned>(failure.stage)]}};
+  if(auto* route = std::get_if<configuration::Fault>(&failure.evidence)) {
+    diagnostic["configuration_stage"] = static_cast<int>(route->stage);
+    diagnostic["module_code"] = static_cast<int>(route->module);
+    diagnostic["port_code"] = static_cast<int>(route->port);
+  } else if(auto* lock = std::get_if<RuntimeLeaseFailure>(&failure.evidence)) {
+    diagnostic["lease_code"] = static_cast<int>(lock->code);
+    diagnostic["system"] = lock->system;
+    diagnostic["directory_cleanup"] = lock->directory_cleanup;
+    diagnostic["package_cleanup"] = lock->cleanup.package;
+    diagnostic["root_cleanup"] = lock->cleanup.root;
+  } else if(auto* bundle = std::get_if<BundleFailure>(&failure.evidence)) {
+    diagnostic["bundle_code"] = static_cast<int>(bundle->code);
+    diagnostic["system"] = bundle->system;
+    diagnostic["image"] = std::move(bundle->identity);
+    diagnostic["image_cleanup"] = bundle->image_cleanup;
+    diagnostic["directory_cleanup"] = bundle->directory_cleanup;
+  } else if(auto* migration = std::get_if<EndpointMigrationFenceFailure>(&failure.evidence)) {
+    diagnostic["migration_code"] = static_cast<int>(migration->code);
+    diagnostic["system"] = migration->system;
+  } else if(auto* cfg = std::get_if<config::DialogueConfigFailure>(&failure.evidence)) {
+    Json fields = Json::array();
+    for(auto const& item : cfg->diagnostics) fields.push_back({{"field", item.field}, {"code", static_cast<int>(item.code)}});
+    diagnostic["config_code"] = static_cast<int>(cfg->code);
+    diagnostic["load_code"] = static_cast<int>(cfg->source);
+    diagnostic["line"] = cfg->line;
+    diagnostic["column"] = cfg->column;
+    diagnostic["fields"] = std::move(fields);
+  } else if(auto* fault = std::get_if<DialogueFault>(&failure.evidence)) {
+    if(failure.stage == Stage::settings || failure.stage == Stage::selection) output({{"event", "control_fault"}, {"fault", fault_json(*fault)}});
+    else diagnostic["fault"] = fault_json(*fault);
+  } else if(auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&failure.evidence)) {
+    if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(catalogue)) {
+      diagnostic["policy_code"] = static_cast<int>(refused->code);
+      diagnostic["diagnostic"] = refused->diagnostic;
+      diagnostic["refused"] = refused->refused;
+      diagnostic["field"] = static_cast<int>(refused->field);
+    } else if(auto* published = std::get_if<m::HostCatalogReceipt>(catalogue)) {
+      diagnostic["catalogue_code"] = static_cast<int>(published->code);
+      diagnostic["refused"] = published->refused;
+    }
+  }
+  output(std::move(diagnostic));
+  if(failure.cleanup.configuration_directory) {
+    auto route = *failure.cleanup.configuration_directory;
+    output({{"event", "error"},
+            {"stage", "configuration_close"},
+            {"configuration_stage", static_cast<int>(route.stage)},
+            {"module_code", static_cast<int>(route.module)},
+            {"port_code", static_cast<int>(route.port)}});
+  }
+  if(!failure.cleanup.controls_closed) output({{"event", "error"}, {"stage", "control_close"}});
+  if(!failure.cleanup.lease.ok())
+    output({{"event", "error"}, {"stage", "lease_close"}, {"package_cleanup", failure.cleanup.lease.package}, {"root_cleanup", failure.cleanup.lease.root}});
+  if(!failure.cleanup.memory_inspection.ok())
+    output({{"event", "error"},
+            {"stage", "memory_inspection_close"},
+            {"system", failure.cleanup.memory_inspection.system},
+            {"cleanup", failure.cleanup.memory_inspection.cleanup}});
+  if(!failure.cleanup.dialogue.closed) output({{"event", "error"}, {"stage", "close"}, {"fault", fault_json(failure.cleanup.dialogue.failure)}});
+  return 1;
+}
+}
