@@ -10,5 +10,6 @@ namespace pal::native_v1::bootstrap {
 enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_failed };
 [[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
                                                         channel::LocalMountMode mode = channel::LocalMountMode::recovery, ExternalChannelFactory factory = {},
-                                                        std::optional<LanguageComposition> language = {});
+                                                        std::optional<LanguageComposition> language = {},
+                                                        std::unique_ptr<LanguagePortFactory> installed_ports = {});
 }

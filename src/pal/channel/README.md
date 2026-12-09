@@ -357,3 +357,12 @@ state; no legacy approval store is mounted. The physical mapping is
 published only after presentation receipts, refuses old revisions and
 foreign actors even within a paired group, and is recreated from the
 durable review on explicit reopen after retirement.
+
+The common independent Resident can derive the cold physical language
+registry from the actual installed `native_physical` declarations
+under its runtime/package lease. This removes the requirement to
+hand-maintain an additional registry JSON for installed Channel and
+Memory facades. The explicit language image interpreter/import roots
+are supplied separately, and the actual configured endpoint selection
+still checks the matching provider identity. The public full-resident
+activation gate is not implied by this composition.

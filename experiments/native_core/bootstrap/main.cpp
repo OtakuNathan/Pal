@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef PAL_NATIVE_COLD_RESTORE
 namespace pal::native_v1::bootstrap {
@@ -66,7 +67,8 @@ int inspect_plugin_roster(std::string root);
 namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language = {});
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language = {},
+                        std::optional<std::string> installed_python = {}, std::vector<std::string> installed_paths = {});
 #endif
 }
 #endif
@@ -115,7 +117,7 @@ constexpr char usage[] =
     "       pal-native dialogue-resident-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
     "       pal-native dialogue-configured-socket --runtime-root <private-directory> [--deployment <manifest.json>]"
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
-    " [--language-adapters <registry.json>]"
+    " [--language-adapters <registry.json> | --installed-language-python <python> --installed-language-path <directory> ...]"
 #endif
     "\n"
 #endif
@@ -204,12 +206,13 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
 #endif
 #ifdef PAL_NATIVE_COMMON_TEXT
-  if(argc >= 4 && argc <= 8 && argc % 2 == 0 &&
+  if(argc >= 4 && argc <= 138 && argc % 2 == 0 &&
      (std::string_view(argv[1]) == "dialogue-resident-socket" || std::string_view(argv[1]) == "dialogue-configured-socket") &&
      std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
     auto mode = std::string_view(argv[1]) == "dialogue-configured-socket" ? pal::native_v1::channel::LocalMountMode::configured
                                                                           : pal::native_v1::channel::LocalMountMode::recovery;
-    std::optional<std::string> deployment, language;
+    std::optional<std::string> deployment, language, installed_python;
+    std::vector<std::string> installed_paths;
     bool valid = true;
     for(int index = 4; index < argc; index += 2) {
       auto option = std::string_view(argv[index]);
@@ -219,14 +222,22 @@ int main(int argc, char** argv) {
       }
       if(option == "--deployment" && !deployment) deployment = argv[index + 1];
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
-      else if(option == "--language-adapters" && !language && mode == pal::native_v1::channel::LocalMountMode::configured) language = argv[index + 1];
+      else if(option == "--language-adapters" && !language && !installed_python && installed_paths.empty() &&
+              mode == pal::native_v1::channel::LocalMountMode::configured)
+        language = argv[index + 1];
+      else if(option == "--installed-language-python" && !installed_python && !language && mode == pal::native_v1::channel::LocalMountMode::configured)
+        installed_python = argv[index + 1];
+      else if(option == "--installed-language-path" && !language && installed_paths.size() < 64 && mode == pal::native_v1::channel::LocalMountMode::configured)
+        installed_paths.emplace_back(argv[index + 1]);
 #endif
       else {
         valid = false;
         break;
       }
     }
-    if(valid) return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::move(deployment), mode, std::move(language));
+    if(valid && (bool(installed_python) == !installed_paths.empty()))
+      return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::move(deployment), mode, std::move(language), std::move(installed_python),
+                                                            std::move(installed_paths));
   }
 #endif
 #ifdef PAL_NATIVE_DIALOGUE

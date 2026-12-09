@@ -17,7 +17,7 @@ from pal.channel.native_physical_provider import PhysicalBinding
 from pal.channel.native_physical_queue import NativePhysicalQueue, SLEEP_NOTICE_TEXT, SLEEP_NOTICE_EXTENT
 from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
-from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _native_image_args
+from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _native_image_args, _installed_language_args
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
@@ -34,7 +34,7 @@ def _endpoint_row(db):
         return connection.execute("SELECT * FROM channel_endpoints").fetchall()
 
 
-def _installed_run(tmp_path, root, mode):
+def _installed_run(tmp_path, root, mode, *, derived=False):
     checkout = Path(__file__).resolve().parents[3]
     installed = root / "channel/providers/telegram"
     shutil.copytree(checkout / "providers/telegram", installed, ignore=shutil.ignore_patterns("__pycache__"))
@@ -53,11 +53,12 @@ def _installed_run(tmp_path, root, mode):
     }))
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
-    return subprocess.run(_native_image_args(_build(), root, registry),
+    args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
+    return subprocess.run(args,
         capture_output=True, text=True, env=env, timeout=35)
 
 
-@pytest.mark.parametrize("mode", ["normal", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
+@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
 def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     root = tmp_path / "runtime"
     url, seen = provider
@@ -66,7 +67,7 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     if mode == "image":
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
-    result = _installed_run(tmp_path, root, mode)
+    result = _installed_run(tmp_path, root, mode, derived=mode == "derived")
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     if mode == "startup-failure":
         assert result.returncode == 1 and not seen, (messages, result.stderr)
@@ -207,8 +208,8 @@ def test_native_telegram_does_not_retry_unknown_physical_submission(tmp_path, mo
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["review-reject", "review-edit"])
-def test_actual_installed_telegram_memory_review(tmp_path, provider, mode):
+@pytest.mark.parametrize("mode,derived", [("review-reject", False), ("review-edit", False), ("review-reject", True)])
+def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, derived):
     from tests.isolated_demo.developer.test_native_memory_review_control import _legacy, SEED, _rows, ORACLE_STEP
 
     root = tmp_path / "runtime"
@@ -222,16 +223,25 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode):
     seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
                         "ControlRoute(endpoint, 'telegram', {'chat_id':'100','user_id':'200','thread_id':'7'})")
     seed = seed.replace("'fixture-socket'", "'telegram-fixture'")
+    if derived:
+        seed = seed.replace("storage.initialize()", "storage.create_initial()").replace("fixture-memory", "sqlite_vec_l3")
+        manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        checkout = Path(__file__).resolve().parents[3]
+        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        ORACLE_STEP = ORACLE_STEP.replace("fixture-memory", "sqlite_vec_l3")
     seeded = _legacy(root, seed, "normal")
     batch = seeded["own"]["batch_id"]
     oracle = tmp_path / "oracle"
     (oracle / "memory").mkdir(parents=True)
     with sqlite3.connect(root / "memory/archive.sqlite3") as source, sqlite3.connect(oracle / "memory/archive.sqlite3") as target:
         source.backup(target)
-    result = _installed_run(tmp_path, root, mode)
+    result = _installed_run(tmp_path, root, mode, derived=derived)
     assert result.returncode == 0, (result.stdout, result.stderr)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert events[-1]["event"] == "closed"
+    if derived:
+        assert next(item for item in events if item["event"] == "ready")["review_provider_bound"]
     assert len(seen) == 1 and "ordinary after Memory review" in json.dumps(seen[0])
     for private in ("private review", "Human edited title", "stale correction", "must not persist"):
         assert private not in json.dumps(seen[0])

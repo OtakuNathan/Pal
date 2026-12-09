@@ -67,6 +67,18 @@ def _native_image_args(build, root, registry):
             "--language-adapters", str(registry)]
 
 
+def _installed_language_args(build, root, extra_paths=()):
+    if not list(build.glob("libpal_native_python_channel_image.*")):
+        pytest.skip("optional physical language image build not supplied")
+    checkout = Path(__file__).resolve().parents[3]
+    paths = [*extra_paths, checkout / "src", checkout]
+    command = [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
+               "--installed-language-python", os.path.abspath(sys.executable)]
+    for path in paths:
+        command.extend(("--installed-language-path", str(path)))
+    return command
+
+
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])
@@ -588,7 +600,8 @@ def test_actual_installed_channel_provider_declaration(tmp_path, provider, mode,
         assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == original
 
 
-def test_disabled_installed_channel_provider_never_imported(tmp_path, provider):
+@pytest.mark.parametrize("derived", [False, True])
+def test_disabled_installed_channel_provider_never_imported(tmp_path, provider, derived):
     import asyncio
     from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
 
@@ -603,7 +616,7 @@ def test_disabled_installed_channel_provider_never_imported(tmp_path, provider):
     async def run():
         env = _edge_environment()
         env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
-        args = _native_image_args(_build(), root, registry)
+        args = _installed_language_args(_build(), root) if derived else _native_image_args(_build(), root, registry)
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--track-fds=yes", *args]
         proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,

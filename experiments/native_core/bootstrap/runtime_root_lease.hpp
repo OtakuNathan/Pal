@@ -36,6 +36,16 @@ public:
   RuntimeRootLease(RuntimeRootLease&&) noexcept = default;
   RuntimeRootLease& operator=(RuntimeRootLease&&) noexcept = default;
   [[nodiscard]] RuntimeLeaseCleanup close() noexcept { return {package_.close(), root_.close()}; }
+  [[nodiscard]] bool matches(std::string const& canonical_root) const noexcept {
+    struct stat held{}, named{}, lock{}, current{};
+    if(!root_.valid() || !package_.valid() || ::fstat(root_.get(), &held) || ::lstat(canonical_root.c_str(), &named) || !S_ISDIR(named.st_mode) ||
+       !same(held, named))
+      return false;
+    persistence::Descriptor folder(::openat(root_.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    auto exact = folder.valid() && !::fstat(package_.get(), &lock) && !::fstatat(folder.get(), ".runtime.lock", &current, AT_SYMLINK_NOFOLLOW) &&
+                 S_ISREG(current.st_mode) && same(lock, current);
+    return !folder.close() && exact;
+  }
   // A fresh scoped descriptor for cold storage preparation under this
   // exact root lease; no borrowed fd escapes the lease owner.
   [[nodiscard]] persistence::Descriptor directory() const noexcept {

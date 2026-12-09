@@ -573,8 +573,10 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
   return emit({{"event", "closed"}}) ? 0 : 1;
 }
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language) {
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language,
+                        std::optional<std::string> installed_python, std::vector<std::string> installed_paths) {
   std::optional<LanguageComposition> composition;
+  std::unique_ptr<LanguagePortFactory> installed_ports;
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
   if(language) {
     auto loaded = load_physical_language_registry(std::move(*language));
@@ -583,11 +585,21 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
       return 1;
     }
     composition.emplace(std::get<LanguageComposition>(std::move(loaded)));
+  } else if(installed_python) {
+    auto loaded = load_physical_language_ports({std::move(*installed_python), std::move(installed_paths)});
+    if(auto* fault = std::get_if<LanguageLoadCode>(&loaded)) {
+      emit({{"event", "error"}, {"stage", "installed_language_image"}, {"code", static_cast<int>(*fault)}});
+      return 1;
+    }
+    installed_ports = std::get<std::unique_ptr<LanguagePortFactory>>(std::move(loaded));
   }
 #else
-  if(language) return 2;
+  if(language || installed_python || !installed_paths.empty()) return 2;
 #endif
-  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition)) == ResidentBootstrapCode::clean ? 0 : 1;
+  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed_ports)) ==
+                 ResidentBootstrapCode::clean
+             ? 0
+             : 1;
 }
 #endif
 

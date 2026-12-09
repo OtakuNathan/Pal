@@ -559,19 +559,25 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 
 HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
                                          channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
-                                         channel::ExternalProviderSource source, bool review) {
+                                         channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted) {
   using Stage = HumanStartupStage;
   auto host = std::unique_ptr<HumanDialogueHost>(new HumanDialogueHost);
   auto& impl = *host->impl_;
   auto fail = [&](Stage stage, HumanStartupEvidence evidence = {}) -> HumanHostStartup {
     return HumanStartupFailure{stage, std::move(evidence), impl.close()};
   };
+  const bool preadmitted = admitted.has_value();
+  if(preadmitted) impl.guard = std::move(*admitted);
   std::error_code ec;
   root = std::filesystem::canonical(root, ec).string();
   if(ec || !std::filesystem::is_directory(root, ec) || ec) return fail(Stage::root);
-  auto lease = RuntimeRootLease::acquire(root);
-  if(auto* failure = std::get_if<RuntimeLeaseFailure>(&lease)) return fail(Stage::root_lock, std::move(*failure));
-  impl.guard = std::get<RuntimeRootLease>(std::move(lease));
+  if(preadmitted) {
+    if(!impl.guard.matches(root)) return fail(Stage::root_lock, RuntimeLeaseFailure{RuntimeLeaseCode::replaced, 0});
+  } else {
+    auto lease = RuntimeRootLease::acquire(root);
+    if(auto* failure = std::get_if<RuntimeLeaseFailure>(&lease)) return fail(Stage::root_lock, std::move(*failure));
+    impl.guard = std::get<RuntimeRootLease>(std::move(lease));
+  }
   if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);

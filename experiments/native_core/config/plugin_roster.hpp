@@ -12,11 +12,16 @@ struct RosterFault {
   int system{};
   std::uint32_t line{}, column{};
 };
+struct NativeMemoryManifest {
+  std::string provider, module;
+  bool index_refresh = false;
+};
 struct ManifestFacts {
   Source source;
   std::string id, module, version;
   bool enabled_default = true;
   std::vector<std::string> requires_plugins, requires_ports, channel_types;
+  std::optional<NativeMemoryManifest> native_memory{};
 };
 enum class EnabledSource { manifest_default, first_party_preference, installed_preference, retained_preference };
 struct RosterRow {

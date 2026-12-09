@@ -30,7 +30,7 @@ public:
     if(request.action == m::Action::close && !scope_.facet && !ports_) return {true};
     if(!scope_.facet || !scope_.retirement) {
       if(!options_) return {false, "Embedding provider facet unavailable"};
-      auto loaded = load_builtin_embedding_language(std::move(*options_));
+      auto loaded = load_physical_language_ports(std::move(*options_));
       options_.reset(); // no retry/fallback to another interpreter
       if(auto* fault = std::get_if<LanguageLoadCode>(&loaded))
         return {false, "Native physical embedding image unavailable (code=" + std::to_string(static_cast<unsigned>(*fault)) + ")"};

@@ -2611,3 +2611,40 @@ initialize the image. The installed package adapter uses the fixed
 package-local native physical registration, never the legacy service
 entrypoint. See the Channel README for the package contract and
 remaining provider activation boundary.
+
+### Installed physical language composition
+
+The independent configured Resident can now build its actual physical
+Channel and Memory facade registry from the selected runtime's installed
+declarations, without maintaining a separate JSON registry:
+
+```sh
+pal-native dialogue-configured-socket --runtime-root <private-directory> \
+  --installed-language-python <python-executable> \
+  --installed-language-path <Pal-import-root>
+```
+
+The explicit interpreter/import roots describe only the optional
+language image. The Native owner acquires the exact runtime and package
+lease first, checks the endpoint migration marker, observes plugin
+preferences and installed native facade declarations, validates
+duplicate identity/dependencies and the committed Memory provider,
+then transfers that same lease into the common host. The transfer
+rechecks root/package inode identity. Configured channel selection
+still verifies its actual endpoint/manifest contract under that lease.
+No provider module is imported during declaration observation, and no
+legacy ChannelRuntime or MemoryService is composed.
+
+A native Memory contribution is declared in its installed plugin
+manifest via `[native_memory]` (exact provider, module, index_refresh);
+only enabled, non-removal-pending declarations with the implemented
+Memory dependency contract participate. A committed generation without
+its declared physical provider refuses before domain-owner startup.
+Unselected providers do not initialize the language image. The
+existing explicit `--language-adapters` registry stays available for
+independent fixture/oracle compositions; it is mutually exclusive with
+the installed declaration mode.
+
+This is the common independent Resident composition, not a claim that
+the complete public `run` graph is linked. Its production admission
+remains a separate gate.

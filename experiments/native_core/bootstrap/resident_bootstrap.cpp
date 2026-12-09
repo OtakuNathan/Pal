@@ -1,4 +1,6 @@
 #include "resident_bootstrap.hpp"
+#include "installed_language_plan.hpp"
+#include <filesystem>
 #include "../history/l3_directory.hpp"
 #include "local_resident_text.hpp"
 #include "memory_review_control.hpp"
@@ -71,6 +73,7 @@ class CommonTextService final : public LoopService {
   channel::LocalMountMode mount_mode_;
   ExternalChannelFactory external_factory_;
   std::optional<LanguageComposition> language_;
+  std::unique_ptr<LanguagePortFactory> installed_ports_;
   std::unique_ptr<ReviewProviderFactory> review_provider_;
   std::optional<ReviewProviderSelection> review_selection_;
   std::optional<memory::ResidentL3Directory> review_directory_;
@@ -820,9 +823,9 @@ public:
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
   CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                    ExternalChannelFactory factory, std::optional<LanguageComposition> language)
+                    ExternalChannelFactory factory, std::optional<LanguageComposition> language, std::unique_ptr<LanguagePortFactory> installed_ports)
       : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)),
-        language_(std::move(language)) {
+        language_(std::move(language)), installed_ports_(std::move(installed_ports)) {
     if(language_) external_factory_.kinds = std::move(language_->kinds);
   }
   // The Resident ABI borrows this exact stable port until stop_and_join.
@@ -834,7 +837,51 @@ public:
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
     ColdDialogueJoiner cold;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true);
+    const bool installed = bool(installed_ports_);
+    std::optional<RuntimeRootLease> admitted;
+    if(installed) {
+      std::error_code ec;
+      auto canonical = std::filesystem::canonical(root_, ec);
+      if(ec || !std::filesystem::is_directory(canonical, ec) || ec) {
+        report({{"event", "error"}, {"stage", "installed_language_root"}, {"system", ec.value()}});
+        return false;
+      }
+      root_ = canonical.string();
+      auto leased = RuntimeRootLease::acquire(root_);
+      if(auto* fault = std::get_if<RuntimeLeaseFailure>(&leased)) {
+        report({{"event", "error"}, {"stage", "installed_language_root_lock"}, {"code", static_cast<int>(fault->code)}, {"system", fault->system}});
+        return false;
+      }
+      admitted.emplace(std::get<RuntimeRootLease>(std::move(leased)));
+      if(auto migration = admitted->endpoint_migration_fence()) {
+        auto cleanup = admitted->close();
+        report({{"event", "error"},
+                {"stage", "endpoint_migration"},
+                {"code", static_cast<int>(migration->code)},
+                {"system", migration->system},
+                {"root_cleanup", cleanup.root},
+                {"package_cleanup", cleanup.package}});
+        return false;
+      }
+      auto plan = installed_language_plan(root_, *admitted, std::move(installed_ports_));
+      if(auto* fault = std::get_if<InstalledLanguageFailure>(&plan)) {
+        auto cleanup = admitted->close();
+        report({{"event", "error"},
+                {"stage", fault->stage == InstalledLanguageStage::memory_binding ? "review_provider_binding" : "installed_language_registry"},
+                {"code", static_cast<int>(fault->stage)},
+                {"detail", fault->detail},
+                {"system", fault->system},
+                {"root_cleanup", cleanup.root},
+                {"package_cleanup", cleanup.package}});
+        return false;
+      }
+      if(auto* ready = std::get_if<LanguageComposition>(&plan)) {
+        language_.emplace(std::move(*ready));
+        external_factory_.kinds = std::move(language_->kinds);
+      }
+    }
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
+                                           std::move(admitted));
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;
@@ -845,6 +892,10 @@ public:
     // explicit recovery path keeps its existing wizard transaction.
     root_ = ready.root;
     review_directory_.emplace();
+    if(installed && (!language_ || language_->reviews.empty()) && host_->review_provider_selection()) {
+      report({{"event", "error"}, {"stage", "review_provider_binding"}, {"diagnostic", "Committed Memory provider has no enabled native declaration"}});
+      return false;
+    }
     if(language_ && !language_->reviews.empty()) {
       // Mount only the exact declared committed binding under the root lease.
       auto selected = host_->review_provider_selection();
@@ -1185,14 +1236,18 @@ public:
 };
 }
 ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                                          ExternalChannelFactory factory, std::optional<LanguageComposition> language) {
+                                          ExternalChannelFactory factory, std::optional<LanguageComposition> language,
+                                          std::unique_ptr<LanguagePortFactory> installed_ports) {
   if(!output) return ResidentBootstrapCode::output_failed;
+  if(installed_ports && (language || mode != channel::LocalMountMode::configured || factory.port || !factory.kinds.empty()))
+    return ResidentBootstrapCode::startup_failed;
   if(language && (mode != channel::LocalMountMode::configured || !language->ports || factory.port || !factory.kinds.empty()))
     return ResidentBootstrapCode::startup_failed;
   if(!factory.kinds.empty() && (!factory.port || mode != channel::LocalMountMode::configured))
     return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
   CommonTextTrace trace;
-  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language));
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language),
+                            std::move(installed_ports));
   auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});

@@ -19,7 +19,7 @@ from pal.plugins.l3 import SQLiteVecL3Plugin, register_with_core as register_l3_
 class SQLiteVecL3BuiltinBundle:
     runtime_root: Path | None = None
     plugin_id: str = "sqlite_vec_l3"
-    version: str = "0.1.0"
+    version: str = "0.1.1"
     fence_recovery: NativeMemoryFenceRecovery | None = None
     catalogue_initializer: NativeMemoryCatalogueInitialization | None = None
     generation_owner: NativeMemoryGeneration | None = None

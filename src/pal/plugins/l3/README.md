@@ -44,3 +44,13 @@ batch requests; Native Review owns approval and settlement. The
 provider's projection dependency is now an explicit
 `L3ProjectionPort`, not a concrete MemoryService. The review-only
 facade has no L2 owner and does not implement recall or removal effects.
+
+The built-in SQLiteVec L3 plugin 0.1.1 also declares its actual Native
+physical Memory contribution in `plugin.toml`. Installed Native
+composition observes that declaration and the desired enabled/removal
+state under the same runtime/package lease as the resident. It binds
+the committed provider to the existing `native_review_facade` without
+constructing the old plugin's MemoryService lifecycle. Inactive
+declared providers are not imported just because the declaration
+exists. The legacy entrypoint remains available on the independent
+legacy line; its data schema and behavior are unchanged.

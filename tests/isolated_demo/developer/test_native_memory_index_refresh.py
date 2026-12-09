@@ -9,8 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import sqlite3
-from shutil import copytree
+from shutil import copytree, copyfile
 from threading import Event, Thread
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +20,7 @@ from pal.foundation.sidecar import SidecarRpcClient, SidecarRpcError
 from pal.channel.endpoints.socket_protocol import pack_socket_message
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _command, _seed, provider, compact_gate  # noqa: F401
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
-from tests.isolated_demo.developer.test_native_python_channel import _language_registry, _edge_environment, _native_image_args
+from tests.isolated_demo.developer.test_native_python_channel import _language_registry, _edge_environment, _native_image_args, _installed_language_args
 
 
 SEED = """
@@ -65,7 +66,7 @@ def _index_rows(root):
         return db.execute("SELECT document_id,index_status,provider_id,model_name FROM memory_embeddings ORDER BY document_id").fetchall()
 
 
-@pytest.mark.parametrize("mode", ["normal", "failed", "retry", "review_only", "changed_binding", "shutdown", "missing_facet", "malformed_receipt"])
+@pytest.mark.parametrize("mode", ["normal", "installed", "failed", "retry", "review_only", "changed_binding", "shutdown", "missing_facet", "malformed_receipt"])
 def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
     failed = mode == "failed"
     entered, release = Event(), Event()
@@ -132,7 +133,14 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
             "provider": "sqlite_vec_l3", "module": module, "index_refresh": mode != "review_only",
         })
         registry.write_text(json.dumps(registration))
-        args = _native_image_args(_build(), root, registry)
+        if mode == "installed":
+            manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            checkout = Path(__file__).resolve().parents[3]
+            copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+            args = _installed_language_args(_build(), root)
+        else:
+            args = _native_image_args(_build(), root, registry)
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             args = _command(_build() / "pal-native", root, "--language-adapters", str(registry), entry="dialogue-configured-socket")
 

@@ -14555,3 +14555,48 @@ exact native card contribution and passes the existing package
 artifact validator. No real Telegram messages, install or activation.
 Other interaction types, non-image artifact exposure, remaining
 status/UI parity and the public Native composition gate remain open.
+
+### Common Native cold composition from installed Channel and Memory declarations
+
+The actual configured independent Resident now supports an installed
+physical language plan without a hand-written descriptor registry.
+Only the interpreter and explicit import roots are provided to the
+fixed lazy language image. The resident first acquires the real root
+and package lease, checks the endpoint migration marker, then observes
+installed Channel declarations, native Memory contributions and
+plugin desired state without importing code. It validates duplicate
+identity and supported dependency contracts and the exact committed
+Memory provider before creating domain owners. Disabled and missing
+committed declarations fail rather than silently leaving an active
+Memory generation unbound. The same owning lease moves into the host
+with root/package inode re-observation and exact close evidence.
+Actual channel endpoint/manifest admission and physical Memory
+generation binding remain independently verified at mount.
+
+The built-in SQLiteVec L3 plugin 0.1.1 supplies its actual physical
+Memory declaration in the installed plugin manifest. Its existing
+scoped native review/index/generation facade is reused; no Python
+MemoryService, plugin runtime or second registry is instantiated.
+The same lazy physical image can now compose both actual installed
+Telegram and SQLiteVec Memory contributions from their respective
+manifests. Unselected/disabled declarations need not initialize
+Python. Explicit fixture registry mode is retained as a mutually
+exclusive oracle/diagnostic path, and the generic lazy image loader
+is shared by the cold composition and existing offline embedding
+facade.
+
+Final coherent actual standalone regression: 39 tests passed including
+installed Telegram ordinary/image/Memory review, installed SQLiteVec
+index refresh against the independent legacy oracle, both actual
+facades on the same language image, disabled/no interpreter, malformed
+or duplicate declaration, missing/disabled committed Memory binding,
+extra unsupported dependency, retained root/package lock and endpoint
+migration refusal. Related native plugin roster/index/embedding
+regression: 27 passed. Unsuppressed disabled physical mount Memcheck
+passed for both installed and explicit registry modes (no definite
+loss or errors, no libpython mapped). Contract mypy (132), formal
+inventory, release packaging/import/port boundaries (23) and diff
+checks passed. No new state-machine topology. The production source
+gate still reports 18 legacy composition/effect sites; live addition
+of previously undeclared Memory contributions and complete public
+Resident composition remain open. No deployment or remote CI.

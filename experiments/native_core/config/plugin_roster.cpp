@@ -1,5 +1,6 @@
 #include "plugin_roster.hpp"
 #include "channel_provider_roster.hpp"
+#include "../history/l3_provider_id.hpp"
 #include "plugin_dependency.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/json_tokens.hpp"
@@ -65,6 +66,7 @@ File bounded_file(fs::path path, Source source, RosterStage stage) {
   if(::close(fd)) return RosterFault{stage, source, {}, errno};
   return bytes;
 }
+bool module_name(std::string_view value);
 using ManifestRead = std::variant<ManifestFacts, RosterFault>;
 ManifestRead read_manifest(fs::path path, Source source) {
   auto file = bounded_file(std::move(path), source, RosterStage::file);
@@ -117,6 +119,17 @@ ManifestRead read_manifest(fs::path path, Source source) {
   };
   if(!strings(table["requires_plugins"], result.requires_plugins, false) || !strings(table["requires_ports"], result.requires_ports, false)) return bad();
   if(table.contains("channel") && (!table["channel"].is_table() || !strings(table["channel"]["endpoint_types"], result.channel_types, true))) return bad();
+  if(table.contains("native_memory")) {
+    auto* declaration = table["native_memory"].as_table();
+    if(!declaration || declaration->size() != 3) return bad();
+    auto provider = (*declaration)["provider"].value<std::string>();
+    auto module = (*declaration)["module"].value<std::string>();
+    auto* index = (*declaration)["index_refresh"].as_boolean();
+    if(!provider || !package_id(*provider) || !memory::valid_provider_id(*provider) || result.module != "l3." + *provider || !module || !module_name(*module) ||
+       !index)
+      return bad();
+    result.native_memory = NativeMemoryManifest{std::move(*provider), std::move(*module), index->get()};
+  }
   if(table.contains("uninstall")) {
     if(!table["uninstall"].is_table()) return bad();
     auto data = table["uninstall"]["data_paths"];

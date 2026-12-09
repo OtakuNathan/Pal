@@ -213,7 +213,7 @@ public:
   ~DynamicLanguagePorts() override = default;
 };
 }
-EmbeddingLanguageLoad load_builtin_embedding_language(LanguageRuntimeOptions options) noexcept {
+LanguagePortsLoad load_physical_language_ports(LanguageRuntimeOptions options) noexcept {
   if(!validate_runtime_options(options) || options.search_paths.empty()) return LanguageLoadCode::invalid_registry;
   auto located = native_bundle_directory();
   if(std::holds_alternative<BundleFailure>(located)) return LanguageLoadCode::bundle;
