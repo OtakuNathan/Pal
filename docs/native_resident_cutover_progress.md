@@ -10648,3 +10648,36 @@ PluginBundleRepository populate and read the Native-created database
 and compare the same passive roster with the actual native command.
 No new transition topology, production activation or push. The full
 plugin publication and runtime composition remain open.
+
+### Actual first endpoint selection in the native configuration transaction
+
+The public explicit declaration insertion now also supports
+`--set-active`. This is initial selection, not a model-switch shortcut.
+The Native owner requires an enabled admitted SO declaration, no
+authenticated resident checkpoint and role-runtime absence under the
+existing lifecycle exclusion. The one-shot move-only selection value
+carries the exact target identity. Inside the same BEGIN IMMEDIATE
+transaction the writer checks no active setting exists, inserts the row,
+writes the exact active setting, verifies raw selection and complete
+catalogue, and checks the total expected write count before commit.
+Existing active settings, role evidence, checkpoint, malformed data,
+disabled targets, unexpected writes and commit failures refuse. There
+is no change to effort settings, stored credentials or any provider or
+role execution capability. Established sessions still use the ordinary
+human model switch/Compact path, not offline selection.
+
+The actual exception-disabled Lease-checked Release bundle rebuilt.
+167 distinct focused configuration, storage, public-launch and endpoint
+tests passed without skips. A real standalone public CLI handoff then
+started the native ordinary dialogue fixture with the newly selected
+model, committed its first checkpoint and refused an attempted cold
+first selection even after deletion of the active setting. The
+independent pinned legacy repository produces the same stored selection
+and declaration on a fresh root. Added trigger abort/ignore/rewrite/
+unrelated-write and deferred foreign-key commit cases, role exclusion,
+existing active, disabled, and duplicate-flag refusals. The final
+one-shot value consumption change was checked with 53 insertion and
+initial-selection regressions; all 13 dedicated cases passed again
+with native-process Valgrind loss/error gating. No new generated topology and no
+production activation or push; the old flag-based wizard and complete
+resident graph remain open.

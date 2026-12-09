@@ -1343,7 +1343,8 @@ failure reports its durable extent rather than assuming absence.
 
 After initialization, the independent bundle supports an unselected
 model state and can use the explicit endpoint-declaration insertion
-operation and manual model selection. Legacy storage migration and
+operation and initial model selection (or manual selection through the
+resident). Legacy storage migration and
 the rest of the production setup lifecycle remain distinct gates.
 
 ### Cold plugin configuration observation
@@ -1368,7 +1369,7 @@ production owner graph.
 ### Explicit offline endpoint declaration insertion
 
 ```sh
-pal-native llm add --declaration <row.json> --runtime-root <offline-directory>
+pal-native llm add --declaration <row.json> --runtime-root <offline-directory> [--set-active]
 ```
 
 The explicit file is one JSON object with exactly the fields from
@@ -1402,13 +1403,26 @@ trusted deployment configuration, not a sandbox for untrusted SOs.
 Within SQLite the existing catalogue is validated, one row is
 inserted, and the full catalogue readback and absence of write side
 effects are checked before commit. Duplicate endpoint identity is
-refused, even for identical input. Active selection, effort settings
-and credential material remain unchanged. The receipt certifies
+refused, even for identical input. Without explicit initial selection,
+active selection, effort settings and credential material remain unchanged. The receipt certifies
 descriptor admission for this candidate and durable insertion, not
 mounted service admission, credentials, provider reachability or
 permission to modify an existing endpoint. Full catalogue publication,
-actual access and binding are still checked at startup/refresh. Use the
-existing explicit human selection flow after the candidate is admitted.
+actual access and binding are still checked at startup/refresh.
+
+The optional `--set-active` applies only to first selection. The offline
+owner verifies no authenticated resident checkpoint and a genuinely
+absent role runtime under its lifecycle exclusion, then creates a
+move-only initial-selection admission for the exact enabled candidate.
+The writer checks that no active selection exists inside BEGIN
+IMMEDIATE. It inserts the declaration and active setting in one
+transaction, verifies both exact readback and the complete catalogue,
+and rejects any unexpected write count. Disabled candidates, retained
+history, existing active selection, uncertain evidence or a pending
+role cutover refuse without partial insertion. This is not a bypass
+for cross-model history or Compact: use the existing human model
+selection flow for a configured session. Effort and secrets remain
+unchanged.
 Legacy wizard defaults, custom explicit-deployment insertion, credential
 provisioning and live configuration mutation remain separate cutover work. The explicit
 offline replacement operation is described below.

@@ -185,8 +185,11 @@ Exposes:
   priority) execute the existing C++ offline insert and presentation
   transactions through the public CLI. The complete declaration format
   is documented in the Native bootstrap guide. Neither operation
-  provisions credentials, activates an endpoint, nor rewrites an existing endpoint's wire
-  declaration. Duplicate or unsupported arguments, unavailable runtime
+  provisions credentials nor rewrites an existing endpoint's wire
+  declaration. The explicit insertion's optional `--set-active` writes
+  the initial active setting atomically with the new enabled endpoint,
+  only for an unselected runtime without a checkpoint or role store.
+  Existing sessions use the ordinary human model selection flow. Duplicate or unsupported arguments, unavailable runtime
   lease, or missing executable are refusals. The historical flag-based
   add/replace wizard remains a separate not-yet-cut-over operation.
   Its read-only Native prerequisite, `pal llm check-replacement

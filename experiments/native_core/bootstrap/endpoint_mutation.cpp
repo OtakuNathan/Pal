@@ -299,7 +299,13 @@ struct EndpointReplacementOwner {
   }
 };
 
-static int endpoint_declaration(std::string root, std::string declaration, EndpointDeclarationOp operation) {
+struct EndpointInitialSelectionOwner {
+  static std::optional<e::InitialSelectionAdmission> admit(std::string endpoint, bool enabled, EndpointHistoryReceipt history) {
+    if(!enabled || !history || history.sequence != 0) return {};
+    return e::InitialSelectionAdmission(std::move(endpoint));
+  }
+};
+static int endpoint_declaration(std::string root, std::string declaration, EndpointDeclarationOp operation, bool initial_selection = false) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
   persistence::Descriptor file(::open(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -388,22 +394,70 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
     return EndpointReplacementOwner::finish(std::move(directory), std::move(database), std::move(lease), std::move(plan),
                                             operation == EndpointDeclarationOp::replace);
   }
+  auto selection_id = row->endpoint_id;
+  auto selection_enabled = row->enabled;
   auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
   if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate)) return policy_error(std::move(*fault));
   auto observed = read_native_bundle();
   if(auto* fault = std::get_if<BundleFailure>(&observed)) return bundle_error("bundle_changed", std::move(*fault), lease.close());
   auto fresh = std::get<BundleInventory>(std::move(observed));
   if(!same_bundle_images(std::move(deployment), std::move(fresh.query))) return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
-  auto outcome = e::insert_persisted(database.string(), std::get<model::ColdEndpointAdmission>(std::move(candidate)));
+  std::optional<e::InitialSelectionAdmission> selection;
+  std::optional<RoleLifecycleLease> role;
+  if(initial_selection) {
+    if(!selection_enabled) return error("initial_selection_disabled", 1, 0, s::Extent::not_applied, lease.close());
+    auto retained = read_endpoint_history(directory.string());
+    if(!retained || retained.sequence != 0) {
+      auto cleanup = lease.close();
+      auto report = Json{{"status", "error"},
+                         {"stage", "initial_selection_history"},
+                         {"resident_sequence", retained.sequence},
+                         {"history_code", static_cast<int>(retained.code)},
+                         {"journal_code", static_cast<int>(retained.journal.code)},
+                         {"system", retained.journal.system},
+                         {"journal_cleanup", retained.journal.cleanup},
+                         {"extent", static_cast<int>(s::Extent::not_applied)},
+                         {"package_cleanup", cleanup.package},
+                         {"root_cleanup", cleanup.root}}
+                        .dump();
+      std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+      return 2;
+    }
+    auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::absence);
+    if(auto* fault = std::get_if<RoleLeaseFailure>(&acquired)) {
+      auto cleanup = lease.close();
+      auto report = Json{{"status", "error"},
+                         {"stage", "initial_selection_roles"},
+                         {"code", static_cast<int>(fault->code)},
+                         {"system", fault->system},
+                         {"role_cleanup", fault->cleanup},
+                         {"extent", static_cast<int>(s::Extent::not_applied)},
+                         {"package_cleanup", cleanup.package},
+                         {"root_cleanup", cleanup.root}}
+                        .dump();
+      std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+      return 2;
+    }
+    role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
+    auto admitted = EndpointInitialSelectionOwner::admit(std::move(selection_id), selection_enabled, std::move(retained));
+    if(!admitted) {
+      auto cleanup = role->close();
+      return error("initial_selection", 1, cleanup, s::Extent::not_applied, lease.close());
+    }
+    selection.emplace(std::move(*admitted));
+  }
+  auto outcome = e::insert_persisted(database.string(), std::get<model::ColdEndpointAdmission>(std::move(candidate)), std::move(selection));
+  auto role_cleanup = role ? role->close() : 0;
   auto cleanup = lease.close();
   if(auto* fault = std::get_if<e::InsertFault>(&outcome)) {
-    static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "exists", "endpoint", "verify", "commit"};
+    static constexpr std::string_view stages[] = {"input", "open", "begin", "catalogue", "exists", "endpoint", "verify", "commit", "selection"};
     auto output = Json{{"status", "error"},
                        {"stage", stages[static_cast<unsigned>(fault->stage)]},
                        {"storage_code", static_cast<int>(fault->storage.code)},
                        {"sqlite_code", fault->storage.sqlite_code},
                        {"cleanup_code", fault->storage.cleanup_code},
                        {"extent", static_cast<int>(fault->storage.extent)},
+                       {"role_cleanup", role_cleanup},
                        {"package_cleanup", cleanup.package},
                        {"root_cleanup", cleanup.root}}
                       .dump();
@@ -411,15 +465,17 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
     return 2;
   }
   auto receipt = std::get<e::InsertReceipt>(std::move(outcome));
-  if(!cleanup.ok()) return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
-  constexpr std::string_view output = "LLM endpoint declaration inserted. Active selection and stored credentials were unchanged.\n"
-                                      "Model declaration policy admitted; runtime access and binding are not verified by this operation.\n";
+  if(role_cleanup || !cleanup.ok()) return error("lease_close", 1, role_cleanup, receipt.storage.extent, cleanup);
+  std::string_view output = initial_selection ? "LLM endpoint declaration inserted and initially selected. Stored credentials were unchanged.\n"
+                                                "Model declaration policy admitted; runtime access and binding are not verified by this operation.\n"
+                                              : "LLM endpoint declaration inserted. Active selection and stored credentials were unchanged.\n"
+                                                "Model declaration policy admitted; runtime access and binding are not verified by this operation.\n";
   if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF)
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
-int add_endpoint(std::string root, std::string declaration) {
-  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::insert);
+int add_endpoint(std::string root, std::string declaration, bool initial_selection) {
+  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::insert, initial_selection);
 }
 int check_endpoint_replacement(std::string root, std::string declaration) {
   return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::inspect_replacement);

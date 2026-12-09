@@ -49,6 +49,8 @@ def configure_native_configuration_arguments(parser: argparse.ArgumentParser, ro
         parser.add_argument("--runtime-root", type=Path, action="append", help=RUNTIME_ROOT_HELP)
         if route in {("llm", "add"), ("llm", "check-replacement"), ("llm", "replace")}:
             parser.add_argument("--declaration", type=Path, action="append", required=True)
+            if route == ("llm", "add"):
+                parser.add_argument("--set-active", action="count", default=0, help="Set the initial active model for a new, empty runtime")
         else:
             parser.add_argument("endpoint_id")
             for field in ("display-name", "notes"):

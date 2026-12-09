@@ -3,7 +3,11 @@
 #include "pal_native/cold_endpoint_policy.hpp"
 #include <ctime>
 #include <tuple>
+#include <utility>
 
+namespace pal::native_v1::bootstrap {
+struct EndpointInitialSelectionOwner;
+}
 namespace pal::native_v1::model::endpoints {
 namespace insert_detail {
 inline bool scalar(std::string_view input, std::string& target) {
@@ -96,7 +100,20 @@ inline std::optional<Row> parse_insert_declaration(std::string input) {
   return std::move(declaration->persisted);
 }
 
-enum class InsertStage { input, open, begin, catalogue, exists, endpoint, verify, commit };
+// Only the offline bootstrap owner may construct this authorization,
+// after proving first selection under the runtime and role fences.
+class InitialSelectionAdmission {
+  friend struct ::pal::native_v1::bootstrap::EndpointInitialSelectionOwner;
+  std::string endpoint_;
+  explicit InitialSelectionAdmission(std::string endpoint) : endpoint_(std::move(endpoint)) {}
+
+public:
+  InitialSelectionAdmission(InitialSelectionAdmission const&) = delete;
+  InitialSelectionAdmission& operator=(InitialSelectionAdmission const&) = delete;
+  InitialSelectionAdmission(InitialSelectionAdmission&& other) noexcept : endpoint_(std::exchange(other.endpoint_, {})) {}
+  [[nodiscard]] std::string take() && noexcept { return std::exchange(endpoint_, {}); }
+};
+enum class InsertStage { input, open, begin, catalogue, exists, endpoint, verify, commit, selection };
 struct InsertFault {
   InsertStage stage;
   settings::Reply storage;
@@ -166,10 +183,25 @@ inline settings::Reply insert_row(sqlite3* db, Row const& row, std::string times
   return {};
 }
 }
-// Cold insertion only. The offline owner holds the runtime lease. Never
-// replace an existing identity, set active, write effort or touch secrets.
-inline InsertOutcome insert_persisted(std::string path, ColdEndpointAdmission admission) {
+namespace insert_detail {
+inline settings::Reply insert_initial_selection(sqlite3* db, std::string endpoint, std::string timestamp) {
+  sqlite3_stmt* raw = nullptr;
+  auto code = sqlite3_prepare_v2(db, settings::detail::upsert_sql, -1, &raw, nullptr);
+  sqlite::Statement statement(raw);
+  if(code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if((code = sqlite::bind_text(raw, 1, "active_llm_endpoint_id")) != SQLITE_OK || (code = sqlite::bind_text(raw, 2, endpoint)) != SQLITE_OK ||
+     (code = sqlite::bind_text(raw, 3, timestamp)) != SQLITE_OK)
+    return settings::detail::sqlite_failure(code);
+  if(sqlite3_step(raw) != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
+  if(sqlite3_changes(db) != 1) return {settings::Code::stale};
+  return {};
+}
+}
+// Cold insertion only. Initial selection requires a separate single-use
+// admission; no existing active model, effort or secrets are changed.
+inline InsertOutcome insert_persisted(std::string path, ColdEndpointAdmission admission, std::optional<InitialSelectionAdmission> selection = {}) {
   auto row = std::move(admission).take();
+  if(selection && (!row.enabled || std::move(*selection).take() != row.endpoint_id)) return InsertFault{InsertStage::selection, {settings::Code::invalid}};
   auto timestamp = insert_detail::timestamp();
   if(row.endpoint_id.empty() || !timestamp || path.empty() || path.find('\0') != path.npos) return InsertFault{InsertStage::input, {settings::Code::invalid}};
   sqlite3* raw = nullptr;
@@ -189,12 +221,21 @@ inline InsertOutcome insert_persisted(std::string path, ColdEndpointAdmission ad
   auto snapshot = std::get<PersistedInventory>(std::move(before));
   if(std::ranges::any_of(snapshot.rows, [&](auto const& existing) { return existing.endpoint_id == row.endpoint_id; }))
     return fail(InsertStage::exists, {settings::Code::stale});
+  if(selection && snapshot.active) return fail(InsertStage::selection, {settings::Code::stale});
   auto changes = sqlite3_total_changes(raw);
-  auto status = insert_detail::insert_row(raw, row, std::move(*timestamp));
+  auto status = insert_detail::insert_row(raw, row, *timestamp);
   if(!status) return fail(InsertStage::endpoint, std::move(status));
+  if(selection) {
+    status = insert_detail::insert_initial_selection(raw, row.endpoint_id, std::move(*timestamp));
+    if(!status) return fail(InsertStage::selection, std::move(status));
+    auto observed = settings::read_persisted_key(raw, "active_llm_endpoint_id");
+    if(!observed) return fail(InsertStage::verify, std::move(observed));
+    if(observed.value != row.endpoint_id) return fail(InsertStage::verify, {settings::Code::stale});
+    snapshot.active = row.endpoint_id;
+  }
   // Reject trigger/cascade side effects. Exact row readback proves the
   // stored representation, not just that SQLite reported a write.
-  if(sqlite3_total_changes(raw) - changes != 1) return fail(InsertStage::verify, {settings::Code::stale});
+  if(sqlite3_total_changes(raw) - changes != (selection ? 2 : 1)) return fail(InsertStage::verify, {settings::Code::stale});
   auto after = read_inventory(raw, true);
   if(auto* error = std::get_if<InventoryFault>(&after)) return fail(InsertStage::verify, {error->code, error->sqlite_code});
   auto observed = std::get<PersistedInventory>(std::move(after));
