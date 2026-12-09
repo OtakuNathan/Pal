@@ -1702,6 +1702,17 @@ offline; local MsgPack presentation has the existing bounded integer
 domain and refuses unrepresentable values, preserving commit extent.
 The actual independent reminder timer remains a separate obligation.
 
+The trusted human command registry also declares
+`/cache_policy [reminder|keep-alive]`. No arguments produce the
+same coherent read; one exact policy name produces the same typed
+persisted patch, through the existing generated human Catalogue
+continuation and Model Control lane. Malformed arguments refuse
+without issuing a command. The joined receipt confirms the storage
+extent and requested mode; settings and observation presentation are
+shared with the configuration socket. It reports the unmounted
+timer explicitly, not a live keep-alive or reminder promise. This
+command is never a model tool or part of the frozen prompt.
+
 ### Scoped human confirmation lifecycle
 
 The ordinary human session uses the native `PendingControls` registry

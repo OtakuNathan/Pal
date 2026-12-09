@@ -50,7 +50,7 @@ def assert_native_control_panel(panel, *, common=False):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
     assert [item["name"] for item in commands] == [
-        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit",
+        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "cache_policy", "compact", "reset", "confirm", "quit",
     ] + (["memory_review"] if common else [])
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
@@ -1430,7 +1430,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "compact", "reset", "confirm", "quit"] + (["memory_review"] if mode == "cli-common-config" else []))
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "cache_policy", "compact", "reset", "confirm", "quit"] + (["memory_review"] if mode == "cli-common-config" else []))
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 2,
                                 "commands": expected_commands, "source": "resident_control_registry"}}
@@ -1463,6 +1463,29 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                                            "eligible": False, "estimated": True, "reason": "no_successful_response"}}}
                             assert await native_command("cache-reminder", "core", extra=("show",)) == cache
                             assert await legacy_command("cache-reminder", "core", extra=("show",)) == cache
+
+                            async def cache_policy(line, *, refused=False):
+                                frames = await send(first, line)
+                                if refused:
+                                    assert frames[-1]["type"] == "error", frames
+                                    (event,) = json.loads(frames[-1]["error_text"])
+                                    return event
+                                assert frames[-1]["type"] == "done", frames
+                                return json.loads(frames[0]["text"])
+
+                            assert await cache_policy("/cache_policy") == {"event": "cache_policy", **cache}
+                            for malformed in ("/cache_policy invalid", "/cache_policy reminder extra"):
+                                refused = await cache_policy(malformed, refused=True)
+                                assert refused["reason"] == "cache_policy_usage"
+                                assert await config.request("cache_reminder.inspect", {}) == cache
+                            changed = await cache_policy("/cache_policy keep-alive")
+                            assert changed["event"] == "cache_policy"
+                            assert changed["state"]["mode"] == "keep-alive"
+                            assert changed["timer_owner"] == "not_mounted" and changed["activation"] == "on_start"
+                            assert changed == {"event": "cache_policy", **await config.request("cache_reminder.inspect", {})}
+                            assert changed == {"event": "cache_policy", **await legacy_command("cache-reminder", "core", extra=("show",))}
+                            assert await cache_policy("/cache_policy reminder") == {"event": "cache_policy", **cache}
+                            assert not seen
                             with pytest.raises(SidecarRpcError, match="Invalid cache configuration field"):
                                 await config.request("cache_reminder.configure", {"other": "no"})
                             with pytest.raises(SidecarRpcError, match="Native cache configuration refused") as invalid:
@@ -1483,6 +1506,9 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                             with pytest.raises(SidecarRpcError, match="exceed local presentation range") as wide_cache:
                                 await config.request("cache_reminder.inspect", {})
                             assert wide_cache.value.payload["details"]["extent"] == 0
+                            refused = await cache_policy("/cache_policy", refused=True)
+                            assert refused["event"] == "cache_policy_refused"
+                            assert refused["error"]["details"]["extent"] == 0
                             with sqlite3.connect(db) as connection:
                                 assert connection.execute(
                                     "SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_min_prefix_tokens'").fetchone() == (str(2**140),)
@@ -1649,6 +1675,10 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                                 assert observation["tokens_source"] == "provider_usage"
                                 assert observation["anchor_epoch"] and observation["response_returned_at"]
                                 assert 0 < observation["anchor_remaining_ttl_seconds"] <= observation["anchor_ttl_seconds"]
+                                policy = await cache_policy("/cache_policy")
+                                assert policy["state"]["cache"]["anchor_epoch"] == observation["anchor_epoch"]
+                                assert policy["state"]["cache"]["context_tokens"] == observation["context_tokens"]
+                                assert policy["timer_owner"] == "not_mounted"
                                 for command in (native_command, legacy_command):
                                     shown = await command("cache-reminder", "core", extra=("show",))
                                     assert shown["state"]["cache"]["anchor_epoch"] == observation["anchor_epoch"]

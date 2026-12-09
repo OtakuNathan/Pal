@@ -247,7 +247,22 @@ public:
     return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
   }
 };
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw, refresh_model, log, memory_review };
+enum class Command : std::uint64_t {
+  confirm = 1,
+  quit,
+  compact,
+  think,
+  model,
+  reset,
+  interrupt,
+  status,
+  control,
+  btw,
+  refresh_model,
+  log,
+  memory_review,
+  cache_policy
+};
 struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
@@ -268,6 +283,7 @@ constexpr std::array human_commands{
         Command::refresh_model, "refresh_llm_endpoint", "/refresh_llm_endpoint", "Refresh the model catalogue.", {"refresh_llm_endpoints", "llm_refresh"}},
     CommandDeclaration{Command::log, "log", "/log [start|end]", "Show or change prompt debug logging for new human turns."},
     CommandDeclaration{Command::think, "think", "/think [<level>]", "Show or change the thinking level."},
+    CommandDeclaration{Command::cache_policy, "cache_policy", "/cache_policy [reminder|keep-alive]", "Inspect or change persisted idle cache policy."},
     CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
     CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
@@ -340,6 +356,17 @@ HumanCatalogueOperation human_current_effort(std::uint64_t generation, std::stri
 HumanCatalogueOperation human_commit_effort(std::uint64_t generation, std::string level, std::string timestamp) {
   return {m::HostCatalogueEffortCommit{generation, {}, std::move(level), std::move(timestamp)}, {HumanCatalogueCommand::commit_effort, {}}};
 }
+static std::optional<HumanCatalogueOperation> human_cache_policy(std::vector<std::string> args, std::string timestamp) {
+  m::cache_configuration::Patch patch;
+  if(!args.empty()) {
+    if(args.size() != 1) return {};
+    if(args.front() == "reminder") patch.mode = m::cache_configuration::Mode::reminder;
+    else if(args.front() == "keep-alive") patch.mode = m::cache_configuration::Mode::keep_alive;
+    else return {};
+  }
+  auto expected = patch.mode;
+  return HumanCatalogueOperation{m::cache_configuration::Command{std::move(patch), std::move(timestamp)}, {HumanCatalogueCommand::cache_policy, {}, expected}};
+}
 HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::optional<DialogueStep> step) {
   auto exchange = evidence(std::move(step));
   switch(expected.command) {
@@ -361,6 +388,17 @@ HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::option
     auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
     if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
     if(value->entries.empty() && !value->rejected) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
+    return std::move(*value);
+  }
+  case HumanCatalogueCommand::cache_policy: {
+    auto* value = receipt<m::HostCacheConfigurationObservation>(exchange);
+    if(!value) return HumanFailed{HumanError::cache_policy, std::move(exchange)};
+    auto const& config = value->configuration;
+    auto extent = expected.cache_mode ? m::settings::Extent::committed : m::settings::Extent::not_applied;
+    if(config.storage &&
+       (!config.current || !config.previous || config.storage.extent != extent || (expected.cache_mode && config.current->mode != *expected.cache_mode)))
+      return HumanFailed{HumanError::cache_policy, std::move(exchange)};
+    // Failed storage receipts retain their exact extent in the human presentation.
     return std::move(*value);
   }
   case HumanCatalogueCommand::commit_effort: {
@@ -965,7 +1003,10 @@ public:
       return HumanResidentQuery{IdentityPromptRead{}, HumanProfileRead{std::move(work), {}}};
     }
     std::optional<HumanCatalogueOperation> work;
-    if(kind == Command::model && args.empty()) work = human_catalogue_view(generation_);
+    if(kind == Command::cache_policy) {
+      work = human_cache_policy(std::move(args), std::move(*now));
+      if(!work) return resident_finish(HumanRefused{HumanRefusal::cache_policy_usage});
+    } else if(kind == Command::model && args.empty()) work = human_catalogue_view(generation_);
     else if(kind == Command::model && args.size() == 1 && args[0] != "refresh") work = human_target_effort(generation_, std::move(args[0]), std::move(*now));
     else if(kind == Command::think && args.empty()) work = human_current_effort(generation_, std::move(*now));
     else if(kind == Command::think && args.size() == 1) work = human_commit_effort(generation_, std::move(args[0]), std::move(*now));
@@ -1283,6 +1324,9 @@ private:
       case Command::compact:
         if(args.size() <= 1) return compact(owner, joiner, std::move(*now), args.empty() ? identity_->archive_timezone() : std::move(args[0]));
         break;
+      case Command::cache_policy:
+        if(auto work = human_cache_policy(std::move(args), std::move(*now))) return catalogue_exchange(owner, joiner, std::move(*work));
+        return HumanRefused{HumanRefusal::cache_policy_usage};
       case Command::think:
         if(args.size() <= 1) return think(owner, joiner, std::move(*now), std::move(args));
         break;

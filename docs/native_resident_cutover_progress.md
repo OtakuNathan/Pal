@@ -13386,3 +13386,40 @@ This slice connects already normalized inline images, not automatic
 provider attachment ingestion, artifact exposure, arbitrary plugin
 mounts or complete public run cutover. The source gate remains refused
 at 18 old construction/effect sites. No production activation or remote CI.
+
+### Actual human cache policy settings control
+
+The common Native Resident now routes `/cache_policy` and its two exact
+policy arguments through the same human registry, generated Catalogue
+continuation, Dialogue Control and Model FF lane used by the existing
+local configuration socket. The synchronous diagnostic human session
+uses the same command preparation and receipt interpretation. A
+malformed argument refuses before a settings transaction. Successful
+receipts must bind the requested mode and expected read/write extent;
+storage refusals retain their actual extent. The canonical configuration
+presentation is shared with the CLI, including committed cache
+observation and the explicit `timer_owner: not_mounted` /
+`activation: on_start` evidence. This is persisted policy control, not
+a claim that the reminder/keep-alive timer or button workflow is mounted.
+No changes to cache lifetime, model wire, generation, or tool surface.
+
+Actual common/diagnostic socket and bundle integration passed three
+cases, including read, change, malformed refusal, wide-value refusal
+and independent pinned legacy configuration-client equality. Reading
+the live committed observation after ordinary generation preserves
+the anchor epoch and token evidence without another provider request.
+44 related Native dialogue and physical channel regressions and 40
+cache configuration/policy tests passed. The rebuilt no-exceptions
+control/protocol CTests passed, inventory passed, and actual generated
+HumanResidentControlPhase conformance plus five positive TLC models
+and twenty expected counterexamples passed. No new state topology.
+
+Unsuppressed Memcheck of the actual common Resident socket integration
+(including native generation, control, compact, configuration and
+shutdown) passed in 22.48 seconds; the resident had zero definite,
+indirect or possible loss, zero reported errors, and only the three
+standard descriptors remaining. Logs:
+`build/native-resident-cutover-direct/cache-policy-memcheck-*.log`.
+The independent timer, dynamic extension control composition and
+public run graph remain open. Source admission still refuses at 18
+legacy construction/effect sites. No deployment or remote CI.

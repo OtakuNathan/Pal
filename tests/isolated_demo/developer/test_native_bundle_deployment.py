@@ -502,7 +502,10 @@ def test_common_bundle_restores_and_refreshes_without_deployment(tmp_path, provi
             identity = await config.request("identity.inspect", {})
             assert identity["state"]["persona"]["display_name"] == "Original Pal"
             registry = await config.request("control.inspect", {})
-            assert registry["state"]["command_count"] == 11 and registry["state"]["alias_count"] == 2
+            commands = sorted(["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think",
+                               "cache_policy", "compact", "reset", "confirm", "quit", "memory_review"])
+            assert registry["state"]["commands"] == commands
+            assert registry["state"]["command_count"] == len(commands) and registry["state"]["alias_count"] == 2
             before_controls = len(seen)
             status = await control(" /StAtUs@Pal ")
             assert status["active_turns"] == 0

@@ -45,7 +45,17 @@ struct HumanControlPlan {
 [[nodiscard]] std::optional<HumanImmediateControl> immediate_control(HumanControlRoute) noexcept;
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
 [[nodiscard]] std::optional<std::string> human_side_question(std::string text);
-enum class HumanRefusal { unknown_command, no_confirmation, identity_profile, effort, unknown_endpoint, switch_advice, no_active_model, log_usage };
+enum class HumanRefusal {
+  unknown_command,
+  no_confirmation,
+  identity_profile,
+  effort,
+  unknown_endpoint,
+  switch_advice,
+  no_active_model,
+  log_usage,
+  cache_policy_usage
+};
 enum class HumanError {
   not_ready,
   invalid_input,
@@ -67,7 +77,8 @@ enum class HumanError {
   reset_wait,
   refresh_wait,
   status,
-  pending_control
+  pending_control,
+  cache_policy
 };
 struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
@@ -108,18 +119,20 @@ struct HumanAdvice {
 struct HumanRefreshSourceRefused {
   HumanRefreshSourceError reason;
 };
-using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanLogRequest, HumanLogState, HumanCommandCatalog, DialogueStatus, HumanRefused,
-                                HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt,
-                                model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn,
-                                HumanResetOffered, HumanResetRefused, DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
+using HumanReply =
+    std::variant<HumanEmpty, HumanQuit, HumanInterruptIdle, HumanLogRequest, HumanLogState, HumanCommandCatalog, DialogueStatus, HumanRefused, HumanFailed,
+                 HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt, model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt,
+                 model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused,
+                 DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt, model::HostCacheConfigurationObservation>;
 
 // A one-receipt human catalogue operation separates request preparation
 // from receipt interpretation. The owner-loop adapter may suspend on the
 // existing DialogueWait without retaining a command stack or user buffer.
-enum class HumanCatalogueCommand { list_models, target_effort, current_effort, commit_effort };
+enum class HumanCatalogueCommand { list_models, target_effort, current_effort, commit_effort, cache_policy };
 struct HumanCatalogueExpectation {
   HumanCatalogueCommand command;
   std::string endpoint;
+  std::optional<model::cache_configuration::Mode> cache_mode{};
 };
 struct HumanCatalogueOperation {
   CatalogueControlInput input;

@@ -525,6 +525,8 @@ std::string_view refusal_name(HumanRefusal value) noexcept {
     return "unknown_endpoint";
   case HumanRefusal::switch_advice:
     return "switch_advice";
+  case HumanRefusal::cache_policy_usage:
+    return "cache_policy_usage";
   case HumanRefusal::log_usage:
     return "log_usage";
   case HumanRefusal::no_active_model:
@@ -556,6 +558,8 @@ std::string_view error_stage(HumanError value) noexcept {
     return "compact";
   case HumanError::effort_read:
     return "effort_read";
+  case HumanError::cache_policy:
+    return "cache_policy";
   case HumanError::catalogue_view:
     return "catalogue_view";
   case HumanError::epoch:
@@ -604,6 +608,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
           Json refusal{{"event", "refused"}, {"reason", refusal_name(item.reason)}};
           if(item.reason == HumanRefusal::no_active_model) refusal["message"] = "No active model. Select one with /model.";
           if(item.reason == HumanRefusal::log_usage) refusal["message"] = "Use /log start or /log end.";
+          if(item.reason == HumanRefusal::cache_policy_usage) refusal["message"] = "Use /cache_policy [reminder|keep-alive].";
           if(item.identity) {
             Json facts{{"invalid_profile", item.identity->invalid_profile}};
             if(item.identity->storage) facts["storage_code"] = static_cast<int>(*item.identity->storage);
@@ -685,6 +690,15 @@ DisplayResult present(EventSink const& output, HumanReply value) {
                       {"fixed_fits", result->assessment->advice.fixed_fits}};
           if(item.compact) advice["compact_confirmable"] = true;
           return rendered(output(DisplayKind::model_advice, std::move(advice)));
+        } else if constexpr(std::is_same_v<T, m::HostCacheConfigurationObservation>) {
+          auto response = configuration_response(ConfigurationReply{std::move(item)});
+          bool ok = response["ok"].template get<bool>();
+          if(ok) {
+            auto payload = std::move(response["result"]);
+            payload["event"] = "cache_policy";
+            return rendered(output(DisplayKind::control, std::move(payload)));
+          }
+          return rendered(output(DisplayKind::failure, {{"event", "cache_policy_refused"}, {"error", std::move(response["error"])}}));
         } else if constexpr(std::is_same_v<T, m::HostCatalogueEffortReadReceipt>) {
           Json entries = Json::array();
           for(auto const& entry : item.entries)
