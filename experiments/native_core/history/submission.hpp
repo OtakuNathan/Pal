@@ -204,6 +204,48 @@ template <class Equal> inline bool summary_archive_equal(ir::SummaryArchiveRefer
   }
   return true;
 }
+template <class Equal> inline bool context_value_equal(ir::ContextValue const& a, ir::ContextValue const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  return std::visit(
+      [&](auto const& x) {
+        using T = std::decay_t<decltype(x)>;
+        auto const& y = std::get<T>(b);
+        if constexpr(std::is_same_v<T, ir::Json>) return equal(x, y);
+        else return x == y;
+      },
+      a);
+}
+template <class Equal> inline bool context_record_equal(ir::MessageOwnerRecord const& a, ir::MessageOwnerRecord const& b, Equal equal) noexcept {
+  return std::ranges::equal(a.context.fields, b.context.fields,
+                            [&](auto const& x, auto const& y) { return x.field == y.field && context_value_equal(x.value, y.value, equal); }) &&
+         optional_equal(a.context_projection, b.context_projection, [](auto const& x, auto const& y) {
+           return x.author == y.author && x.scope_empty == y.scope_empty && x.tool_context == y.tool_context && x.invalid == y.invalid;
+         });
+}
+template <class Equal> inline bool commitments_equal(ir::ProviderCommitRecord const& a, ir::ProviderCommitRecord const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* legacy = std::get_if<ir::Json>(&a)) return equal(*legacy, std::get<ir::Json>(b));
+  if(auto* receipts = std::get_if<ir::ProviderItemReceipts>(&a))
+    return std::ranges::equal(*receipts, std::get<ir::ProviderItemReceipts>(b),
+                              [](auto const& x, auto const& y) { return x.kind == y.kind && x.item_id == y.item_id; });
+  return true;
+}
+template <class Equal> inline bool adaptation_equal(ir::MessageOwnerRecord const& a, ir::MessageOwnerRecord const& b, Equal equal) noexcept {
+  if(a.protocol_adaptation.index() != b.protocol_adaptation.index()) return false;
+  if(auto* flag = std::get_if<bool>(&a.protocol_adaptation)) return *flag == std::get<bool>(b.protocol_adaptation);
+  if(auto* raw = std::get_if<ir::Json>(&a.protocol_adaptation)) return equal(*raw, std::get<ir::Json>(b.protocol_adaptation));
+  return true;
+}
+// History visibility/cache guards are semantic facts even when their
+// original annotations live in the owner record. Only these facts may
+// prevent projection reuse; revision/diagnostic changes alone do not.
+inline bool model_context_equal(ir::Message const& a, ir::Message const& b) noexcept {
+  if(ir::invalid_model_context(a) != ir::invalid_model_context(b) || ir::authored_tool_context(a) != ir::authored_tool_context(b)) return false;
+  if(a.semantic_kind != "pal_prompt_context") return true;
+  if(ir::context_author(a) != ir::context_author(b) || ir::context_scope_empty(a) != ir::context_scope_empty(b)) return false;
+  constexpr std::string_view omitted = "reference:memory.prompt.default:memory_current_summary:Conversation summary";
+  return (a.owner.context.text(ir::ContextField::key) == omitted) == (b.owner.context.text(ir::ContextField::key) == omitted);
+}
 enum class MessageEquality { record, model };
 template <class Equal, class MetadataEqual>
 inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal,
@@ -211,23 +253,26 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
   if(&a == &b) return true;
   return a.role == b.role && a.message_id == b.message_id && a.state == b.state && a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
          a.instruction_scope == b.instruction_scope && a.controls == b.controls && metadata_equal(a.metadata, b.metadata) &&
-         (scope == MessageEquality::model ||
-          (optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
-           optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
-           optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
-           conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
-           conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
-           conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
-           a.owner.conversation.prompt.fields.size() == b.owner.conversation.prompt.fields.size() &&
-           std::equal(a.owner.conversation.prompt.fields.begin(), a.owner.conversation.prompt.fields.end(), b.owner.conversation.prompt.fields.begin(),
-                      [&](auto const& x, auto const& y) { return x.field == y.field && conversation_equal(x.value, y.value, equal); }) &&
-           optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
-           optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
-           optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&
-           interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal) &&
-           summary_archive_equal(a.owner.conversation.archive_reference, b.owner.conversation.archive_reference, equal) &&
-           optional_equal(a.owner.conversation.text_summary, b.owner.conversation.text_summary,
-                          [&](auto const& x, auto const& y) { return x.kind == y.kind && equal(x.document, y.document); }))) &&
+         (scope == MessageEquality::model
+              ? model_context_equal(a, b)
+              : (context_record_equal(a.owner, b.owner, equal) && commitments_equal(a.owner.committed_items, b.owner.committed_items, equal) &&
+                 adaptation_equal(a.owner, b.owner, equal) && optional_equal(a.owner.legacy_recovery_replay, b.owner.legacy_recovery_replay, equal) &&
+                 optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
+                 optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
+                 optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
+                 conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
+                 conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
+                 conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
+                 a.owner.conversation.prompt.fields.size() == b.owner.conversation.prompt.fields.size() &&
+                 std::equal(a.owner.conversation.prompt.fields.begin(), a.owner.conversation.prompt.fields.end(), b.owner.conversation.prompt.fields.begin(),
+                            [&](auto const& x, auto const& y) { return x.field == y.field && conversation_equal(x.value, y.value, equal); }) &&
+                 optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
+                 optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
+                 optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&
+                 interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal) &&
+                 summary_archive_equal(a.owner.conversation.archive_reference, b.owner.conversation.archive_reference, equal) &&
+                 optional_equal(a.owner.conversation.text_summary, b.owner.conversation.text_summary,
+                                [&](auto const& x, auto const& y) { return x.kind == y.kind && equal(x.document, y.document); }))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }

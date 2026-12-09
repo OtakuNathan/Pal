@@ -141,6 +141,12 @@ struct FixedPreambleCommit {
 inline std::string fixed_epoch_id(std::string const& incarnation, std::uint64_t generation) {
   return ir::Json::array({incarnation, generation}).dump(-1, ' ', true);
 }
+inline bool detached_model_copy_needed(ir::Message const& message) noexcept {
+  auto const& owner = message.owner;
+  return !message.metadata.empty() || owner.conversation.present() || !owner.context.fields.empty() || owner.provider_diagnostics ||
+         owner.legacy_effort_record || owner.legacy_continuity_record || owner.legacy_recovery_replay ||
+         !std::holds_alternative<std::monostate>(owner.committed_items) || !std::holds_alternative<std::monostate>(owner.protocol_adaptation);
+}
 inline TableOutcome validate_fixed_preamble_commit(OwnerStamp const& source, FixedPreambleCommit const& value) {
   if(source.generation == std::numeric_limits<std::uint64_t>::max() || !ir::valid_utf8(source.incarnation) ||
      value.epoch != fixed_epoch_id(source.incarnation, source.generation + 1) || !value.messages || !prompt_context::valid_sources(value.sources))
@@ -152,7 +158,8 @@ inline TableOutcome validate_fixed_preamble_commit(OwnerStamp const& source, Fix
   for(auto const& message : *value.messages) {
     if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
        message.state != ir::State::complete || message.instruction_scope != ir::Scope::persistent || message.replay || message.controls.has_effort() ||
-       message.controls.cache_boundary != ir::CacheBoundary::none || !message.metadata.empty() || message.owner.conversation.present() ||
+       message.controls.cache_boundary != ir::CacheBoundary::none || message.controls.recovery_replay != ir::RecoveryReplay::none ||
+       detached_model_copy_needed(message) || message.owner.context_projection ||
        std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))
       return {TableCode::schema, "invalid next fixed instruction"};
     auto is_system = message.role == ir::Role::system;
@@ -1293,9 +1300,8 @@ class TurnTable final {
         for(auto const& message : *messages)
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
         auto wire = messages;
-        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) {
-             return !message.metadata.empty() || message.controls.has_effort() || message.owner.conversation.present();
-           })) {
+        if(std::any_of(messages->begin(), messages->end(),
+                       [](auto const& message) { return message.controls.has_effort() || detached_model_copy_needed(message); })) {
           std::vector<ir::Message> projected;
           projected.reserve(messages->size());
           ProjectionFacts facts;
@@ -1927,7 +1933,7 @@ public:
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // Active requests preserve authored control text. The compact/source
     // path still refuses developer context whose lifetime cannot be proved.
-    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && message.owner.context.contains(ir::ContextField::authored) &&
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && ir::context_author(message) != ir::ContextAuthor::absent &&
        message.instruction_scope != ir::Scope::next_user_message) {
       if(!active_generation || !ir::authored_prompt_context(message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       facts.control_exact = false;
@@ -1944,7 +1950,7 @@ public:
        (!active_generation || message.controls.recovery_replay != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || !message.replay ||
         message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
       return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
-    return message.owner.conversation.present() || !message.metadata.empty();
+    return detached_model_copy_needed(message);
   }
   static ir::Message normalized_message(ir::Message const& source) {
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);

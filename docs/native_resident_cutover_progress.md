@@ -10373,3 +10373,31 @@ of reuse across that change was corrected. The Checklist fixture ran
 under unsuppressed Valgrind and the two common Resident processes
 reported zero definite/indirect/possible losses and zero access errors.
 No production activation, push or full-release claim.
+
+### Record identity and semantic cache equivalence follow the typed owners
+
+The frozen submission proof and ordinary record equality now compare the
+context record, derived context facts, committed provider item records,
+legacy recovery marker and protocol adaptation receipt that had previously
+left the generic metadata map. Canonical typed values and opaque legacy
+values retain their respective equality rules. This closes an omission
+where changing a detached local record could be mistaken for an identical
+record. Semantic projection equivalence separately compares context
+visibility/cache facts, not local revision or receipt contents. Actual
+settled cache inheritance is tested: an owner revision-only change keeps
+the immutable projection, while a context identity that changes visibility
+produces a new projection and omits that message.
+
+Detached History wire copies remove all raw owner records and retain only
+the existing required typed model/context facts. The fixed-preamble
+successor admits only its clean authored instruction contract, including
+the newly separated owner fields. No ABI layout, provider authority, or
+Jacquard topology change.
+
+The coherent exception-disabled Lease-checked Native Release bundle was
+rebuilt. 12 relevant native CTests, eight actual common Resident and
+pinned Python independent control/migration process oracles, thirteen
+Checklist/active Compact/recovery bundle cases, and 58 stream/cold History
+cases passed: 91 distinct focused checks, no skips. The native TurnTable
+driver also passed unsuppressed Valgrind with no definite/indirect/possible
+loss and zero memory access errors. No production activation or push.

@@ -1148,6 +1148,89 @@ void prompt_provenance_owner_equality() {
   check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
   check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
 }
+void typed_owner_equality_and_projection_reuse() {
+  using namespace submission_detail;
+  ir::Message original;
+  original.message_id = "context";
+  original.parts.emplace_back(ir::Text{"visible context"});
+  original.semantic_kind = "pal_prompt_context";
+  original.metadata = {{"pal_authored", true}, {"context_key", "local"}, {"source_revision", 1}, {"remaining", ir::Json::array({"first"})}};
+  auto sealed = ir::NativeValues::seal_messages({original});
+  check(std::holds_alternative<ir::MessageBatch>(sealed));
+  original = std::get<ir::MessageBatch>(std::move(sealed))->front();
+  auto changed = original;
+  for(auto& field : changed.owner.context.fields)
+    if(field.field == ir::ContextField::source_revision) field.value = std::uint64_t{2};
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+
+  auto row = [](ir::Message value, std::uint64_t revision) {
+    auto record = ir::Json::parse(turn("context-equality", "settled", revision, "ordinary request"), nullptr, false);
+    record["messages"].push_back(std::get<ir::Json>(ir::encode_message(value)));
+    return record.dump();
+  };
+  TurnTable table;
+  auto initial = table.prepare(TableChange::append, {{row(original, 0)}});
+  check(initial.outcome && table.publish(initial.ticket));
+  auto first = table.project_settled("context-equality", table.lookup("context-equality").token);
+  check(first.outcome && std::ranges::find(first.ids, "context") != first.ids.end());
+  auto const& detached = first.messages->back();
+  check(detached.owner.context.fields.empty() && detached.owner.context_projection.has_value());
+  auto updated = table.prepare(TableChange::replace, {{row(changed, 1)}});
+  check(updated.outcome && table.publish(updated.ticket));
+  auto reused = table.project_settled("context-equality", table.lookup("context-equality").token);
+  check(reused.outcome && reused.messages == first.messages);
+
+  // Changing a visibility-controlling identity must invalidate the
+  // semantic projection despite an otherwise identical message body.
+  for(auto& field : changed.owner.context.fields)
+    if(field.field == ir::ContextField::key) field.value = std::string("reference:memory.prompt.default:memory_current_summary:Conversation summary");
+  check(!message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+  auto hidden = table.prepare(TableChange::replace, {{row(changed, 2)}});
+  check(hidden.outcome && table.publish(hidden.ticket));
+  auto selected = table.project_settled("context-equality", table.lookup("context-equality").token);
+  check(selected.outcome && selected.messages != first.messages && std::ranges::find(selected.ids, "context") == selected.ids.end());
+
+  ir::Message assistant;
+  assistant.role = ir::Role::assistant;
+  assistant.message_id = "receipt";
+  assistant.parts.emplace_back(ir::Text{"same response"});
+  assistant.owner.committed_items = ir::ProviderItemReceipts{{"one", ir::AssistantItemKind::message}};
+  assistant.owner.protocol_adaptation = true;
+  auto other = assistant;
+  other.owner.committed_items = ir::ProviderItemReceipts{};
+  check(!message_equal(assistant, other) && !frozen_message_equal(assistant, other));
+  check(message_equal_with(assistant, other, json_equal, json_equal, MessageEquality::model));
+  other = assistant;
+  other.owner.protocol_adaptation = false;
+  check(!message_equal(assistant, other) && !frozen_message_equal(assistant, other));
+  check(message_equal_with(assistant, other, json_equal, json_equal, MessageEquality::model));
+  assistant.controls.recovery_replay = ir::RecoveryReplay::malformed;
+  assistant.owner.legacy_recovery_replay = false;
+  other = assistant;
+  other.owner.legacy_recovery_replay = ir::Json("legacy");
+  check(!message_equal(assistant, other) && !frozen_message_equal(assistant, other));
+  check(message_equal_with(assistant, other, json_equal, json_equal, MessageEquality::model));
+}
+void fixed_preamble_refuses_owner_annotations() {
+  OwnerStamp stamp{};
+  stamp.incarnation = "fixed-owner-context";
+  auto epoch = fixed_epoch_id(stamp.incarnation, stamp.generation + 1);
+  auto digest = std::get<std::string>(prompt_context::digest(epoch));
+  ir::Message system;
+  system.role = ir::Role::system;
+  system.prompt_region = ir::Region::stable_system;
+  system.message_id = "preamble:" + digest + ":system";
+  system.parts.emplace_back(ir::Text{"stable policy"});
+  auto make = [&](ir::Message message) {
+    auto sealed = ir::NativeValues::seal_messages({std::move(message)});
+    check(std::holds_alternative<ir::MessageBatch>(sealed));
+    return FixedPreambleCommit{epoch, std::get<ir::MessageBatch>(std::move(sealed)), ir::Json::object()};
+  };
+  check(bool(validate_fixed_preamble_commit(stamp, make(system))));
+  system.owner.context.fields.push_back({ir::ContextField::authored, true});
+  check(validate_fixed_preamble_commit(stamp, make(system)).code == TableCode::schema);
+}
 void summary_index_publication_contract() {
   auto summary_turn = [](std::string id, std::string source, std::string body, std::uint64_t revision = 0) {
     auto row = ir::Json::parse(turn(std::move(id), "settled", revision), nullptr, false);
@@ -1641,6 +1724,8 @@ int main(int argc, char** argv) {
 #endif
   summary_owner_equality();
   prompt_provenance_owner_equality();
+  typed_owner_equality_and_projection_reuse();
+  fixed_preamble_refuses_owner_annotations();
   summary_index_publication_contract();
   checkpoint_streaming_parity();
   reset_recovery_proof_parity();
