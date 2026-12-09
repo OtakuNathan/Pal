@@ -543,3 +543,68 @@ def test_dreaming_rebinds_ready_vectors_after_a_failed_swap_index(swap_runtime, 
         assert storage.current() == current
         assert "vector" in source.recall(MemoryQuery(queries=[request.summary])).metadata["retrieval_mode"]
     asyncio.run(scenario())
+
+
+def test_index_worker_batches_preserve_provider_and_native_transition_authority(swap_runtime, monkeypatch):
+    _, _, storage, source, target, command = swap_runtime
+    for index in range(3):
+        assert source.commit(fact(f"index batch document number {index}")).status == "ok"
+    calls = []
+    original = target.index_generation
+    def one_at_a_time(generation, *, limit):
+        assert limit == 32
+        receipt = original(generation, limit=1)
+        calls.append((generation, receipt["pending"], receipt["refreshed"]))
+        return receipt
+    monkeypatch.setattr(target, "index_generation", one_at_a_time)
+    advance = SwapStore.advance
+    def checked_advance(store, job, event, *args, **kwargs):
+        if store.native is not None:
+            assert event not in (SwapEvent.INDEX, SwapEvent.INDEXED), "native index worker returned to portable continuation"
+        return advance(store, job, event, *args, **kwargs)
+    monkeypatch.setattr(SwapStore, "advance", checked_advance)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        completed = await settled(command, job_id)
+        assert completed["state"]["phase"] == "complete", completed
+        assert completed["state"]["indexes_ready"]
+        assert len(calls) >= 3 and calls[-1][1] == 0
+        assert all(generation == storage.current() for generation, _, _ in calls)
+        assert all(refreshed == 1 for _, _, refreshed in calls)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("swap_runtime", ["native"], indirect=True)
+def test_native_index_commit_and_provider_finish_join_before_cancel(swap_runtime, monkeypatch):
+    from pal.memory.native_swap_store import IndexAction, NativeMemorySwapStore
+    _, _, storage, source, target, command = swap_runtime
+    assert source.commit(fact("index finish cancellation custody")).status == "ok"
+    committed, release = threading.Event(), threading.Event()
+    original = NativeMemorySwapStore.index_step
+    def hold_after_commit(owner, *args, **kwargs):
+        result = original(owner, *args, **kwargs)
+        if result.action is IndexAction.FINISH:
+            committed.set()
+            assert release.wait(5)
+        return result
+    monkeypatch.setattr(NativeMemorySwapStore, "index_step", hold_after_commit)
+    finished = []
+    finish = target.finish_indexing
+    def finish_record(generation):
+        finish(generation)
+        finished.append(generation)
+    monkeypatch.setattr(target, "finish_indexing", finish_record)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        try:
+            assert await asyncio.to_thread(committed.wait, 5)
+            cancel = asyncio.create_task(command("swap-cancel", job_id=job_id))
+            await asyncio.sleep(0.05)
+            assert not cancel.done() and not finished
+        finally:
+            release.set()
+        cancelled = await cancel
+        assert cancelled["state"]["phase"] == "complete"
+        assert not cancelled["state"]["paused"]
+        assert finished == [storage.current()]
+    asyncio.run(scenario())

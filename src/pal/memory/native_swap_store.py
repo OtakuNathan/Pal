@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 import json
 import sqlite3
 from pathlib import Path
@@ -25,6 +25,7 @@ class SwapOperation(IntEnum):
     PAUSE = 8
     LAUNCH_PREPARE = 9
     LAUNCH_CLAIM = 10
+    INDEX_STEP = 11
 
 
 class SwapStage(IntEnum):
@@ -67,6 +68,22 @@ class NativeLaunchPlan:
     needs_source: bool
 
 
+class IndexAction(StrEnum):
+    STOP = "stop"
+    BATCH = "batch"
+    FINISH = "finish"
+    FAILURE = "failure"
+
+
+@dataclass(frozen=True, slots=True)
+class NativeIndexStep:
+    action: IndexAction
+    job_json: str
+    generation: str
+    provider: str
+    error: str
+
+
 class NativeSwapStoreError(RuntimeError):
     def __init__(self, receipt: SwapReceipt, *, diagnostic: str | None = None) -> None:
         self.receipt = receipt
@@ -92,9 +109,9 @@ class NativeMemorySwapStore:
         declared = cast(_Module, module)
         diagnostic = "native memory swap store contract unavailable"
         self._call = bind_native_factory(
-            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_store), (3,), diagnostic)
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_store), (4,), diagnostic)
         self._policy = bind_native_factory(
-            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_policy), (3,), diagnostic)
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_policy), (4,), diagnostic)
 
     def perform(self, root: Path, operation: SwapOperation, payload: str = "", *,
                 event: SwapEvent = SwapEvent.SNAPSHOT, facts: SwapFacts = SwapFacts()) -> tuple[dict[str, Any], ...]:
@@ -107,7 +124,7 @@ class NativeMemorySwapStore:
         read = operation in (SwapOperation.LOAD, SwapOperation.PENDING)
         if operation in (SwapOperation.LOAD, SwapOperation.PAUSE) and receipt.stage is SwapStage.READ and sqlite == sqlite3.SQLITE_NOTFOUND and not system and not cleanup:
             raise ValueError(f"Unknown memory swap job: {payload}")
-        accepted_extent = (SwapExtent.NOT_APPLIED, SwapExtent.COMMITTED) if operation in (SwapOperation.INITIALIZE, SwapOperation.PAUSE, SwapOperation.LAUNCH_PREPARE, SwapOperation.LAUNCH_CLAIM) else (
+        accepted_extent = (SwapExtent.NOT_APPLIED, SwapExtent.COMMITTED) if operation in (SwapOperation.INITIALIZE, SwapOperation.PAUSE, SwapOperation.LAUNCH_PREPARE, SwapOperation.LAUNCH_CLAIM, SwapOperation.INDEX_STEP) else (
             SwapExtent.NOT_APPLIED if read else SwapExtent.COMMITTED,)
         if (receipt.stage is not SwapStage.COMPLETE or system or sqlite or cleanup
                 or receipt.extent not in accepted_extent):
@@ -142,6 +159,35 @@ class NativeMemorySwapStore:
         if receipt.action is not SwapLaunch.RUN or receipt.head != plan.head or receipt.needs_source != plan.needs_source:
             raise RuntimeError("native memory launch claim binding changed")
         return receipt
+
+    def index_step(self, root: Path, job_id: str, *, previous: NativeIndexStep | None = None,
+                   batch: dict[str, object] | None = None) -> NativeIndexStep:
+        report = None
+        if batch is not None:
+            if previous is None or previous.action is not IndexAction.BATCH:
+                raise RuntimeError("native index batch has no admission")
+            # The provider owns these physical observations, not the
+            # continuation. Refuse malformed counts rather than guessing.
+            pending = batch.get("pending")
+            refreshed = batch.get("refreshed", 0)
+            read_only = batch.get("read_only", False)
+            error = batch.get("last_embedding_error") or ""
+            if (type(pending) is not int or not 0 <= pending < 2**64
+                    or type(refreshed) is not int or not 0 <= refreshed < 2**64
+                    or type(read_only) is not bool or not isinstance(error, str)):
+                raise RuntimeError("memory provider returned an invalid index batch receipt")
+            report = {"pending": pending, "refreshed": refreshed, "read_only": read_only, "error": error}
+        elif previous is not None:
+            raise RuntimeError("native index admission requires a batch receipt")
+        value = self.perform(root, SwapOperation.INDEX_STEP, json.dumps({"job_id": job_id,
+            "job_json": previous.job_json if previous else "", "report": report}, ensure_ascii=False))[0]
+        if (set(value) != {"action", "job_json", "generation", "provider", "error"}
+                or any(not isinstance(value[key], str) for key in ("job_json", "generation", "provider", "error"))):
+            raise RuntimeError("native memory index receipt invalid")
+        step = NativeIndexStep(IndexAction(value["action"]), value["job_json"], value["generation"], value["provider"], value["error"])
+        if bool(step.error) != (step.action is IndexAction.FAILURE):
+            raise RuntimeError("native memory index error receipt invalid")
+        return step
 
     def can_publish(self, phase: SwapPhase, facts: SwapFacts) -> bool:
         result = self._policy(0, tuple(SwapPhase).index(phase), _mask(facts))

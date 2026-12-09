@@ -13,6 +13,7 @@ from pal.memory.repository import MemoryDurableRepository
 from pal.memory.swap_state import PRECOMMIT_PHASES, SwapEvent, SwapLaunch, SwapPhase, can_wake
 from pal.memory.generation_maintenance import BACKEND_SLEEP_NOTICE, GenerationMaintenance
 from pal.memory.swap_store import SwapJob, SwapStore
+from pal.memory.native_swap_store import IndexAction, NativeIndexStep
 from pal.foundation.workers import join_owned_task, run_worker
 
 if TYPE_CHECKING:
@@ -247,6 +248,9 @@ class MemorySwapManager:
                 and can_wake(True, self.service.is_l3_generation_bound(job.target_provider, store.storage.current()),
                              not store.storage.is_frozen(job.source_generation))):
             await self.host.current.leave_memory_maintenance_async(snapshot.memory_maintenance_token)
+        if store.native is not None:
+            await self._index_native(store, job, target)
+            return
         if job.phase is SwapPhase.COMMITTED:
             store.advance(job, SwapEvent.INDEX)
         while store.facts(job).published:
@@ -263,6 +267,33 @@ class MemorySwapManager:
                 raise RuntimeError("Memory indexing made no progress; resume after repairing the embedding backend")
             await asyncio.sleep(0)
         store.advance(job, SwapEvent.SUPERSEDE)
+
+    async def _index_native(self, store: SwapStore, job: SwapJob, target: SqliteGenerationPort) -> None:
+        owner = store.native
+        if owner is None:
+            raise RuntimeError("native memory indexing owner unavailable")
+        root = store.storage.root.parent
+        async def accept(previous: NativeIndexStep, result: dict[str, object]) -> NativeIndexStep:
+            receipt = await run_worker(lambda: owner.index_step(root, job.job_id, previous=previous, batch=result))
+            if receipt.action is IndexAction.FINISH:
+                if receipt.generation != job.candidate_generation or receipt.provider != job.target_provider:
+                    raise RuntimeError("native memory index completion differs from retention")
+                target.finish_indexing(receipt.generation)
+                await run_worker(store.storage.collect)
+            return receipt
+
+        step = await run_worker(lambda: owner.index_step(root, job.job_id))
+        while step.action is IndexAction.BATCH:
+            if step.generation != job.candidate_generation or step.provider != job.target_provider:
+                raise RuntimeError("native memory index provider retention differs from admission")
+            result = await run_worker(lambda: target.index_generation(step.generation, limit=32))
+            # Join the terminal commit and provider finish together: a
+            # cancellation after the durable commit cannot skip finish.
+            step = await join_owned_task(asyncio.create_task(accept(step, result)))
+            if step.action is IndexAction.BATCH:
+                await asyncio.sleep(0)
+        if step.action is IndexAction.FAILURE:
+            raise RuntimeError(step.error)
 
     async def close(self) -> None:
         self.closing = True

@@ -803,7 +803,7 @@ configuration values, not a second read of runtime config. The
 `pal memory` maintenance CLI and the Memory portion of `pal setup
 --upgrade` select the same offline storage owner before mutation.
 
-The native swap-store ABI 3 owns the durable pause and launch admission transactions. The
+The native swap-store ABI 4 owns the durable pause, launch admission and index continuation transactions. The
 selected manager joins the exact worker and retains its pause-launch
 guard until the native receipt arrives; the portable implementation
 remains separate. Pause re-reads the exact row in a writer transaction,
@@ -825,3 +825,18 @@ transaction and clears pause/error only on an admitted explicit resume.
 The existing manager still owns the single-worker lifecycle and provider
 retention; the independent resident does not yet mount a migration runner
 nor swap-resume.
+
+The selected manager now feeds scoped physical index batch receipts
+into the native index-step operation. Native owns the generated
+Committed/Indexing/Complete/Superseded transitions and decides whether
+there is more work, a terminal completion, or a provider failure. The
+operation reads the raw job, current generation and committed provider
+profile in one catalogue transaction; a result must match the exact
+previous row observation. A stale generation is superseded, never
+completed; failed/read-only/no-progress receipts do not mark indexes
+ready. Successful terminal commits retain opaque JSON fields. The
+existing manager joins the terminal commit and provider finish before
+releasing the worker lease, including cancellation during the commit
+acknowledgement. Provider I/O, the maintenance wake and redacted error
+recording remain on the existing manager; this is not yet an independent
+Native FF worker.

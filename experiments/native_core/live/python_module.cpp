@@ -1757,7 +1757,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_FENCE_RECOVERY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_INIT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_METADATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_SWAP_STORE_ENABLED", 3) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_METADATA_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_SWAP_STORE_ENABLED", 4) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_IMPORT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_DATA_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_REINDEX_ENABLED", 1) != 0 ||

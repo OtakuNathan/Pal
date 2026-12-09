@@ -302,3 +302,84 @@ def test_noexcept_launch_claim_binds_exact_row_head_and_provider(tmp_path):
     assert json.loads(superseded["job_json"])["phase"] == "superseded"
     assert store.load(job.job_id).report == job.report
     assert storage.current() == "successor"
+
+
+def test_noexcept_index_step_owns_batch_continuation_and_exact_generation(tmp_path):
+    from pal.memory.swap_store import SwapJob
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.is_file():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    profile = {"model_name": "fixture"}
+    job = SwapJob("job-index", "sqlite_vec_l3", "replacement", "initial", "candidate",
+                  phase=SwapPhase.COMMITTED, profile=profile, report={"wide": 2**100})
+    store.save(job)
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO generations VALUES('candidate','stamp','stamp',NULL,0)")
+        db.execute("INSERT INTO generation_bindings VALUES('candidate','replacement',?)", (json.dumps(profile),))
+        db.execute("UPDATE memory_head SET generation_id='candidate'")
+
+    def invoke(previous=None, *, pending=1, refreshed=1, error="", read_only=False):
+        report = None if previous is None else dict(pending=pending, refreshed=refreshed, error=error, read_only=read_only)
+        payload = dict(job_id=job.job_id, job_json="" if previous is None else previous["job_json"], report=report)
+        command = [str(driver), str(tmp_path), str(int(SwapOperation.INDEX_STEP)), json.dumps(payload), "fixture-index", "0", "0"]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=30)
+        assert result.returncode != 99, result.stderr
+        header, *data = result.stdout.splitlines()
+        return tuple(map(int, header.split())), [json.loads(line) for line in data]
+
+    receipt, (step,) = invoke()
+    assert receipt == (0, 0, 0, 0, 1) and step["action"] == "batch"
+    assert step["generation"] == "candidate" and step["provider"] == "replacement"
+    assert store.load(job.job_id).phase is SwapPhase.INDEXING
+    receipt, (continued,) = invoke(step)
+    assert receipt == (0, 0, 0, 0, 0) and continued == step
+    for kwargs, message in (({"pending": 0, "error": "provider failure"}, "provider failure"),
+                            ({"pending": 0, "read_only": True}, "Memory index writer is unavailable"),
+                            ({"refreshed": 0}, "Memory indexing made no progress")):
+        receipt, (failed,) = invoke(step, **kwargs)
+        assert receipt == (0, 0, 0, 0, 0) and failed["action"] == "failure" and message in failed["error"]
+        assert not store.load(job.job_id).indexes_ready
+    receipt, _ = invoke(step, pending=-1)
+    assert receipt[0] == SwapStage.INPUT and receipt[4] == 0
+    changed = store.load(job.job_id)
+    changed.report["new"] = "other row"
+    store.save(changed)
+    receipt, _ = invoke(step, pending=0)
+    assert receipt[0] == SwapStage.STALE and receipt[4] == 0
+    _, (step,) = invoke()
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id='wrong' WHERE generation_id='candidate'")
+    receipt, _ = invoke(step, pending=0)
+    assert receipt[0] == SwapStage.GUARD and receipt[2] == sqlite3.SQLITE_MISMATCH and receipt[4] == 0
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id='replacement' WHERE generation_id='candidate'")
+        db.execute("CREATE TRIGGER fail_index BEFORE UPDATE ON memory_swap_jobs BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    receipt, _ = invoke(step, pending=0)
+    assert receipt[0] != SwapStage.COMPLETE and receipt[4] == 0
+    assert store.load(job.job_id) == changed
+    with storage.connection(write=True) as db:
+        db.execute("DROP TRIGGER fail_index")
+    receipt, (done,) = invoke(step, pending=0, refreshed=0)
+    assert receipt == (0, 0, 0, 0, 1) and done["action"] == "finish"
+    assert json.loads(done["job_json"])["report"] == changed.report
+    assert store.load(job.job_id).indexes_ready
+    receipt, (stopped,) = invoke()
+    assert receipt == (0, 0, 0, 0, 0) and stopped["action"] == "stop"
+
+    # A receipt from a replaced generation must never mark it complete.
+    changed.phase = SwapPhase.INDEXING
+    store.save(changed)
+    _, (step,) = invoke()
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE memory_head SET generation_id='initial'")
+    receipt, (stopped,) = invoke(step, pending=0)
+    assert receipt == (0, 0, 0, 0, 1) and stopped["action"] == "stop"
+    assert store.load(job.job_id).phase is SwapPhase.SUPERSEDED
+    assert storage.current() == "initial"

@@ -13610,3 +13610,35 @@ with the expected LateWriter negative. Contract mypy (128 files),
 targeted memory modules and formal inventory passed. Source admission
 still refuses at 18 legacy construction/effect sites. No production
 activation or remote CI.
+
+### Durable Native post-publication index continuation (selected manager)
+
+The actual selected MemorySwapManager now uses ABI 4 index-step for
+post-publication indexing, not its old Python batch decision reducer.
+It checks the raw row, committed head and provider/profile together,
+advances through the existing generated phase relation, and emits a
+scoped batch, finish, stop or failure receipt. Results after a changed
+row are refused, superseded generations cannot complete, and failure,
+read-only or no-progress receipts cannot assert ready. Only a successful
+zero-pending batch marks complete. The worker retains its provider across
+the physical call, validates the receipt generation/provider and joins
+terminal commit plus physical finish even if cancellation arrives after
+durable completion. Raw JSON opaque fields are preserved. Python still
+owns provider lifecycle, maintenance wake, error recording and the
+worker loop; independent Native migration runner/resume remain open.
+
+Validation: actual ABI 4 Portal extension rebuilt; 84 focused selected
+bridge/portable/native store and binding tests passed (19 deselected),
+including actual multi-batch provider I/O and cancellation while holding
+the terminal receipt. Direct no-exception index-step Memcheck passed,
+including invalid counts, provider mismatch, row CAS, trigger rollback
+and supersession. TLC verified the index custody model and four expected
+mutants (row, head, binding, failed result), plus generated swap phase,
+launch custody and its four mutants, MemoryBackendSwap and
+MemorySwapRecovery with expected LateWriter failure; 2816 generated
+transition/guard observations match the portable relation. Contract mypy
+(128 files), targeted memory modules and formal inventory passed.
+Standalone executable and native resident drivers were rebuilt; nine
+actual standalone dialogue/index refresh regressions passed. Source
+admission remains refused at 18 old construction/effect sites; no
+production activation, remote CI or full runner acceptance.

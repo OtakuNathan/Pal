@@ -5,7 +5,7 @@
 #include <nlohmann/json.hpp>
 
 namespace pal::native_v1::memory::swap {
-enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish, pause, launch_prepare, launch_claim };
+enum class Operation : unsigned { initialize, create, save, load, pending, reserve, advance, publish, pause, launch_prepare, launch_claim, index_step };
 enum class Stage { complete, input, open, begin, schema, read, stale, guard, candidate, write, archive, commit, cleanup };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
@@ -255,6 +255,82 @@ inline std::string launch_receipt(LaunchPlan value) {
   return Json{{"action", action}, {"job_json", std::move(value.job.original)}, {"head", std::move(value.generation)}, {"needs_source", value.needs_source}}
       .dump();
 }
+// The worker contributes a scoped physical batch receipt; the catalogue
+// owns continuation, terminal publication and stale-generation reduction.
+enum class IndexAction { stop, batch, finish, failure };
+struct IndexStep {
+  Job job;
+  IndexAction action;
+  std::string error;
+  bool changed;
+};
+inline std::variant<Job, int> update_index(sqlite3* db, Job job, State phase, bool indexed, std::string stamp) {
+  auto code = execute(
+      db,
+      "UPDATE memory_swap_jobs SET phase=?1,state_json=json_set(state_json,'$.phase',?1,'$.indexes_ready',json(?2),'$.error',''),updated_at=?3 WHERE job_id=?4",
+      {spelling(phase), indexed ? "true" : "false", stamp, job.id});
+  if(code != SQLITE_OK) return code;
+  job.value["phase"] = spelling(phase);
+  job.value["indexes_ready"] = indexed;
+  job.value["error"] = "";
+  auto observed = read_job(db, job.id, true);
+  if(auto* error = std::get_if<int>(&observed)) return *error;
+  auto row = std::get<std::optional<Job>>(std::move(observed));
+  if(!row || row->value != job.value || row->phase != phase) return SQLITE_CORRUPT;
+  return std::move(*row);
+}
+inline std::variant<IndexStep, int> index_step(sqlite3* db, std::string id, std::string expected, Json report, std::string stamp) {
+  auto loaded = read_job(db, std::move(id), true);
+  if(auto* error = std::get_if<int>(&loaded)) return *error;
+  auto job = std::get<std::optional<Job>>(std::move(loaded));
+  if(!job) return SQLITE_NOTFOUND;
+  if(auto code = canonical_job(db, *job); code != SQLITE_OK) return code;
+  if(!report.is_null() && job->original != expected) return SQLITE_CONSTRAINT;
+  if(job->phase == State::Complete || job->phase == State::Superseded) return IndexStep{std::move(*job), IndexAction::stop, {}, false};
+  if(job->value["paused"].get<bool>()) return SQLITE_AUTH;
+  auto head_result = head(db);
+  if(auto* error = std::get_if<int>(&head_result)) return *error;
+  auto generation = std::get<std::string>(std::move(head_result));
+  Facts facts{generation == job->source, false, false, generation == job->candidate};
+  auto change = [&](Event event, IndexAction action, bool indexed) -> std::variant<IndexStep, int> {
+    auto next = transition(job->phase, event, facts);
+    if(!next) return SQLITE_CONSTRAINT;
+    auto updated = update_index(db, std::move(*job), *next, indexed, std::move(stamp));
+    if(auto* error = std::get_if<int>(&updated)) return *error;
+    return IndexStep{std::get<Job>(std::move(updated)), action, {}, true};
+  };
+  bool ready = job->value["indexes_ready"].get<bool>();
+  if(!facts.published) return change(Event::Supersede, IndexAction::stop, ready);
+  auto binding = metadata::detail::read_binding(db, generation);
+  if(auto* error = std::get_if<int>(&binding)) return *error;
+  auto observed = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+  if(!observed || observed->provider != job->target_provider || Json::parse(observed->json, nullptr, false) != job->value["profile"]) return SQLITE_MISMATCH;
+  if(report.is_null() && job->phase == State::Committed) return change(Event::Index, IndexAction::batch, ready);
+  if(job->phase != State::Indexing) return SQLITE_CONSTRAINT;
+  if(report.is_null()) return IndexStep{std::move(*job), IndexAction::batch, {}, false};
+  auto error = report["error"].get<std::string>();
+  if(error.empty() && report["read_only"].get<bool>()) error = "Memory index writer is unavailable";
+  if(!error.empty()) return IndexStep{std::move(*job), IndexAction::failure, std::move(error), false};
+  if(report["pending"].get<std::uint64_t>() == 0) {
+    facts.indexed = true;
+    return change(Event::Indexed, IndexAction::finish, true);
+  }
+  if(report["refreshed"].get<std::uint64_t>() == 0)
+    return IndexStep{std::move(*job), IndexAction::failure, "Memory indexing made no progress; resume after repairing the embedding backend", false};
+  return IndexStep{std::move(*job), IndexAction::batch, {}, false};
+}
+inline std::string index_receipt(IndexStep step) {
+  auto action = step.action == IndexAction::batch     ? "batch"
+                : step.action == IndexAction::finish  ? "finish"
+                : step.action == IndexAction::failure ? "failure"
+                                                      : "stop";
+  return Json{{"action", action},
+              {"job_json", std::move(step.job.original)},
+              {"generation", std::move(step.job.candidate)},
+              {"provider", std::move(step.job.target_provider)},
+              {"error", std::move(step.error)}}
+      .dump();
+}
 // The lexical adapter contributes text only. Independently verify each
 // unarchived revision under the candidate's actual exclusive lease.
 inline int verify_revisions(sqlite3* db, Json const& rows) {
@@ -389,7 +465,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     if(receipt.cleanup && stage == Stage::complete) receipt.stage = Stage::cleanup;
     return std::move(receipt);
   };
-  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::launch_claim) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
+  if(root.empty() || !text(root) || action > static_cast<unsigned>(Operation::index_step) || flags > 7) return finish(Stage::input, SQLITE_MISUSE);
   auto op = static_cast<Operation>(action);
   bool writable = op != Operation::load && op != Operation::pending;
   if(writable && (stamp.empty() || !text(stamp))) return finish(Stage::input, SQLITE_MISUSE);
@@ -432,6 +508,21 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
       auto current = string(envelope, "head"), token = string(envelope, "job_json"), target = string(envelope, "target_provider");
       if(!current || !identifier(*current) || !token || token->empty() || !target || target->empty() || !text(*target) || !envelope.contains("profile") ||
          !valid_profile(envelope["profile"]))
+        return finish(Stage::input, SQLITE_MISUSE);
+    }
+  }
+  if(op == Operation::index_step) {
+    envelope = Json::parse(payload, nullptr, false);
+    if(!envelope.is_object() || envelope.size() != 3 || !envelope.contains("report")) return finish(Stage::input, SQLITE_MISUSE);
+    auto id = string(envelope, "job_id"), expected = string(envelope, "job_json");
+    if(!id || !identifier(*id) || !expected) return finish(Stage::input, SQLITE_MISUSE);
+    auto const& report = envelope["report"];
+    if(report.is_null()) {
+      if(!expected->empty()) return finish(Stage::input, SQLITE_MISUSE);
+    } else {
+      if(expected->empty() || !report.is_object() || report.size() != 4 || !string(report, "error") || !report.contains("read_only") ||
+         !report["read_only"].is_boolean() || !report.contains("pending") || !report["pending"].is_number_unsigned() || !report.contains("refreshed") ||
+         !report["refreshed"].is_number_unsigned())
         return finish(Stage::input, SQLITE_MISUSE);
     }
   }
@@ -484,6 +575,21 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     auto plan = std::get<LaunchPlan>(std::move(value));
     bool changed = plan.changed;
     receipt.jobs.push_back(launch_receipt(std::move(plan)));
+    return changed ? commit() : finish(Stage::complete);
+  }
+  if(op == Operation::index_step) {
+    mutation = true;
+    auto result =
+        index_step(db, envelope["job_id"].get<std::string>(), envelope["job_json"].get<std::string>(), std::move(envelope["report"]), std::move(stamp));
+    if(auto* error = std::get_if<int>(&result))
+      return finish(*error == SQLITE_NOTFOUND || *error == SQLITE_CORRUPT ? Stage::read
+                    : *error == SQLITE_AUTH || *error == SQLITE_MISMATCH  ? Stage::guard
+                    : *error == SQLITE_CONSTRAINT                         ? Stage::stale
+                                                                          : Stage::write,
+                    *error);
+    auto step = std::get<IndexStep>(std::move(result));
+    bool changed = step.changed;
+    receipt.jobs.push_back(index_receipt(std::move(step)));
     return changed ? commit() : finish(Stage::complete);
   }
   if(op == Operation::pause) {

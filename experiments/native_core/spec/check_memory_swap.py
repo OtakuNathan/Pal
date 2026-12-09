@@ -86,6 +86,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION LaunchSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant)
+        index_custody = SPEC / "MemorySwapIndexCustody.tla"
+        check(index_custody, "index_custody")
+        source = index_custody.read_text()
+        start = source.index("Complete ==")
+        for name, guard, invariant in (
+            ("index_stale_row", r"/\ token=row", "ExactIndexRow"),
+            ("index_changed_head", r'/\ head="candidate"', "IndexCurrent"),
+            ("index_changed_binding", r"/\ bound", "IndexBinding"),
+            ("index_failed_result", r'/\ result="indexed"', "IndexSucceeded"),
+        ):
+            if guard not in source[start:]:
+                raise RuntimeError(f"missing index mutant source: {name}")
+            mutant = Path(work) / name
+            mutant.mkdir()
+            module = mutant / index_custody.name
+            module.write_text(source[:start] + source[start:].replace(guard, "/\\ TRUE" if name == "index_failed_result" else "", 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION IndexSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant)
     sys.path.insert(0, str(ROOT / "src"))
     compare(args.driver.resolve())
     # The existing generated portable relation covers the exact guard domain
