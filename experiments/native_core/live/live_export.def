@@ -1228,6 +1228,27 @@ BEGIN_CLASS(pal_live, PluginRetirement)
         DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Number)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+BEGIN_CLASS(pal_live, PluginScopeRollback)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
 
 // Exact per-generation logical cleanup phase and diagnostics.
 BEGIN_CLASS(pal_live, PluginScopeCleanup)

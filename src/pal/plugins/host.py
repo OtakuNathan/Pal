@@ -41,6 +41,8 @@ from pal.plugins.native_management import (NativeManagementCoordinator, Manageme
                                            Source as ManagementSource, Payload as ManagementPayload)
 from pal.plugins.native_retirement import (NativeRetirementCoordinator, RetirementAction, Member as RetirementMember,
                                            Result as RetirementResult, Payload as RetirementPayload)
+from pal.plugins.native_scope_rollback import (NativeScopeRollbackCoordinator, RollbackAction,
+                                               Result as ScopeRollbackResult, Payload as ScopeRollbackPayload, phase_receipt)
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -135,6 +137,7 @@ class PluginHost:
     _batch: NativeBatchCoordinator | None = field(default=None, init=False, repr=False)
     _management: NativeManagementCoordinator | None = field(default=None, init=False, repr=False)
     _retirement: NativeRetirementCoordinator | None = field(default=None, init=False, repr=False)
+    _scope_rollback: NativeScopeRollbackCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
@@ -151,6 +154,7 @@ class PluginHost:
             self._batch = self.native_data.batch_coordinator()
             self._management = self.native_data.management_coordinator()
             self._retirement = self.native_data.retirement_coordinator()
+            self._scope_rollback = self.native_data.scope_rollback()
             self.generations = self._membership.generations
             self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
@@ -213,6 +217,8 @@ class PluginHost:
             self.shutdown_errors.append(exception_report(exc))
 
     def _shutdown_owned(self) -> None:
+        if self._scope_rollback is not None and self._scope_rollback.active():
+            raise RuntimeError("plugin scope rollback retains an unconfirmed transaction")
         if self._retirement is not None and self._retirement.active():
             raise RuntimeError("plugin retirement retains an unconfirmed transaction")
         if self._management is not None and self._management.active():
@@ -1279,6 +1285,8 @@ class PluginHost:
 
     def _rollback_plugin_scope(self, plugin_id: str, scope: PluginScope | None,
                                record: PluginRecord) -> list[str]:
+        if self._scope_rollback is not None:
+            return self._rollback_native_scope(plugin_id, scope, record)
         errors: list[str] = []
         if scope is not None:
             candidate = scope.handle
@@ -1318,6 +1326,96 @@ class PluginHost:
         if not errors and scope is not None and scope.registration.phase is RegistrationPhase.CLEANING:
             scope.registration.advance(RegistrationEvent.CLOSE, owns_registration=scope.owns_registration)
         return errors
+
+    def _rollback_native_scope(self, plugin_id: str, scope: PluginScope | None,
+                               record: PluginRecord) -> list[str]:
+        coordinator = self._scope_rollback
+        assert coordinator is not None
+        candidate = scope.handle if scope is not None else None
+        runtime = self.context.execution_runtime
+        primary: BaseException | None = None
+        withdrawal = (RollbackAction.REVOKE, RollbackAction.UNMOUNT, RollbackAction.WITHDRAW_SURFACE,
+                      RollbackAction.UNREGISTER, RollbackAction.MARK_WITHDRAWN)
+        with coordinator.attempt(plugin_id, scope is not None, candidate is not None) as step:
+            while step.action is not RollbackAction.DONE:
+                action, target = step.action, step.target
+                if target != plugin_id or (scope is not None and scope.handle is not candidate):
+                    raise RuntimeError("native plugin scope rollback binding changed")
+                payload: ScopeRollbackPayload
+                if action is RollbackAction.BEGIN_RETIREMENT:
+                    assert scope is not None
+                    try:
+                        scope.begin_retirement()
+                    except (Exception, asyncio.CancelledError) as failure:
+                        payload = phase_receipt(RuntimeStatus.ERROR, RegistrationPhase.PREPARING, exception_report(failure))
+                    else:
+                        payload = phase_receipt(RuntimeStatus.OK, scope.registration.phase)
+                elif action is RollbackAction.INSPECT_REGISTRATION:
+                    assert scope is not None
+                    try:
+                        payload = phase_receipt(RuntimeStatus.OK, scope.registration.phase)
+                    except Exception as failure:
+                        primary = failure
+                        payload = phase_receipt(RuntimeStatus.ERROR, RegistrationPhase.PREPARING, exception_report(failure))
+                else:
+                    try:
+                        if action is RollbackAction.PREPARE:
+                            assert scope is not None and candidate is not None
+                            candidate.mounted = False
+                            scope.absorb_handle_cleanups(candidate)
+                        elif action is RollbackAction.REVOKE:
+                            assert candidate is not None
+                            runtime.revoke_subtree_admission(candidate)
+                        elif action is RollbackAction.UNMOUNT:
+                            assert candidate is not None
+                            runtime.unmount_subtree(candidate)
+                        elif action is RollbackAction.WITHDRAW_SURFACE:
+                            assert candidate is not None
+                            self._withdraw_generation_surface(candidate)
+                        elif action is RollbackAction.UNREGISTER:
+                            assert candidate is not None
+                            self.context.unregister_module(candidate)
+                        elif action is RollbackAction.MARK_WITHDRAWN:
+                            assert scope is not None
+                            scope.registration.advance(RegistrationEvent.WITHDRAW, owns_registration=scope.owns_registration)
+                        elif action is RollbackAction.DROP_IMPORT:
+                            self._drop_plugin_import_cache(
+                                record.entrypoint, plugin_id=target,
+                                first_party=record.source == PLUGIN_SOURCE_FIRST_PARTY,
+                                extra_prefixes=_record_reload_prefixes(record),
+                                plugin_dir=(Path(record.filesystem_path) if record.source == PLUGIN_SOURCE_THIRD_PARTY
+                                            and record.filesystem_path else None),
+                            )
+                        elif action is RollbackAction.CLOSE_REGISTRATION:
+                            assert scope is not None
+                            scope.registration.advance(RegistrationEvent.CLOSE, owns_registration=scope.owns_registration)
+                        elif action is not RollbackAction.CLOSE_STACK:
+                            raise RuntimeError("unknown native plugin scope rollback effect")
+                        if action is RollbackAction.CLOSE_STACK:
+                            assert scope is not None
+                            payload = tuple(scope.close())
+                        else:
+                            payload = batch_receipt(RuntimeStatus.OK)
+                    except (Exception, asyncio.CancelledError) as failure:
+                        if isinstance(failure, asyncio.CancelledError) and action not in withdrawal:
+                            raise
+                        if action not in withdrawal and action is not RollbackAction.DROP_IMPORT:
+                            primary = failure
+                        payload = batch_receipt(RuntimeStatus.ERROR, exception_report(failure))
+                try:
+                    step = coordinator.settle(step, payload)
+                except Exception as settlement:
+                    if primary is not None:
+                        primary.add_note(f"native plugin scope rollback settlement failed: {settlement}")
+                        raise primary
+                    raise
+            if step.result is ScopeRollbackResult.PROPAGATE:
+                if primary is not None:
+                    raise primary
+                raise RuntimeError(step.diagnostic)
+            if step.result is not ScopeRollbackResult.COMPLETE:
+                raise RuntimeError("unknown native plugin scope rollback terminal receipt")
+            return list(step.errors)
 
     def _withdraw_generation_surface(self, handle: ModuleHandle) -> None:
         if self.context.module_registry.get(handle.module_id) is not handle:

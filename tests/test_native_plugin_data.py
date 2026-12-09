@@ -108,6 +108,10 @@ def test_plugin_data_rollback_handoff_and_close(factory, tmp_path):
 
 def test_plugin_data_factory_is_cold_and_pins_constructor(native_module, tmp_path, monkeypatch):
     factory = NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_SCOPE_ROLLBACK_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="scope rollback contract unavailable"):
+        NativePluginDataFactory(native_module)
+    monkeypatch.setattr(native_module, "PLUGIN_SCOPE_ROLLBACK_ENABLED", 1)
     monkeypatch.setattr(native_module, "PLUGIN_SCOPE_CLEANUP_ENABLED", 0)
     with pytest.raises(RuntimeError, match="scope cleanup contract unavailable"):
         NativePluginDataFactory(native_module)
@@ -266,6 +270,7 @@ def test_plugin_dependency_plan_drives_actual_local_lifecycle(factory, tmp_path,
         assert host._batch is not None and host._batch._owner.active() == 0
         assert host._management is not None and host._management.active() == 0
         assert host._retirement is not None and host._retirement.active() == 0
+        assert host._scope_rollback is not None and host._scope_rollback.active() == 0
     finally:
         host.shutdown()
         sys.path.remove(str(root))
@@ -1143,3 +1148,75 @@ def test_native_scope_cleanup_retains_unknown_settlement(native_module):
         stack.close(lambda _: None)
     assert calls == ["once"]
     assert native_module.PluginScopeCleanup(0).read()[0] == 4
+
+
+def test_native_scope_rollback_exact_order_and_unknown_effect_receipt(native_module, caplog):
+    from pal.plugins.native_scope_rollback import (NativeScopeRollbackCoordinator, RollbackAction as A, Result, phase_receipt)
+    from pal.plugins.native_batch import callback_receipt
+    from pal.core.registration_state import RegistrationPhase as P
+    from pal.shared import RuntimeStatus as S
+    owner = native_module.PluginScopeRollback(1)
+
+    class LostReceipt:
+        def __init__(self):
+            self.missing = True
+        def active(self): return owner.active()
+        def lookup(self, value): return owner.lookup(value)
+        def observe(self, value): return owner.observe(value)
+        def begin(self, value): return owner.begin(value)
+        def close(self, value): return owner.close(value)
+        def settle(self, value):
+            result = owner.settle(value)
+            if value[2] == int(A.REVOKE) and self.missing:
+                self.missing = False
+                raise RuntimeError("fixture lost revocation")
+            return result
+
+    coordinator = NativeScopeRollbackCoordinator(LostReceipt())
+    ok = callback_receipt(S.OK)
+    with coordinator.attempt("fixture", True, True) as step:
+        assert step.action is A.PREPARE
+        step = coordinator.settle(step, ok)
+        assert step.action is A.BEGIN_RETIREMENT
+        step = coordinator.settle(step, phase_receipt(S.OK, P.WITHDRAWING))
+        stale = step
+        step = coordinator.settle(step, ok)
+        assert step.action is A.UNMOUNT
+        assert owner.settle((stale.ticket, stale.sequence, int(stale.action), stale.target, ok))[0] == 2
+        step = coordinator.settle(step, callback_receipt(S.ERROR, "fixture"))
+        assert step.action is A.DONE and step.errors == ("Rollback failed:\nfixture",)
+    assert coordinator.active() == 0 and "native plugin scope rollback continuation receipt" in caplog.text
+
+    with coordinator.attempt("fixture", True, True) as step:
+        step = coordinator.settle(step, ok)
+        step = coordinator.settle(step, phase_receipt(S.OK, P.WITHDRAWING))
+        for action in (A.REVOKE, A.UNMOUNT, A.WITHDRAW_SURFACE, A.UNREGISTER, A.MARK_WITHDRAWN):
+            assert step.action is action
+            step = coordinator.settle(step, ok)
+        assert step.action is A.CLOSE_STACK
+        step = coordinator.settle(step, ())
+        assert step.action is A.DROP_IMPORT
+        step = coordinator.settle(step, ok)
+        assert step.action is A.INSPECT_REGISTRATION
+        step = coordinator.settle(step, phase_receipt(S.OK, P.CLEANING))
+        assert step.action is A.CLOSE_REGISTRATION
+        step = coordinator.settle(step, ok)
+        assert step.result is Result.COMPLETE and not step.errors
+    assert coordinator.active() == 0
+    with coordinator.attempt("fixture", False, False) as step:
+        assert step.action is A.DROP_IMPORT
+        step = coordinator.settle(step, callback_receipt(S.ERROR, "failure"))
+        assert step.errors == ("Import cleanup failed:\nfailure",)
+    assert native_module.PluginScopeRollback(0).begin((1, "fixture", True, True))[0] == 4
+
+    with pytest.raises(ValueError, match="unknown cleanup receipt") as exc:
+        with coordinator.attempt("fixture", True, False) as step:
+            ticket = step.ticket
+            raise ValueError("unknown cleanup receipt")
+    assert coordinator.active() == 1 and "close refused" in str(exc.value.__notes__)
+    with pytest.raises(RuntimeError, match="admission remains unconfirmed"):
+        with coordinator.attempt("other", False, False):
+            pytest.fail("unconfirmed scope effect admitted another attempt")
+    pending = owner.observe(ticket)
+    owner.settle((ticket, pending[2], pending[3], pending[4], phase_receipt(S.ERROR, P.PREPARING, "explicit failure")))
+    assert owner.close(ticket) == 0

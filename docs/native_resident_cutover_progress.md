@@ -12278,3 +12278,51 @@ reachable, 36 suppressed bytes). Logs:
 The generic physical registration and rollback orchestration and
 complete independent extension/bootstrap graph are still open.
 No production activation, push or remote CI.
+
+### Actual Native scope rollback and registration withdrawal continuation
+
+The selected live PluginHost binds required scope rollback ABI 1
+for both a failed staged attach and a committed generation cleanup.
+The Native owner consumes actual registration-phase receipts and
+owns the joined ordering of candidate preparation, registration
+retirement, entry revocation, unmount, surface withdrawal, exact
+unregister, withdrawal settlement, LIFO cleanup, import cleanup and
+final registration close. The language edge executes only the named
+existing physical effect on the captured scope and handle. No
+callback looks up a successor by name. Scope absence, already
+cleaning/closed registration, ordinary withdrawal or cleanup failure
+and exceptional propagation retain the existing outcome boundaries.
+Missing physical receipts retain the attempt and refuse clean Host
+shutdown rather than allowing blind replay. No new capability or
+permission is introduced.
+
+Jacquard generates PluginScopeRollbackPhase. Generated-relation
+conformance and actual TLC passed two positive checks and nine
+expected mutants for exact sequence, ordered revocation/withdrawal,
+joined cleanup and import guards, and premature closure. The bounded
+model covers one scope's physical effect receipts; it is not proof
+of arbitrary callback effects. The native driver also covers absent
+scope, failed unmount, failed stack, retry, and invalid registration
+phase evidence. Log:
+`build/native-resident-cutover-direct/plugin-scope-rollback-tlc.log`.
+
+192 first focused regressions and 322 final focused regressions
+passed against the actual rebuilt rich Portal extension. Actual
+selected Native/portable plugin publication, cancellation, surface
+withdrawal failure, deferred cleanup debt and exact generation retry
+tests preserve the existing local behavior. The real selected
+Bootstrap observes the same Native scope rollback owner. The
+actual Portal exact sequence/lost effect receipt tests pass.
+Exception-disabled GCC CTest and Clang C++20 driver, 15 boundary
+tests and contract mypy (128 files plus three direct adapters) passed.
+
+Valgrind: independent driver freed every allocation; actual Portal
+adapter ran 32 owners, 1024 failed rollback and 1024 exact retry /
+close transactions, zero definite/indirect/possible loss and zero
+access errors (566561 reachable, 36 suppressed bytes). Logs:
+`build/native-resident-cutover-direct/plugin-scope-rollback-memcheck.log`,
+`build/native-resident-cutover-full/plugin-scope-rollback-portal-memcheck.log`.
+
+Physical attachment/publication orchestration and complete
+independent extension graph remain open. No production activation,
+push or remote CI.

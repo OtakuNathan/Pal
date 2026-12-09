@@ -141,6 +141,18 @@ inspection sequence on Native scopes. New declaration still uses
 `scope.defer`. `check_plugin_scope_cleanup.py` verifies the generated
 phase and bounded LIFO/receipt safety.
 
+The selected Host uses a Native scope rollback continuation (ABI 1)
+for both failed staged attachment and committed generation retirement.
+It consumes the actual registration phase, orders revocation,
+unmount, surface withdrawal, exact unregister and withdrawal
+settlement before the cleanup stack. Import cleanup follows only
+successful cleanup, then the exact Registration owner can close.
+The same continuation handles an absent scope without fabricating
+registration ownership. Callback errors retain their original
+failure boundaries; unknown receipts retain the exact attempt.
+`check_plugin_scope_rollback.py` checks the generated effect order
+and bounded receipt guards.
+
 Plugin naming rules:
 - Plugin authors declare clear source names through `path_module_id`, `module_id`, `family`, and `action_name`.
 - Keep `path_module_id` and `family` short, stable, and reusable across plugins.

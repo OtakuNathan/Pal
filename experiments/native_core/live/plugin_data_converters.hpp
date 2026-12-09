@@ -372,6 +372,59 @@ template <> struct py_backend::converter<scope_cleanup::View> {
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), tokens.release()));
   }
 };
+
+namespace scope_rollback = ::pal::native_v1::config::plugin_scope_rollback;
+template <> struct py_backend::converter<scope_rollback::Begin> {
+  static optional<scope_rollback::Begin> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto correlation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto id = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!correlation || !id || !PyBool_Check(PyTuple_GET_ITEM(raw, 2)) || !PyBool_Check(PyTuple_GET_ITEM(raw, 3))) return {};
+    return scope_rollback::Begin{*correlation, std::move(*id), PyTuple_GET_ITEM(raw, 2) == Py_True, PyTuple_GET_ITEM(raw, 3) == Py_True};
+  }
+};
+template <> struct py_backend::converter<scope_rollback::Settle> {
+  static optional<scope_rollback::Settle> from(context_t& ctx, PyObject* raw) {
+    using namespace scope_rollback;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0)), seq = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1)),
+         action = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!ticket || !seq || !action || *action == 0 || *action > 11 || !name) return {};
+    auto kind = static_cast<Action>(*action);
+    auto* facts = PyTuple_GET_ITEM(raw, 4);
+    Payload payload;
+    if(kind == Action::begin_retirement || kind == Action::inspect_registration) {
+      if(!catalog_py_detail::tuple(facts, 3)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0)), phase = history_py_detail::integer(PyTuple_GET_ITEM(facts, 1));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 2));
+      if(!status || *status > 8 || !phase || *phase > 6 || !detail) return {};
+      payload = PhaseReceipt{static_cast<Status>(*status), static_cast<Registration>(*phase), std::move(*detail)};
+    } else if(kind == Action::close_stack && PyTuple_CheckExact(facts) && (PyTuple_GET_SIZE(facts) == 0 || PyUnicode_Check(PyTuple_GET_ITEM(facts, 0)))) {
+      auto errors = plugin_attach_names(ctx, facts);
+      if(!errors) return {};
+      payload = Errors{std::move(*errors)};
+    } else {
+      if(!catalog_py_detail::tuple(facts, 2)) return {};
+      auto status = history_py_detail::integer(PyTuple_GET_ITEM(facts, 0));
+      auto detail = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!status || *status > 8 || !detail) return {};
+      payload = plugin_attach::CallbackReceipt{static_cast<Status>(*status), std::move(*detail)};
+    }
+    return Settle{*ticket, *seq, kind, std::move(*name), std::move(payload)};
+  }
+};
+template <> struct py_backend::converter<scope_rollback::Step> {
+  static PyObject* to(context_t& ctx, scope_rollback::Step value) {
+    py_backend::object_ref errors(history_py_detail::checked(PyTuple_New(value.detail.errors.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.detail.errors.size(); ++i)
+      PyTuple_SET_ITEM(errors.get(), i, converter<std::string>::to(ctx, std::move(value.detail.errors[i])));
+    return history_py_detail::checked(Py_BuildValue(
+        "(iKKiNi(iN)N)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket), static_cast<unsigned long long>(value.sequence),
+        static_cast<int>(value.action), converter<std::string>::to(ctx, std::move(value.target)), static_cast<int>(value.status),
+        static_cast<int>(value.detail.result), errors.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
 template <> struct py_backend::converter<plugin_graph::Query> {
   static optional<plugin_graph::Query> from(context_t& ctx, PyObject* raw) {
     if(!catalog_py_detail::tuple(raw, 6)) return {};
