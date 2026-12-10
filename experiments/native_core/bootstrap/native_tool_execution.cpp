@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <limits>
 #include <fcntl.h>
 #include <filesystem>
 #include <new>
@@ -347,19 +349,28 @@ struct NativeToolExecutionHost::Impl {
     if(!valid_snapshot_id(id)) return make_error_result(req, "invalid_snapshot_id", "invalid snapshot_id");
     std::size_t offset = 0;
     std::size_t limit = 4096;
-    if(req.arguments.contains("offset") && req.arguments["offset"].is_number_integer()) {
-      auto raw = req.arguments["offset"].get<std::int64_t>();
-      if(raw >= 0) offset = static_cast<std::size_t>(raw);
-    }
-    if(req.arguments.contains("limit") && req.arguments["limit"].is_number_integer()) {
-      auto raw = req.arguments["limit"].get<std::int64_t>();
-      if(raw >= 1 && raw <= 32768) limit = static_cast<std::size_t>(raw);
-    }
+    auto read_integer = [&](char const* key, std::uint64_t maximum, std::size_t& target, bool positive) {
+      auto found = req.arguments.find(key);
+      if(found == req.arguments.end()) return true;
+      if(!found->is_number_integer()) return false;
+      std::uint64_t value;
+      if(found->is_number_unsigned()) value = found->get<std::uint64_t>();
+      else {
+        auto signed_value = found->get<std::int64_t>();
+        if(signed_value < 0) return false;
+        value = static_cast<std::uint64_t>(signed_value);
+      }
+      if(value > maximum || (positive && value == 0)) return false;
+      target = static_cast<std::size_t>(value);
+      return true;
+    };
+    if(!read_integer("offset", std::numeric_limits<std::size_t>::max(), offset, false) || !read_integer("limit", 32768, limit, true))
+      return make_error_result(req, "invalid_arguments", "snapshot offset must be nonnegative and limit must be 1..32768");
     auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if(fd < 0) return make_error_result(req, "not_found", "snapshot not found: " + id);
     struct stat st{};
-    if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
       ::close(fd);
       return make_error_result(req, "io_error", "snapshot unreadable: " + id);
     }
@@ -375,10 +386,13 @@ struct NativeToolExecutionHost::Impl {
       std::size_t got_total = 0;
       while(got_total < to_read) {
         ssize_t n = ::read(fd, chunk.data() + got_total, to_read - got_total);
-        if(n <= 0) break;
+        if(n < 0 && errno == EINTR) continue;
+        if(n <= 0) {
+          ::close(fd);
+          return make_error_result(req, "io_error", "snapshot read failed or file changed during read");
+        }
         got_total += static_cast<std::size_t>(n);
       }
-      chunk.resize(got_total);
     }
     ::close(fd);
     return make_ok_result(req, {{"ok", true},

@@ -18797,3 +18797,21 @@ tool calling across all four compiled native model shape SOs:
 
 
 
+
+### Explicit snapshot-read parameter and I/O failures
+
+The native result-snapshot reader now rejects invalid offset/limit
+values rather than silently using defaults. Signed and unsigned JSON
+integers are checked before conversion, including the full uint64 range.
+Interrupted reads retry; a failed read or premature EOF returns io_error
+instead of publishing a successful partial slice. No lifecycle topology
+changed. Existing shared facet custody remains migration work: deferred
+callbacks, worker completion and delivery receipts currently retain it.
+
+The focused dialogue-tool-loop and execution-host CTests passed (2/2).
+The snapshot end-to-end fixture verifies four invalid parameter cases
+alongside the existing read, traversal, restore and four-shape coverage.
+Read syscall failure injection was not exercised by this fixture.
+Unsuppressed execution-host Memcheck: zero errors, zero definite,
+indirect or possible loss; 896 bytes still reachable. Evidence:
+build/native-resident-cutover-direct/snapshot-validation-evidence/.

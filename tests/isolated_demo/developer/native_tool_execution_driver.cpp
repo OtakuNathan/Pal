@@ -499,8 +499,15 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
       check(captured_id.starts_with("nsnap-"));
       check(body.find("SECRET_MIDDLE_TOKEN") == std::string::npos); // middle was spilled, not inline!
       return completion_calls("sp-2", {{"cs2", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":195,"limit":40})"},
-                                       {"cs3", "read_result_snapshot", R"({"snapshot_id":"../etc/passwd"})"}});
+                                       {"cs3", "read_result_snapshot", R"({"snapshot_id":"../etc/passwd"})"},
+                                       {"cs4", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":-1})"},
+                                       {"cs5", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":0})"},
+                                       {"cs6", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":"1"})"},
+                                       {"cs7", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":18446744073709551615})"}});
     }
+    unsigned invalid = 0;
+    for(std::size_t pos = 0; (pos = body.find("invalid_arguments", pos)) != std::string::npos; ++pos) ++invalid;
+    check(invalid == 4);
     saw_secret_middle = body.find("SECRET_MIDDLE_TOKEN") != std::string::npos;
     saw_traversal_rejected = body.find("invalid_snapshot_id") != std::string::npos;
     return completion_text("sp-3", "Read spilled token cleanly.");
