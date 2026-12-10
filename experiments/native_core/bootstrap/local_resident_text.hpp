@@ -46,6 +46,8 @@ struct ReviewResponse {
 using LocalReviewDone = std::function<void(ReviewResponse)>;
 using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute, LocalReviewDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
+using LocalPanelResult = std::variant<HumanControlPlan, channel::HumanFrames>;
+using LocalPanelResolver = std::function<LocalPanelResult(HumanMenuChoice, std::uint64_t)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {
   bool running, finalizing, control;
@@ -87,7 +89,7 @@ public:
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}) noexcept;
+                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;

@@ -332,6 +332,10 @@ HumanControlPlan HumanDialogueHost::classify_text_control(std::uint64_t ticket, 
   if(!impl_->text_admitted(ticket)) return {HumanControlRoute::unavailable, {}};
   return impl_->human->classify_control(std::move(text));
 }
+HumanPanelSelection HumanDialogueHost::select_text_panel(std::uint64_t ticket, HumanMenuChoice input, std::uint64_t scope) {
+  if(!impl_->text_admitted(ticket)) return HumanFailed{HumanError::not_ready};
+  return impl_->human->select_panel(std::move(input), scope);
+}
 HumanResidentStep HumanDialogueHost::begin_text_control(std::uint64_t ticket, HumanLine line) {
   if(!impl_->text_admitted(ticket)) return HumanResidentReply{HumanFailed{HumanError::not_ready}};
   return impl_->human->begin_resident_control(std::move(line));

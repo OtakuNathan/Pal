@@ -16546,3 +16546,66 @@ This closes the cold physical command-menu projection, not generic
 hot plugin control publication, interactive control-panel buttons or
 the complete native execution/extension graph. Source gate still
 refuses 18 legacy sites. No production traffic, activation or push.
+
+### Actual Native interactive human Control panel
+
+The common resident now derives /control button labels and typed
+fixed commands from the same exact mounted declaration/route snapshot
+as text help and the public command menu. A capable channel receives
+only the detached presentation and opaque choices. The Control panel
+is a distinct family of the existing one-use native menu authority;
+the Jacquard PendingControl relation owns admission/retirement.
+Exact human scope, family, revision, choice, current catalogue
+generation and deadline are checked before consuming the permit.
+The bound command must still resolve to the exact current mounted
+route. The committed selection is consumed before it enters the
+shared ordinary human control dispatcher (including Status, Model,
+Log and the separately confirmed Reset workflow). No arbitrary
+command arguments, callback authority or model-facing route were
+added. As with the native Model menu the panel is a bounded transient
+card, not the legacy persistent interaction store.
+
+Physical image ABI 23 negotiates the panel independently of Model
+menu capability. The provider queue refuses an ordinary event,
+unnegotiated capability or a selection carrying input. Telegram
+0.3.14 presents the opaque card, preserves exact chat/thread/actor
+and message identity, and retires related physical keyboards.
+Providers without that capability retain text-only help.
+
+Actual Native physical fixtures inject foreign scope, old revision,
+wrong choice, wrong family, replay and then valid Status, Log and
+Reset-open selections. The actual installed Telegram fixture tests
+wrong message/actor/thread/token and replay, panel replacement,
+native Model-menu and Log entry, reset cancellation and subsequent
+ordinary generation. The model wire contains no panel metadata.
+The initial 143-case physical subsystem regression had 140 passes
+and three obsolete fixture expectations: those fixtures used /control
+to discard a domain draft while intentionally retaining its physical
+card; /control now correctly replaces the card. They were changed
+to use the existing non-card /log control to preserve their original
+stale-domain test. The exact re-run passed all four affected
+confirmation/menu/panel/reset cases. Eight focused Dialogue cases,
+27 legacy provider cases and four Native CTests passed. Checked
+Release/no-exceptions build and domain mypy (132 files) passed;
+an extra provider-only mypy invocation reproduces exactly the same
+eight pre-existing SDK attribute/cache-projection type findings on
+the prior commit, without new findings or suppression.
+
+Generated PendingControl/registry relations and 10 positive TLC
+models plus 23 expected mutants pass, including the new panel
+model and eight payload-guard mutants. Human resident phase
+generation conformance and existing Model-menu safety TLC also
+pass. Native control Memcheck frees all heap blocks with zero
+errors. The actual installed panel fixture passes unsuppressed
+Memcheck (three standard FDs, no invalid access or indirect loss);
+six third-party import loss contexts have the same first nine
+stack frames as the prior installed control-menu run, 240 definite
+and 1,504 possible bytes (80 fewer possible bytes). This is not a
+whole-process zero-leak claim. Private Telegram wheel 0.3.14
+passes artifact inspection and exact payload comparison.
+
+Evidence: build/native-resident-cutover-direct/control-panel-evidence/.
+This closes the fixed interactive Native human panel, not the
+generic hot extension control graph, model-facing Execution or
+independent Bunshin. Source release gate still refuses 18 legacy
+sites. No production traffic, activation or push.

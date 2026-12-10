@@ -21,12 +21,14 @@ struct HumanModelChoice {
 struct HumanResetChoice {
   std::string identity, token;
 };
+enum class HumanMenuKind { model, panel };
 struct HumanMenuChoice {
   std::string identity, token;
+  HumanMenuKind kind = HumanMenuKind::model;
 };
 using HumanChoice = std::variant<std::monostate, HumanModelChoice, HumanResetChoice, HumanMenuChoice>;
 struct HumanControlCapabilities {
-  bool model_confirmation = false, reset_confirmation = false, model_menu = false;
+  bool model_confirmation = false, reset_confirmation = false, model_menu = false, control_panel = false;
 };
 struct HumanLine {
   std::string text;
@@ -41,6 +43,7 @@ struct HumanMenuButton {
 struct HumanMenuCard {
   std::string identity;
   std::vector<HumanMenuButton> buttons;
+  HumanMenuKind kind = HumanMenuKind::model;
 };
 struct HumanEmpty {};
 struct HumanQuit {};
@@ -127,6 +130,7 @@ struct HumanFailed {
   std::optional<DialogueFault> fault{};
   std::optional<control::PendingCode> pending{};
 };
+using HumanPanelSelection = std::variant<HumanControlPlan, HumanRefused, HumanFailed>;
 struct HumanCompactRefused {
   DialogueFault fault;
 };
@@ -328,6 +332,7 @@ public:
   [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
   [[nodiscard]] HumanControlPlan classify_control(std::string) const;
   [[nodiscard]] std::optional<channel::CommandMenu> command_menu();
+  [[nodiscard]] HumanPanelSelection select_panel(HumanMenuChoice, std::uint64_t scope);
   [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
   [[nodiscard]] HumanResidentStep begin_resident_hot_compact(model::budget::PaidHotCompact);
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);

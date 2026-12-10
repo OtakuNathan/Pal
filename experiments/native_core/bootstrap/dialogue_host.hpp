@@ -108,6 +108,7 @@ public:
   // owner-loop graph loan; no second command registry is constructed.
   [[nodiscard]] AutoProfileResult text_auto_profile(std::uint64_t ticket, AutoProfileInput);
   [[nodiscard]] HumanControlPlan classify_text_control(std::uint64_t ticket, std::string) const;
+  [[nodiscard]] HumanPanelSelection select_text_panel(std::uint64_t ticket, HumanMenuChoice, std::uint64_t scope);
   [[nodiscard]] HumanResidentStep begin_text_control(std::uint64_t ticket, HumanLine);
   [[nodiscard]] HumanResidentStep begin_text_hot_compact(std::uint64_t ticket, model::budget::PaidHotCompact);
   [[nodiscard]] HumanResidentStep resume_text_control(std::uint64_t ticket, HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);

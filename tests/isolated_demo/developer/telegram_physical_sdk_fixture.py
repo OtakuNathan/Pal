@@ -92,7 +92,7 @@ class Bot:
             raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
-        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card") or mode.startswith("cache-owner-")):
+        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -149,7 +149,7 @@ class App:
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         unpaired = message("unpaired", 9, 999)
-        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card"):
+        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card"):
             unpaired.chat.id = 999
         await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
@@ -341,8 +341,8 @@ class App:
             level_labels = ["off", "low", "high", "Back to models"]
             await emit("/model", 20)
             stale_id, stale = await card("Available models:", model_labels)
-            await emit("/control", 21)
-            await receive("Pal controls:")
+            await emit("/log", 21)
+            await receive("Prompt debug logging")
             await click(stale_id, stale["mirror-offline"])
             await receive("no_confirmation")
             await emit("/model", 22)
@@ -417,8 +417,8 @@ class App:
             await emit("private continuation after cancelled reset", 23)
             await receive("answer 2")
             stale_id, stale_buttons, _ = await confirmation(24)
-            await emit("/control", 25)
-            await receive("Pal controls:")
+            await emit("/log", 25)
+            await receive("Prompt debug logging")
             await click(stale_id, stale_buttons["Confirm Reset"])
             await receive("no_confirmation")
             fresh_id, fresh_buttons, _ = await confirmation(26)
@@ -463,8 +463,8 @@ class App:
             old_id, old_token = await confirmation("/model mirror-offline low", 20)
             # The physical card still exists, but the domain draft was
             # retired by a different actual human control.
-            await emit("/control", 21)
-            await receive("Pal controls:")
+            await emit("/log", 21)
+            await receive("Prompt debug logging")
             await click(old_id, old_token)
             await receive("no_confirmation")
             card_id, token = await confirmation("/model mirror-offline high", 22)
@@ -478,6 +478,63 @@ class App:
             await emit("ordinary after exact card confirmation", 23)
             await receive("answer 1")
             await emit("/quit", 24)
+            await receive("Closing native dialogue.")
+            return
+        if mode == "control-panel-card":
+            async def emit(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            async def receive(expected):
+                kind, identity, text = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "text" and expected in text.replace("\\", ""), (kind, text)
+
+            async def card(expected, labels):
+                await receive(expected)
+                kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and set(buttons) == set(labels), (kind, buttons)
+                await asyncio.sleep(.05)
+                return identity, buttons
+
+            serial = 0
+
+            async def click(card_id, data, *, user=200, thread=7):
+                nonlocal serial
+                serial += 1
+                async def answered(text):
+                    _event("telegram_panel_callback", text=text)
+                target = message("", card_id, user)
+                target.message_thread_id = thread
+                await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
+                    id=f"panel-{serial}", from_user=SimpleNamespace(id=user), message=target, answer=answered, data=data)), None)
+                await asyncio.sleep(.06)
+
+            labels = ["Pal Status", "Interrupt", "Model", "Refresh LLM", "Log", "Think", "Compact", "Reset Memory", "Memory proposals"]
+            await emit("/control", 20)
+            identity, buttons = await card("Pal controls:", labels)
+            await click(identity + 100, buttons["Pal Status"])
+            await click(identity, buttons["Pal Status"], user=201)
+            await click(identity, buttons["Pal Status"], thread=99)
+            await click(identity, buttons["Pal Status"] + "x")
+            await click(identity, buttons["Pal Status"])
+            await receive("Pal status")
+            await click(identity, buttons["Pal Status"])
+            await emit("/control", 21)
+            identity, buttons = await card("Pal controls:", labels)
+            await click(identity, buttons["Model"])
+            await card("Available models:", ["[active] fixture-offline"])
+            await emit("/control", 22)
+            identity, buttons = await card("Pal controls:", labels)
+            await click(identity, buttons["Log"])
+            await receive("Prompt debug logging")
+            await emit("/control", 23)
+            identity, buttons = await card("Pal controls:", labels)
+            await click(identity, buttons["Reset Memory"])
+            reset_id, reset = await card("Reset", ["Confirm Reset", "Cancel"])
+            await click(reset_id, reset["Cancel"])
+            await receive("Reset cancelled.")
+            await emit("ordinary after control panel", 24)
+            await receive("answer 1")
+            await emit("/quit", 25)
             await receive("Closing native dialogue.")
             return
         if mode == "model-controls":
@@ -502,7 +559,7 @@ class App:
                     _event("telegram_fixture_mismatch", command=command, text=text)
                     await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 99)), None)
                     return
-                if command in ("/model", "/think", "/model mirror-offline"):
+                if command in ("/control", "/model", "/think", "/model mirror-offline"):
                     kind, _, buttons = await asyncio.wait_for(self.cards.get(), 10)
                     assert kind == "keyboard" and buttons
                 if command == "/model mirror-offline low":

@@ -2741,9 +2741,27 @@ or truncate a malformed catalogue. Telegram 0.3.13 publishes the
 catalogue to its existing SDK command menu after successful pairing
 and polling startup. Its existing provider-side diagnostic handles an
 unconfirmed menu update (optional presentation, not failure of the
-already authenticated input transport). No generic hot plugin control
-publication or interactive control-panel buttons are claimed by this
-cold command-menu projection.
+already authenticated input transport). No generic hot plugin control publication is claimed by this cold
+command-menu projection.
+
+The common Native resident also owns the interactive `/control` panel
+for capable physical channels (physical language ABI 23). Its button
+labels come from the same committed human declaration and exact
+mounted route snapshot as command help. Each button binds an opaque
+choice to a fixed typed Native Control command, never arbitrary text
+or a callback. The panel and existing Model/Think menu share the
+one-use generated PendingControl lifetime but have distinct menu
+families and scope keys. Before dispatch, the owner checks the exact
+human scope, family, revision, choice, current catalogue generation,
+deadline and mounted route; successful selection retires the permit
+before using the same human control dispatcher as slash input. The
+Reset button opens the ordinary separately confirmed reset workflow.
+Wrong/stale selections do not consume the current permit. Channels
+without the negotiated panel capability retain the existing text help.
+The Native panel, like the existing model menu, is a transient
+single-use card with a bounded 60-second lifetime, not a restored
+legacy persistent interaction. No model-facing route is introduced.
+
 
 The resident publishes a detached `ControlText` frame for the model
 catalogue, thinking levels, model-switch advice and settlement, control

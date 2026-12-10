@@ -218,7 +218,7 @@ class CommonTextService final : public LoopService {
         auto buttons = Json::array();
         for(auto& row : menu->buttons) buttons.push_back(Json::array({Json{{"label", std::move(row.label)}, {"token", std::move(row.token)}}}));
         Json projection{{"interaction_id", menu->identity},
-                        {"interaction_kind", "model_menu"},
+                        {"interaction_kind", menu->kind == HumanMenuKind::model ? "model_menu" : "control_panel"},
                         {"text", std::move(text->human)},
                         {"revision", menu->identity},
                         {"expires_at", nullptr},
@@ -829,7 +829,10 @@ class CommonTextService final : public LoopService {
       // A command panel consumes any pending human draft just as the
       // ordinary control dispatcher does. Retire the domain reset offer
       // before publishing the synchronous reply as well.
-      if(std::holds_alternative<HumanCommandCatalog>(reply->reply) && !effects_.retire_reset_offer()) reply->reply = HumanFailed{HumanError::reset_prepare};
+      if(std::holds_alternative<HumanCommandCatalog>(reply->reply) && !effects_.retire_reset_offer()) {
+        reply->menu.reset();
+        reply->reply = HumanFailed{HumanError::reset_prepare};
+      }
       if(auto* log = std::get_if<HumanLogRequest>(&reply->reply)) {
         if(effects_.retire_reset_offer()) {
           if(auto enabled = effects_.prompt_log(log->setting)) reply->reply = HumanLogState{*enabled};
@@ -1446,7 +1449,14 @@ public:
                   LocalConfigurationDone done) {
              return configuration(query, std::move(patch), std::move(refresh), std::move(swap), std::move(provider), idle, std::move(done));
            },
-           terminal_frames, std::move(external_factory_), std::move(cache_port))) {
+           terminal_frames, std::move(external_factory_), std::move(cache_port),
+           [this](HumanMenuChoice choice, std::uint64_t scope) -> LocalPanelResult {
+             auto selected =
+                 host_ && ticket_ ? host_->select_text_panel(*ticket_, std::move(choice), scope) : HumanPanelSelection{HumanFailed{HumanError::not_ready}};
+             if(auto* plan = std::get_if<HumanControlPlan>(&selected)) return std::move(*plan);
+             if(auto* refused = std::get_if<HumanRefused>(&selected)) return control_frames(HumanResidentReply{std::move(*refused)}, false, false);
+             return control_frames(HumanResidentReply{std::get<HumanFailed>(std::move(selected))}, false, false);
+           })) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }

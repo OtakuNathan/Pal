@@ -130,6 +130,28 @@ def test_native_model_menu_rejects_wrong_scope_revision_and_replay(tmp_path, pro
     assert "model_menu_" not in json.dumps(seen[0])
 
 
+def test_native_control_panel_exact_scope_revision_family_and_replay(tmp_path, provider):
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment("control-panel-native"), timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
+    assert len(replies) == 14, replies
+    assert all("no_confirmation" in replies[f"python-private-{i}"] for i in (2, 3, 4, 5, 7)), replies
+    assert "Pal status" in replies["python-private-6"]
+    assert "Prompt debug logging" in replies["python-private-9"]
+    assert "Confirm reset" in replies["python-private-11"] or "Reset" in replies["python-private-11"], replies
+    assert "Pal status" in replies["python-private-12"]
+    assert not seen
+
+
 def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, provider):
     url, seen = provider
     root = tmp_path / "r"

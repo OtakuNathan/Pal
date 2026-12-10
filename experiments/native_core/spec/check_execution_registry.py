@@ -110,6 +110,28 @@ def main() -> int:
             (directory / pending.with_suffix(".cfg").name).write_text(pending.with_suffix(".cfg").read_text())
             check(directory / pending.name, name, SPEC / f"{pending_phase}.tla", invariant)
 
+        panel = SPEC / "HumanControlPanelSafety.tla"
+        check(panel, "human_control_panel", SPEC / f"{pending_phase}.tla")
+        for name, before, after, invariant in (
+            ("panel_nonhuman", r'/\ input.source="human"', "", "ExactHuman"),
+            ("panel_family", r'/\ input.kind=family', "", "ExactFamily"),
+            ("panel_scope", r'/\ input.scope=scope', "", "ExactScope"),
+            ("panel_revision", r'/\ input.revision=revision', "", "ExactRevision"),
+            ("panel_choice", r'/\ input.choice=choice', "", "ExactRevision"),
+            ("panel_generation", r'/\ issuedGeneration=generation', "", "ExactGeneration"),
+            ("panel_expiry", r'/\ ~expired', "", "NotExpired"),
+            ("panel_unmounted", r'IF mounted /\ action \in PanelActions THEN action', r'IF action \in PanelActions THEN action', "ExactPublishedRoute"),
+        ):
+            source = panel.read_text()
+            assert source.count(before) == 1
+            directory = work / name
+            directory.mkdir()
+            module = directory / panel.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION PanelSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, SPEC / f"{pending_phase}.tla", invariant)
+
         selection_phase = "ModelSelectionCommitPhase"
         selection_emitter = work / selection_phase
         emit(SPEC.parent / "control", "model_selection_commit_phase.inc", selection_emitter)

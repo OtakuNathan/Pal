@@ -260,6 +260,11 @@ command-menu projection, as a detached immutable tuple of names and
 descriptions. The provider may render this menu, but never interprets
 it as command authority. Duplicate or malformed rows are refused rather
 than being independently normalized or filtered.
+Interactive Control panels use a separately negotiated physical
+capability and opaque selection tag. A model-menu capability cannot
+admit a Control-panel selection; the event must be a trusted human
+interaction result and carries no input value. The Native Control
+owner owns all route resolution and pending permit admission.
 A provider explicitly supplies its normalized actor/body projection and
 actual async physical render callback. The provider-owned event loop
 executes startup, presentation, quiesce and stop on one lane. The Native

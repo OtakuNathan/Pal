@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.13"
+VERSION = "0.3.14"
 
 
 def _endpoint_row(db):
@@ -250,6 +250,25 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
 
 
+def test_actual_installed_telegram_native_control_panel(tmp_path, provider):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+    result = _installed_run(tmp_path, root, "control-panel-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_panel_callback"]
+    assert len(callbacks) == 10, callbacks
+    assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (4, 6, 7, 8, 9)), callbacks
+    assert len(seen) == 1 and "ordinary after control panel" in json.dumps(seen[0])
+    assert "control_panel_" not in json.dumps(seen[0]) and "cp1:" not in json.dumps(seen[0])
+    assert len([item for item in records if item["event"] == "telegram_keyboard"]) == 6
+
+
 def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, provider):
     root = tmp_path / "runtime"
     url, seen = provider
@@ -448,6 +467,21 @@ def test_model_menu_projection_requires_opaque_single_choice_rows():
                     {**value, "buttons": [[{"label": "Model", "token": "opaque", "command": "/model"}]]}):
         with pytest.raises(ChannelDeliveryError):
             module.parse_projection("open", json.dumps(invalid))
+
+
+def test_control_panel_projection_is_opaque_and_distinct_from_model_menu():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "control_panel_fixture", "interaction_kind": "control_panel",
+             "text": "Pal controls:", "revision": "control_panel_fixture", "expires_at": None,
+             "buttons": [[{"label": "Pal Status", "token": "opaque"}]], "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "control_panel"
+    for invalid in ({**value, "interaction_kind": "model_menu"},
+                    {**value, "revision": "other"},
+                    {**value, "buttons": [[{"label": "Pal Status", "token": "opaque", "command": "/status"}]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("update", json.dumps(value))
 
 
 def test_reset_card_requires_two_exact_opaque_choices():

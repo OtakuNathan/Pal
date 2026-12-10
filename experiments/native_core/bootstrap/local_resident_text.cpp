@@ -201,6 +201,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<HotPublication> hot_publication_;
   static constexpr std::size_t review_binding_limit = 64;
   LocalControlResolver classify_;
+  LocalPanelResolver panel_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
   LocalTurnSettlementRender terminal_render_;
@@ -460,8 +461,57 @@ class LocalResidentTextChannel::Impl {
       catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                       : "Native catalogue control admission refused."));
   }
+  void dispatch_control(LocalSocketMessage value, HumanControlPlan command) {
+    auto route = value.envelope.route;
+    channel::HumanFrames frames;
+    bool quit = false;
+    if(command.route == HumanControlRoute::side_question) {
+      if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(command.text), false);
+      frames = error_reply("Native human control boundary refused.");
+    } else if(command.route == HumanControlRoute::invalid_side_question) {
+      (void)retire_advice_(route.scope);
+      frames = error_reply("Invalid native side question.");
+    } else if(command.route == HumanControlRoute::status || command.route == HumanControlRoute::interrupt || command.route == HumanControlRoute::quit) {
+      if(!retire_advice_(route.scope)) frames = error_reply("Native human control boundary refused.");
+      else if(command.route == HumanControlRoute::status) frames = status();
+      else if(command.route == HumanControlRoute::interrupt) frames = interrupt();
+      else {
+        frames = control_reply("Closing native dialogue.");
+        quit = true;
+      }
+    } else if(command.route == HumanControlRoute::invalid_review) {
+      (void)retire_advice_(route.scope);
+      frames = error_reply("Usage: /memory_review [batch_id]");
+    } else if(command.route == HumanControlRoute::review_open) {
+      return begin_review(std::move(value), {std::move(command.text), {}});
+    } else if(command.route == HumanControlRoute::catalogue) {
+      return begin_catalogue(std::move(value), HumanLine{std::move(command.text),
+                                                         route.scope,
+                                                         {},
+                                                         {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route),
+                                                          socket_->model_menu_capable(route), socket_->control_panel_capable(route)}});
+    } else frames = error_reply("Native human control boundary refused.");
+    admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
+    if(quit) {
+      stop_admission();
+      ingress_->stop();
+    }
+  }
   void select_interaction(LocalSocketMessage value) {
     auto route = value.envelope.route;
+    if(value.interaction->kind == HumanInteractionKind::control_panel) {
+      auto selection = std::move(*value.interaction);
+      if(!panel_ || !socket_->control_panel_capable(route) || selection.input) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Native control panel selection is invalid.")));
+        return;
+      }
+      auto selected = panel_({std::move(selection.id), std::move(selection.token), HumanMenuKind::panel}, route.scope);
+      if(auto* frames = std::get_if<channel::HumanFrames>(&selected)) {
+        admission(socket_->deliver(route, std::move(value.request_id), std::move(*frames)));
+        return;
+      }
+      return dispatch_control(std::move(value), std::get<HumanControlPlan>(std::move(selected)));
+    }
     if(value.interaction->kind == HumanInteractionKind::model_confirmation) {
       auto selection = std::move(*value.interaction);
       if(!socket_->model_confirmation_capable(route) || selection.input) {
@@ -471,7 +521,8 @@ class LocalResidentTextChannel::Impl {
       return begin_catalogue(std::move(value), HumanLine{"",
                                                          route.scope,
                                                          HumanModelChoice{std::move(selection.id), std::move(selection.token)},
-                                                         {true, socket_->reset_confirmation_capable(route), socket_->model_menu_capable(route)}});
+                                                         {true, socket_->reset_confirmation_capable(route), socket_->model_menu_capable(route),
+                                                          socket_->control_panel_capable(route)}});
     }
     if(value.interaction->kind == HumanInteractionKind::reset_confirmation) {
       auto selection = std::move(*value.interaction);
@@ -482,7 +533,8 @@ class LocalResidentTextChannel::Impl {
       return begin_catalogue(std::move(value), HumanLine{"",
                                                          route.scope,
                                                          HumanResetChoice{std::move(selection.id), std::move(selection.token)},
-                                                         {socket_->model_confirmation_capable(route), true, socket_->model_menu_capable(route)}});
+                                                         {socket_->model_confirmation_capable(route), true, socket_->model_menu_capable(route),
+                                                          socket_->control_panel_capable(route)}});
     }
     if(value.interaction->kind == HumanInteractionKind::model_menu) {
       auto selection = std::move(*value.interaction);
@@ -493,7 +545,8 @@ class LocalResidentTextChannel::Impl {
       return begin_catalogue(std::move(value), HumanLine{"",
                                                          route.scope,
                                                          HumanMenuChoice{std::move(selection.id), std::move(selection.token)},
-                                                         {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route), true}});
+                                                         {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route), true,
+                                                          socket_->control_panel_capable(route)}});
     }
     if(value.interaction->kind == HumanInteractionKind::cache_notice) {
       auto authority = socket_->user_route(route, value.request_id, session_);
@@ -564,43 +617,7 @@ class LocalResidentTextChannel::Impl {
       admission(socket_->deliver(route, std::move(value.request_id), error_reply("Invalid native human text.")));
       return;
     }
-    if(control::slash_candidate(text, false)) {
-      auto command = classify_(std::move(text));
-      channel::HumanFrames frames;
-      bool quit = false;
-      if(command.route == HumanControlRoute::side_question) {
-        if(retire_advice_(route.scope)) return begin_side(std::move(value), std::move(command.text), false);
-        frames = error_reply("Native human control boundary refused.");
-      } else if(command.route == HumanControlRoute::invalid_side_question) {
-        (void)retire_advice_(route.scope);
-        frames = error_reply("Invalid native side question.");
-      } else if(command.route == HumanControlRoute::status || command.route == HumanControlRoute::interrupt || command.route == HumanControlRoute::quit) {
-        if(!retire_advice_(route.scope)) frames = error_reply("Native human control boundary refused.");
-        else if(command.route == HumanControlRoute::status) frames = status();
-        else if(command.route == HumanControlRoute::interrupt) frames = interrupt();
-        else {
-          frames = control_reply("Closing native dialogue.");
-          quit = true;
-        }
-      } else if(command.route == HumanControlRoute::invalid_review) {
-        (void)retire_advice_(route.scope);
-        frames = error_reply("Usage: /memory_review [batch_id]");
-      } else if(command.route == HumanControlRoute::review_open) {
-        return begin_review(std::move(value), {std::move(command.text), {}});
-      } else if(command.route == HumanControlRoute::catalogue) {
-        return begin_catalogue(std::move(value), HumanLine{std::move(command.text),
-                                                           route.scope,
-                                                           {},
-                                                           {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route),
-                                                            socket_->model_menu_capable(route)}});
-      } else frames = error_reply("Native human control boundary refused.");
-      admission(socket_->deliver(route, std::move(value.request_id), std::move(frames)));
-      if(quit) {
-        stop_admission();
-        ingress_->stop();
-      }
-      return;
-    }
+    if(control::slash_candidate(text, false)) return dispatch_control(std::move(value), classify_(std::move(text)));
     offer_ordinary(std::move(value), history::HumanBody{{history::HumanText{std::move(text)}}});
   }
   static LocalSocketMessage const& route_message(RouteInput const& input) noexcept {
@@ -688,6 +705,7 @@ class LocalResidentTextChannel::Impl {
     review_bindings_.clear();
     cache_authority_.reset();
     classify_ = {};
+    panel_ = {};
     retire_advice_ = {};
     status_ = {};
     side_port_ = {};
@@ -794,7 +812,7 @@ public:
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
              LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-             LocalCacheReminderPort cache) noexcept {
+             LocalCacheReminderPort cache, LocalPanelResolver panel) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
        !catalogue || !review || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
@@ -812,6 +830,7 @@ public:
     catalogue_ = std::move(catalogue);
     review_ = std::move(review);
     classify_ = std::move(classify);
+    panel_ = std::move(panel);
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
     side_port_ = std::move(side_port);
@@ -1090,10 +1109,10 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                                      LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-                                     LocalCacheReminderPort cache) noexcept {
+                                     LocalCacheReminderPort cache, LocalPanelResolver panel) noexcept {
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
-                      std::move(terminal_render), std::move(factory), std::move(cache));
+                      std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }

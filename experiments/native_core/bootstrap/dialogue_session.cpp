@@ -277,6 +277,7 @@ struct CommandDeclaration {
   std::array<std::string_view, 2> aliases{};
   HumanControlRoute ingress = HumanControlRoute::catalogue;
   bool public_menu = true;
+  std::string_view panel_label{};
 };
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
@@ -295,28 +296,81 @@ constexpr std::array human_commands{
                        "/status",
                        "Show activity, queued messages, active model and usage.",
                        {},
-                       HumanControlRoute::status},
+                       HumanControlRoute::status,
+                       true,
+                       "Pal Status"},
     CommandDeclaration{Command::interrupt,
                        CommandDomain::resident,
                        "interrupt",
                        "/interrupt",
                        "Interrupt the active turn at its safe boundary.",
                        {},
-                       HumanControlRoute::interrupt},
-    CommandDeclaration{Command::model, CommandDomain::model, "model", "/model [<endpoint> [<effort>] | refresh]",
-                       "List models, show target thinking levels, or assess a model switch."},
+                       HumanControlRoute::interrupt,
+                       true,
+                       "Interrupt"},
+    CommandDeclaration{Command::model,
+                       CommandDomain::model,
+                       "model",
+                       "/model [<endpoint> [<effort>] | refresh]",
+                       "List models, show target thinking levels, or assess a model switch.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Model"},
     CommandDeclaration{Command::refresh_model,
                        CommandDomain::model,
                        "refresh_llm_endpoint",
                        "/refresh_llm_endpoint",
                        "Refresh the model catalogue.",
-                       {"refresh_llm_endpoints", "llm_refresh"}},
-    CommandDeclaration{Command::log, CommandDomain::resident, "log", "/log [start|end]", "Show or change prompt debug logging for new human turns."},
-    CommandDeclaration{Command::think, CommandDomain::model, "think", "/think [<level>]", "Show or change the thinking level."},
-    CommandDeclaration{Command::cache_policy, CommandDomain::cache, "cache_policy", "/cache_policy [reminder|keep-alive]",
-                       "Inspect or change persisted idle cache policy."},
-    CommandDeclaration{Command::compact, CommandDomain::memory, "compact", "/compact [<timezone>]", "Compact conversation history."},
-    CommandDeclaration{Command::reset, CommandDomain::memory, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
+                       {"refresh_llm_endpoints", "llm_refresh"},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Refresh LLM"},
+    CommandDeclaration{Command::log,
+                       CommandDomain::resident,
+                       "log",
+                       "/log [start|end]",
+                       "Show or change prompt debug logging for new human turns.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Log"},
+    CommandDeclaration{Command::think,
+                       CommandDomain::model,
+                       "think",
+                       "/think [<level>]",
+                       "Show or change the thinking level.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Think"},
+    CommandDeclaration{Command::cache_policy,
+                       CommandDomain::cache,
+                       "cache_policy",
+                       "/cache_policy [reminder|keep-alive]",
+                       "Inspect or change persisted idle cache policy.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Cache Policy"},
+    CommandDeclaration{Command::compact,
+                       CommandDomain::memory,
+                       "compact",
+                       "/compact [<timezone>]",
+                       "Compact conversation history.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Compact"},
+    CommandDeclaration{Command::reset,
+                       CommandDomain::memory,
+                       "reset",
+                       "/reset [confirm <request-id>]",
+                       "Offer or confirm a conversation reset.",
+                       {},
+                       HumanControlRoute::catalogue,
+                       true,
+                       "Reset Memory"},
     CommandDeclaration{
         Command::confirm, CommandDomain::model, "confirm", "/confirm", "Confirm the pending model-switch advice.", {}, HumanControlRoute::catalogue, false},
     CommandDeclaration{Command::quit, CommandDomain::resident, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit, false},
@@ -326,7 +380,9 @@ constexpr std::array human_commands{
                        "/memory_review [batch_id]",
                        "Open a saved memory proposal for human review.",
                        {},
-                       HumanControlRoute::review_open}};
+                       HumanControlRoute::review_open,
+                       true,
+                       "Memory proposals"}};
 
 // Slot-indexed compile-time descriptors, separate from display order.
 // A route pin is still required; this table never admits a name by itself.
@@ -539,8 +595,9 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   };
   control::PendingControls pending_;
   std::optional<Draft> draft_;
-  // Only native, catalogued human Model/Think operations are selectable.
-  // The physical layer cannot provide command text or an endpoint/level.
+  // Menus bind only catalogued human Model/Think choices or fixed
+  // Control panel operations. The physical layer cannot provide command
+  // text, endpoint/level arguments, or domain callback authority.
   struct MenuEndpoint {
     std::string endpoint;
   };
@@ -551,7 +608,10 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     std::string endpoint, level;
   };
   struct MenuBack {};
-  using MenuAction = std::variant<MenuEndpoint, MenuTargetEffort, MenuCurrentEffort, MenuBack>;
+  struct PanelCommand {
+    Command command;
+  };
+  using MenuAction = std::variant<MenuEndpoint, MenuTargetEffort, MenuCurrentEffort, MenuBack, PanelCommand>;
   struct MenuBinding {
     std::string token;
     MenuAction action;
@@ -560,16 +620,19 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     std::string identity;
     std::uint64_t token, generation;
     std::vector<MenuBinding> bindings;
+    HumanMenuKind kind;
   };
   std::optional<MenuDraft> menu_;
-  static control::PendingKey menu_key(std::uint64_t scope) { return {std::to_string(scope), "model_menu"}; }
+  static control::PendingKey menu_key(std::uint64_t scope, HumanMenuKind kind) {
+    return {std::to_string(scope), kind == HumanMenuKind::model ? "model_menu" : "control_panel"};
+  }
   static std::uint64_t menu_clock() noexcept {
     auto ticks = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     return ticks > 0 ? static_cast<std::uint64_t>(ticks) : 0;
   }
   [[nodiscard]] control::PendingCode discard_menu() {
     if(!menu_) return control::PendingCode::ok;
-    auto retired = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::remove, 0});
+    auto retired = pending_.transition({menu_key(scope_, menu_->kind), menu_->identity, menu_->token, control::PendingEvent::remove, 0});
     if(retired.code != control::PendingCode::ok) return retired.code;
     if(retired.retired != menu_->token || retired.stage != control::PendingStage::absent) return control::PendingCode::invalid;
     menu_.reset();
@@ -577,15 +640,15 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   }
   using MenuSelection = std::variant<MenuAction, HumanRefused, HumanFailed>;
   MenuSelection select_menu(HumanMenuChoice input, std::uint64_t scope) {
-    if(scope != scope_ || !menu_ || menu_->generation != generation_ || input.identity != menu_->identity || input.token.empty())
+    if(scope != scope_ || !menu_ || menu_->generation != generation_ || input.identity != menu_->identity || input.kind != menu_->kind || input.token.empty())
       return HumanRefused{HumanRefusal::no_confirmation};
     auto found = std::ranges::find(menu_->bindings, input.token, &MenuBinding::token);
     if(found == menu_->bindings.end()) return HumanRefused{HumanRefusal::no_confirmation};
     auto now = menu_clock();
     if(!now) return HumanFailed{HumanError::timestamp};
-    auto begun = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::begin, now});
+    auto begun = pending_.transition({menu_key(scope_, menu_->kind), menu_->identity, menu_->token, control::PendingEvent::begin, now});
     if(begun.code == control::PendingCode::expired) {
-      auto retired = pending_.transition({menu_key(scope_), menu_->identity, menu_->token, control::PendingEvent::expire, now});
+      auto retired = pending_.transition({menu_key(scope_, menu_->kind), menu_->identity, menu_->token, control::PendingEvent::expire, now});
       if(retired.code != control::PendingCode::ok || retired.retired != menu_->token || retired.stage != control::PendingStage::absent)
         return pending_failure(retired.code == control::PendingCode::ok ? control::PendingCode::invalid : retired.code);
       menu_.reset();
@@ -604,13 +667,13 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
           if constexpr(std::is_same_v<T, MenuEndpoint>) return {true, "model", {std::move(value.endpoint)}, {}};
           else if constexpr(std::is_same_v<T, MenuTargetEffort>) return {true, "model", {std::move(value.endpoint), std::move(value.level)}, {}};
           else if constexpr(std::is_same_v<T, MenuCurrentEffort>) return {true, "think", {std::move(value.level)}, {}};
-          else return {true, "model", {}, {}};
+          else if constexpr(std::is_same_v<T, MenuBack>) return {true, "model", {}, {}};
+          else return {false, {}, {}, {}};
         },
         std::move(action));
   }
   using MenuProjection = std::variant<std::optional<HumanMenuCard>, HumanFailed>;
   MenuProjection publish_menu(HumanCatalogueCommand command, HumanReply const& reply) {
-    if(draft_ || menu_) return pending_failure(control::PendingCode::busy);
     std::vector<std::pair<std::string, MenuAction>> choices;
     if(auto* view = std::get_if<m::HostCatalogueViewReceipt>(&reply); view && command == HumanCatalogueCommand::list_models) {
       if(view->generation != generation_) return HumanFailed{HumanError::catalogue_view};
@@ -626,6 +689,23 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
       }
       choices.emplace_back("Back to models", MenuBack{});
     }
+    return publish_choices(HumanMenuKind::model, std::move(choices));
+  }
+  MenuProjection publish_panel(HumanReply const& reply) {
+    auto* catalogue = std::get_if<HumanCommandCatalog>(&reply);
+    if(!catalogue) return std::optional<HumanMenuCard>{};
+    std::vector<std::pair<std::string, MenuAction>> choices;
+    for(auto const& row : catalogue->commands) {
+      auto kind = declared_command(row.name);
+      if(!kind) return HumanFailed{HumanError::catalogue_view};
+      auto declaration = command_slots[static_cast<std::size_t>(*kind)];
+      if(!declaration || declaration->name != row.name) return HumanFailed{HumanError::catalogue_view};
+      if(!declaration->panel_label.empty()) choices.emplace_back(std::string(declaration->panel_label), PanelCommand{*kind});
+    }
+    return publish_choices(HumanMenuKind::panel, std::move(choices));
+  }
+  MenuProjection publish_choices(HumanMenuKind kind, std::vector<std::pair<std::string, MenuAction>> choices) {
+    if(draft_ || menu_) return pending_failure(control::PendingCode::busy);
     // Presentation is optional for empty or exceptionally large catalogs.
     // The full text view remains authoritative, never truncated.
     if(choices.empty() || choices.size() > 128 || std::ranges::any_of(choices, [](auto const& row) { return row.first.empty() || row.first.size() > 256; }))
@@ -633,15 +713,15 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
     auto id = identifier();
     auto now = menu_clock();
     if(!id || !now || now > std::numeric_limits<std::uint64_t>::max() - 60000) return HumanFailed{HumanError::pending_control};
-    HumanMenuCard card{"model_menu_" + *id, {}};
-    MenuDraft pending{card.identity, 0, generation_, {}};
+    HumanMenuCard card{(kind == HumanMenuKind::model ? "model_menu_" : "control_panel_") + *id, {}, kind};
+    MenuDraft pending{card.identity, 0, generation_, {}, kind};
     for(auto& [label, action] : choices) {
       auto token = identifier();
       if(!token || std::ranges::find(pending.bindings, *token, &MenuBinding::token) != pending.bindings.end()) return HumanFailed{HumanError::pending_control};
       card.buttons.push_back({std::move(label), *token});
       pending.bindings.push_back({std::move(*token), std::move(action)});
     }
-    auto opened = pending_.publish({menu_key(scope_), card.identity, now + 60000, true, control::PendingStage::waiting});
+    auto opened = pending_.publish({menu_key(scope_, kind), card.identity, now + 60000, true, control::PendingStage::waiting});
     if(opened.code != control::PendingCode::ok) return pending_failure(opened.code);
     if(!opened.token || opened.retired || opened.stage != control::PendingStage::waiting) return pending_failure(control::PendingCode::invalid);
     pending.token = opened.token;
@@ -1160,6 +1240,22 @@ public:
       if(row.public_menu) result.entries.push_back({std::move(row.name), std::move(row.description)});
     return result;
   }
+  HumanPanelSelection select_panel(HumanMenuChoice input, std::uint64_t scope) {
+    if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
+    if(input.kind != HumanMenuKind::panel) return HumanRefused{HumanRefusal::no_confirmation};
+    auto selected = select_menu(std::move(input), scope);
+    if(auto* failed = std::get_if<HumanFailed>(&selected)) return std::move(*failed);
+    if(auto* refused = std::get_if<HumanRefused>(&selected)) return std::move(*refused);
+    auto* action = std::get_if<MenuAction>(&selected);
+    if(!action) return HumanFailed{HumanError::pending_control};
+    auto* panel = std::get_if<PanelCommand>(action);
+    if(!panel) return HumanFailed{HumanError::pending_control};
+    auto declaration = command_slots[static_cast<std::size_t>(panel->command)];
+    if(!declaration || declaration->panel_label.empty()) return HumanFailed{HumanError::catalogue_view};
+    auto pin = routes_.resolve({control::RouteKind::command, std::string(declaration->name)});
+    if(bound_command(pin) != panel->command) return HumanRefused{HumanRefusal::no_confirmation};
+    return command_plan({true, std::string(declaration->name), {}, "/" + std::string(declaration->name)}, panel->command);
+  }
   HumanControlPlan classify_control(std::string text) const {
     if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
       return {HumanControlRoute::unavailable, {}};
@@ -1194,7 +1290,8 @@ public:
     // one pending permit before entering the ordinary confirm route.
     std::optional<MenuAction> selected_menu;
     if(auto* choice = std::get_if<HumanMenuChoice>(&line.choice)) {
-      if(!line.text.empty() || !line.capabilities.model_menu) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      if(!line.text.empty() || !line.capabilities.model_menu || choice->kind != HumanMenuKind::model)
+        return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       auto selected = select_menu(std::move(*choice), line.scope);
       if(auto* refused = std::get_if<HumanRefused>(&selected)) return resident_finish(std::move(*refused));
       if(auto* failed = std::get_if<HumanFailed>(&selected)) return resident_finish(std::move(*failed));
@@ -1267,7 +1364,15 @@ public:
     }
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
-    if(kind == Command::control && args.empty()) return resident_finish(command_catalogue());
+    if(kind == Command::control && args.empty()) {
+      auto reply = command_catalogue();
+      if(!line.capabilities.control_panel) return resident_finish(std::move(reply));
+      auto card = publish_panel(reply);
+      if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
+      auto result = resident_finish(std::move(reply));
+      result.menu = std::get<std::optional<HumanMenuCard>>(std::move(card));
+      return result;
+    }
     if(kind == Command::log) {
       if(auto request = log_request(std::move(args))) return resident_finish(*request);
       return resident_finish(HumanRefused{HumanRefusal::log_usage});
@@ -1683,6 +1788,7 @@ HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, 
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }
 std::optional<channel::CommandMenu> HumanDialogueSession::command_menu() { return impl_->command_menu(); }
+HumanPanelSelection HumanDialogueSession::select_panel(HumanMenuChoice input, std::uint64_t scope) { return impl_->select_panel(std::move(input), scope); }
 HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
 HumanResidentStep HumanDialogueSession::begin_resident_hot_compact(m::budget::PaidHotCompact permit) {
   return impl_->begin_resident_hot_compact(std::move(permit));

@@ -203,3 +203,17 @@ not reconstruct a command registry, add private confirmation/quit
 entries, or send a catalogue to the model. A failed optional Telegram
 menu publication is recorded in the existing provider status and log;
 the authenticated input transport continues.
+
+
+### Native human control panel (0.3.14)
+
+Capable installed Telegram channels render the Native Control Owner's
+`/control` panel using the existing opaque physical card projection.
+Only a matched callback in the original chat/thread/actor and physical
+message can forward the opaque choice. Native owns the separate panel
+family, one-use permit, expiry and mounted route. The provider never
+reconstructs executable command text or domain parameters. New panel
+and model/reset cards retire their related old physical keyboards;
+the Native owner independently refuses stale/foreign/repeated choices.
+The reset button opens the existing confirmation card, not a committed
+reset. A consumed or expired panel can be reopened with `/control`.

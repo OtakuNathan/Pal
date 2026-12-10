@@ -41,6 +41,7 @@ class Provider(NativeEndpointAdapter):
         self.partial: dict[str, str] = {}
         self.reset_cards: list[dict[str, Any]] = []
         self.model_menus: list[dict[str, Any]] = []
+        self.panel_cards: list[dict[str, Any]] = []
         endpoint = Endpoint(EndpointConfig(binding.endpoint, binding.kind, "private-provider-binding"))
         super().__init__(binding, endpoint, offer,
                          lambda envelope: (envelope.event.payload.get("actor", "fixture-actor"), envelope.event.payload["body"]),
@@ -64,6 +65,8 @@ class Provider(NativeEndpointAdapter):
             bodies = ("before reset card",)
         if self.mode == "model-menu-native":
             bodies = ("/model",)
+        if self.mode == "control-panel-native":
+            bodies = ("/control",)
         if self.mode == "cache-notice-native":
             bodies = ("first cache question", "second cache question")
         for i, body in enumerate(bodies):
@@ -106,6 +109,10 @@ class Provider(NativeEndpointAdapter):
                 model_card = json.loads(frame[2])
                 assert model_card["interaction_kind"] == "model_switch_confirmation"
                 text += model_card["text"]
+            elif self.mode == "control-panel-native" and frame[0] == "interaction":
+                menu_card = json.loads(frame[2])
+                assert menu_card["interaction_kind"] in ("control_panel", "reset_confirmation")
+                text += menu_card["text"]
             elif self.mode == "model-menu-native" and frame[0] == "interaction":
                 menu_card = json.loads(frame[2])
                 assert menu_card["interaction_kind"] in ("model_menu", "model_switch_confirmation")
@@ -141,6 +148,40 @@ class Provider(NativeEndpointAdapter):
                     self.endpoint.accept_raw({"body": body, "actor": actor}, event_kind=event_kind,
                                              correlation_id=correlation,
                                              reply_target={"opaque_peer": actor, "request": correlation})
+            if self.mode == "control-panel-native":
+                def emit(index, body, actor="fixture-actor", event_kind=EventKind.USER_MESSAGE):
+                    correlation = f"python-private-{index}"
+                    self.endpoint.accept_raw({"body": body, "actor": actor}, event_kind=event_kind,
+                                             correlation_id=correlation,
+                                             reply_target={"opaque_peer": actor, "request": correlation})
+
+                def select(index, card, label, actor="fixture-actor", suffix="", tag="control_panel"):
+                    token = next(button["token"] for row in card["buttons"] for button in row if button["label"] == label)
+                    emit(index, (tag, card["interaction_id"], token + suffix, None), actor, EventKind.INTERACTION_RESULT)
+
+                if request == "python-private-0":
+                    self.panel_cards.append(menu_card)
+                    emit(1, "/control")
+                elif request == "python-private-1":
+                    old = self.panel_cards[0]
+                    assert old["interaction_id"] != menu_card["interaction_id"]
+                    select(2, menu_card, "Pal Status", "foreign-actor")
+                    select(3, old, "Pal Status")
+                    select(4, menu_card, "Pal Status", suffix="x")
+                    select(5, menu_card, "Pal Status", tag="model_menu")
+                    select(6, menu_card, "Pal Status")
+                    select(7, menu_card, "Pal Status")
+                    emit(8, "/control")
+                elif request == "python-private-8":
+                    select(9, menu_card, "Log")
+                elif request == "python-private-9":
+                    emit(10, "/control")
+                elif request == "python-private-10":
+                    select(11, menu_card, "Reset Memory")
+                elif request == "python-private-11":
+                    assert menu_card["interaction_kind"] == "reset_confirmation"
+                    emit(12, "/status")
+                    emit(13, "/quit")
             if self.mode == "model-menu-native" and menu_card:
                 def emit(index, body, actor="fixture-actor", event_kind=EventKind.USER_MESSAGE):
                     correlation = f"python-private-{index}"
@@ -234,8 +275,9 @@ _model_choice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "mo
 _cache_notice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "cache-notice-native"
 _reset_choice_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "reset-choice-native"
 _model_menu_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "model-menu-native"
+_panel_fixture = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "control-panel-native"
 _registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider,
-    interactive=_model_choice_fixture or _cache_notice_fixture or _reset_choice_fixture or _model_menu_fixture, reset_confirmation=_reset_choice_fixture, model_menu=_model_menu_fixture, model_confirmation=_model_choice_fixture or _model_menu_fixture, cache_notice=_cache_notice_fixture, cache_hot_result=_cache_notice_fixture,
+    interactive=_model_choice_fixture or _cache_notice_fixture or _reset_choice_fixture or _model_menu_fixture or _panel_fixture, reset_confirmation=_reset_choice_fixture or _panel_fixture, model_menu=_model_menu_fixture or _panel_fixture, control_panel=_panel_fixture, model_confirmation=_model_choice_fixture or _model_menu_fixture, cache_notice=_cache_notice_fixture, cache_hot_result=_cache_notice_fixture,
     sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 

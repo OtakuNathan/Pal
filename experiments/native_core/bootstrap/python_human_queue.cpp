@@ -171,10 +171,10 @@ template <> struct py_backend::converter<c::CommandMenu> {
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
-         model_menu = false;
+         model_menu = false, control_panel = false;
     if(PyTuple_CheckExact(row)) {
       auto n = PyTuple_GET_SIZE(row);
-      if((n != 2 && n != 3 && n != 4 && n != 5 && n != 6 && n != 7 && n != 8) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if((n < 2 || n > 9) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
       if(n >= 3) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
         sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
@@ -200,10 +200,15 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
         reset_confirmation = PyTuple_GET_ITEM(row, 6) == Py_True;
         if(reset_confirmation && !interactive) return {};
       }
-      if(n == 8) {
+      if(n >= 8) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 7))) return {};
         model_menu = PyTuple_GET_ITEM(row, 7) == Py_True;
         if(model_menu && !interactive) return {};
+      }
+      if(n == 9) {
+        if(!PyBool_Check(PyTuple_GET_ITEM(row, 8))) return {};
+        control_panel = PyTuple_GET_ITEM(row, 8) == Py_True;
+        if(control_panel && !interactive) return {};
       }
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -213,9 +218,9 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
       PyErr_Clear();
       return {};
     }
-    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu)) return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd), interactive,      sleep_notice,       model_confirmation,
-                               cache_notice,         cache_hot_result, reset_confirmation, model_menu};
+    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu || control_panel)) return {};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive,        sleep_notice, model_confirmation, cache_notice,
+                               cache_hot_result,     reset_confirmation, model_menu,   control_panel};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -230,10 +235,13 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
     if(PyTuple_CheckExact(body) && PyTuple_GET_SIZE(body) == 4 && PyUnicode_CheckExact(PyTuple_GET_ITEM(body, 0))) {
       auto tag = string_value(ctx, PyTuple_GET_ITEM(body, 0));
       auto id = string_value(ctx, PyTuple_GET_ITEM(body, 1)), token = string_value(ctx, PyTuple_GET_ITEM(body, 2));
-      if(!tag || (*tag != "interaction" && *tag != "model_confirmation" && *tag != "cache_notice" && *tag != "reset_confirmation" && *tag != "model_menu") ||
+      if(!tag ||
+         (*tag != "interaction" && *tag != "model_confirmation" && *tag != "cache_notice" && *tag != "reset_confirmation" && *tag != "model_menu" &&
+          *tag != "control_panel") ||
          !id || !token)
         return {};
-      auto kind = *tag == "model_menu"           ? b::HumanInteractionKind::model_menu
+      auto kind = *tag == "control_panel"        ? b::HumanInteractionKind::control_panel
+                  : *tag == "model_menu"         ? b::HumanInteractionKind::model_menu
                   : *tag == "reset_confirmation" ? b::HumanInteractionKind::reset_confirmation
                   : *tag == "model_confirmation" ? b::HumanInteractionKind::model_confirmation
                   : *tag == "cache_notice"       ? b::HumanInteractionKind::cache_notice
@@ -377,7 +385,7 @@ class PythonPort final : public HumanQueuePort {
   Backend::context_t open_, input_, snapshot_, submit_, notice_, cache_, receipt_, close_;
   int fd_ = -1;
   bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false,
-       cache_hot_result_ = false, reset_confirmation_ = false, model_menu_ = false;
+       cache_hot_result_ = false, reset_confirmation_ = false, model_menu_ = false, control_panel_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
@@ -417,6 +425,7 @@ public:
       cache_hot_result_ = receipt.cache_hot_result;
       reset_confirmation_ = receipt.reset_confirmation;
       model_menu_ = receipt.model_menu;
+      control_panel_ = receipt.control_panel;
       if(cache_notice_) cache_ = portal::import_from<portal::import_symbols::submit_cache_notice, Backend::context_t>(module);
       if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
@@ -426,6 +435,7 @@ public:
   bool model_confirmation_capable() const noexcept override { return model_confirmation_; }
   bool reset_confirmation_capable() const noexcept override { return reset_confirmation_; }
   bool model_menu_capable() const noexcept override { return model_menu_; }
+  bool control_panel_capable() const noexcept override { return control_panel_; }
   bool sleep_notice_capable() const noexcept override { return sleep_notice_; }
   bool cache_notice_capable() const noexcept override { return cache_notice_; }
   bool cache_hot_result_capable() const noexcept override { return cache_hot_result_; }
@@ -461,6 +471,7 @@ public:
     cache_hot_result_ = false;
     reset_confirmation_ = false;
     model_menu_ = false;
+    control_panel_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

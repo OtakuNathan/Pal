@@ -144,6 +144,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
       if(message.interaction &&
          (!port_->interaction_capable() ||
           (message.interaction->kind == HumanInteractionKind::model_menu && (!port_->model_menu_capable() || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::control_panel && (!port_->control_panel_capable() || message.interaction->input)) ||
           (message.interaction->kind == HumanInteractionKind::reset_confirmation && (!port_->reset_confirmation_capable() || message.interaction->input)) ||
           (message.interaction->kind == HumanInteractionKind::model_confirmation && (!port_->model_confirmation_capable() || message.interaction->input)) ||
           (message.interaction->kind == HumanInteractionKind::cache_notice && (!port_->cache_notice_capable() || message.interaction->input)) ||
@@ -285,6 +286,7 @@ public:
   bool model_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->model_confirmation_capable(); }
   bool reset_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->reset_confirmation_capable(); }
   bool model_menu_capable() const noexcept override { return opened_ && !closing_ && port_->model_menu_capable(); }
+  bool control_panel_capable() const noexcept override { return opened_ && !closing_ && port_->control_panel_capable(); }
   bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
   bool cache_hot_result_capable() const noexcept override { return opened_ && !closing_ && port_->cache_hot_result_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
