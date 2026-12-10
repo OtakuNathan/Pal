@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -134,15 +135,19 @@ def test_pal_native_has_zero_libpython_linkage():
     assert "libpython" not in result.stdout.lower(), result.stdout
 
 
-def test_pal_native_active_tools_portal_roundtrip(tmp_path):
+@pytest.mark.parametrize("stop_during_tool", [False, True], ids=["normal", "stop-in-flight"])
+def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
     root = tmp_path / "runtime"
     audit_file = tmp_path / "tool_audit.json"
+    entered_file = tmp_path / "tool-entered"
+    release_file = tmp_path / "tool-release"
     py_tools_dir = tmp_path / "py_tools"
     py_tools_dir.mkdir()
     (py_tools_dir / "fixture_tool_provider.py").write_text(
         f"""
 from __future__ import annotations
 import json
+import time
 from pathlib import Path
 from pal.execution.native_tool_facet import (
     FacetDeliveryHandle, FacetToolDescriptor, FacetToolOutcome,
@@ -194,6 +199,13 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         _guarded_handler,
     )
     def _mul_handler(args, ctx):
+        if {stop_during_tool!r}:
+            Path({str(entered_file)!r}).touch()
+            deadline = time.monotonic() + 15
+            while not Path({str(release_file)!r}).exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("private test did not release the tool")
+                time.sleep(0.01)
         prod = int(args["x"]) * int(args["y"])
         def _commit():
             STATE["committed"] = True
@@ -278,17 +290,41 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
         try:
             _read_ready_event(proc)
-            frames = _send_socket_turn(root / "pal.sock", "run portal tools")
-            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-            assert "Portal active tools succeeded: 42." in joined_text, frames
+            if stop_during_tool:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                    connection.connect(str(root / "pal.sock"))
+                    connection.sendall(pack_sidecar_message({
+                        "type": "user_message", "request_id": "stop-fixture",
+                        "text": "run portal tools", "attachments": [],
+                    }))
+                    deadline = time.monotonic() + 10
+                    while not entered_file.exists():
+                        assert proc.poll() is None, "resident exited before invocation"
+                        assert time.monotonic() < deadline, "tool did not enter"
+                        time.sleep(0.01)
+                    proc.send_signal(signal.SIGINT)
+                    # The worker remains inside the actual Python callback.
+                    # Its facet must remain loaded until we release it.
+                    time.sleep(0.05)
+                    assert proc.poll() is None
+                    assert not json.loads(audit_file.read_text())["closed"]
+                    release_file.touch()
+                    stdout_rest, stderr_text = proc.communicate(timeout=20)
+            else:
+                frames = _send_socket_turn(root / "pal.sock", "run portal tools")
+                joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+                assert "Portal active tools succeeded: 42." in joined_text, frames
         finally:
-            proc.send_signal(signal.SIGINT)
-            stdout_rest, stderr_text = proc.communicate(timeout=20)
+            release_file.touch()
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+                stdout_rest, stderr_text = proc.communicate(timeout=20)
         assert proc.returncode == 0, (stdout_rest, stderr_text)
         events = [json.loads(line) for line in stdout_rest.splitlines() if line.strip()]
         assert any(e.get("event") == "closed" for e in events), (events, stderr_text)
 
-        assert state == {"round": 5, "saw_echo": True, "saw_denied": True, "saw_search": True, "saw_man": True, "saw_mul": True}, state
+        assert state == {"round": 4 if stop_during_tool else 5, "saw_echo": True, "saw_denied": True,
+                         "saw_search": True, "saw_man": True, "saw_mul": not stop_during_tool}, state
         audit = json.loads(audit_file.read_text(encoding="utf-8"))
         assert audit == {"guarded_called": False, "committed": True, "acked": True, "aborted": False, "closed": True}, audit
     finally:

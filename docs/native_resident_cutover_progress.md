@@ -18889,3 +18889,22 @@ allocation is explicit migration debt, together with the host shared
 state and pthread dispatch; this is lifecycle correctness work, not a
 claim that the unique-owner/Lease/FF migration is finished.
 Evidence: build/native-resident-cutover-direct/delivery-custody-evidence/.
+
+### Actual Portal worker shutdown while the Python callback is in flight
+
+The existing private active-tool integration now also pauses its actual
+indirect Python multiplication callback using explicit fixture entry
+and release files. The test sends SIGINT while that worker is inside
+the callback, checks that the resident and plugin remain alive, then
+releases it. The physical delivery commits and acknowledges before the
+plugin close callback, and the resident reports closed with exit 0.
+Cancellation at the existing round boundary prevents a fifth provider
+request. All model traffic stays on the loopback synthetic fixture.
+The normal five-round approval/discovery/tool case remains separate.
+
+Four active-tool end-to-end cases passed in 2.13s. This adds actual
+process evidence for the recent drain/custody changes, rather than
+only a standalone mock facet observation. It does not certify the
+unmigrated production graph or whole-process CPython Memcheck.
+Evidence:
+build/native-resident-cutover-direct/inflight-tool-shutdown-evidence/pytest.log.
