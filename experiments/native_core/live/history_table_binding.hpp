@@ -431,6 +431,9 @@ public:
     return write_owner(
         [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_tool_contexts(id, std::move(input), references); });
   }
+  auto prepare_continuity_anchor(::pal::native_v1::history::ContinuityAnchorRequest input) {
+    return write_owner([input = std::move(input)](Table& table) mutable { return table.prepare_continuity_anchor(std::move(input)); });
+  }
   auto prepare_record_action(std::string const& id, ::pal::native_v1::history::RecordAction action, bool references) {
     return write_owner(
         [&id, action = std::move(action), references](Table& table) mutable { return table.prepare_record_action(id, std::move(action), references); });

@@ -815,3 +815,18 @@ raw pin remains readable. The ordinary public summary presentation
 contract is unchanged; only explicit compatibility reads decode the
 returned seed body. The default passive contract requires
 `HISTORY_SELECTED_SEED_ENABLED=1` and identity contract version 2.
+
+### Durable legacy text continuity anchor
+
+The History owner prepares the legacy text-summary anchor as a typed
+metadata-only replacement against the exact current summary turn,
+source and record token. It chooses the first durable eligible user in
+physical history order from the supplied visible identities, or the
+standalone continuity ID when none exists. An existing nonempty anchor
+is an unchanged receipt. The candidate uses the existing Jacquard table
+publication relation; it is invisible until the exact ticket publishes.
+The facade retains typed reference validation/change callbacks and, for
+an explicitly legacy observer, only the exact summary old/new DTOs.
+Neither observer path enumerates or materializes the L1 history.
+The default binding requires `HISTORY_CONTINUITY_ANCHOR_ENABLED=1`.
+Read-only advice continues to project virtual anchors without mutation.

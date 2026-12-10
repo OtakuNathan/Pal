@@ -1335,6 +1335,60 @@ void fixed_preamble_refuses_owner_annotations() {
   system.owner.context.fields.push_back({ir::ContextField::authored, true});
   check(validate_fixed_preamble_commit(stamp, make(system)).code == TableCode::schema);
 }
+void continuity_anchor_contract() {
+  for(bool eligible : {false, true}) {
+    TurnTable table;
+    auto payload = [](std::string id, std::string message, std::string body, bool summary = false) {
+      auto row = ir::Json::parse(turn(std::move(id), "settled"), nullptr, false);
+      auto value = ir::Json::parse(fragment(std::move(message), std::move(body), summary ? ir::Role::assistant : ir::Role::user), nullptr, false);
+      if(summary) value["semantic_kind"] = "runtime_context_summary";
+      row["messages"].push_back(std::move(value));
+      return row.dump();
+    };
+    for(auto row : {payload("summary", "seed", "old summary", true), payload("first", "one", "first"), payload("later", "two", "later")}) {
+      auto item = table.prepare(TableChange::append, {{std::move(row)}});
+      check(bool(item.outcome) && bool(table.publish(item.ticket)));
+    }
+    auto before = table.summary_identity();
+    check(before.outcome && before.value.source_id == "seed");
+    auto request = [&] {
+      return ContinuityAnchorRequest{true,
+                                     before.value.turn_id,
+                                     before.value.source_id,
+                                     {before.value.token},
+                                     eligible ? std::vector<std::string>{"two", "transient", "one"} : std::vector<std::string>{"transient"},
+                                     true};
+    };
+    auto original = table.read("summary", {before.value.token}).payload;
+    auto prepared = table.prepare_continuity_anchor(request());
+    check(prepared.mutation.outcome && prepared.mutation.ticket.value && prepared.mutation.references.value);
+    auto expected = eligible ? "one" : "continuity:seed";
+    check(prepared.anchor == expected && table.summary_identity().value.token == before.value.token);
+    check(bool(table.abort(prepared.mutation.ticket)) && table.read("summary", {before.value.token}).payload == original);
+    // An intervening table publication cannot publish a detached candidate
+    // against a changed observation.
+    prepared = table.prepare_continuity_anchor(request());
+    auto extra = table.prepare(TableChange::append, {{payload("extra", "extra-user", "later input")}});
+    check(extra.outcome && table.publish(extra.ticket));
+    check(table.publish(prepared.mutation.ticket).code == TableCode::stale);
+    check(bool(table.abort(prepared.mutation.ticket)));
+    check(table.summary_identity().value.token == before.value.token);
+    prepared = table.prepare_continuity_anchor(request());
+    check(prepared.mutation.outcome && table.publish(prepared.mutation.ticket));
+    auto after = table.summary_identity();
+    check(after.outcome && after.value.token == prepared.mutation.token.value && after.value.source_id == before.value.source_id);
+    auto stored = ir::Json::parse(table.read("summary", {after.value.token}).payload, nullptr, false);
+    auto prior = ir::Json::parse(original, nullptr, false);
+    check(stored["revision"] == 1 && stored["metadata"]["continuity_anchor"] == expected && stored["messages"] == prior["messages"]);
+    check(table.prepare_continuity_anchor(request()).mutation.outcome.code == TableCode::stale);
+    auto repeated = request();
+    repeated.expected = {after.value.token};
+    repeated.visible = {"two"};
+    auto unchanged = table.prepare_continuity_anchor(std::move(repeated));
+    check(unchanged.mutation.outcome && !unchanged.mutation.ticket.value && unchanged.mutation.token.value == after.value.token &&
+          unchanged.anchor == expected);
+  }
+}
 void selected_seed_contract() {
   auto summary_row = [](std::uint64_t revision, std::string body) {
     auto row = ir::Json::parse(turn("seed-turn", "settled", revision), nullptr, false);
@@ -1862,6 +1916,8 @@ int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--warm-coverage") return 0;
   selected_seed_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--selected-seed") return 0;
+  continuity_anchor_contract();
+  if(argc == 2 && std::string_view(argv[1]) == "--continuity-anchor") return 0;
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
   conversation_stamps_owned();
 #endif

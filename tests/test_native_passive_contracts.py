@@ -102,6 +102,7 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
     ("HISTORY_CONTROL_PROJECTION_ENABLED", 0, "passive history contract unavailable: control_projection"),
     ("HISTORY_SELECTION_IDENTITY_ENABLED", 0, "passive history contract unavailable: selection_identity"),
     ("HISTORY_SELECTED_SEED_ENABLED", 0, "passive history contract unavailable: selected_seed"),
+    ("HISTORY_CONTINUITY_ANCHOR_ENABLED", 0, "passive history contract unavailable: continuity_anchor"),
     ("HISTORY_SELECTION_IDENTITY_ENABLED", 1, "passive history contract unavailable: selected_seed"),
     ("HISTORY_WARM_SUFFIX_ENABLED", 0, "passive history contract unavailable: warm_suffix"),
     ("HISTORY_WARM_SUFFIX_ENABLED", 1, "passive history contract unavailable: warm_suffix"),
@@ -200,6 +201,7 @@ def test_history_binding_allows_portable_table_only_in_explicit_pilot():
     ("project_request_seed", "native passive history table methods unavailable"),
     ("select_history_identity", "native history selection identity method unavailable"),
     ("project_selected_request_seed", "native selected seed operation unavailable"),
+    ("prepare_continuity_anchor", "native continuity anchor operation unavailable"),
 ])
 def test_strict_history_refuses_claimed_but_missing_table_method(native_module, monkeypatch, missing, diagnostic):
     from pal.bootstrap.native_history import NativeHistoryBindings

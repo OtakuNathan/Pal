@@ -99,6 +99,13 @@ class NativeToolMutation:
     rollback: object | None = field(repr=False, compare=False)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeContinuityAnchor:
+    anchor: str
+    token: int
+    mutation: NativeToolMutation | None
+
+
 class ContextAppendKind(IntEnum):
     USER = 1
     USER_BATCH = 2
@@ -223,6 +230,8 @@ class TurnTable(Protocol):
     def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
                                       active: NativeHistoryBatch | None, tail_header: bool
                                       ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None: ...
+    def prepare_continuity_anchor(self, identity: tuple[str, str, int], visible: tuple[str, ...], *,
+                                  references: bool) -> NativeContinuityAnchor | None: ...
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
     @property
@@ -460,6 +469,10 @@ class PythonTurnTable:
     def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
                                       active: NativeHistoryBatch | None, tail_header: bool
                                       ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
+        return None
+
+    def prepare_continuity_anchor(self, identity: tuple[str, str, int], visible: tuple[str, ...], *,
+                                  references: bool) -> NativeContinuityAnchor | None:
         return None
 
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None:

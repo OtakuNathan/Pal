@@ -651,17 +651,49 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         if continuity.native_window is not None:
             return continuity.project_standalone(messages)
         if not continuity.anchor:
-            from pal.memory.continuity import is_summary_projection
-            visible = {m.message_id for m in messages}
-            # Bind once to durable input, never to a transient compiler message.
-            anchor = next((m.message_id for turn in self.turns for m in turn.messages
-                           if m.message_id in visible and m.role == MessageRole.USER
-                           and m.semantic_kind != "pal_prompt_context" and not is_summary_projection(m)),
-                          continuity.standalone_id)
-            source = self.get(self.summary_turn_id)
-            self.replace(replace(source, revision=source.revision + 1,
-                                 metadata={**source.metadata, ANCHOR_KEY: anchor}))
-            continuity = self.continuity
+            identity = self.continuity_identity
+            hooks = self._native_mutation_hooks()
+            selected = self._records.prepare_continuity_anchor(identity, tuple(m.message_id for m in messages),
+                                                               references=bool(hooks))
+            if selected is not None:
+                old = updated = None
+                mutation = selected.mutation
+                if mutation is not None:
+                    if hooks is not None:
+                        self._publish_native_mutation(identity[0], mutation, hooks)
+                    else:
+                        # A legacy observer is entitled to the same detached
+                        # old/new summary DTOs, not a scan of the entire L1.
+                        with mutation.reservation:
+                            old = self.get(identity[0])
+                            if old is None:
+                                raise L1TurnProtocolError("native continuity record disappeared")
+                            updated = replace(old, revision=old.revision + 1,
+                                              metadata={**old.metadata, ANCHOR_KEY: selected.anchor})
+                            self._validate_change((updated,))
+                            if self.get(identity[0]) is not old:
+                                raise L1TurnProtocolError("continuity changed during publication preparation")
+                            mutation.reservation.publish()
+                        self._invalidate_view()
+                observed = self._records.summary_identity()
+                if observed != (identity[0], identity[1], selected.token):
+                    raise L1TurnProtocolError("native continuity anchor publication identity changed")
+                continuity = replace(continuity, anchor=selected.anchor)
+                self._continuity_view, self._continuity_view_key = continuity, observed
+                if old is not None and updated is not None:
+                    self._notify_change((old,), (updated,))
+            else:
+                # Explicit portable/older comparison store.
+                from pal.memory.continuity import is_summary_projection
+                visible = {m.message_id for m in messages}
+                anchor = next((m.message_id for turn in self.turns for m in turn.messages
+                               if m.message_id in visible and m.role == MessageRole.USER
+                               and m.semantic_kind != "pal_prompt_context" and not is_summary_projection(m)),
+                              continuity.standalone_id)
+                source = self.get(self.summary_turn_id)
+                self.replace(replace(source, revision=source.revision + 1,
+                                     metadata={**source.metadata, ANCHOR_KEY: anchor}))
+                continuity = self.continuity
         return continuity.project(messages)
 
     def begin(self, turn_id: str, *, user_text: str = "", user_message: LLMMessageIR | None = None,

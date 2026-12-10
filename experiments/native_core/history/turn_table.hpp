@@ -407,6 +407,17 @@ struct TableToolPrepared {
   ToolRollbackPin rollback{};
   ToolReferencePin references{};
 };
+struct ContinuityAnchorRequest {
+  bool valid = true;
+  std::string turn, source;
+  TableNumber expected{};
+  std::vector<std::string> visible;
+  bool references = false;
+};
+struct TableContinuityAnchor {
+  TableToolPrepared mutation{};
+  std::string anchor;
+};
 struct InitialSnapshotReferences {
   TableOutcome outcome{};
   TableNumber epoch{};
@@ -3827,6 +3838,53 @@ private:
   }
 
 public:
+  // Legacy text anchors are owner metadata, not provider control. Select
+  // the first visible durable user in physical history order and prepare
+  // the exact metadata-only record replacement under the normal
+  // Jacquard table publication contract. Nothing is published here.
+  [[nodiscard]] TableContinuityAnchor prepare_continuity_anchor(ContinuityAnchorRequest input) {
+    if(!on_owner()) return {{{TableCode::wrong_owner, "foreign turn owner"}}};
+    if(!input.valid || input.turn.empty() || input.source.empty() || !input.expected.value) return {{{TableCode::invalid, "invalid continuity anchor query"}}};
+    auto summary = summary_identity();
+    if(!summary.outcome) return {{summary.outcome}};
+    auto const& observed = summary.value;
+    if(observed.turn_id != input.turn || observed.source_id != input.source || observed.token != input.expected.value)
+      return {{{TableCode::stale, "continuity source changed"}}};
+    auto found = current_.index.find(observed.turn_id);
+    if(found == current_.index.end()) return {{{TableCode::schema, "missing continuity record"}}};
+    auto const& record = *found->second;
+    if(record.draft || record.turn.state == TurnState::active || observed.position >= record.turn.messages->size())
+      return {{{TableCode::unsupported, "continuity anchor requires a closed summary"}}};
+    auto const& seed = (*record.turn.messages)[observed.position];
+    if(seed.replay && seed.replay->payload.contains("_pal_compaction")) return {{{TableCode::unsupported, "opaque continuity cannot bind a text anchor"}}};
+    auto existing = record.turn.metadata.find("continuity_anchor");
+    if(existing != record.turn.metadata.end() && !existing->is_null()) {
+      if(!existing->is_string()) return {{{TableCode::unsupported, "noncanonical continuity anchor"}}};
+      auto anchor = existing->get<std::string>();
+      if(!anchor.empty()) return {{{}, {}, input.expected}, std::move(anchor)};
+    }
+    if(record.turn.revision == std::numeric_limits<std::uint64_t>::max()) return {{{TableCode::exhausted, "continuity revision exhausted"}}};
+    std::set<std::string, std::less<>> visible(input.visible.begin(), input.visible.end());
+    std::string anchor;
+    for(auto const& candidate : current_.records) {
+      for(std::size_t i = 0; i < visible_extent(candidate); ++i) {
+        auto const& message = visible_at(candidate, i);
+        if(message.role == ir::Role::user && message.semantic_kind != "pal_prompt_context" && message.semantic_kind != "runtime_context_summary" &&
+           visible.contains(message.message_id)) {
+          anchor = message.message_id;
+          break;
+        }
+      }
+      if(!anchor.empty()) break;
+    }
+    if(anchor.empty()) anchor = "continuity:" + observed.source_id;
+    auto next = record.turn;
+    ++next.revision;
+    next.metadata["continuity_anchor"] = anchor;
+    auto prepared = prepare_owned_value(std::move(next), {}, input.references);
+    if(!prepared.outcome) return {std::move(prepared)};
+    return {std::move(prepared), std::move(anchor)};
+  }
   [[nodiscard]] TableContextPrepared prepare_opening(std::string const& id, OpeningInput input, bool include_refs) {
     auto const* registered = std::get_if<RegisteredOpening>(&input.source);
     if(registered && (!registered->body || registered->body->event_id != id)) return {{TableCode::stale, "registered opening belongs to a different input"}};

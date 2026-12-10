@@ -3348,6 +3348,105 @@ def test_native_history_owner_metadata_does_not_change_semantic_admission(table_
         assert store.get("turn").messages == turn.messages
 
 
+@pytest.mark.parametrize("eligible", [False, True])
+@pytest.mark.parametrize("typed_hooks", [False, True])
+def test_native_legacy_anchor_binding_matches_portable_without_history_materialization(native_module, table_factory, monkeypatch,
+                                                                                       eligible, typed_hooks):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_CONTINUITY_ANCHOR_ENABLED", 0) != 1:
+        pytest.skip("native continuity anchor contract required")
+    def m(identity, role=MessageRole.USER, kind=""):
+        return LLMMessageIR(role, (TextPartIR(identity),), message_id=identity, semantic_kind=kind)
+    seed = m("seed", MessageRole.ASSISTANT, "runtime_context_summary")
+    ignored, first, later, transient = (m(x) for x in ("ignored", "first", "later", "transient"))
+    context = m("context", kind="pal_prompt_context")
+    rows = (L1TurnIR("summary", (seed,), L1TurnState.SETTLED),
+            L1TurnIR("old", (ignored, context, first), L1TurnState.SETTLED),
+            L1TurnIR("later", (later,)))
+    direct, portable = L1TurnStore(table_factory=table_factory), L1TurnStore()
+    for row in rows:
+        direct.append(row)
+        portable.append(row)
+    visible = [transient, context, later, first] if eligible else [transient, context]
+    expected = portable.project_continuity(visible)
+    expected_anchor = "first" if eligible else "continuity:seed"
+    assert portable.continuity.anchor == expected_anchor
+    initial = direct.continuity_identity
+    assert direct.continuity is not None and not direct.continuity.anchor
+    observed = []
+    def forbidden(*_, **kw):
+        pytest.fail("native anchor binding materialized the history or used the wrong observer")
+    if typed_hooks:
+        direct.add_change_listener(forbidden, validate=forbidden,
+            validate_references=lambda turn, facts: observed.append(("validate", turn)),
+            changed_references=lambda turn, facts: observed.append(("changed", turn)))
+    else:
+        def validate(rows):
+            assert len(rows) == 1 and rows[0].metadata["continuity_anchor"] == expected_anchor
+            observed.append(("validate", rows[0].turn_id))
+        def changed(old, new):
+            assert len(old) == len(new) == 1 and old[0].revision + 1 == new[0].revision
+            assert new[0].metadata["continuity_anchor"] == expected_anchor
+            observed.append(("changed", new[0].turn_id))
+        direct.add_change_listener(changed, validate=validate)
+    get = direct.get
+    with monkeypatch.context() as patch:
+        patch.setattr(L1TurnStore, "turns", property(forbidden))
+        if typed_hooks:
+            patch.setattr(direct, "get", forbidden)
+        else:
+            def summary_only(turn_id):
+                assert turn_id == "summary"
+                return get(turn_id)
+            patch.setattr(direct, "get", summary_only)
+        assert direct.project_continuity(visible) == expected
+        assert direct.continuity.anchor == expected_anchor
+        committed = direct.continuity_identity
+        assert committed[:2] == initial[:2] and committed[2] != initial[2]
+        assert direct.project_continuity(visible) == expected
+        assert direct.continuity_identity == committed
+    assert observed == [("validate", "summary"), ("changed", "summary")]
+    assert direct.get("summary") == portable.get("summary")
+    with pytest.raises(NativeTurnTableError) as stale:
+        direct._records.prepare_continuity_anchor(initial, ("later",), references=False)
+    assert stale.value.code == TableCode.STALE
+    unchanged = direct._records.prepare_continuity_anchor(committed, ("later",), references=False)
+    assert unchanged.anchor == expected_anchor and unchanged.token == committed[2] and unchanged.mutation is None
+
+
+@pytest.mark.parametrize("typed_hooks", [False, True])
+def test_native_legacy_anchor_binding_aborts_before_observer_refusal(native_module, table_factory, typed_hooks):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_CONTINUITY_ANCHOR_ENABLED", 0) != 1:
+        pytest.skip("native continuity anchor contract required")
+    store = L1TurnStore(table_factory=table_factory)
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="user")
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("later", (user,)))
+    before = store.continuity_identity
+    def reject(*_):
+        raise ValueError("observer refusal")
+    def forbidden(*_):
+        pytest.fail("unpublished anchor notified observer")
+    if typed_hooks:
+        store.add_change_listener(forbidden, validate_references=reject, changed_references=forbidden)
+    else:
+        store.add_change_listener(forbidden, validate=reject)
+    with pytest.raises(ValueError, match="observer refusal"):
+        store.project_continuity([user])
+    assert store.continuity_identity == before and not store.continuity.anchor
+    assert "continuity_anchor" not in store.get("summary").metadata
+    assert store._records._native.prepare_continuity_anchor((before[0], before[1], before[2], None, False))[0][0] == TableCode.INVALID
+    assert store.continuity_identity == before
+    store.remove_change_listener(forbidden)
+    assert store.project_continuity([user])[0].metadata["continuity_id"] == "seed"
+    assert store.continuity.anchor == "user"
+
+
 def test_native_summary_identity_is_published_by_table_not_python_view(table_factory, monkeypatch):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnState

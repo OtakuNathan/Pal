@@ -18543,3 +18543,35 @@ passed; no new state topology. Actual source/binary audit still reports
 17 production owner sites and refuses release. No deployment, push or
 external provider traffic.
 Evidence: build/native-resident-cutover-direct/ordinary-continuity-evidence/.
+
+### Native legacy continuity anchor publication
+
+The actual live History owner now selects and prepares the durable
+legacy text-summary anchor, rather than the facade enumerating every
+L1 turn and building a Python replacement. The typed request binds
+the exact current summary turn/source/token and visible identities;
+native history order, eligible durable user filtering and standalone
+fallback match the legacy oracle. It prepares only the summary metadata
+replacement with the existing native publication transaction. A
+previously bound anchor produces an unchanged receipt; stale, malformed
+and opaque inputs cannot publish a text anchor. Typed reference hooks
+retain their validation/change receipt behavior; an explicitly legacy
+observer receives only the exact old/new summary DTOs. Observer refusal
+aborts the candidate without changing the summary. The ordinary
+portable comparison path is retained. This supplies the native durable
+anchor operation and uses it in the live facade; independent ordinary
+legacy anchored model projection still requires integration of that
+operation and the exact adjusted semantic view.
+
+419 focused history/compact/Memory/model/prompt fixtures, six
+standalone no-exception CTest cases, 22 architecture gates and 144-file
+domain mypy passed. Actual generated native TurnPublication conformance
+and bounded TLC suite passed, including the expected stale publication
+and other mutant counterexamples; 20 reports retained. Unsuppressed
+Memcheck of 100 actual Portal prepare/abort cycles, one publication,
+100 unchanged reads and standalone anchor driver: zero errors, zero
+definite/indirect/possible losses (733,437 and 200 reachable bytes).
+No new state machine, external provider traffic, deployment or push.
+Formal inventory passed. The remaining 17 independent production
+Owner sites are not retired.
+Evidence: build/native-resident-cutover-direct/continuity-anchor-evidence/.

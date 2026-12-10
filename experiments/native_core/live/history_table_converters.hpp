@@ -1520,6 +1520,24 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCompact
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ContinuityAnchorRequest> {
+  using Input = ::pal::native_v1::history::ContinuityAnchorRequest;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    auto invalid = [] {
+      Input result;
+      result.valid = false;
+      return result;
+    };
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5) return invalid();
+    auto turn = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto expected = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto visible = table_py_detail::route_strings(ctx, PyTuple_GET_ITEM(value, 3));
+    auto* references = PyTuple_GET_ITEM(value, 4);
+    if(!turn || !source || !expected || !visible || !PyBool_Check(references)) return invalid();
+    return Input{true, std::move(*turn), std::move(*source), {*expected}, std::move(*visible), references == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableToolPrepared> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableToolPrepared const& r) {
     using namespace table_py_detail;
@@ -1534,6 +1552,15 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableToolPre
     PyTuple_SET_ITEM(out.get(), 6, Py_NewRef(refs && !refs->legacy ? Py_True : Py_False));
     PyTuple_SET_ITEM(out.get(), 7, number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
     return out.release();
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableContinuityAnchor> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableContinuityAnchor value) {
+    using namespace ::pal::native_v1::history;
+    py_backend::object_ref mutation(converter<TableToolPrepared>::to(ctx, value.mutation), py_backend::ref_policy::owned);
+    py_backend::object_ref anchor(converter<std::string>::to(ctx, std::move(value.anchor)), py_backend::ref_policy::owned);
+    if(!mutation.get() || !anchor.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(NN)", mutation.release(), anchor.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableRecordPrepared> {
