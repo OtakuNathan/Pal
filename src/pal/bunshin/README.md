@@ -120,6 +120,16 @@ magnitudes cross the Portal and the receipt selects the original exact
 integer; there is no uint64 truncation or new Python budget policy.
 The independent portable rule remains available for the legacy profile.
 
+The selected semantic client and Manager admission use a Native model
+identity codec for the full detached endpoint fingerprint. The selected
+Manager also derives its existing assignment scope and replay-ledger
+retirement keys through the same bound policy. The common streaming
+JSON digest primitive preserves the two historical encodings: sorted
+UTF-8 endpoint JSON (including the legacy nonfinite float spelling) and
+compact ASCII JSON for the run/attempt scope. The old digests remain
+independent portable oracles; no provider access, replay authorization
+or model selection is added by this codec.
+
 The selected Manager binds the versioned semantic metadata projection at
 cold composition and uses the same policy at authenticated assignment binding
 and request preparation. Its C++ field declaration is specific to the

@@ -23,7 +23,7 @@ from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
 )
 from pal.bunshin.catalog import BunshinCatalogService
-from pal.bunshin.llm_admission import authorize_role_request, semantic_role_scope
+from pal.bunshin.llm_admission import authorize_role_request
 from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 from pal.bunshin.llm_replay_authority import CheckpointReplaySource, NativeCheckpointReplayObserver, portable_checkpoint_replays
 from pal.llm.native_usage import NativeUsageLedger
@@ -942,8 +942,9 @@ class BunshinManager:
                 "cannot unregister worker before its process owner completes cleanup"
             )
         self.run_ledger.reap(run_id)
-        if self.native_semantic_broker is not None:
-            self.native_semantic_broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
+        broker = self.native_semantic_broker
+        if broker is not None:
+            broker.retain_scopes({broker.identity_policy.scope(row.run_id, row.attempt_id)
                 for row in self.runs.values() if row.active and row.attempt_id and row.run_id != run_id})
 
     async def send_decision(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1193,7 +1194,7 @@ class BunshinManager:
             raise ValueError("native semantic LLM broker is not configured")
         accepted = broker.authorize(state.pack.metadata, params,
             run_id=state.run_id, attempt_id=state.attempt_id)
-        broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
+        broker.retain_scopes({broker.identity_policy.scope(row.run_id, row.attempt_id)
                              for row in self.runs.values() if row.active and row.attempt_id})
         scope = accepted.request.logical_scope_id
         if not broker.has_seeded_scope(scope):

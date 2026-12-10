@@ -2107,6 +2107,12 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_role_metadata_prepare)
     DECL_CALLABLE(::pal::native_v1::model::role_metadata::Projection, ::pal::native_v1::model::role_metadata::Prepare)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_endpoint_fingerprint)
+    DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::FingerprintInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_session_scope)
+    DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::ScopeInput)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_role_replay_proof)
     DECL_CALLABLE(::pal::native_v1::model::role_replay_proof::Receipt, ::pal::native_v1::model::role_replay_proof::Input)
 END_CALLABLE_GROUP

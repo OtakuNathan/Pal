@@ -12,7 +12,7 @@ inline std::optional<std::string_view> utf8(PyObject* value) noexcept {
   if(!bytes) return {};
   return std::string_view(bytes, static_cast<std::size_t>(size));
 }
-inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, std::size_t& nodes) {
+inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, std::size_t& nodes, bool allow_nonfinite = false) {
   // The existing native JSON domain is bounded; no arbitrary language
   // object methods, cycles, or dynamic attribute access are admitted here.
   if(depth > 128 || ++nodes > 2'000'000) return false;
@@ -24,7 +24,11 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     return bytes && writer.string(*bytes);
   }
   if(PyLong_CheckExact(value) || PyFloat_CheckExact(value)) {
-    if(PyFloat_CheckExact(value) && !std::isfinite(PyFloat_AS_DOUBLE(value))) return false;
+    if(PyFloat_CheckExact(value) && !std::isfinite(PyFloat_AS_DOUBLE(value))) {
+      if(!allow_nonfinite) return false;
+      const auto number = PyFloat_AS_DOUBLE(value);
+      return writer.append(std::isnan(number) ? "NaN" : number < 0 ? "-Infinity" : "Infinity");
+    }
     py_backend::object_ref text(PyLong_CheckExact(value) ? PyObject_Str(value) : PyObject_Repr(value), py_backend::ref_policy::owned);
     if(!text.get()) return false;
     auto bytes = utf8(text.get());
@@ -36,7 +40,7 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     const auto count = list ? PyList_GET_SIZE(value) : PyTuple_GET_SIZE(value);
     for(Py_ssize_t i = 0; i < count; ++i) {
       if(i && !writer.append(",")) return false;
-      if(!append_json(writer, list ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i), depth + 1, nodes)) return false;
+      if(!append_json(writer, list ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i), depth + 1, nodes, allow_nonfinite)) return false;
     }
     return writer.append("]");
   }
@@ -63,7 +67,7 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     if(!writer.append("{")) return false;
     for(std::size_t i = 0; i < members.size(); ++i) {
       if(i && !writer.append(",")) return false;
-      if(!writer.string(members[i].key) || !writer.append(":") || !append_json(writer, members[i].value, depth + 1, nodes)) return false;
+      if(!writer.string(members[i].key) || !writer.append(":") || !append_json(writer, members[i].value, depth + 1, nodes, allow_nonfinite)) return false;
     }
     return writer.append("}");
   }
@@ -103,7 +107,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::role_replay_pr
       }
       return Input{writer.valid() ? proof::Code::invalid : proof::Code::crypto};
     }
-    return writer.finish(compact);
+    return proof::input(writer.finish(), compact);
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::role_replay_proof::Receipt> {

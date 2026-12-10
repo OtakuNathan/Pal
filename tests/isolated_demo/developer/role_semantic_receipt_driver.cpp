@@ -2,6 +2,7 @@
 #include "role_semantic_auxiliary.hpp"
 #include "manager_replay_ledger.hpp"
 #include "role_replay_proof.hpp"
+#include "role_model_identity.hpp"
 #include "role_semantic_metadata.hpp"
 #include <cassert>
 #include <thread>
@@ -95,11 +96,11 @@ int main() {
   assert(writer.append("{") && writer.string("a") && writer.append(":") &&
          writer.string(std::string_view("quote\" slash\\ tab\t line\n\0\x1f 中文", sizeof("quote\" slash\\ tab\t line\n\0\x1f 中文") - 1)) &&
          writer.append(",") && writer.string("b") && writer.append(":1267650600228229401496703205376}"));
-  auto digest = proof::compile(writer.finish(false));
+  auto digest = proof::compile(proof::input(writer.finish(), false));
   assert(digest.code == proof::Code::ok && digest.digest == "9173d8e05067c2228b037d027685ddbf63200e6dfd1060a9d8026f048a9353e2");
   proof::Writer compact_writer;
   assert(compact_writer.append("null"));
-  auto compact_proof = proof::compile(compact_writer.finish(true));
+  auto compact_proof = proof::compile(proof::input(compact_writer.finish(), true));
   assert(compact_proof.code == proof::Code::ok && compact_proof.digest == "compact:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b");
   namespace metadata = pal::native_v1::model::role_metadata;
   using MC = metadata::Code;
@@ -117,4 +118,8 @@ int main() {
   auto denied = metadata::prepare({true, "bunshin:fixture", "endpoint", {true, {"purpose", "unknown"}}});
   assert(denied.code == MC::unknown_request_field && denied.request.empty() && denied.messages.empty() && denied.overrides.empty());
   assert(metadata::prepare({true, "pal:resident", "endpoint", {true, {"purpose"}}}).code == MC::invalid_scope);
+  namespace identity = pal::native_v1::model::role_model_identity;
+  auto scope = identity::scope({true, U"run\x7f中文😀" + std::u32string(1, 0xdc00), std::u32string(U"\"\\\t\0", 4)});
+  assert(scope.code == identity::Code::ok && scope.digest == "bunshin:4e43b8da31f66bde90808cb3dcdab4e537c34f29b5798e507894b995503c09ed");
+  assert(identity::scope({false}).code == identity::Code::invalid);
 }

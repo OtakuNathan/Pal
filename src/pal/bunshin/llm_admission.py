@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import math
-import hashlib
-import json
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from collections.abc import Callable, Mapping
@@ -11,8 +9,9 @@ from typing import Any, Protocol, overload
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.llm_proxy import LLMProxyError
+from pal.bunshin.semantic_identity import PORTABLE_IDENTITY_POLICY, SemanticIdentityPolicy, semantic_role_scope as semantic_role_scope
 from pal.bunshin.semantic_metadata import PORTABLE_METADATA_POLICY, SemanticMetadataPolicy
-from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.context_budget import counting_shape, count_payload
 from pal.llm.model_adapter import supports_native_compaction
 from pal.llm.ir import LLMRequestIR, WireShape
@@ -129,6 +128,7 @@ class RoleEndpointObserver(Protocol):
 def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: None = None,
     project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
+    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
 ) -> tuple[LLMEndpointModel, LLMEndpointSpec]: ...
 
 
@@ -136,6 +136,7 @@ def _authorize_role_endpoint(
 def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: RoleEndpointObserver | None,
     project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
+    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
 ) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]: ...
 
 
@@ -144,6 +145,7 @@ def _authorize_role_endpoint(
     params: Mapping[str, Any],
     *, observe_endpoint: RoleEndpointObserver | None = None,
     project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
+    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
 ) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]:
     endpoint_id = str(params.get("endpoint_id") or "").strip()
     if not endpoint_id:
@@ -183,7 +185,7 @@ def _authorize_role_endpoint(
     requested_fingerprint = str(
         params.get("endpoint_spec_fingerprint") or ""
     ).strip()
-    if requested_fingerprint != endpoint_spec_fingerprint(endpoint):
+    if requested_fingerprint != identity_policy.fingerprint(endpoint):
         raise LLMProxyError(
             "LLM endpoint specification changed before provider start",
             kind="endpoint_spec_stale",
@@ -251,10 +253,6 @@ class RoleSemanticRequest:
     successor: LLMRequestIR | None = None
 
 
-def semantic_role_scope(run_id: str, attempt_id: str) -> str:
-    return "bunshin:" + hashlib.sha256(json.dumps([run_id, attempt_id], separators=(",", ":")).encode()).hexdigest()
-
-
 def authorize_role_semantic_request(
     pack_metadata: Mapping[str, Any],
     params: Mapping[str, Any],
@@ -264,6 +262,7 @@ def authorize_role_semantic_request(
     observe_endpoint: RoleEndpointObserver | None = None,
     metadata_policy: SemanticMetadataPolicy = PORTABLE_METADATA_POLICY,
     project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
+    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
 ) -> RoleSemanticRequest:
     """Bind to the already authenticated run/attempt and immutable endpoint.
 
@@ -283,7 +282,7 @@ def authorize_role_semantic_request(
         raise PermissionError("semantic RPC does not own the active run")
     if params.get("_broker_attempt_id", attempt_id) != attempt_id:
         raise PermissionError("semantic RPC attempt changed before admission")
-    configured, endpoint = _authorize_role_endpoint(pack_metadata, params, observe_endpoint=observe_endpoint, project_output=project_output)
+    configured, endpoint = _authorize_role_endpoint(pack_metadata, params, observe_endpoint=observe_endpoint, project_output=project_output, identity_policy=identity_policy)
     request_id = params.get("request_id")
     if (type(request_id) is not str or not 1 <= len(request_id) <= 128
             or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in request_id)):
@@ -312,7 +311,7 @@ def authorize_role_semantic_request(
         raise LLMProxyError("endpoint does not support standalone compact")
     if target and endpoint.context_window is not None and target > endpoint.context_window:
         raise LLMProxyError("semantic compact target exceeds endpoint capacity")
-    scope = semantic_role_scope(run_id, attempt_id)
+    scope = identity_policy.scope(run_id, attempt_id)
 
     def bind_request(payload: Any) -> LLMRequestIR:
         try:

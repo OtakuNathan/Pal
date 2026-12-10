@@ -17696,3 +17696,36 @@ build/native-resident-cutover-direct/role-output-override-evidence/.
 
 The existing Python model runtime facade and 18 independent Resident
 source-gate sites remain; no production activation or push.
+
+### Selected semantic model identity codec
+
+The selected Role client and Manager endpoint admission now cold-bind the
+same Native endpoint identity policy; the selected Manager also calculates
+the run/attempt scope at admission and replay-scope retirement from that
+policy. The former Python identity functions remain independent legacy
+oracles. The canonical byte sink is factored out of the Native replay
+proof primitive into one common streaming EVP SHA-256 writer. Endpoint
+digest mode retains sorted UTF-8 JSON, including the legacy nonfinite
+float spellings, within the existing bounded native JSON domain. Scope
+mode preserves the compact ensure-ASCII JSON list encoding, including
+control characters, supplementary characters and lone surrogate code
+units. Stored digest values and scope names do not change. Missing ABI,
+malformed input or conversion/crypto refusal returns no partial digest.
+No scope authority, endpoint access or execution behavior is expanded.
+
+The full Portal image and exception-disabled direct receipt driver built,
+CTest and Memcheck passed (zero bytes at exit and zero errors).
+63 focused role/Manager, replay ledger/proof, metadata and portable
+transport tests passed, including exact shuffled Unicode endpoint
+fingerprints, wide integers and nonfinite compatibility, ASCII scope
+control/surrogate parity, malformed receipts, and actual selected
+Role/Manager text fixtures with the portable identity and metadata
+methods forbidden. 22 architecture tests, 144-file domain mypy, strict
+three-file mypy and formal inventory passed. No new transition topology
+or external provider traffic. This is a correctness migration; selected
+endpoint fingerprint memoization/performance remains a separate
+measurement task, not an asserted wall-time improvement.
+Evidence: build/native-resident-cutover-direct/role-model-identity-evidence/.
+
+The full independent Resident gate remains at 18 legacy sites; no
+activation or push.

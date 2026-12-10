@@ -16,7 +16,7 @@ from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightAdvice
-from pal.llm.endpoint_spec import endpoint_spec_fingerprint
+from pal.bunshin.semantic_identity import PORTABLE_IDENTITY_POLICY, SemanticIdentityPolicy
 from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, LLMUsageIR, ReplayEnvelope, WireShape
 from pal.llm.models import LLMEndpointModel
 from pal.llm.request_contracts import RequestSubmission
@@ -67,6 +67,7 @@ class ManagerSemanticInvoker:
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.native_builtin)
     receipt_guard_factory: Callable[[str], SemanticReceiptGuard] = PortableSemanticReceiptGuard
     auxiliary_guard_factory: AuxiliaryGuardFactory = PortableSemanticAuxiliaryGuard
+    identity_policy: SemanticIdentityPolicy = field(default=PORTABLE_IDENTITY_POLICY, repr=False)
     _attempt_sink: Callable[[LLMAttemptResult], Any] | None = field(default=None, init=False, repr=False)
     _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
@@ -114,7 +115,7 @@ class ManagerSemanticInvoker:
     def _events(self, endpoint, request, *, operation, stream, timeout, control, request_id, **options):
         parameters = {
             "run_id": self.run_id, "request_id": request_id, "endpoint_id": str(endpoint.endpoint_id),
-            "endpoint_spec_fingerprint": endpoint_spec_fingerprint(endpoint), "wire_shape": str(endpoint.wire_shape),
+            "endpoint_spec_fingerprint": self.identity_policy.fingerprint(endpoint), "wire_shape": str(endpoint.wire_shape),
             "operation": operation, "stream": stream, "timeout_seconds": float(timeout),
             "request": request_to_payload(request), **options,
         }

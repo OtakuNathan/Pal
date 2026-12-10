@@ -30,6 +30,7 @@ from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
 from pal.llm.request_contracts import RequestSubmission
+from pal.bunshin.semantic_identity import SemanticIdentityPolicy
 from pal.bunshin.semantic_metadata import NativeSemanticMetadataPolicy, SemanticMetadataPolicy
 from pal.llm.runtime import LLMRuntime
 from pal.llm.serde import part_to_payload, response_to_payload
@@ -85,6 +86,7 @@ class NativeSemanticBroker:
     local_settings: NativeRoleSettingsSnapshot | None = field(default=None, repr=False)
     replay_ledger: ReplayLedger = field(kw_only=True, repr=False)
     metadata_policy: SemanticMetadataPolicy = field(kw_only=True, repr=False)
+    identity_policy: SemanticIdentityPolicy = field(kw_only=True, repr=False)
     _active: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _idle: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
@@ -122,8 +124,8 @@ class NativeSemanticBroker:
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
-                metadata_policy=metadata_policy, authorize=partial(authorize_role_semantic_request,
-                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy, project_output=data.project_output))
+                metadata_policy=metadata_policy, identity_policy=data.identity_policy, authorize=partial(authorize_role_semantic_request,
+                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy, project_output=data.project_output, identity_policy=data.identity_policy))
             cleanup.pop_all()
             return broker
 
