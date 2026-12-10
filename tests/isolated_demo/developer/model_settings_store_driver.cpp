@@ -1,6 +1,6 @@
 #include "role_settings.hpp"
 #ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
-#include "../detail/fixed_storage_lane.hpp"
+#include "role_data_lane.hpp"
 #include <thread>
 #endif
 #include <unistd.h>
@@ -139,15 +139,26 @@ int main() {
     return 61;
 #ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
   {
-    using Lane = pal::native_v1::detail::FixedStorageLane<local::Owner, local::Command, local::Reply, local::Status, local::Code>;
+    using Lane = pal::native_v1::model::role_data::Lane;
+    namespace usage = pal::native_v1::model::usage;
     Lane lane(filename);
     if(!lane.status().ok() || !lane.apply({Op::initialize, 0, "", {}, captured.settings.current}).status.ok()) return 62;
+    if(lane.apply_usage(usage::ReadSnapshot{}).code != usage::Code::unavailable || !lane.apply_usage(usage::Configure{"role", "fixture"}).accepted) return 66;
     auto tx = lane.apply({Op::begin});
     if(!tx.status.ok() || !tx.ticket) return 63;
     auto refused = Code::ok;
-    std::thread outsider([&] { refused = lane.apply({Op::set, 0, "private", std::string("outside")}).status.code; });
+    bool usage_accepted = false;
+    std::thread outsider([&] {
+      refused = lane.apply({Op::set, 0, "private", std::string("outside")}).status.code;
+      usage_accepted = lane.apply_usage(usage::Attempt{{"openai-a", "fixture", "fixture"}, "physical", true, false, {41}, 0.}).accepted;
+    });
     outsider.join();
-    if(refused != Code::busy || !lane.apply({Op::rollback, tx.ticket}).status.ok()) return 64;
+    if(refused != Code::busy || !usage_accepted || !lane.apply({Op::rollback, tx.ticket}).status.ok()) return 64;
+    if(lane.apply_usage(usage::Attempt{{"openai-a", "fixture", "fixture"}, "physical", true, false, {41}, 0.}).accepted) return 67;
+    auto observed = lane.apply_usage(usage::ReadSnapshot{});
+    if(observed.code != usage::Code::ok || !observed.snapshot || observed.snapshot->total.input_tokens != 41 ||
+       observed.snapshot->total.provider_response_count != 1 || observed.snapshot->by_endpoint.size() != 1)
+      return 68;
     if(!lane.apply({Op::set, 0, "private", std::string("local")}).status.ok() || lane.apply({Op::get, 0, "private"}).value != "local" ||
        role_data.setting("private").value)
       return 65;

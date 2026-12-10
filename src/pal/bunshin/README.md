@@ -62,8 +62,11 @@ existing LLM facade joins this owner at close. Effective effort resolution
 uses the same Native declared-level policy as the Model host, with any
 correction committed through the role-local settings transaction. The
 role only evaluates its captured declaration; the host retains the actual
-provider/image capability policy. Neither owner initiates model requests
-or reads credentials.
+provider/image capability policy. The role-local usage aggregate also uses
+the existing C++ Model ledger on the same FF lane; it keeps independent
+process-lifetime counters, attempt deduplication and typed snapshots.
+Settings transactions do not roll back independently observed usage.
+Neither owner initiates model requests or reads credentials.
 
 The selected role's semantic generation stream also binds a versioned Native
 receipt guard before constructing its LLM facade. The guard owns only stream

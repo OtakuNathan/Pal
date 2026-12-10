@@ -286,3 +286,71 @@ def test_selected_role_effective_effort_uses_native_policy_with_legacy_parity(na
     finally:
         selected.close()
         portable.close()
+
+
+def test_selected_role_usage_ledger_reuses_native_owner_without_portable_aggregate(native_module, role_db, monkeypatch):
+    from pal.llm.attempts import LLMAttemptResult
+    from pal.llm.ir import LLMUsageIR
+    from pal.llm.native_usage import NativeUsageAccountingError, NativeUsageLedger, UsageCode
+    from pal.llm.usage import LLMUsageLedger
+
+    source = RuntimeSettingRepository()
+    endpoint = fixture_endpoint(LLMEndpointRepository(), "usage-fixture")
+    source.set_active_llm_endpoint_id(endpoint.endpoint_id)
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    monkeypatch.setenv("PAL_BUNSHIN_NATIVE_MODEL_RPC", "1")
+    legacy = LLMUsageLedger()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("selected role constructed an extra portable usage ledger")
+
+    monkeypatch.setattr(LLMUsageLedger, "__init__", forbidden)
+    # dataclass default_factory holds the original class; the actual selected
+    # composition must supply its Native ledger before LLMRuntime constructs it.
+    runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,
+        run_id="private-fixture", llm_repository=data.endpoint_repository, settings=data.settings_repository,
+        config=RuntimeConfig.defaults(), role_model_capture=data.capture(), native_role_model=data)
+    ledger = runtime.usage_ledger
+    assert isinstance(ledger, NativeUsageLedger)
+    assert ledger.belongs_to(runtime.settings_repository)
+    legacy.started_at = ledger.started_at
+    identity = dict(endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id, provider=endpoint.provider)
+    usage = LLMUsageIR(input_tokens=50, uncached_input_tokens=20, cached_input_tokens=30,
+                       output_tokens=7, cost=.125, reported=True,
+                       reported_fields=("input_tokens", "cached_input_tokens", "output_tokens", "cost"))
+    attempt = LLMAttemptResult("physical-a", **identity, status="success", usage=usage)
+    try:
+        assert ledger.snapshot() == legacy.snapshot()
+        for actor in (ledger, legacy):
+            assert actor.record_attempt(attempt)
+            assert not actor.record_attempt(attempt)
+            actor.record_success(**identity, usage=usage, provider_response_count=1, usage_accounted=True)
+            actor.record_failed_attempt(**identity)
+            actor.record_failed_request(endpoint_id=endpoint.endpoint_id)
+        assert ledger.snapshot() == legacy.snapshot()
+        # Settings rollback does not roll back an independently observed
+        # physical attempt, even though both domains use one FF lane.
+        with pytest.raises(RuntimeError, match="rollback fixture"):
+            with runtime.settings_repository.selection_transaction():
+                runtime.settings_repository.set_think_level(endpoint.endpoint_id, "private")
+                ledger.record_attempt(LLMAttemptResult("physical-b", **identity, status="success", usage=usage))
+                raise RuntimeError("rollback fixture")
+        legacy.record_attempt(LLMAttemptResult("physical-b", **identity, status="success", usage=usage))
+        assert ledger.snapshot() == legacy.snapshot()
+        assert runtime.settings_repository.get_think_level(endpoint.endpoint_id) == "off"
+        before = ledger.snapshot()
+        with pytest.raises(NativeUsageAccountingError) as refused:
+            ledger.record_attempt(LLMAttemptResult("invalid", **identity, status="success", usage=LLMUsageIR(cost=float("nan"))))
+        assert refused.value.status is UsageCode.INVALID
+        assert ledger.snapshot() == before
+    finally:
+        runtime.close()
+    with pytest.raises(NativeUsageAccountingError) as closed:
+        ledger.snapshot()
+    assert closed.value.status is UsageCode.UNAVAILABLE
+
+
+def test_selected_role_requires_usage_ledger_contract_at_cold_bind(native_module, role_db, monkeypatch):
+    monkeypatch.setattr(native_module, "ROLE_USAGE_LEDGER_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="native role local settings contract unavailable"):
+        NativeRoleModelData(native_module, role_db.db_path)

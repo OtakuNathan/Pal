@@ -2022,6 +2022,9 @@ BEGIN_CLASS(pal_live, RoleSettings)
     BEGIN_MEMBER_CALLABLE_GROUP(close)
         DECL_MEMBER_FUNCTION(void)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_usage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::usage::Reply, ::pal::native_v1::model::usage::Command)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CLASS(pal_live, RoleModelRead)

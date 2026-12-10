@@ -17370,3 +17370,33 @@ the complete AST inventory was compared before/after these changes and is
 identical to abd36029. No new state machine or native image changes.
 The full source gate still identifies 18 legacy sites; no Resident cutover,
 production activation or push.
+
+### Selected role uses shared Native Model usage accounting on its existing FF lane
+
+Selected Manager-proxy role construction now passes the existing typed
+`NativeUsageLedger` adapter instead of constructing a portable aggregate
+and Python RLock. Its usage commands execute against the same C++ Ledger
+implementation as the resident Model host, inside the already-owned role
+local-data FF lane. No second model host, worker thread or transport is
+created. Settings and usage remain separate business authorities on that
+lane; a settings rollback does not undo an observed provider attempt.
+The independent role-local usage version is required at cold admission;
+the existing settings contract remains compatible. Closed-owner or
+failed accounting operations return explicit typed refusals.
+
+The coherent extension was rebuilt, and 43 focused cases passed,
+including selected-role portable accounting parity, exact duplicate
+attempt accounting, failed/corrected settings transactions with
+independently observed usage, invalid numeric facts, missing contract,
+and actual local semantic Broker generation with the selected native
+settings and usage owners. No real provider traffic was involved.
+The exception-disabled shared-lane settings/usage and independent
+C++ Model usage drivers passed (2/2); the actual shared-lane test also
+observes usage from a separate caller while a settings transaction is
+staged. Memcheck reports zero errors, zero definite/indirect/possible
+loss, 200 reachable bytes. Domain mypy (144), 22 architecture checks and
+formal inventory passed. No new transition topology.
+Evidence: build/native-resident-cutover-direct/role-usage-evidence/.
+
+The selected role still has a Python LLMRuntime facade and the complete
+Resident source gate is not cleared. No activation or push.

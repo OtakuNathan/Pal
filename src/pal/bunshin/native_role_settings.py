@@ -10,6 +10,7 @@ from typing import Callable, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent
+from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.portable_settings import PortableSettingsSnapshots
 from pal.llm.repository import ACTIVE_LLM_ENDPOINT_SETTING_KEY, _think_level_setting_key
 
@@ -33,18 +34,20 @@ _Receipt = tuple[int, int, str | None, int, bool]
 class _Owner(Protocol):
     def status(self) -> _Receipt: ...
     def apply(self, command: _Command) -> _Receipt: ...
+    def apply_usage(self, command: UsageCommand) -> UsageReceipt: ...
     def close(self) -> None: ...
 
 
 class _Module(Protocol):
     ROLE_SETTINGS_ENABLED: int
+    ROLE_USAGE_LEDGER_ENABLED: int
     def RoleSettings(self, version: int, path: str) -> _Owner: ...
 
 
 def bind_role_settings(module: object) -> Callable[[int, str], _Owner]:
     native = cast(_Module, module)
-    return bind_native_factory(lambda: ((native.ROLE_SETTINGS_ENABLED,), native.RoleSettings),
-                               (1,), "native role local settings contract unavailable")
+    return bind_native_factory(lambda: ((native.ROLE_SETTINGS_ENABLED, native.ROLE_USAGE_LEDGER_ENABLED), native.RoleSettings),
+                               (1, 1), "native role local settings contract unavailable")
 
 
 def _check(receipt: _Receipt) -> tuple[str | None, int, bool]:
@@ -56,6 +59,8 @@ def _check(receipt: _Receipt) -> tuple[str | None, int, bool]:
 
 
 class NativeRoleSettingsSnapshot(PortableSettingsSnapshots):
+    owns_usage_ledger = True
+
     def __init__(self, factory: Callable[[int, str], _Owner], database: Path, values: Mapping[str, str | None]) -> None:
         self._owner = factory(1, str(database))
         self._ticket: ContextVar[int] = ContextVar("native_role_settings_ticket", default=0)
@@ -68,6 +73,9 @@ class NativeRoleSettingsSnapshot(PortableSettingsSnapshots):
 
     def close(self) -> None:
         self._owner.close()
+
+    def apply_usage(self, value: UsageCommand) -> UsageReceipt:
+        return self._owner.apply_usage(value)
 
     def _apply(self, operation: _Operation, key: str = "", value: str | None = None) -> tuple[str | None, int, bool]:
         return _check(self._owner.apply((int(operation), self._ticket.get(), key, value, ())))

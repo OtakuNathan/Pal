@@ -164,14 +164,21 @@ def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module,
             monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-role-token")
             monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
             monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+            from pal.bunshin.native_role_model_data import NativeRoleModelData
+            from pal.llm.native_usage import NativeUsageLedger
+            data = NativeRoleModelData(native_module, database.db_path)
             runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=tmp_path, run_id="run",
-                llm_repository=LLMEndpointRepository(), settings=RuntimeSettingRepository(),
-                config=RuntimeConfig(runtime_root=tmp_path))
+                llm_repository=data.endpoint_repository, settings=data.settings_repository,
+                config=RuntimeConfig(runtime_root=tmp_path), role_model_capture=data.capture(), native_role_model=data)
             assert runtime is not None and isinstance(runtime.endpoint_invoker, ManagerSemanticInvoker)
+            assert isinstance(runtime.usage_ledger, NativeUsageLedger)
             try:
                 assert runtime.prepare_generation_plan(request) is None
                 result = await collect_generation(runtime.generate(request))
                 assert result.response.text == "ok"
+                observed = runtime.usage_ledger.snapshot()
+                assert observed["successful_request_count"] == 1
+                assert observed["provider_response_count"] == 1
             finally:
                 runtime.close()
             assert len(fixture.requests) == 2

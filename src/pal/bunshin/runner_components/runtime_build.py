@@ -21,6 +21,7 @@ from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_service import EffortSettingInput, EffortSettingDecision
+from pal.llm.native_usage import NativeUsageLedger
 from pal.llm.repository import RuntimeSettingSnapshot
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.secret_store import EncryptedFileSecretStore
@@ -294,6 +295,7 @@ def build_role_llm(
             try:
                 llm_runtime = _NativeRoleLLMRuntime(
                     effort_resolver=native_role_model.resolve_effort_setting,
+                    usage_ledger=NativeUsageLedger(selected_settings),
                     endpoint_resolver=endpoint_resolver,
                     settings_repository=selected_settings,  # type: ignore[arg-type]
                     endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id,
