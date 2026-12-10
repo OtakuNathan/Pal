@@ -2097,6 +2097,9 @@ BEGIN_CLASS(pal_live, RoleModelRead)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(compile_role_replay_proof)
+    DECL_CALLABLE(::pal::native_v1::model::role_replay_proof::Receipt, ::pal::native_v1::model::role_replay_proof::Input)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_model_retry_policy)
     DECL_CALLABLE(::pal::native_v1::model::retry::Decision, ::pal::native_v1::model::retry::Input)
 END_CALLABLE_GROUP

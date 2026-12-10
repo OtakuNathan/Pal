@@ -56,6 +56,7 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
         from pal.llm.native_usage import NativeUsageLedger
         broker = NativeSemanticBroker(invoker, usage=NativeUsageLedger(host, scope="bunshin_manager_transport"),
                                       replay_ledger=ReplayLedger.native(native_module))
+        monkeypatch.setattr("pal.bunshin.manager_replay_proofs._portable_digest", forbidden)
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
 

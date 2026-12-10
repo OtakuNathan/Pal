@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import json
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextvars import ContextVar
 from copy import deepcopy
@@ -22,18 +20,18 @@ from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation, au
 from pal.bunshin.native_role_model_data import NativeManagerModelData
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
 from pal.bunshin.manager_replay_ledger import ReplayLedger
+from pal.bunshin.manager_replay_proofs import compact_replay_value
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.output_recovery import stream_recovery_updates
-from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, MessageRole, MessageState, ReplayEnvelope
+from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, MessageState
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, RequestSubmission
 from pal.llm.runtime import LLMRuntime
-from pal.llm.compaction import NATIVE_WINDOW_KEY, validate_native_window
-from pal.llm.serde import message_to_payload, part_to_payload, response_to_payload
+from pal.llm.serde import part_to_payload, response_to_payload
 from pal.llm.transport_contracts import LLMStreamControl
 from pal.llm.usage import LLMUsageLedger
 from pal.llm.native_usage import NativeUsageLedger
@@ -63,41 +61,6 @@ def _attempt_value(attempt: LLMAttemptResult) -> dict[str, Any]:
             "usage": usage, "provider_generation_id": attempt.provider_generation_id,
             "returned_model": attempt.returned_model, "actual_provider": attempt.actual_provider,
             "service_tier": attempt.service_tier, "error_type": attempt.error_type}
-
-
-def _replay_digest(message: LLMMessageIR) -> str | None:
-    if message.replay is None:
-        return None
-    value = message_to_payload(message)
-    # Prompt region and record satellites may change when R settles into L;
-    # neither grants a worker authority over a provider replay payload.
-    proof = {"message_id": value["message_id"], "role": value["role"], "state": value["state"],
-             "parts": value["parts"], "replay": value["replay"]}
-    return hashlib.sha256(json.dumps(proof, sort_keys=True, ensure_ascii=False,
-                                     allow_nan=False, separators=(",", ":")).encode()).hexdigest()
-
-
-def _compact_replay_value(replay: ReplayEnvelope) -> dict[str, Any]:
-    return {"wire_shape": replay.wire_shape.value, "endpoint_id": replay.endpoint_id,
-            "model_id": replay.model_id, "payload": thaw_json(replay.payload),
-            "source_payload": thaw_json(replay.source_payload) if replay.source_payload is not None else None}
-
-
-def _compact_digest(replay: ReplayEnvelope) -> str:
-    validate_native_window(replay)
-    return "compact:" + hashlib.sha256(json.dumps(_compact_replay_value(replay), sort_keys=True,
-        ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
-
-
-def _message_proof(message: LLMMessageIR) -> str | None:
-    replay = message.replay
-    if (replay is not None and NATIVE_WINDOW_KEY in replay.payload and message.role is MessageRole.ASSISTANT
-            and message.state is MessageState.COMPLETE and not message.parts
-            and message.semantic_kind in {"conversation_continuity", "runtime_context_summary"}):
-        # A compact transaction's output becomes a new continuity seed;
-        # the Memory owner assigns its ID only when it installs the window.
-        return _compact_digest(replay)
-    return _replay_digest(message)
 
 
 class _NativeCredentialFence:
@@ -202,7 +165,7 @@ class NativeSemanticBroker:
 
     def seed_scope(self, scope: str, messages: Iterable[LLMMessageIR]) -> None:
         # Only the existing Manager-selected restart snapshot supplies seeds.
-        self.replay_ledger.seed(scope, (proof for message in messages if (proof := _message_proof(message)) is not None))
+        self.replay_ledger.seed(scope, (proof for message in messages if (proof := self.replay_ledger.message_proof(message)) is not None))
 
     def retain_scopes(self, scopes: set[str]) -> None:
         self.replay_ledger.retain(scopes)
@@ -217,7 +180,7 @@ class NativeSemanticBroker:
         proofs = []
         messages = []
         for message in request.messages:
-            proof = _message_proof(message)
+            proof = self.replay_ledger.message_proof(message)
             if proof is not None:
                 proofs.append(proof)
             metadata = {name: value for name, value in message.metadata.items() if name not in _ROLE_LOCAL_MESSAGE}
@@ -246,7 +209,7 @@ class NativeSemanticBroker:
                             and response.message.native_response_pin is not None and response.native_recovery_binding is None)
         if not (normal or certified_length):
             return
-        proof = _replay_digest(response.message)
+        proof = self.replay_ledger.ordinary_proof(response.message)
         if proof is not None:
             self._record_proof(scope, proof)
 
@@ -439,8 +402,8 @@ class NativeSemanticBroker:
                 timeout_seconds=command.timeout_seconds, stream_control=control)
             if replay.endpoint_id != command.endpoint.endpoint_id or replay.model_id != command.endpoint.model_id:
                 raise LLMProxyError("native compact transaction changed bound endpoint", provider_started=control.provider_started)
-            self._record_proof(request.logical_scope_id, _compact_digest(replay))
-            return {"event": "semantic_compact_transaction", "replay": _compact_replay_value(replay),
+            self._record_proof(request.logical_scope_id, self.replay_ledger.compact_proof(replay))
+            return {"event": "semantic_compact_transaction", "replay": compact_replay_value(replay),
                     "input_tokens": count, "usage": thaw_json(usage)}
         if command.operation is SemanticOperation.COMPACT and self.runtime is not None:
             raise LLMProxyError("complete compact transaction is required")

@@ -17597,3 +17597,40 @@ Evidence: build/native-resident-cutover-direct/local-model-view-evidence/.
 The selected data/view owner is now native; the complete independent
 Resident and existing Python model business facade remain outstanding.
 No activation or push.
+
+### Native canonical Manager replay proof codec
+
+The selected Manager's replay ledger now binds the versioned Native
+proof codec at the same cold admission point. Both ordinary and compact
+proofs stream canonical JSON bytes into a Native EVP SHA-256 context;
+no complete canonical JSON document is allocated. The Portal DTO
+converter supplies the exact JSON lexemes, with Unicode scalar-key
+ordering, string escaping, arbitrary-width integers and finite float
+representations matching the existing portable encoding. Invalid values,
+depth/node bounds and crypto/conversion failure return typed refusal
+without a digest. The existing message/opaque-window converter and
+shape-specific window validator retain their semantics. Owner metadata,
+prompt-region and diagnostic satellites are not materialized for proof
+calculation. The portable hash is an explicitly selected independent
+oracle, never a native refusal fallback.
+
+The coherent Portal image and exception-disabled direct digest/receipt
+driver passed. Memcheck reports all heap blocks freed and zero errors.
+56 focused replay proof/ledger, actual local semantic Broker, selected
+checkpoint replay and role receipt cases passed, including 400 exact
+canonical-document comparisons with the old independent Python
+encoding, wide integers, Unicode, control characters, finite floats,
+compact ID replacement, malformed values and cycles. Another 123
+portable wire, selected role data, checkpoint and architecture tests
+passed. Domain mypy (144 files), strict codec/ledger facade checks
+and formal inventory passed. No new native transition topology, real
+provider traffic, production activation or push.
+
+A synthetic isolated canonical-value benchmark on this machine measured
+1.94x, 2.04x and 2.25x lower wall time for the native primitive at
+256, 8192 and 262144 text bytes per field respectively. This is a
+primitive observation, not an end-to-end latency/RSS claim.
+Evidence: build/native-resident-cutover-direct/manager-replay-proof-evidence/.
+
+The remaining Python model business facade and complete independent
+Resident composition are not retired by this change.

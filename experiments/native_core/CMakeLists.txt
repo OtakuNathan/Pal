@@ -1896,7 +1896,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
             target_compile_options(native_role_semantic_receipt_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_role_semantic_receipt_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
-            target_link_libraries(native_role_semantic_receipt_driver PRIVATE pthread)
+            target_link_libraries(native_role_semantic_receipt_driver PRIVATE pthread OpenSSL::Crypto)
             add_test(NAME native_role_semantic_receipt_test COMMAND native_role_semantic_receipt_driver)
         endif()
 

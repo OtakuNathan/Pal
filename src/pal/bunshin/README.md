@@ -102,8 +102,11 @@ The selected Manager binds a versioned Native replay receipt ledger on its
 event-loop owner thread. It owns proof membership and capacity, one-time
 trusted restart seeds, request identity reservation and exact join/retirement.
 Live request receipts pin their scope even when the desired scope roster
-changes. The existing semantic converter supplies canonical proof digests
-and the transport facade retains only its physical stream controls. Neither
+changes. The selected proof codec streams the exact canonical JSON byte representation
+of the relevant message/replay fields into Native SHA-256, without producing
+a full JSON string or materializing owner metadata. It preserves the
+portable digest, including exact wide integers and compact proof prefixes.
+The transport facade retains only its physical stream controls. Neither
 a rejected seed nor a capacity refusal publishes a partial receipt; a
 receipt failure after physical submission preserves that submission fact.
 The independent portable reference is explicitly constructed in tests,

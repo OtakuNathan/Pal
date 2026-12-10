@@ -1,6 +1,7 @@
 #include "role_semantic_receipt.hpp"
 #include "role_semantic_auxiliary.hpp"
 #include "manager_replay_ledger.hpp"
+#include "role_replay_proof.hpp"
 #include <cassert>
 #include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -88,4 +89,15 @@ int main() {
   outsider.join();
   assert(wrong == LC::wrong_thread && manager.stats().proofs == 0);
   assert(manager.clear() == LC::ok && manager.stats().requests == 0);
+  namespace proof = pal::native_v1::model::role_replay_proof;
+  proof::Writer writer;
+  assert(writer.append("{") && writer.string("a") && writer.append(":") &&
+         writer.string(std::string_view("quote\" slash\\ tab\t line\n\0\x1f 中文", sizeof("quote\" slash\\ tab\t line\n\0\x1f 中文") - 1)) &&
+         writer.append(",") && writer.string("b") && writer.append(":1267650600228229401496703205376}"));
+  auto digest = proof::compile(writer.finish(false));
+  assert(digest.code == proof::Code::ok && digest.digest == "9173d8e05067c2228b037d027685ddbf63200e6dfd1060a9d8026f048a9353e2");
+  proof::Writer compact_writer;
+  assert(compact_writer.append("null"));
+  auto compact_proof = proof::compile(compact_writer.finish(true));
+  assert(compact_proof.code == proof::Code::ok && compact_proof.digest == "compact:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b");
 }

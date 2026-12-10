@@ -6,6 +6,8 @@ from enum import IntEnum
 from typing import Protocol, cast
 
 from pal.bunshin.llm_proxy import LLMProxyError
+from pal.bunshin.manager_replay_proofs import ReplayProofCodec
+from pal.llm.ir import LLMMessageIR, ReplayEnvelope
 from pal.foundation.native_contracts import bind_native_factory
 
 
@@ -144,22 +146,33 @@ def _accept(raw: int, operation: str) -> None:
 class ReplayLedger:
     """Typed value facade, bound once to either the native or the explicit oracle owner."""
 
-    def __init__(self, owner: _Owner) -> None:
+    def __init__(self, owner: _Owner, proof_codec: ReplayProofCodec) -> None:
         self._owner = owner
+        self._proofs = proof_codec
         self.stats()
 
     @classmethod
     def portable(cls, limit: int = DEFAULT_RECEIPT_LIMIT) -> ReplayLedger:
         if limit < 1:
             raise ValueError("receipt limit must be positive")
-        return cls(_PortableOwner(limit))
+        return cls(_PortableOwner(limit), ReplayProofCodec.portable())
 
     @classmethod
     def native(cls, module: object, limit: int = DEFAULT_RECEIPT_LIMIT) -> ReplayLedger:
         native = cast(_Module, module)
         factory = bind_native_factory(lambda: ((native.MANAGER_REPLAY_LEDGER_ENABLED,), native.ManagerReplayLedger),
                                       (1,), "native Manager replay ledger contract unavailable")
-        return cls(factory(1, limit))
+        proofs = ReplayProofCodec.native(module)
+        return cls(factory(1, limit), proofs)
+
+    def message_proof(self, message: LLMMessageIR) -> str | None:
+        return self._proofs.message(message)
+
+    def ordinary_proof(self, message: LLMMessageIR) -> str | None:
+        return self._proofs.ordinary(message)
+
+    def compact_proof(self, replay: ReplayEnvelope) -> str:
+        return self._proofs.compact(replay)
 
     def stats(self) -> tuple[int, int, int]:
         code, requests, active, proofs = self._owner.stats()
