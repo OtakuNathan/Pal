@@ -1727,6 +1727,12 @@ void inline_history_compact_source() {
   ir::Message combined{ir::Role::assistant, {ir::ToolCall{"a", "read_checklist"}, ir::ToolCall{"b", "read_checklist"}}, "call"};
   check(m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("b", "b-result")})));
   check(!m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("a", "repeated-result")})));
+  auto historical = result("a", "snapshot-result");
+  std::get<ir::ToolResult>(historical.parts[0])
+      .snapshot_refs.push_back({std::string(32, 'a'), "/private-fixture-never-opened", std::string(64, 'b'), 23, "a", "unknown"});
+  auto local = frozen({call("a", "a-call"), std::move(historical)});
+  check(m::replay::closed_inline_compact_source(local));
+  check(!m::replay::ordinary_compact_source(local)); // paid hot path unchanged
   auto external = result("a", "a-result");
   std::get<ir::ToolResult>(external.parts[0]).replay_result_ref = "opaque-reference";
   check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), std::move(external)})));
@@ -1815,6 +1821,30 @@ void passive_snapshot_custody() {
     auto reset_source = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {second}}}));
     check(!reset_source->record_user("old-turn"));
     auto live_before = take<b::PassiveContributions>(reset_source->capture());
+    h::LogicalResultCut compact_cut{123, 17, 1, {"old-result"}, {"old-result"}};
+    b::SnapshotCompactCut physical_cut{1,
+                                       {123, {{"turn-one", 1}, {"turn-two", 2}}, {{first.snapshot_id, first}, {second.snapshot_id, second}}},
+                                       {123, {{"turn-two", 2}}, {{second.snapshot_id, second}}}};
+    auto physical = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*reset_source, compact_cut, physical_cut));
+    check(physical.snapshots && physical.snapshots->matches(physical_cut) && physical.snapshots->matches_contributions(physical.contributions));
+    auto bad_cut = physical_cut;
+    ++bad_cut.after.turns["turn-two"];
+    check(!physical.snapshots->matches(bad_cut));
+    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_compact(*reset_source, compact_cut, bad_cut)).stage == b::PassiveStage::prepare);
+    check(!physical.snapshots->matches_contributions(changed));
+    check(physical.modules->pending_snapshot_retirements() == 1 && reset_source->pending_snapshot_retirements() == 0);
+    auto survivor = physical.snapshots->retained();
+    check(survivor && survivor->matches(ir::Json::array({b::snapshot_row(second)}), physical.contributions, 123, std::vector<h::TurnKey>{{"turn-two", 2}}));
+    auto physical_state = p::decode_value(physical.contributions[1].payload.bytes);
+    check(physical_state.failure.ok() && physical_state.value["result_snapshots"]["refs"].size() == 3 &&
+          physical_state.value["result_snapshots"]["pending_retirements"] == p::Json::array({first.snapshot_id}));
+    check(physical.matches_source(live_before));
+    auto shared_source =
+        take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {first, second}}}));
+    auto shared_cut = physical_cut;
+    shared_cut.after.references.emplace(first.snapshot_id, first);
+    auto shared = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*shared_source, compact_cut, shared_cut));
+    check(shared.modules->pending_snapshot_retirements() == 0 && shared.snapshots->matches(shared_cut));
     h::LogicalResultCut cut{123, 17, {}, {"old-result"}, {"old-result"}};
     auto reset = take<b::PassiveSnapshotResetCandidate>(plan->prepare_snapshot_reset(*reset_source, cut));
     check(reset.logical.matches(cut) && reset.logical.matches_contributions(reset.contributions));

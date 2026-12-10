@@ -148,6 +148,8 @@ inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
   return true;
 }
 // A detached Compact may summarize settled inline result history as data.
+// Local physical references are custody metadata, never content to read.
+// The resident separately verifies their retirement/retained owners.
 // There is no tool surface or invocation grant. The paid carrier retains its
 // narrower admission; the opaque output still has a separate text-only guard.
 inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
@@ -166,8 +168,7 @@ inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
           has_call = true;
         } else if(auto* result = std::get_if<ir::ToolResult>(&part)) {
           auto found = pending.find(result->call_id);
-          if(!tool_message || found == pending.end() || found->second != result->name || !result->snapshot_refs.empty() || !result->replay_result_ref.empty())
-            return false;
+          if(!tool_message || found == pending.end() || found->second != result->name || !result->replay_result_ref.empty()) return false;
           pending.erase(found);
           has_result = true;
         } else if(tool_message || (!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::Reasoning>(part))) return false;

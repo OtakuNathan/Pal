@@ -59,6 +59,7 @@ struct PassiveRetirementCandidate {
   PassiveContributions contributions;
   LogicalRetirementProof proof;
   PassiveContributions source;
+  std::optional<SnapshotCompactProof> snapshots{};
   // The candidate is cold and detached. Refuse publication if any live
   // passive contribution changed during the asynchronous Compact.
   [[nodiscard]] bool matches_source(PassiveContributions const& live) const noexcept {
@@ -101,6 +102,7 @@ public:
   // transaction; never mutate the live logical owner while a Compact is
   // being assessed or submitted. Reset prepares a fresh graph.
   [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules&, history::LogicalResultCut);
+  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_snapshot_compact(PassiveCheckpointModules&, history::LogicalResultCut, SnapshotCompactCut);
   [[nodiscard]] PassiveOutcome<PassiveSnapshotResetCandidate> prepare_snapshot_reset(PassiveCheckpointModules&, history::LogicalResultCut);
   [[nodiscard]] PassiveOutcome<PassiveSnapshotCleanupCandidate> prepare_snapshot_cleanup(PassiveCheckpointModules&);
 };

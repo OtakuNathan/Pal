@@ -16358,3 +16358,61 @@ active Artifact ingestion, the full extension graph or Bunshin
 composition. Known source admission still refuses 18 legacy sites and
 the independent binary does not advertise production run. No production
 activation, real provider traffic or push.
+
+#### Actual Native Compact transfers only retired L snapshot custody
+
+The cold Compact admission now derives the exact source and retained
+physical reference inventories from the actual History table and its
+whole-turn cut. The detached Execution owner verifies the reference-
+bearing record tokens and immutable physical identities on both sides,
+conserves its entire inventory, and assigns debt only to identities in
+the retiring prefix which are absent from the retained suffix. Shared
+L/R identities and unrelated unbound records remain live. The candidate
+also uses the established logical-result retirement transaction; it
+preserves unrelated logical/checklist state. Source tokens and the
+successor contribution digest are checked again before install, and the
+new checkpoint joins the exact retained History custody proof. The
+unchanged R nodes are not rebuilt.
+
+Manual semantic and detached opaque Compact can now replay a closed
+historical inline result carrying local snapshot metadata, with no
+tool surface or snapshot access. No managed path or file body enters
+the model wire. The opaque result is still restricted to the existing
+ordinary successor layout; the paid hot path remains strictly ordinary
+text. Only after the actual compact checkpoint and archive have joined
+does the existing FF debt consumer reclaim exact retired files. The
+post-ack sequence and retained owner publish together; a failed physical
+receipt retains the durable debt, fences further ingress, and cold
+recovery retries after authenticating the actual head.
+
+The new actual-private-resident fixtures cover the four semantic Shapes,
+detached opaque Compact, an unbound-only inventory (no extra ack write),
+a mixed inventory, a refused summary, a failed physical receipt and
+cold recovery, and a closed partial cut where one physical identity
+belongs only to L and another is shared by L and R. The partial-cut case
+checks byte-identical R records, exact retained metadata and file,
+ordinary generation in the same resident, and a new resident after
+restart. The direct owner tests exercise wrong retained tokens and
+payload, exact detached debt, zero-debt shared custody and paid
+compact refusal; no actual tool or file access was introduced.
+
+Final checked Release/no-exceptions rebuild: 62 historical regressions,
+12 active-tail/automatic-Compact bundle cases, eight independent legacy
+handoff and cross-shape cases, 13 Native CTests, all passed. The generated
+Dialogue relation and reference-retirement companions passed four
+positive TLC checks and 13 expected mutants (six new physical-cut
+mutants). Formal inventory and domain mypy 132 files passed. Selected
+actual shared-right, opaque and cleanup-failure/restart fixtures ran
+under unsuppressed Memcheck: eight logged resident lifetimes, zero
+definite/indirect/possible loss, zero access errors, three standard FDs.
+Direct owner driver zero loss/errors with 568 reachable Lease registry
+bytes. Evidence:
+`build/native-resident-cutover-direct/snapshot-compact-evidence/`.
+
+This closes closed-history physical custody, Compact and Reset on the
+actual private resident, including mixed retained/reclaimed inventory.
+It is not completion of active result capture, Artifact ingestion,
+generic extension graph, Bunshin or the full release gates. The paid
+hot carrier remains intentionally ordinary-text-only. Source admission
+still refuses 18 legacy construction/effect sites; no production
+activation, external provider calls or push.

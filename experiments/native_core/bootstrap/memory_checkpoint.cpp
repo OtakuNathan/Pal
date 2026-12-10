@@ -17,7 +17,7 @@ MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {Me
 }
 namespace {
 MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory, std::optional<std::uint64_t> cut, std::optional<LogicalRetirementProof> const& proof,
-                                               bool snapshot_reset) noexcept {
+                                               bool snapshot_custody) noexcept {
   if(!memory.records) return {MemoryCheckpointCode::unavailable};
   auto snapshots = memory.records->initial_snapshot_references();
   auto results = memory.records->compact_references<ir::ToolResult>();
@@ -26,9 +26,9 @@ MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory, std::op
   if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
   if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
   if(!results.legacy.empty() || !artifacts.legacy.empty() || memory.references.legacy ||
-     (!snapshot_reset && (!snapshots.rows.empty() || !memory.references.references.empty())))
+     (!snapshot_custody && (!snapshots.rows.empty() || !memory.references.references.empty())))
     return {MemoryCheckpointCode::reference_owner};
-  if(snapshot_reset && std::ranges::any_of(snapshots.rows, [](auto const& row) { return std::holds_alternative<std::string>(row); }))
+  if(snapshot_custody && std::ranges::any_of(snapshots.rows, [](auto const& row) { return std::holds_alternative<std::string>(row); }))
     return {MemoryCheckpointCode::reference_owner};
   if(proof || !results.ids.empty()) {
     auto plan = memory.records->logical_result_cut(cut);
@@ -45,9 +45,48 @@ MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory, std::op
   return {};
 }
 }
+std::variant<SnapshotCompactCut, TableOutcome> snapshot_compact_cut(ColdMemory const& memory, std::uint64_t whole) {
+  if(!memory.records || !whole || memory.references.legacy) return TableOutcome{TableCode::invalid, "invalid physical compact source"};
+  auto identity = memory.records->identity();
+  if(!identity.outcome) return identity.outcome;
+  auto index = memory.records->index();
+  if(!index.outcome) return index.outcome;
+  if(!identity.table || whole > index.keys.size()) return TableOutcome{TableCode::invalid, "physical compact cut outside history"};
+  std::map<std::string_view, std::pair<std::uint64_t, bool>, std::less<>> keys;
+  for(std::size_t i = 0; i < index.keys.size(); ++i)
+    if(!keys.emplace(index.keys[i].id, std::pair{index.keys[i].token, i >= whole}).second)
+      return TableOutcome{TableCode::schema, "duplicate physical compact record"};
+  auto refs = memory.records->initial_snapshot_references();
+  if(!refs.outcome) return refs.outcome;
+  SnapshotCompactCut result{whole, {identity.table}, {identity.table}};
+  auto bind = [](SnapshotCustodyFacts& target, ToolReferenceValue const& row, std::uint64_t token) {
+    if(!token || !target.turns.emplace(row.turn_id, token).second) return false;
+    for(auto const& ref : row.refs) {
+      auto [prior, inserted] = target.references.emplace(ref.snapshot_id, ref);
+      if(!inserted && !same_snapshot_content(prior->second, ref)) return false;
+    }
+    return true;
+  };
+  for(auto const& row : refs.rows) {
+    auto* pin = std::get_if<ToolReferencePin>(&row);
+    if(!pin || !pin->value || pin->value->legacy || pin->value->refs.empty()) return TableOutcome{TableCode::unsupported, "legacy physical compact reference"};
+    auto key = keys.find(pin->value->turn_id);
+    if(key == keys.end() || !bind(result.before, *pin->value, key->second.first) || (key->second.second && !bind(result.after, *pin->value, key->second.first)))
+      return TableOutcome{TableCode::schema, "inconsistent physical compact ownership"};
+  }
+  if(auto valid = memory.records->check_snapshot_epoch(refs.epoch); !valid) return valid;
+  return result;
+}
 MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory, std::optional<std::uint64_t> cut,
-                                                         std::optional<LogicalRetirementProof> const& proof) noexcept {
-  return reference_retirement(memory, cut, proof, false);
+                                                         std::optional<LogicalRetirementProof> const& proof,
+                                                         std::optional<SnapshotCompactProof> const& snapshots) noexcept {
+  if(snapshots) {
+    if(!cut || !proof) return {MemoryCheckpointCode::reference_owner};
+    auto actual = snapshot_compact_cut(memory, *cut);
+    if(auto* failed = std::get_if<TableOutcome>(&actual)) return {MemoryCheckpointCode::history, {}, *failed};
+    if(!snapshots->matches(std::get<SnapshotCompactCut>(actual))) return {MemoryCheckpointCode::reference_owner};
+  }
+  return reference_retirement(memory, cut, proof, snapshots.has_value());
 }
 MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)
     : restore_(std::move(descriptors)), archive_directory_(runtime_root + (runtime_root.ends_with('/') ? "" : "/") + "data/conversation-history") {
@@ -477,20 +516,22 @@ MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) n
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                   std::string document, std::string timestamp, std::vector<ModuleContribution> contributions,
-                                                                  std::optional<LogicalRetirementProof> proof) noexcept {
+                                                                  std::optional<LogicalRetirementProof> proof,
+                                                                  std::optional<SnapshotCompactProof> snapshots) noexcept {
   return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
-                               std::move(contributions), std::move(proof));
+                               std::move(contributions), std::move(proof), std::move(snapshots));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_opaque(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                     CompactOpaqueCandidate document, std::string timestamp,
-                                                                    std::vector<ModuleContribution> contributions,
-                                                                    std::optional<LogicalRetirementProof> proof) noexcept {
+                                                                    std::vector<ModuleContribution> contributions, std::optional<LogicalRetirementProof> proof,
+                                                                    std::optional<SnapshotCompactProof> snapshots) noexcept {
   return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp),
-                               std::move(contributions), std::move(proof));
+                               std::move(contributions), std::move(proof), std::move(snapshots));
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                              CompactDocument document, std::string timestamp, std::vector<ModuleContribution> contributions,
-                                                             std::optional<LogicalRetirementProof> proof) noexcept {
+                                                             std::optional<LogicalRetirementProof> proof,
+                                                             std::optional<SnapshotCompactProof> snapshots) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
   if(pending_) return {{MemoryCheckpointCode::busy}};
@@ -507,6 +548,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   // table/cut publication. Known malformed passive module objects are
   // refused here while the staged archive and original graph remain intact.
   if(proof && !proof->matches_contributions(contributions)) return {{MemoryCheckpointCode::reference_owner}};
+  if(snapshots && (!proof || !snapshots->matches_contributions(contributions))) return {{MemoryCheckpointCode::reference_owner}};
   auto modules = prepare_modules(std::move(contributions), true);
   if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&modules)) return {std::move(*failure)};
   auto facts = memory.cut->checkpoint_facts();
@@ -524,7 +566,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
     return {{MemoryCheckpointCode::history, {}, valid}};
   // Revalidate immediately before retirement, even when a preflight was
   // successful. History source and live references remain authoritative.
-  if(auto references = reference_retirement_admission(memory, source.stamp.whole, proof); references.code != MemoryCheckpointCode::ok)
+  if(auto references = reference_retirement_admission(memory, source.stamp.whole, proof, snapshots); references.code != MemoryCheckpointCode::ok)
     return {std::move(references)};
   constexpr auto max = std::numeric_limits<std::uint64_t>::max();
   auto meta = memory.metadata->read();
@@ -629,7 +671,16 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
     }
   }
   auto expected_sequence = *sequence_ + 1;
-  result.admission = begin_save_prepared(memory, "resident_checkpoint", std::get<PreparedModules>(std::move(modules)), false);
+  // The detached Execution candidate conserves all original records
+  // and holds debt for the retired prefix. Memory now owns only the
+  // exact retained History references; no physical effect is authorized
+  // until this checkpoint has joined successfully.
+  std::optional<SnapshotCustodyProof> retained;
+  if(snapshots) {
+    retained = snapshots->retained();
+    memory.references.references = snapshots->retained_references();
+  }
+  result.admission = begin_save_prepared(memory, "resident_checkpoint", std::get<PreparedModules>(std::move(modules)), false, std::move(retained));
   if(source.active_tail) active_compact_debt_.emplace(ActiveCompactDebt{expected_sequence, *result.cut, std::move(*source.active_tail)});
   return result;
 }

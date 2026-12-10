@@ -32,8 +32,21 @@ struct SnapshotCustodyFacts {
   std::map<std::string, std::uint64_t, std::less<>> turns;
   SnapshotInventory references;
 };
+inline bool same_snapshot_custody(SnapshotCustodyFacts const& a, SnapshotCustodyFacts const& b) noexcept {
+  if(a.table != b.table || a.turns != b.turns || a.references.size() != b.references.size()) return false;
+  for(auto const& [id, ref] : a.references) {
+    auto found = b.references.find(id);
+    if(found == b.references.end() || !same_snapshot_content(ref, found->second)) return false;
+  }
+  return true;
+}
+struct SnapshotCompactCut {
+  std::uint64_t whole{};
+  SnapshotCustodyFacts before, after;
+};
 class PassiveCheckpointModules;
 class PassiveCheckpointPlan;
+class SnapshotCompactProof;
 // Same exact source contract for ordinary custody and a detached reset
 // successor. The current history table owns every key in the cursor.
 template <class Keys>
@@ -84,6 +97,7 @@ class SnapshotCustodyProof final {
   SnapshotContributionDigest digest_;
   SnapshotCustodyProof(SnapshotCustodyFacts history, SnapshotContributionDigest digest) : history_(std::move(history)), digest_(digest) {}
   friend class PassiveCheckpointModules;
+  friend class SnapshotCompactProof;
 
 public:
   template <class Keys>
@@ -108,5 +122,31 @@ public:
     return matches_snapshot_source(source_, source, table, keys) && matches_snapshot_contribution(successor_, values);
   }
   [[nodiscard]] std::size_t pending() const noexcept { return pending_; }
+};
+// A detached physical Compact proof binds both sides of the exact cut.
+// It authorizes checkpoint publication only, never a physical file effect.
+class SnapshotCompactProof final {
+  SnapshotCompactCut cut_;
+  SnapshotContributionDigest digest_;
+  SnapshotCompactProof(SnapshotCompactCut cut, SnapshotContributionDigest digest) : cut_(std::move(cut)), digest_(digest) {}
+  friend class PassiveCheckpointPlan;
+
+public:
+  [[nodiscard]] bool matches(SnapshotCompactCut const& cut) const noexcept {
+    return cut_.whole == cut.whole && same_snapshot_custody(cut_.before, cut.before) && same_snapshot_custody(cut_.after, cut.after);
+  }
+  [[nodiscard]] bool matches_contributions(std::vector<persistence::ModuleContribution> const& values) const {
+    return matches_snapshot_contribution(digest_, values);
+  }
+  [[nodiscard]] std::optional<SnapshotCustodyProof> retained() const {
+    if(cut_.after.references.empty()) return {};
+    return SnapshotCustodyProof(cut_.after, digest_);
+  }
+  [[nodiscard]] std::vector<ir::SnapshotRef> retained_references() const {
+    std::vector<ir::SnapshotRef> values;
+    values.reserve(cut_.after.references.size());
+    for(auto const& [id, ref] : cut_.after.references) values.push_back(ref);
+    return values;
+  }
 };
 }

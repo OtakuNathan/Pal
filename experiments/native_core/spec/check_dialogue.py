@@ -92,6 +92,28 @@ def main() -> int:
             mutant.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(mutant, name, True, invariant)
 
+        physical = SPEC / "DialogueSnapshotCompactSafety.tla"
+        check(physical, "physical-compact-retirement", True)
+        source = physical.read_text()
+        for name, old, new, invariant in (
+            ("physical_compact_wrong_source", r"/\ prepared /\ sourceExact /\ payloadExact /\ Next",
+             r"/\ prepared /\ payloadExact /\ Next", "InstallNeedsExact"),
+            ("physical_compact_wrong_payload", r"/\ prepared /\ sourceExact /\ payloadExact /\ Next",
+             r"/\ prepared /\ sourceExact /\ Next", "InstallNeedsExact"),
+            ("physical_compact_shared_debt", "candidateDebt'=Retired", "candidateDebt'=Left", "ExactDebt"),
+            ("physical_compact_unbound_debt", "candidateDebt'=Retired", "candidateDebt'=Retired \\cup {\"unbound\"}", "ExactDebt"),
+            ("physical_compact_drop_inventory", "candidateRefs'=Original", "candidateRefs'=Right", "PhysicalConservation"),
+            ("physical_compact_drop_retained", "candidateHistory'=Right", "candidateHistory'={}", "RetainedHistory"),
+        ):
+            if source.count(old) != 1:
+                raise ValueError(f"expected exact mutation target: {old!r}")
+            root = work / name
+            root.mkdir()
+            mutant = root / physical.name
+            mutant.write_text(source.replace(old, new, 1))
+            mutant.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(mutant, name, True, invariant)
+
     if args.reference_retirement_only:
         with tempfile.TemporaryDirectory(prefix="pal-reference-retirement-") as directory:
             work = Path(directory)

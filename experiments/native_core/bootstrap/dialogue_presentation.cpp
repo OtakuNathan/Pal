@@ -595,12 +595,18 @@ bool turn_result(EventSink const& output, DialogueTurn value) {
     if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
   return output(DisplayKind::reply, {{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
 }
+Json compact_sequence(DialogueCompactReport const& value) {
+  if(!value.checkpoint || !value.checkpoint->transport.ok() || !value.checkpoint->reply.failure.ok()) return nullptr;
+  if(value.reconciliation && value.reconciliation->transport.ok() && value.reconciliation->checkpoint.ok() && value.reconciliation->cleanup &&
+     value.reconciliation->cleanup->journal.failure.ok() && value.reconciliation->cleanup->journal.changed)
+    return Json(value.reconciliation->cleanup->journal.sequence);
+  return Json(value.checkpoint->reply.sequence);
+}
 bool compact_result(EventSink const& output, DialogueCompactReport value) {
   if(m::prompt_debug_failed(value.debug_failure) &&
      !output(DisplayKind::control, {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.debug_failure)}}))
     return false;
-  auto sequence =
-      value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
+  auto sequence = compact_sequence(value);
   bool complete = compact_complete(value);
   Json event{{"event", complete ? "compacted" : "compact_failed"},
              {"checkpoint", std::move(sequence)},
@@ -609,6 +615,7 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
              {"ready", value.ready}};
   if(value.proposal_diagnostics) event["proposal_diagnostics"] = value.proposal_diagnostics;
   if(value.opaque_joins) event["opaque_joins"] = value.opaque_joins;
+  if(value.reconciliation && value.reconciliation->cleanup) event["snapshot_cleanup"] = cleanup_json(*value.reconciliation->cleanup);
   if(!complete) {
     if(value.opaque_refusal) {
       event["opaque_refusal"] = {{"action", static_cast<int>(value.opaque_refusal->action)},
@@ -639,9 +646,7 @@ bool handoff_result(EventSink const& output, DialogueHandoffReport value) {
      !output(DisplayKind::control,
              {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.compact->debug_failure)}}))
     return false;
-  auto checkpoint = value.compact && value.compact->checkpoint && value.compact->checkpoint->transport.ok() && value.compact->checkpoint->reply.failure.ok()
-                        ? Json(value.compact->checkpoint->reply.sequence)
-                        : Json(nullptr);
+  auto checkpoint = value.compact ? compact_sequence(*value.compact) : Json(nullptr);
   auto* selection = value.selection ? &*value.selection : nullptr;
   if(value.ready && !value.failure && selection && selection->code == m::HostSelectionCode::ok && selection->settings_committed && selection->published &&
      selection->setting.view && checkpoint.is_number())

@@ -43,10 +43,12 @@ struct MemoryCheckpointAdmission {
   int fd = -1;
   std::optional<MemoryContributionFailure> contribution_failure{};
 };
-// Independent Memory composition has no reference-protection owner.
-// Read-only check used before a Compact request and again before install.
+// A compact must join the actual detached reference owners. Read-only
+// check used before a Compact request and again before install.
+[[nodiscard]] std::variant<SnapshotCompactCut, history::TableOutcome> snapshot_compact_cut(ColdMemory const&, std::uint64_t whole);
 [[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const&, std::optional<std::uint64_t> cut = {},
-                                                                       std::optional<LogicalRetirementProof> const& proof = {}) noexcept;
+                                                                       std::optional<LogicalRetirementProof> const& proof = {},
+                                                                       std::optional<SnapshotCompactProof> const& snapshots = {}) noexcept;
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;
@@ -164,7 +166,7 @@ class MemoryCheckpoint final {
   using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
   [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
                                                            std::string timestamp, std::vector<persistence::ModuleContribution>,
-                                                           std::optional<LogicalRetirementProof>) noexcept;
+                                                           std::optional<LogicalRetirementProof>, std::optional<SnapshotCompactProof>) noexcept;
 
 public:
   // The key has already been resolved by the existing deployment-key owner.
@@ -204,11 +206,13 @@ public:
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
                                                                 std::string timestamp, std::vector<persistence::ModuleContribution> contributions = {},
-                                                                std::optional<LogicalRetirementProof> proof = {}) noexcept;
+                                                                std::optional<LogicalRetirementProof> proof = {},
+                                                                std::optional<SnapshotCompactProof> snapshots = {}) noexcept;
   [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate,
                                                                   CompactOpaqueCandidate, std::string timestamp,
                                                                   std::vector<persistence::ModuleContribution> contributions = {},
-                                                                  std::optional<LogicalRetirementProof> proof = {}) noexcept;
+                                                                  std::optional<LogicalRetirementProof> proof = {},
+                                                                  std::optional<SnapshotCompactProof> snapshots = {}) noexcept;
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.
