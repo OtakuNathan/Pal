@@ -16257,3 +16257,44 @@ at exit, zero errors and three standard descriptors. No production effect
 has been mounted: the authenticated-debt batch, FF lane receipt join
 and durable acknowledgement still need to be connected to the actual
 resident before this lifecycle can be counted complete.
+
+#### Detached Execution acknowledgement and exact journal transaction
+
+The actual passive Execution owner now prepares a move-only cleanup plan
+containing its exact source contribution, the detached successor
+contribution and the ordered physical references to retire. Its candidate
+is built through the same generated restore transaction; logical and
+checklist owners, unrelated unbound records and current per-turn History
+custody survive. Preparation never changes the live owner. A source with
+no outstanding debt or conflicting current History reference is refused.
+
+The journal's narrow retirement transaction independently checks the
+authenticated head sequence, exact Execution v2 payload, and the proposed
+successor's exact subtraction of the entire durable debt. It encodes
+only the result-snapshots delta before any physical effort. A single
+exclusive journal fence spans validation, the exact managed-file effects
+and the acknowledgement commit. A partial physical failure preserves all
+durable debt, and a retry joins already absent files. Only a successful
+complete receipt commits the subtraction; it does not rebuild or modify
+the frozen history or its journal revision cursor. No arbitrary path,
+sweep, general module mutation or external operation is exposed.
+
+The checked Release/no-exceptions dialogue driver exercised the actual
+passive owner and journal on a private runtime: stale head refusal,
+two-file debt with a partial digest failure after the first removal,
+unchanged original debt, successful retry and authenticated readback
+equal to the exact detached candidate. It also verifies that the
+preparation preserves a distinct current History binding and unbound
+reference. The focused CTest passed. Memcheck reports zero definite,
+indirect or possible loss and zero access errors, with 328 reachable bytes
+in the Lease registry. The new Journal payload companion passed TLC with
+three expected counterexamples (unbound deletion, early acknowledgement,
+early publication). It is included in the existing persistence formal
+gate; no extra lifecycle transition was introduced. Evidence:
+`build/native-resident-cutover-direct/snapshot-cleanup-evidence/`.
+
+This establishes the owner and durable transaction, not yet the actual
+resident join. Next connect the FF reset/cold-reconciliation receipts to the
+detached candidate, revalidate current Memory custody at admission,
+publish only the exact committed sequence, and cover actual resident
+failure/restart cases. No production activation or cleanup route yet.

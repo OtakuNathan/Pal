@@ -49,6 +49,23 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(topology, topology.stem)
         check(safety, safety.stem, support=True)
+        cleanup = SPEC / "ResidentSnapshotCleanupSafety.tla"
+        check(cleanup, cleanup.stem, support=True)
+        cleanup_source = cleanup.read_text()
+        for name, before, after, invariant in (
+            ("cleanup_unbound", r"\E ref \in debt:", r"\E ref \in refs:", "ExactDeletion"),
+            ("cleanup_early_ack", r'/\ state="Ready" /\ exact /\ guarded /\ debt#{} /\ confirmed=debt',
+             r'/\ state="Ready" /\ exact /\ guarded /\ debt#{}', "NoEarlyAck"),
+            ("cleanup_early_publish", r'/\ acknowledged /\ state="Ready" /\ ~published',
+             r'/\ state="Ready" /\ ~published', "NoEarlyPublication"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert before in cleanup_source
+            module = path / cleanup.name
+            module.write_text(cleanup_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, support=True, invariant=invariant)
         mutants = (
             ("stale_writer", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ readers=0', "ExactCommit"),
             ("reader_fence", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ cursor=visible', "WriterFenced"),

@@ -2,6 +2,7 @@
 #include "../persistence/journal.hpp"
 #include "logical_retirement_contract.hpp"
 #include "snapshot_custody.hpp"
+#include "../persistence/snapshot_cleanup_contract.hpp"
 #include "../persistence/snapshot_transaction.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include <memory>
@@ -74,6 +75,10 @@ struct PassiveSnapshotResetCandidate {
   LogicalRetirementProof logical;
   SnapshotResetProof snapshots;
 };
+struct PassiveSnapshotCleanupCandidate {
+  std::unique_ptr<PassiveCheckpointModules> modules;
+  persistence::snapshot_retirement::Plan plan;
+};
 // Startup declares actual module factories once. Unknown declarations are
 // refused, rather than treating the recovered shell as a module owner.
 // Memory is independently prepared/captured by the Memory checkpoint port.
@@ -97,5 +102,6 @@ public:
   // being assessed or submitted. Reset prepares a fresh graph.
   [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules&, history::LogicalResultCut);
   [[nodiscard]] PassiveOutcome<PassiveSnapshotResetCandidate> prepare_snapshot_reset(PassiveCheckpointModules&, history::LogicalResultCut);
+  [[nodiscard]] PassiveOutcome<PassiveSnapshotCleanupCandidate> prepare_snapshot_cleanup(PassiveCheckpointModules&);
 };
 }

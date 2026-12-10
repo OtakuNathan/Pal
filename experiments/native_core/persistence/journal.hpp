@@ -7,6 +7,10 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::persistence {
+namespace snapshot_retirement {
+class Plan;
+struct Settlement;
+}
 struct JournalMachine final : jacquard::ResidentJournalPhase::Machine<JournalMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, JournalMachine&) const noexcept { return true; }
@@ -326,6 +330,9 @@ public:
     if(!verified.ok()) return {verified};
     return dir;
   }
+  // Narrow durable-debt transaction. Defined separately so ordinary
+  // journal users do not depend on the snapshot physical I/O helpers.
+  [[nodiscard]] snapshot_retirement::Settlement settle_snapshot_retirements(std::uint64_t, snapshot_retirement::Plan);
   [[nodiscard]] Reply inspect() const { return reply(); }
   void close() noexcept { (void)phase_.dispatch<JournalMachine::Event::Close>(); }
 };

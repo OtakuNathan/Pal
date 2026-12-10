@@ -8,6 +8,7 @@
 #include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
 #include "pal_native/model_host_port.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../experiments/native_core/persistence/snapshot_cleanup_journal.hpp"
 #include <cstdlib>
 #include <charconv>
 #include <filesystem>
@@ -1735,6 +1736,8 @@ void passive_snapshot_custody() {
   std::error_code error;
   auto directory = (std::filesystem::temp_directory_path(error) / "pal-snapshot-custody-XXXXXX").string();
   check(!error && ::mkdtemp(directory.data()) != nullptr);
+  directory = std::filesystem::canonical(directory, error).string();
+  check(!error);
   auto root = directory + "/data/result-snapshots";
   check(std::filesystem::create_directories(root, error) && !error);
   {
@@ -1820,6 +1823,25 @@ void passive_snapshot_custody() {
     modules["execution"]["payload"] = next.value;
     auto debt = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
     check(debt->pending_snapshot_retirements() == 2);
+    auto prepared_cleanup = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*debt));
+    check(prepared_cleanup.plan.count() == 2 && prepared_cleanup.modules->pending_snapshot_retirements() == 0);
+    auto command = std::move(prepared_cleanup.plan).consume();
+    check(command.retired.size() == 2 && command.retired[0].snapshot_id == first.snapshot_id && command.retired[1].snapshot_id == second.snapshot_id);
+    auto predecessor = p::decode_value(command.source);
+    auto successor = p::decode_value(command.successor);
+    check(predecessor.failure.ok() && predecessor.value == next.value && successor.failure.ok());
+    check(successor.value["result_snapshots"] == p::Json{{"refs", p::Json::array({b::snapshot_row(unrelated)})}});
+    check(debt->pending_snapshot_retirements() == 2);
+    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(*prepared_cleanup.modules)).stage == b::PassiveStage::prepare);
+    // A prior debt may coexist with a current History reference after
+    // restore. The detached acknowledgement must retain exact ownership.
+    auto with_history = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({unrelated}, {{"new-turn", 4, {unrelated}}}));
+    auto preserved = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*with_history));
+    auto preserved_capture = take<b::PassiveCheckpointCapture>(preserved.modules->capture_checkpoint());
+    check(preserved_capture.snapshots && preserved_capture.snapshots->matches(ir::Json::array({b::snapshot_row(unrelated)}), preserved_capture.values, 123,
+                                                                              std::vector<h::TurnKey>{{"new-turn", 4}}));
+    check(with_history->pending_snapshot_retirements() == 2);
+
     check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {first}}})).stage == b::PassiveStage::install);
     modules["execution"]["payload"]["result_snapshots"]["pending_retirements"].push_back(std::string(32, 'd'));
     check(take<b::PassiveModuleFault>(restore({}, {})).stage == b::PassiveStage::prepare);
@@ -1834,6 +1856,56 @@ void passive_snapshot_custody() {
     auto orphan_capture = take<b::PassiveCheckpointCapture>(orphan->capture_checkpoint());
     check(orphan->has_snapshot_records() && !orphan_capture.snapshots);
     check(std::filesystem::is_empty(root, error) && !error);
+    // Exact durable subtraction on a private journal: a partial physical
+    // result must preserve every debt until the entire batch is confirmed.
+    std::string hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    first.digest = second.digest = hash;
+    first.size_bytes = second.size_bytes = 3;
+    next.value["result_snapshots"]["refs"] = p::Json::array({b::snapshot_row(first), b::snapshot_row(second), b::snapshot_row(unrelated)});
+    modules["execution"]["payload"] = next.value;
+    auto pending = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
+    auto prepare = [&] { return take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*pending)); };
+    p::Json durable{{"schema_version", "1"},
+                    {"logical_coroutine_id", "pal:resident"},
+                    {"workflow_id", "pal:resident"},
+                    {"stage_key", "reset"},
+                    {"sequence", 1},
+                    {"producer_fencing_token", 1},
+                    {"runtime_spec_hash", "private-test"},
+                    {"modules", modules}};
+    p::Hash key{};
+    p::Journal journal(directory, p::Key(key), false);
+    auto packed_durable = p::encode_value(durable);
+    check(packed_durable.failure.ok());
+    auto saved = journal.save({std::move(packed_durable.value)}, false);
+    check(saved.failure.ok() && saved.changed && saved.sequence == 1);
+    std::ofstream(first.path) << "abc";
+    std::ofstream(second.path) << "bad";
+    std::ofstream(unrelated.path) << "unrelated";
+    auto stale = prepare();
+    auto stale_receipt = journal.settle_snapshot_retirements(2, std::move(stale.plan));
+    check(stale_receipt.journal.failure.code == p::Code::stale && stale_receipt.confirmed == 0 && std::filesystem::exists(first.path));
+    auto partial = prepare();
+    auto failed = journal.settle_snapshot_retirements(1, std::move(partial.plan));
+    check(!failed.journal.failure.ok() && failed.physical_failure && failed.confirmed == 1 && failed.requested == 2 && !failed.journal.changed);
+    check(!std::filesystem::exists(first.path) && std::filesystem::exists(second.path) && std::filesystem::exists(unrelated.path));
+    auto read = journal.read();
+    auto still_pending = p::decode_value(std::move(read.snapshot));
+    check(read.failure.ok() && read.sequence == 1 && still_pending.failure.ok() && still_pending.value["modules"]["execution"]["payload"] == next.value);
+    std::ofstream(second.path, std::ios::trunc) << "abc";
+    auto retry = prepare();
+    auto joined = journal.settle_snapshot_retirements(1, std::move(retry.plan));
+    check(joined.journal.failure.ok() && joined.journal.changed && joined.journal.sequence == 2 && joined.confirmed == 2 && !joined.physical_failure);
+    check(!std::filesystem::exists(second.path) && std::filesystem::exists(unrelated.path) && pending->pending_snapshot_retirements() == 2);
+    auto restored_read = journal.read();
+    auto observed = p::decode_value(std::move(restored_read.snapshot));
+    auto expected = take<b::PassiveContributions>(retry.modules->capture());
+    auto expected_execution = p::decode_value(expected[1].payload.bytes);
+    check(restored_read.failure.ok() && restored_read.sequence == 2 && observed.failure.ok() && expected_execution.failure.ok());
+    durable["modules"]["execution"]["payload"] = expected_execution.value;
+    durable["sequence"] = 2;
+    check(observed.value == durable);
+    journal.close();
   }
   std::filesystem::remove_all(directory, error);
   check(!error);

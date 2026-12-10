@@ -1990,6 +1990,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     if(TARGET pal_native_dialogue)
         add_executable(native_dialogue_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/dialogue_driver.cpp)
+        target_include_directories(native_dialogue_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
         target_link_libraries(native_dialogue_driver PRIVATE pal_native_human_session pal_native_model_compile_mode OpenSSL::Crypto SQLite::SQLite3 ${PAL_NATIVE_LIBUV_LIBRARY})
         if(TARGET pal_native_resident_owner)
             target_compile_definitions(native_dialogue_driver PRIVATE PAL_NATIVE_TEST_TEXT_EFFECTS=1)
