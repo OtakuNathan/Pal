@@ -18043,3 +18043,46 @@ cache eviction with stable data identities. 22 architecture gates,
 and regression change; no new native binary, no activation or push, and
 no claim that the full independent Resident is complete.
 Evidence: build/native-resident-cutover-direct/plugin-import-custody-evidence/.
+
+### Direct selected Native catalogue publication (Host SO 166)
+
+The selected real endpoint catalogue now submits tagged sealed cold
+inputs directly through the Host catalogue update Portal contract. The
+same native value compiler creates owning HostEndpointFacts at the
+converter boundary and transfers them in one FF Host transaction;
+there is no production C++ -> Python -> C++ compiled-row roundtrip.
+The previous detached row exporter remains explicitly diagnostic and
+low-level test-only consumption. The legacy local stub fixture retains
+its existing representation. The selected outer runtime composition
+still remains; the independent native catalogue consumes its common
+owning value directly, with its existing bound mount/access source.
+
+HostCatalogUpdate carries an explicit typed compile or digest refusal;
+the existing prepare owner compares the generation first, returns the
+actual committed generation/count, and refuses before physical transport
+or keepalive retirement. Earlier valid candidate rows cannot survive a
+later malformed row as a partial publication. The failed candidate
+preserves the selected facade's published view. Host SO 166 and facts
+contract 2 bind the new layout; model image ABI and generated topology
+are unchanged.
+
+Matching Portal and independent pal-native artifacts rebuilt with
+Lease checked and Native Model no-exception configuration (`readelf`
+confirms both depend on libpal_native_model_host.so.166). 587 combined
+focused Model/Role/Manager tests passed in one interpreter, including
+actual publication and refresh with the diagnostic exporter forbidden,
+malformed mixed candidate refusal and generation precedence. Two
+independent catalogue oracle tests, 12 actual Native CLI inspection
+regressions, and two actual private Native CLI/common-resident model
+refresh tests passed. The exception-disabled catalogue view CTest
+passed in both builds, covering compile and digest refusal receipts.
+Memcheck: catalogue driver zero errors/lost bytes (200 reachable),
+independent inventory zero errors/lost bytes (528 reachable), actual
+private Native model refresh and clean shutdown both zero errors and
+zero definite/indirect/possible loss (3,523 reachable bytes each),
+unsuppressed. 22 architecture gates, 144-file domain mypy and formal
+inventory passed. No external provider traffic, execution authority
+change, deployment or push. The actual source/binary admission audit
+still refuses 18 legacy construction/effect sites. No claim of full
+standalone production equivalence. Evidence:
+build/native-resident-cutover-direct/model-catalogue-direct-publication-evidence/.

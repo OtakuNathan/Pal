@@ -6,7 +6,7 @@
 #include <algorithm>
 
 namespace pal::native_v1::model::catalogue_facts {
-inline constexpr unsigned contract_version = 1;
+inline constexpr unsigned contract_version = 2;
 struct Declaration {
   std::string endpoint, model, shape, provider, provider_lower, url, transport;
   std::optional<std::string> display_name, context_decimal, output_decimal;

@@ -402,27 +402,48 @@ def test_strict_catalogue_publishes_cold_so_recovery_and_history(native_module, 
     monkeypatch.setattr("pal.llm.runtime.endpoint_output_upper_limit", forbidden)
     monkeypatch.setattr("pal.llm.runtime.native_history_admission", forbidden)
     monkeypatch.setattr(LLMRuntime, "_portable_instruction_facts", forbidden)
-    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), settings,
-                         config=RuntimeConfig(runtime_root=tmp_path, llm_max_output_recovery_attempts=7),
-                         endpoint_invoker=invoker)
+    with monkeypatch.context() as patch:
+        # The diagnostic C++ -> Python row exporter must not participate
+        # in the actual selected catalogue publication.
+        patch.setattr(host, "_catalogue_facts", forbidden)
+        runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), settings,
+                             config=RuntimeConfig(runtime_root=tmp_path, llm_max_output_recovery_attempts=7),
+                             endpoint_invoker=invoker)
     try:
         cold = runtime.model_adapters["selected"].native_policy.cold
         assert cold.recovery == (True, expected_upper, expected_attempts)
-        assert rows[0][9][1] == cold.reasoning_context == 2
-        assert rows[0][11] == cold.history.wire()
-        assert rows[0][13] == expected
-        assert rows[0][15][0] == cold.instructions
-        presentation = json.loads(rows[0][15][3])
+        assert rows[0][0] == "native-cold.v1"
+        row = host.inspect_catalogue_row(rows[0])
+        assert row[9][1] == cold.reasoning_context == 2
+        assert row[11] == cold.history.wire()
+        assert row[13] == expected
+        assert row[15][0] == cold.instructions
+        presentation = json.loads(row[15][3])
         assert presentation["max_output_tokens_upper_limit"] == (str(expected_upper) if expected_upper else None)
         assert runtime.metadata().max_output_tokens_upper_limit == (expected_upper or None)
         published, generation = runtime._native_replay_view, runtime.cache_profile_generation
+        from pal.llm.native_model_service import NativeCatalogCode
+        command = rows[0][1]
+        rejected = ("native-cold.v1", (*command[:3], "[]", *command[4:]))
+        # Even when an earlier row compiled, refusal must not publish a
+        # partial catalogue or retire a current keepalive/transport.
+        refusal = host.configure_catalog(generation, (rows[0], rejected))
+        assert refusal.code is NativeCatalogCode.COMPILE
+        assert refusal.generation == generation and refusal.before == refusal.count == 1
+        assert not refusal.keepalive_cleared and not refusal.transports_retired
+        assert host.configure_catalog(generation + 1, (rejected,)).code is NativeCatalogCode.STALE
         with monkeypatch.context() as patch:
-            patch.setattr(host, "_catalogue_facts", lambda _: (1, None))
+            patch.setattr(host, "_catalogue_facts", forbidden)
+            patch.setattr(host, "catalogue_facts_input", lambda *a, **kw: rejected)
             with pytest.raises(LLMTransportError, match="catalogue facts refused"):
                 runtime.refresh_llm_endpoints()
             assert runtime._native_replay_view is published
             assert runtime.cache_profile_generation == generation
             assert runtime.metadata().max_output_tokens_upper_limit == (expected_upper or None)
+        with monkeypatch.context() as patch:
+            patch.setattr(host, "_catalogue_facts", forbidden)
+            runtime.refresh_llm_endpoints()
+            assert runtime.cache_profile_generation > generation
     finally:
         runtime.close()
 

@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, NewType, Protocol, cast
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -411,6 +411,8 @@ class NativeCatalogCode(IntEnum):
     BUSY = 4
     EFFECT = 5
     CLOSED = 6
+    COMPILE = 7
+    COMPILE_DIGEST = 8
 
 
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
@@ -540,7 +542,6 @@ CatalogueOutputQuery = tuple[int, str | None, int | None, int]
 CatalogueOutputReceipt = tuple[int, int | None, int]
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
-CatalogUpdateValue = tuple[int, tuple[CatalogEndpointFacts, ...]]
 CatalogReceiptValue = tuple[int, int, int, int, tuple[str, ...], tuple[str, ...], str, bool, bool, tuple[Any, ...] | None]
 
 
@@ -1330,6 +1331,9 @@ _SelectedCatalogueCommand = tuple[
           HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]],
 ]
 _SelectedCatalogueCompiler = Callable[[_SelectedCatalogueCommand], tuple[int, CatalogEndpointFacts | None]]
+SelectedCatalogueRow = tuple[Literal["native-cold.v1"], _SelectedCatalogueCommand]
+CatalogueCandidateRow = SelectedCatalogueRow | CatalogEndpointFacts
+CatalogueCandidateUpdate = tuple[int, tuple[CatalogueCandidateRow, ...]]
 
 
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
@@ -1358,7 +1362,7 @@ class NativeModelBinding(Protocol):
     def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
     def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
-    def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
+    def configure_catalog(self, value: CatalogueCandidateUpdate) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
@@ -1720,8 +1724,8 @@ class NativeModelDataContract:
                    typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 3, "typed_binding_policy"),
                    replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None,
                    catalogue_facts=bind_native_factory(lambda: ((native.MODEL_CATALOGUE_FACTS_ENABLED,), native.compile_model_catalogue_facts),
-                                                       (1,), "native model catalogue facts unavailable")
-                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 1, "catalogue_facts") else None)
+                                                       (2,), "native model catalogue facts unavailable")
+                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 2, "catalogue_facts") else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -3950,9 +3954,9 @@ class NativeModelHost:
         facts["capabilities"] = capabilities
         return selected, facts
 
-    def compile_catalogue_facts(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
+    def catalogue_facts_input(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
                                 digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
-                                direct: bool) -> CatalogEndpointFacts:
+                                direct: bool) -> SelectedCatalogueRow:
         if not spec._validated or policy.cold is None:
             raise LLMTransportError("native catalogue requires a sealed endpoint and cold policy")
         from pal.shared.json_values import thaw_json
@@ -3969,12 +3973,26 @@ class NativeModelHost:
               route.max_input or 0, route.standard_input or 0), policy.mode,
              cold.history.wire(), cold.instructions, cold.reasoning_context, cold.recovery),
         )
+        return ("native-cold.v1", command)
+
+    def inspect_catalogue_row(self, value: CatalogueCandidateRow) -> CatalogEndpointFacts:
+        """Detached diagnostic receipt; never used for catalogue publication."""
+        if len(value) != 2:
+            return cast(CatalogEndpointFacts, value)
+        _, command = value
         code, result = self._catalogue_facts(command)
-        if code != 0 or result is None or result[:3] != (spec.endpoint_id, digest, origin):
+        identity = command[5]
+        if code != 0 or result is None or result[:3] != (command[0]["endpoint_id"], identity[0], identity[1]):
             raise LLMTransportError("native catalogue facts refused")
         return result
 
-    def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
+    def compile_catalogue_facts(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
+                                digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
+                                direct: bool) -> CatalogEndpointFacts:
+        return self.inspect_catalogue_row(self.catalogue_facts_input(spec, policy, digest=digest, origin=origin,
+                                                                   bindings=bindings, aliases=aliases, direct=direct))
+
+    def configure_catalog(self, expected_generation: int, entries: tuple[CatalogueCandidateRow, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:
             raise LLMTransportError("native endpoint configuration service unavailable")
         return NativeCatalogReceipt.from_value(self._require().configure_catalog((expected_generation, entries)))

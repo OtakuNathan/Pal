@@ -1098,8 +1098,8 @@ namespace portal::pal_live {
 #include "persistence_converters.hpp"
 #ifdef PAL_NATIVE_MODEL_SERVICE
 #include "model_host_converters.hpp"
-#include "model_settings_converters.hpp"
 #include "catalogue_facts_converters.hpp"
+#include "model_settings_converters.hpp"
 #include "endpoint_catalog_converters.hpp"
 #include "role_model_read_converters.hpp"
 #include "role_endpoint_view_converters.hpp"

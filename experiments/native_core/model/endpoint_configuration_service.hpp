@@ -476,6 +476,11 @@ public:
       receipt.code = HostCatalogCode::stale;
       return candidate;
     }
+    if(input.compile_refusal) {
+      receipt.code = input.compile_refusal->code == HostCatalogueCompileCode::digest ? HostCatalogCode::compile_digest : HostCatalogCode::compile;
+      receipt.refused = std::move(input.compile_refusal->endpoint);
+      return candidate;
+    }
     if(generation_ == std::numeric_limits<std::uint64_t>::max()) {
       receipt.code = HostCatalogCode::invalid;
       return candidate;

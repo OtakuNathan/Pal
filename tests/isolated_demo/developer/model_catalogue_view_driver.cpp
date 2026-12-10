@@ -101,6 +101,16 @@ int main() {
   auto empty = owner.catalogue_view({0}, "a");
   if(empty.code != m::HostCatalogCode::ok || empty.selected != "a" || empty.effective || !empty.entries.empty()) return 1;
   auto committed = owner.commit(std::move(pending));
+  for(auto code : {m::HostCatalogueCompileCode::invalid, m::HostCatalogueCompileCode::digest}) {
+    auto rejected = owner.prepare({1, {b}, false, m::HostCatalogueCompileRefusal{code, "refused"}});
+    auto expected = code == m::HostCatalogueCompileCode::digest ? m::HostCatalogCode::compile_digest : m::HostCatalogCode::compile;
+    if(rejected.receipt.code != expected || rejected.receipt.generation != 1 || rejected.receipt.before != 2 || rejected.receipt.count != 2 ||
+       rejected.receipt.refused != "refused" || !rejected.entries.empty())
+      return 126;
+    if(owner.prepare({0, {}, false, m::HostCatalogueCompileRefusal{code, "refused"}}).receipt.code != m::HostCatalogCode::stale) return 127;
+    if(owner.generation() != 1) return 128;
+  }
+
   if(committed.code != m::HostCatalogCode::ok || committed.generation != 1) return 2;
   auto reminder = owner.reminder_target({1, 10.}, "a");
   if(!std::holds_alternative<std::string>(reminder) || std::get<std::string>(reminder) != observer_binding) return 101;

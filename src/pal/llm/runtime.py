@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
-from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
+from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, CatalogueCandidateRow, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortBatchPort, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_replay_catalogue import NativeReplayCatalogueView, same_frozen_config_json
@@ -376,14 +376,14 @@ class LLMRuntime:
             host = self.endpoint_invoker.native_model_host
             if host is None:
                 raise RuntimeError("native endpoint configuration service unavailable")
-            receipt = host.configure_catalog(0, self._native_catalog_facts(
+            receipt = host.configure_catalog(0, self._native_catalogue_inputs(
                 self.endpoint_resolver.endpoints, self.model_adapters, self.model_hooks, self.provider_response_hooks, replay_view=self._native_replay_view))
             self._require_catalog_receipt(receipt)
             self.cache_profile_generation = receipt.generation
         self.refresh_runtime_settings()
 
-    def _native_catalog_facts(self, endpoints, adapters, models, responses, *,
-                              replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogEndpointFacts, ...]:
+    def _native_catalogue_inputs(self, endpoints, adapters, models, responses, *,
+                                 replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogueCandidateRow, ...]:
         from pal.llm.cache_reminder import reminder_binding
         from pal.shared.json_values import thaw_json
         invoker = self.endpoint_invoker
@@ -404,7 +404,7 @@ class LLMRuntime:
             origin = self.route_identity(endpoint)
             digest = replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity)
             if not stub:
-                rows.append(host.compile_catalogue_facts(LLMEndpointSpec.from_value(endpoint), policy, digest=digest,
+                rows.append(host.catalogue_facts_input(LLMEndpointSpec.from_value(endpoint), policy, digest=digest,
                     origin=origin, bindings=native_bindings, aliases=aliases, direct=bool(invoker.native_direct_projection)))
                 continue
             # The explicit local stub fixture has no mounted SO cold plan.
@@ -463,10 +463,24 @@ class LLMRuntime:
                      json.dumps(presentation, ensure_ascii=True, separators=(",", ":")))))
         return tuple(rows)
 
+    def _native_catalog_facts(self, endpoints, adapters, models, responses, *,
+                              replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogEndpointFacts, ...]:
+        """Explicit detached diagnostic, not the production publication path."""
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMTransportError("native endpoint configuration service unavailable")
+        return tuple(host.inspect_catalogue_row(value) for value in
+                     self._native_catalogue_inputs(endpoints, adapters, models, responses, replay_view=replay_view))
+
     @staticmethod
     def _require_catalog_receipt(receipt: NativeCatalogReceipt) -> None:
         if receipt.code is NativeCatalogCode.OK:
             return
+        if receipt.code in (NativeCatalogCode.COMPILE, NativeCatalogCode.COMPILE_DIGEST):
+            raise LLMTransportError("native catalogue facts refused" if receipt.code is NativeCatalogCode.COMPILE
+                                    else "native catalogue facts digest unavailable")
         if receipt.code is NativeCatalogCode.REPLAY_CONFLICT:
             raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
         if receipt.failure is not None:
@@ -1579,7 +1593,7 @@ class LLMRuntime:
         adapters = self._bind_model_adapters(candidate, models, responses)
         replay_view = self._compile_replay_view(candidate, adapters)
         receipt = host.configure_catalog(self.cache_profile_generation,
-                                         self._native_catalog_facts(candidate, adapters, models, responses, replay_view=replay_view))
+                                         self._native_catalogue_inputs(candidate, adapters, models, responses, replay_view=replay_view))
         if receipt.keepalive_cleared:
             invoker.discard_native_keepalive_observation()
         self._require_catalog_receipt(receipt)

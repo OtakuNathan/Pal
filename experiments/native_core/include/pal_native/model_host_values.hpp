@@ -183,12 +183,18 @@ struct HostEndpointFacts {
   std::optional<HostCompactRoute> compact_route{};
   bool supports_streaming = false;
 };
+enum class HostCatalogueCompileCode { invalid, digest };
+struct HostCatalogueCompileRefusal {
+  HostCatalogueCompileCode code;
+  std::string endpoint;
+};
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
   std::vector<HostEndpointFacts> endpoints;
   bool require_bound_sources = false;
+  std::optional<HostCatalogueCompileRefusal> compile_refusal{};
 };
-enum class HostCatalogCode { ok, invalid, stale, replay_conflict, busy, effect, closed };
+enum class HostCatalogCode { ok, invalid, stale, replay_conflict, busy, effect, closed, compile, compile_digest };
 struct HostCatalogReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::uint64_t generation = 0, before = 0, count = 0;

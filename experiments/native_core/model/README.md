@@ -1965,7 +1965,7 @@ builtin SO cold compiler. This extends the detached descriptor receipt,
 not the provider submission or access contract. Dynamic request overlay
 policy remains a separate observation when needed by detached clients.
 
-### Shared catalogue row compiler (Portal facts contract 1)
+### Shared catalogue row compiler (Portal facts contract 2 / Host SO 166)
 
 `catalogue_facts.hpp` is the single value compiler for the common
 `HostEndpointFacts` projection. The independently compiled persisted
@@ -1980,11 +1980,18 @@ reminder identity is compiled from the same five canonical values; the
 selected edge passes the historical Unicode-lowered provider spelling.
 A missing/malformed receipt refuses the candidate before publication.
 
-The selected transitional facade still receives the typed detached row
-through Portal and submits it using the existing catalogue update
-contract. That cold roundtrip is not a new owner or request-time fallback;
-removing the entire Python composition is the remaining integration
-obligation. The independent C++ path directly consumes the owning value
-and additionally attaches its bound mount/access source. Neither this
-compiler nor its data receipt grants provider execution authority.
-The explicit local stub fixture retains its separate legacy projection.
+The selected facade now submits tagged cold declarations directly in
+the existing catalogue update command. Portal compiles them into owning
+HostEndpointFacts before transferring the batch to the FF Model owner.
+There is no C++ -> Python -> C++ row roundtrip in real catalogue
+publication. The detached row exporter remains a diagnostic/low-level
+fixture operation. Invalid or digest-refused compilation carries a
+typed compile refusal on HostCatalogUpdate; the existing owner checks
+the exact generation first, then returns the current catalogue count
+and refuses before any retirement or publication. The independent
+C++ path consumes the same owning value and additionally attaches its
+bound mount/access source. Neither compiler grants provider execution
+authority. The explicit local stub fixture retains its legacy projection.
+The Host SO 166 layout and facts contract 2 require matching artifacts;
+model-image ABI is unchanged. The selected outer Python composition
+remains a separate integration obligation.

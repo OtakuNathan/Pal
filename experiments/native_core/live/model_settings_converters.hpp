@@ -485,6 +485,21 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     Value result{*generation};
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
+      if(catalog_py_detail::tuple(row, 2)) {
+        auto tag = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
+        if(!tag || *tag != "native-cold.v1") return {};
+        auto decoded = converter<catalogue_facts::Input>::from(ctx, PyTuple_GET_ITEM(row, 1));
+        auto endpoint = decoded ? decoded->declaration.endpoint : std::string{};
+        auto compiled = decoded ? catalogue_facts::compile(std::move(*decoded)) : catalogue_facts::Receipt{};
+        if(compiled.code != catalogue_facts::Code::ok || !compiled.facts) {
+          result.endpoints.clear();
+          result.compile_refusal.emplace(HostCatalogueCompileRefusal{
+              compiled.code == catalogue_facts::Code::digest ? HostCatalogueCompileCode::digest : HostCatalogueCompileCode::invalid, std::move(endpoint)});
+          return result;
+        }
+        result.endpoints.push_back(std::move(*compiled.facts));
+        continue;
+      }
       if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10) && !catalog_py_detail::tuple(row, 11) &&
          !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13) && !catalog_py_detail::tuple(row, 14) && !catalog_py_detail::tuple(row, 15) &&
          !catalog_py_detail::tuple(row, 16))
