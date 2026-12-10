@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <fcntl.h>
+#include <filesystem>
 #include <new>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <uv.h>
 
@@ -62,6 +66,94 @@ ir::ToolDefinition builtin_call_tool_def() {
                       {"required", ir::Json::array({"alias"})},
                       {"additionalProperties", false}};
   return def;
+}
+
+ir::ToolDefinition builtin_read_snapshot_def() {
+  ir::ToolDefinition def;
+  def.name = "read_result_snapshot";
+  def.description = "Read a slice of an oversized tool result spilled to a native result snapshot.";
+  def.input_schema = {{"type", "object"},
+                      {"properties",
+                       {{"snapshot_id", {{"type", "string"}, {"description", "Snapshot identifier from the truncated result hint"}}},
+                        {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Byte offset into the snapshot"}}},
+                        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 32768}, {"description", "Maximum bytes to read"}}}}},
+                      {"required", ir::Json::array({"snapshot_id"})},
+                      {"additionalProperties", false}};
+  return def;
+}
+
+bool valid_snapshot_id(std::string_view id) noexcept {
+  if(id.empty() || id.size() > 96) return false;
+  return std::all_of(id.begin(), id.end(),
+                     [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'; });
+}
+
+std::atomic<std::uint64_t> g_snapshot_seq{1};
+
+struct SpillOutcome {
+  std::string text;
+  std::optional<std::string> spilled_path;
+};
+
+std::string clamp_inline_text(std::string text, std::size_t max_chars);
+
+SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars, std::string const& snapshot_root) {
+  if(!max_chars || text.size() <= max_chars) return {std::move(text), {}};
+  if(snapshot_root.empty()) return {clamp_inline_text(std::move(text), max_chars), {}};
+
+  std::error_code ec;
+  std::filesystem::create_directories(snapshot_root, ec);
+  if(ec) return {clamp_inline_text(std::move(text), max_chars), {}};
+
+  auto seq = g_snapshot_seq.fetch_add(1, std::memory_order_relaxed);
+  std::string id = "nsnap-" + std::to_string(::getpid()) + "-" + std::to_string(seq);
+  auto path = (std::filesystem::path(snapshot_root) / (id + ".txt")).string();
+  int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+  if(fd < 0) return {clamp_inline_text(std::move(text), max_chars), {}};
+
+  std::size_t written = 0;
+  bool write_ok = true;
+  while(written < text.size()) {
+    ssize_t n = ::write(fd, text.data() + written, text.size() - written);
+    if(n <= 0) {
+      write_ok = false;
+      break;
+    }
+    written += static_cast<std::size_t>(n);
+  }
+  if(::close(fd) != 0) write_ok = false;
+  if(!write_ok) {
+    (void)::unlink(path.c_str());
+    return {clamp_inline_text(std::move(text), max_chars), {}};
+  }
+
+  std::string hint = "\n[spilled snapshot_id=\"" + id + "\" total_bytes=" + std::to_string(text.size()) + "; call read_result_snapshot to inspect]";
+  static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
+  auto spill = execution::spill({text.size(), max_chars, max_chars, hint.size(), marker.size(), {}});
+  std::string preview;
+  if(spill.preview.code == execution::OutputCode::ok && spill.preview.kind == execution::PreviewKind::edges && spill.preview.count == 2) {
+    auto const& s0 = spill.preview.segments[0];
+    auto const& s1 = spill.preview.segments[1];
+    preview.append(text, static_cast<std::size_t>(s0.begin), static_cast<std::size_t>(s0.end - s0.begin));
+    preview.append(marker);
+    preview.append(text, static_cast<std::size_t>(s1.begin), static_cast<std::size_t>(s1.end - s1.begin));
+    preview.append(hint);
+  } else {
+    auto keep = max_chars > hint.size() ? max_chars - hint.size() : 0;
+    if(keep > 0) preview.append(text, 0, std::min(keep, text.size()));
+    preview.append(hint);
+  }
+  return {std::move(preview), std::move(path)};
+}
+
+void attach_spill_rollback(ToolCallResult& out, std::optional<std::string> spilled_path) {
+  if(!spilled_path) return;
+  auto path = std::move(*spilled_path);
+  auto prev_abort = std::move(out.abort_delivery);
+  out.abort_delivery = [prev_abort = std::move(prev_abort), path = std::move(path)]() mutable noexcept {
+    (void)::unlink(path.c_str());
+    if(prev_abort) prev_abort();
+  };
 }
 
 std::string make_signature(ir::ToolDefinition const& def) {
@@ -127,7 +219,9 @@ struct NativeToolExecutionHost::Impl {
   std::size_t direct_count_ = 0;
   std::size_t indirect_count_ = 0;
   std::size_t max_inline_chars_ = 65536;
+  std::string snapshot_root_;
   bool discovery_builtins_ = false;
+  bool snapshot_reader_builtin_ = false;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -144,6 +238,7 @@ struct NativeToolExecutionHost::Impl {
     ToolFacetInvokeRequest invoke_req;
     ToolCallRequest original;
     std::size_t max_inline_chars = 65536;
+    std::string snapshot_root;
     std::function<void(ToolCallOutcome)> finish;
     ToolFacetInvokeReply reply;
   };
@@ -243,6 +338,58 @@ struct NativeToolExecutionHost::Impl {
     return make_ok_result(req, {{"ok", true}, {"alias", alias}, {"contract", std::get<ir::Json>(std::move(parsed))}});
   }
 
+  ToolCallOutcome handle_read_snapshot(ToolCallRequest const& req) const {
+    if(snapshot_root_.empty()) return make_error_result(req, "unavailable", "result snapshot storage unavailable");
+    if(!req.arguments.is_object() || !req.arguments.contains("snapshot_id") || !req.arguments["snapshot_id"].is_string()) {
+      return make_error_result(req, "invalid_arguments", "read_result_snapshot requires string argument 'snapshot_id'");
+    }
+    auto id = trim_whitespace(req.arguments["snapshot_id"].get<std::string>());
+    if(!valid_snapshot_id(id)) return make_error_result(req, "invalid_snapshot_id", "invalid snapshot_id");
+    std::size_t offset = 0;
+    std::size_t limit = 4096;
+    if(req.arguments.contains("offset") && req.arguments["offset"].is_number_integer()) {
+      auto raw = req.arguments["offset"].get<std::int64_t>();
+      if(raw >= 0) offset = static_cast<std::size_t>(raw);
+    }
+    if(req.arguments.contains("limit") && req.arguments["limit"].is_number_integer()) {
+      auto raw = req.arguments["limit"].get<std::int64_t>();
+      if(raw >= 1 && raw <= 32768) limit = static_cast<std::size_t>(raw);
+    }
+    auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
+    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if(fd < 0) return make_error_result(req, "not_found", "snapshot not found: " + id);
+    struct stat st{};
+    if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+      ::close(fd);
+      return make_error_result(req, "io_error", "snapshot unreadable: " + id);
+    }
+    const auto total = static_cast<std::size_t>(st.st_size);
+    std::string chunk;
+    if(offset < total) {
+      auto to_read = std::min(limit, total - offset);
+      chunk.resize(to_read);
+      if(::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0) {
+        ::close(fd);
+        return make_error_result(req, "io_error", "snapshot seek failed");
+      }
+      std::size_t got_total = 0;
+      while(got_total < to_read) {
+        ssize_t n = ::read(fd, chunk.data() + got_total, to_read - got_total);
+        if(n <= 0) break;
+        got_total += static_cast<std::size_t>(n);
+      }
+      chunk.resize(got_total);
+    }
+    ::close(fd);
+    return make_ok_result(req, {{"ok", true},
+                                {"snapshot_id", id},
+                                {"offset", offset},
+                                {"bytes_read", chunk.size()},
+                                {"total_bytes", total},
+                                {"eof", offset + chunk.size() >= total},
+                                {"content", std::move(chunk)}});
+  }
+
   Enqueue dispatch_facet_call(ToolCallRequest req, std::string alias, std::string canonical, std::string args_json, std::string mode,
                               std::function<void(ToolCallOutcome)> finish) noexcept {
     if(!shared_facet_ || !shared_facet_->facet) {
@@ -255,6 +402,7 @@ struct NativeToolExecutionHost::Impl {
                        std::move(mode), req.round_index, req.position.index, req.position.count};
     job->original = std::move(req);
     job->max_inline_chars = max_inline_chars_;
+    job->snapshot_root = snapshot_root_;
     job->finish = std::move(finish);
     job->async.data = job;
 
@@ -269,6 +417,7 @@ struct NativeToolExecutionHost::Impl {
          auto original = std::move(self->original);
          auto reply = std::move(self->reply);
          auto max_chars = self->max_inline_chars;
+         auto snap_root = std::move(self->snapshot_root);
          uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
          if(!shared || !shared->alive.load(std::memory_order_acquire) || !cb) return;
          if(!reply.transport_ok) {
@@ -278,7 +427,8 @@ struct NativeToolExecutionHost::Impl {
          ToolCallResult out;
          out.result.value.call_id = original.call_id;
          out.result.value.name = original.tool_name;
-         out.result.value.content = clamp_inline_text(std::move(reply.content), max_chars);
+         auto spilled = spill_or_clamp(std::move(reply.content), max_chars, snap_root);
+         out.result.value.content = std::move(spilled.text);
          out.result.value.ok = reply.ok;
          out.result.value.status = reply.status.empty() ? (reply.ok ? "ok" : "error") : std::move(reply.status);
          if(!reply.structured_json.empty()) out.result.structured_json = std::move(reply.structured_json);
@@ -300,6 +450,7 @@ struct NativeToolExecutionHost::Impl {
              if(shared && shared->facet) (void)shared->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
            };
          }
+         attach_spill_rollback(out, std::move(spilled.spilled_path));
          cb(std::move(out));
        }) != 0) {
       delete job;
@@ -327,6 +478,7 @@ struct NativeToolExecutionHost::Impl {
 
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish) noexcept {
     if(!loop_) return Enqueue::closed;
+    if(snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot") { return schedule_deferred(std::move(finish), handle_read_snapshot(req)); }
     if(discovery_builtins_) {
       if(req.tool_name == "search_tools") return schedule_deferred(std::move(finish), handle_search_tools(req));
       if(req.tool_name == "man_tool") return schedule_deferred(std::move(finish), handle_man_tool(req));
@@ -350,7 +502,9 @@ struct NativeToolExecutionHost::Impl {
           auto outcome = found->second(forwarded);
           if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
             ok->result.value.name = req.tool_name; // keep outer model tool_name on ToolResult!
-            ok->result.value.content = clamp_inline_text(std::move(ok->result.value.content), max_inline_chars_);
+            auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
+            ok->result.value.content = std::move(spilled.text);
+            attach_spill_rollback(*ok, std::move(spilled.spilled_path));
           }
           return schedule_deferred(std::move(finish), std::move(outcome));
         }
@@ -371,7 +525,9 @@ struct NativeToolExecutionHost::Impl {
     if(auto found = native_handlers_.find(normalized); found != native_handlers_.end()) {
       auto outcome = found->second(req);
       if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
-        ok->result.value.content = clamp_inline_text(std::move(ok->result.value.content), max_inline_chars_);
+        auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
+        ok->result.value.content = std::move(spilled.text);
+        attach_spill_rollback(*ok, std::move(spilled.spilled_path));
       }
       return schedule_deferred(std::move(finish), std::move(outcome));
     }
@@ -391,6 +547,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
   impl->loop_ = loop;
   impl->max_inline_chars_ = options.max_inline_chars;
+  impl->snapshot_root_ = std::move(options.snapshot_root);
   impl->shared_facet_ = std::make_shared<SharedFacetState>();
   impl->shared_facet_->facet = std::move(options.facet);
 
@@ -442,15 +599,17 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   }
 
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
+  impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
+  auto add_if_absent = [&](ir::ToolDefinition def) {
+    bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
+    if(!exists) merged.provider_tools.push_back(std::move(def));
+  };
   if(impl->discovery_builtins_) {
-    auto add_if_absent = [&](ir::ToolDefinition def) {
-      bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
-      if(!exists) merged.provider_tools.push_back(std::move(def));
-    };
     add_if_absent(builtin_search_tools_def());
     add_if_absent(builtin_man_tool_def());
     add_if_absent(builtin_call_tool_def());
   }
+  if(impl->snapshot_reader_builtin_) { add_if_absent(builtin_read_snapshot_def()); }
 
   // Deterministic sorted order of provider_tools for prompt-cache prefix stability!
   std::sort(merged.provider_tools.begin(), merged.provider_tools.end(), [](auto const& a, auto const& b) { return a.name < b.name; });

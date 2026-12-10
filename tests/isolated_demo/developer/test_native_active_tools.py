@@ -242,7 +242,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         dumped = json.dumps(req)
         if r == 1:
             names = [t["function"]["name"] for t in req.get("tools", [])]
-            assert names == ["call_tool", "man_tool", "py_echo", "py_guarded", "search_tools"], names
+            assert names == ["call_tool", "man_tool", "py_echo", "py_guarded", "read_result_snapshot", "search_tools"], names
             return _tool_calls_reply("c1", [
                 ("call-echo", "py_echo", {"msg": "hello-portal"}),
                 ("call-guard", "py_guarded", {}),

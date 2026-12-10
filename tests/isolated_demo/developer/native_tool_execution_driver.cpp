@@ -39,7 +39,9 @@ template <class T, class V> T take(V value, std::source_location where = std::so
   check(std::holds_alternative<T>(value), where);
   return std::get<T>(std::move(value));
 }
-b::ColdRestoreInput descriptors() { return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {"openai_completion"}, ""}; }
+b::ColdRestoreInput descriptors(std::string shape = "openai_completion") {
+  return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {std::move(shape)}, ""};
+}
 const std::string kDigest(64, 'c');
 
 class LoopbackModelServer {
@@ -177,13 +179,13 @@ std::string completion_text(std::string const& id, std::string const& text) {
   return doc.dump();
 }
 
-m::MountInput make_mount(std::string const& dir, std::string url) {
+m::MountInput make_mount(std::string const& dir, std::string url, std::string const& shape = "openai_completion") {
   auto root = std::filesystem::path(dir);
-  return {(root / "pal_model_openai_completion.so").string(),
+  return {(root / ("pal_model_" + shape + ".so")).string(),
           "endpoint",
           "offline",
           std::move(url),
-          "openai_completion",
+          shape,
           "scope",
           "{}",
           "",
@@ -195,7 +197,7 @@ m::MountInput make_mount(std::string const& dir, std::string url) {
 
 std::uint64_t configure_owner(b::DialogueOwner& owner, m::MountInput config) {
   m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin"};
-  endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+  endpoint.replay_policy = m::replay::Policy{{config.shape, "endpoint", "offline"},
                                              endpoint.replay_origin,
                                              {},
                                              {},
@@ -259,31 +261,32 @@ struct Sink final : b::DialogueTextSink {
 };
 
 RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::string const& server_url,
-                     std::function<b::NativeToolHostOptions(std::thread::id)> build_options) {
+                     std::function<b::NativeToolHostOptions(std::thread::id)> build_options, std::string shape = "openai_completion") {
   RunOut out;
   Trace trace;
   b::DialogueTextEffects effects;
   struct Service final : n::LoopService {
     b::DialogueTextEffects& port;
     RunOut& out;
-    std::string root, lib_dir, url;
+    std::string root, lib_dir, url, shape;
     std::function<b::NativeToolHostOptions(std::thread::id)> build_options;
     b::DialogueClose closure;
 
-    Service(b::DialogueTextEffects& p, RunOut& o, std::string r, std::string l, std::string u, std::function<b::NativeToolHostOptions(std::thread::id)> fn)
-        : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), build_options(std::move(fn)) {}
+    Service(b::DialogueTextEffects& p, RunOut& o, std::string r, std::string l, std::string u, std::string s,
+            std::function<b::NativeToolHostOptions(std::thread::id)> fn)
+        : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), shape(std::move(s)), build_options(std::move(fn)) {}
 
     bool attach(uv_loop_s& loop) noexcept override {
       auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
       check(key.failure.ok() && key.key);
-      auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
+      auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(shape), 4);
       auto step = owner->start();
       while(auto* wait = std::get_if<b::DialogueWait>(&step)) {
         check(wait_fd(wait->fd) == 0);
         step = owner->advance(wait->ticket);
       }
       check(std::holds_alternative<b::DialogueStarted>(step));
-      auto generation = configure_owner(*owner, make_mount(lib_dir, url));
+      auto generation = configure_owner(*owner, make_mount(lib_dir, url, shape));
       m::HostGenerationPolicyQuery policy{
           "endpoint", kDigest, generation, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}}, {}, false, ""};
       ir::Policy surface_policy;
@@ -306,7 +309,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
       return true;
     }
     void shutdown() noexcept override { closure = port.detach(); }
-  } service(effects, out, root, lib_dir, server_url, std::move(build_options));
+  } service(effects, out, root, lib_dir, server_url, std::move(shape), std::move(build_options));
 
   auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
   check(resident->post(n::UserInput{"turn-1", std::string{"use native tools"}, "binding-1"}) == n::Enqueue::queued);
@@ -467,6 +470,177 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }
+
+void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_dir) {
+  auto dir = make_temp_dir("snapshot-spill");
+  auto snap_dir = (std::filesystem::path(dir) / "data/result-snapshots").string();
+  const std::string payload = "BEGIN-" + std::string(200, 'A') + "-SECRET_MIDDLE_TOKEN-" + std::string(200, 'Z') + "-END";
+  int round = 0;
+  std::string captured_id;
+  bool saw_secret_middle = false;
+  bool saw_traversal_rejected = false;
+
+  LoopbackModelServer server([&](std::string const& body) {
+    ++round;
+    if(round == 1) {
+      auto parsed = ir::parse_json(body);
+      check(std::holds_alternative<ir::Json>(parsed));
+      auto const& tools = std::get<ir::Json>(parsed)["tools"];
+      check(tools.is_array() && tools.size() == 2); // big_dump + read_result_snapshot
+      return completion_calls("sp-1", {{"cs1", "big_dump", "{}"}});
+    }
+    if(round == 2) {
+      auto key = body.find("snapshot_id=\\\"");
+      check(key != std::string::npos);
+      key += 14;
+      auto end = body.find("\\\"", key);
+      check(end != std::string::npos);
+      captured_id = body.substr(key, end - key);
+      check(captured_id.starts_with("nsnap-"));
+      check(body.find("SECRET_MIDDLE_TOKEN") == std::string::npos); // middle was spilled, not inline!
+      return completion_calls("sp-2", {{"cs2", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":195,"limit":40})"},
+                                       {"cs3", "read_result_snapshot", R"({"snapshot_id":"../etc/passwd"})"}});
+    }
+    saw_secret_middle = body.find("SECRET_MIDDLE_TOKEN") != std::string::npos;
+    saw_traversal_rejected = body.find("invalid_snapshot_id") != std::string::npos;
+    return completion_text("sp-3", "Read spilled token cleanly.");
+  });
+
+  auto out = run_with_host(lib_dir, dir, server.url(), [&](std::thread::id) {
+    b::NativeToolHostOptions opts;
+    opts.snapshot_root = snap_dir;
+    opts.max_inline_chars = 180;
+    ir::ToolDefinition dump_def{"big_dump", "Emit oversized payload", {{"type", "object"}}};
+    opts.native_tools.push_back({std::move(dump_def), "native:io.dump", "io", "Dump data", {"io"}, ex::Mode::direct, [payload](b::ToolCallRequest const& req) {
+                                   b::ToolCallResult r;
+                                   r.result.value.call_id = req.call_id;
+                                   r.result.value.name = req.tool_name;
+                                   r.result.value.content = payload;
+                                   r.result.value.ok = true;
+                                   r.result.value.status = "ok";
+                                   r.provider_id = "native.dump";
+                                   return b::ToolCallOutcome{std::move(r)};
+                                 }});
+    return opts;
+  });
+
+  check(round == 3 && !captured_id.empty() && saw_secret_middle && saw_traversal_rejected);
+  check(out.outbox.size() == 1 && out.outbox[0].text == "Read spilled token cleanly.");
+  auto restored = b::read_cold_restore(dir, descriptors());
+  check(restored.code == b::ColdRestoreCode::prepared && restored.memory);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+std::string shape_tool_call_reply(std::string const& shape) {
+  if(shape == "openai_completion") return completion_calls("c-1", {{"call_shape_1", "shape_echo", R"({"v":"ok"})"}});
+  if(shape == "openai_response") {
+    ir::Json doc = {
+        {"id", "resp-1"},
+        {"status", "completed"},
+        {"model", "offline"},
+        {"output",
+         ir::Json::array({{{"type", "function_call"}, {"id", "fc-1"}, {"call_id", "call_shape_1"}, {"name", "shape_echo"}, {"arguments", R"({"v":"ok"})"}}})},
+        {"usage", {{"input_tokens", 16}, {"output_tokens", 8}, {"total_tokens", 24}}}};
+    return doc.dump();
+  }
+  if(shape == "anthropic_messages") {
+    ir::Json doc = {{"id", "msg-1"},
+                    {"type", "message"},
+                    {"role", "assistant"},
+                    {"model", "offline"},
+                    {"content", ir::Json::array({{{"type", "tool_use"}, {"id", "call_shape_1"}, {"name", "shape_echo"}, {"input", {{"v", "ok"}}}}})},
+                    {"stop_reason", "tool_use"},
+                    {"usage", {{"input_tokens", 16}, {"output_tokens", 8}}}};
+    return doc.dump();
+  }
+  // gemini_interactions
+  ir::Json doc = {{"id", "int-1"},
+                  {"status", "requires_action"},
+                  {"steps", ir::Json::array({{{"type", "function_call"}, {"id", "call_shape_1"}, {"name", "shape_echo"}, {"arguments", {{"v", "ok"}}}}})},
+                  {"usage", {{"total_input_tokens", 16}, {"total_output_tokens", 8}}}};
+  return doc.dump();
+}
+
+std::string shape_final_text_reply(std::string const& shape, std::string const& text) {
+  if(shape == "openai_completion") return completion_text("c-2", text);
+  if(shape == "openai_response") {
+    ir::Json doc = {{"id", "resp-2"},
+                    {"status", "completed"},
+                    {"model", "offline"},
+                    {"output", ir::Json::array({{{"type", "message"},
+                                                 {"id", "m-2"},
+                                                 {"role", "assistant"},
+                                                 {"status", "completed"},
+                                                 {"content", ir::Json::array({{{"type", "output_text"}, {"text", text}}})}}})},
+                    {"usage", {{"input_tokens", 24}, {"output_tokens", 8}, {"total_tokens", 32}}}};
+    return doc.dump();
+  }
+  if(shape == "anthropic_messages") {
+    ir::Json doc = {{"id", "msg-2"},
+                    {"type", "message"},
+                    {"role", "assistant"},
+                    {"model", "offline"},
+                    {"content", ir::Json::array({{{"type", "text"}, {"text", text}}})},
+                    {"stop_reason", "end_turn"},
+                    {"usage", {{"input_tokens", 24}, {"output_tokens", 8}}}};
+    return doc.dump();
+  }
+  // gemini_interactions
+  ir::Json doc = {{"id", "int-2"},
+                  {"status", "completed"},
+                  {"steps", ir::Json::array({{{"type", "model_output"}, {"content", ir::Json::array({{{"type", "text"}, {"text", text}}})}}})},
+                  {"usage", {{"total_input_tokens", 24}, {"total_output_tokens", 8}}}};
+  return doc.dump();
+}
+
+void test_all_four_shapes_active_tool_roundtrip(std::string const& lib_dir) {
+  for(std::string const& shape : {"openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"}) {
+    auto dir = make_temp_dir("shape-" + shape);
+    int round = 0;
+    bool saw_tool_result = false;
+    LoopbackModelServer server([&](std::string const& body) {
+      ++round;
+      if(round == 1) {
+        check(body.find("shape_echo") != std::string::npos);
+        return shape_tool_call_reply(shape);
+      }
+      saw_tool_result = body.find("shape-ok:") != std::string::npos && body.find("call_shape_1") != std::string::npos;
+      return shape_final_text_reply(shape, "Shape " + shape + " tool roundtrip OK.");
+    });
+
+    auto out = run_with_host(
+        lib_dir, dir, server.url(),
+        [shape](std::thread::id) {
+          b::NativeToolHostOptions opts;
+          ir::ToolDefinition def{"shape_echo", "Echo across shapes", {{"type", "object"}, {"properties", {{"v", {{"type", "string"}}}}}}};
+          opts.native_tools.push_back(
+              {std::move(def), "native:shape.echo", "shape", "Shape echo", {"shape"}, ex::Mode::direct, [shape](b::ToolCallRequest const& req) {
+                 b::ToolCallResult r;
+                 r.result.value.call_id = req.call_id;
+                 r.result.value.name = req.tool_name;
+                 r.result.value.content = "shape-ok:" + shape + ":" + req.arguments["v"].get<std::string>();
+                 r.result.value.ok = true;
+                 r.result.value.status = "ok";
+                 r.provider_id = "native.shape";
+                 return b::ToolCallOutcome{std::move(r)};
+               }});
+          return opts;
+        },
+        shape);
+
+    if(round != 2 || !saw_tool_result || out.outbox.size() != 1) {
+      std::cerr << "shape failed: " << shape << " round=" << round << " saw=" << saw_tool_result << " diags=" << out.diagnostics.size() << "\n";
+      for(auto const& d : out.diagnostics) std::cerr << "  diag: " << d.diagnostic << "\n";
+    }
+    check(round == 2 && saw_tool_result);
+    check(out.outbox.size() == 1 && out.outbox[0].text == "Shape " + shape + " tool roundtrip OK.");
+    auto restored = b::read_cold_restore(dir, descriptors(shape));
+    check(restored.code == b::ColdRestoreCode::prepared && restored.memory);
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -474,6 +648,8 @@ int main(int argc, char** argv) {
   std::string lib_dir = argv[1];
   test_pure_native_discovery_and_execution(lib_dir);
   test_async_facet_worker_delivery_and_truncation(lib_dir);
-  std::cout << "native tool execution host passed (2/2)\n";
+  test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
+  test_all_four_shapes_active_tool_roundtrip(lib_dir);
+  std::cout << "native tool execution host passed (4/4 incl. 4 shapes + snapshot spill)\n";
   return 0;
 }

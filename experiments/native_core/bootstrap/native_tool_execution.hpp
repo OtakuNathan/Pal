@@ -24,6 +24,8 @@ struct NativeToolHostOptions {
   std::unique_ptr<ToolFacet> facet{};
   bool expose_discovery_builtins = false;
   std::size_t max_inline_chars = 65536;
+  std::string snapshot_root;
+  bool expose_snapshot_reader = false;
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {

@@ -318,3 +318,34 @@ def close_tool_facet(root: str) -> int:
         except Exception:
             ok = False
     return 0 if ok else 1
+
+
+def mount_callable_tools(
+    register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+    specs: list[tuple[FacetToolDescriptor, Callable[..., Any]]],
+) -> None:
+    """Adapt Pal plugin tool callables into typed Portal facet handlers.
+
+    Preserves each descriptor's canonical identity, schema, mode, and
+    requires_approval boundary without importing MainContext or LLMRuntime.
+    """
+    for descriptor, fn in specs:
+        def _wrap(func: Callable[..., Any] = fn, desc: FacetToolDescriptor = descriptor) -> FacetToolHandler:
+            def _handler(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
+                raw = func(args, ctx)
+                if isinstance(raw, FacetToolOutcome):
+                    return raw
+                if isinstance(raw, dict):
+                    ok = bool(raw.get("ok", True))
+                    content = raw.get("content")
+                    if not isinstance(content, str):
+                        content = json.dumps(raw, ensure_ascii=False)
+                    return FacetToolOutcome(
+                        ok=ok,
+                        content=content,
+                        structured=raw,
+                        provider_id=desc.provider_id,
+                    )
+                return FacetToolOutcome(ok=True, content=str(raw), provider_id=desc.provider_id)
+            return _handler
+        register(descriptor, _wrap())

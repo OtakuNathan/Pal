@@ -18758,5 +18758,42 @@ mounted active tools into `pal-native` without linking `libpython`:
   - Installed-language, Python-channel, and public-launch regressions:
     **97 passed, 0 failed**.
 
+### Native Snapshot Spilling (`read_result_snapshot`) and 4-Shape Active Tool Parity
+
+Completed production-grade active-tool output spilling and verified multi-round
+tool calling across all four compiled native model shape SOs:
+
+- Extended `NativeToolExecutionHost` (`bootstrap/native_tool_execution.{hpp,cpp}`)
+  with atomic oversized output spilling (`O_CREAT | O_EXCL`, `0600`) into
+  `<runtime_root>/data/result-snapshots/nsnap-*.txt`, preview layout via
+  `execution::output_geometry::spill(...)`, automatic unlink on L1 rollback
+  (`abort_delivery`), and pure-C++ built-in `read_result_snapshot` with strict
+  snapshot ID validation (rejecting path traversal such as `../etc/passwd`).
+- Wired `data/result-snapshots` in `CommonTextService` (`bootstrap/resident_bootstrap.cpp`)
+  when active tools are enabled with configured providers, and added
+  `mount_callable_tools` helper in `src/pal/execution/native_tool_facet.py`.
+- Expanded `tests/isolated_demo/developer/native_tool_execution_driver.cpp`
+  (`native_tool_execution_test`) to 4 scenarios covering:
+  1. Pure-native C++ discovery (`search_tools`, `man_tool`, `call_tool`) +
+     direct/indirect execution + cold restore.
+  2. Off-loop dedicated worker thread `ToolFacet` + delivery commit/ack +
+     `output_geometry::head_tail` truncation + unknown-alias refusal.
+  3. Oversized output snapshot spill + native `read_result_snapshot` slicing +
+     path-traversal rejection + cold restore.
+  4. Real multi-round Active Tool execution + cold restore across **all four**
+     compiled shape SOs: `pal_model_openai_completion.so`,
+     `pal_model_openai_response.so`, `pal_model_anthropic_messages.so`, and
+     `pal_model_gemini_interactions.so`.
+- Verification:
+  - Native CTest: **131/131 passed** in 0.45s.
+  - Unsuppressed Valgrind Memcheck on `native_tool_execution_driver`
+    (all 4 shapes + snapshot spill, 147,138 allocations): **4/4 passed**,
+    **0 errors**, **0 definitely/indirectly/possibly lost**.
+  - End-to-end `pal-native` active tools pytest (`test_native_active_tools.py`):
+    **3/3 passed** in 1.48s.
+  - `mypy --config-file mypy-contracts.ini src/pal/execution/native_tool_facet.py`:
+    **0 issues**.
+
+
 
 

@@ -1388,6 +1388,7 @@ public:
           return false;
         }
         tool_options.facet = std::move(scope.facet);
+        tool_options.snapshot_root = (std::filesystem::path(root_) / "data/result-snapshots").string();
         tool_retirement_ = std::move(scope.retirement);
       }
       auto created_tools = NativeToolExecutionHost::create(&loop, std::move(tool_options));
