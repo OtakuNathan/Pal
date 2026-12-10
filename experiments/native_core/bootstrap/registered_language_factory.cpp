@@ -23,9 +23,11 @@ std::optional<std::string> allocate_ticket() noexcept {
 class RegisteredFactory final : public ExternalChannelFactoryPort {
   std::vector<PythonProviderRegistration> registrations_;
   std::optional<LanguageHostAccess> ports_;
+  channel::CommandMenu menu_;
 
 public:
-  RegisteredFactory(std::vector<PythonProviderRegistration> value, LanguageHostAccess ports) : registrations_(std::move(value)), ports_(std::move(ports)) {}
+  RegisteredFactory(std::vector<PythonProviderRegistration> value, LanguageHostAccess ports, channel::CommandMenu menu)
+      : registrations_(std::move(value)), ports_(std::move(ports)), menu_(std::move(menu)) {}
   std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
     auto found = std::ranges::find_if(registrations_, [&](auto const& value) {
       return value.provider == declaration.provider && value.version == declaration.version &&
@@ -35,7 +37,7 @@ public:
     auto ticket = allocate_ticket();
     if(!ticket) return {};
     if(!ports_) return {};
-    auto port = (*ports_)->create(found->module, std::move(*ticket));
+    auto port = (*ports_)->create(found->module, std::move(*ticket), menu_);
     return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
   }
   bool retire(bool all_joined) noexcept override {
@@ -69,8 +71,8 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
   result.ports = std::move(ports);
   return result;
 }
-std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration> registrations,
-                                                                            LanguageHostAccess ports) noexcept {
-  return std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) RegisteredFactory(std::move(registrations), std::move(ports)));
+std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration> registrations, LanguageHostAccess ports,
+                                                                            channel::CommandMenu menu) noexcept {
+  return std::unique_ptr<ExternalChannelFactoryPort>(new(std::nothrow) RegisteredFactory(std::move(registrations), std::move(ports), std::move(menu)));
 }
 }

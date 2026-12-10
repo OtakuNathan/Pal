@@ -184,9 +184,9 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
 
 public:
   DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options) : image_(std::move(image)), options_(std::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept override {
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu) noexcept override {
     if(!initialize()) return {};
-    return ports_->create(std::move(module), std::move(ticket));
+    return ports_->create(std::move(module), std::move(ticket), std::move(menu));
   }
   std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};

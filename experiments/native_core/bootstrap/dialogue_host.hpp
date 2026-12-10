@@ -102,6 +102,7 @@ public:
   // ordinary reply has been independently published.
   [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
   [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner&);
+  [[nodiscard]] std::optional<channel::CommandMenu> cold_command_menu();
   [[nodiscard]] bool join_text_graph(std::uint64_t ticket, DialogueClose);
   // The retained human controller is reachable only through the exact
   // owner-loop graph loan; no second command registry is constructed.

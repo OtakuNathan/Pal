@@ -276,6 +276,7 @@ struct CommandDeclaration {
   std::string_view name, usage, description;
   std::array<std::string_view, 2> aliases{};
   HumanControlRoute ingress = HumanControlRoute::catalogue;
+  bool public_menu = true;
 };
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
@@ -316,8 +317,9 @@ constexpr std::array human_commands{
                        "Inspect or change persisted idle cache policy."},
     CommandDeclaration{Command::compact, CommandDomain::memory, "compact", "/compact [<timezone>]", "Compact conversation history."},
     CommandDeclaration{Command::reset, CommandDomain::memory, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
-    CommandDeclaration{Command::confirm, CommandDomain::model, "confirm", "/confirm", "Confirm the pending model-switch advice."},
-    CommandDeclaration{Command::quit, CommandDomain::resident, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit},
+    CommandDeclaration{
+        Command::confirm, CommandDomain::model, "confirm", "/confirm", "Confirm the pending model-switch advice.", {}, HumanControlRoute::catalogue, false},
+    CommandDeclaration{Command::quit, CommandDomain::resident, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit, false},
     CommandDeclaration{Command::memory_review,
                        CommandDomain::review,
                        "memory_review",
@@ -1141,11 +1143,22 @@ public:
         if(!alias.empty()) aliases.emplace_back(alias);
       auto kind = bound_command({execution::GateCode::ok, route.mount, route.slot});
       if(kind != declaration.command || route.name != declaration.name || route.aliases != aliases) return HumanFailed{HumanError::not_ready};
-      catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
+      catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description), declaration.public_menu});
       ++admitted;
     }
     if(admitted != snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
     return catalog;
+  }
+  std::optional<channel::CommandMenu> command_menu() {
+    if(!on_owner() || !generation_ || phase_.state() != S::Ready) return {};
+    auto observed = command_catalogue();
+    auto* catalogue = std::get_if<HumanCommandCatalog>(&observed);
+    if(!catalogue) return {};
+    channel::CommandMenu result;
+    result.entries.reserve(catalogue->commands.size());
+    for(auto& row : catalogue->commands)
+      if(row.public_menu) result.entries.push_back({std::move(row.name), std::move(row.description)});
+    return result;
   }
   HumanControlPlan classify_control(std::string text) const {
     if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
@@ -1669,6 +1682,7 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
 HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }
+std::optional<channel::CommandMenu> HumanDialogueSession::command_menu() { return impl_->command_menu(); }
 HumanResidentStep HumanDialogueSession::begin_resident_control(HumanLine line) { return impl_->begin_resident_control(std::move(line)); }
 HumanResidentStep HumanDialogueSession::begin_resident_hot_compact(m::budget::PaidHotCompact permit) {
   return impl_->begin_resident_hot_compact(std::move(permit));

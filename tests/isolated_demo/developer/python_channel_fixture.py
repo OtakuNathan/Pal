@@ -239,10 +239,10 @@ _registry = PhysicalProviderRegistry((PhysicalRegistration("fixture-provider", "
     sleep_notice=os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE", "").startswith("memory-notice")),))
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> int:
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu=()) -> int:
     from pathlib import Path
     _trace(PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket), "portal-open")
-    return _registry.open_queue(root, endpoint, kind, provider, version, ticket)
+    return _registry.open_queue(root, endpoint, kind, provider, version, ticket, command_menu)
 
 
 def take_input(ticket: str):

@@ -17,7 +17,7 @@ import sys
 import tomllib
 from types import ModuleType
 
-from pal.channel.native_physical_provider import PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
+from pal.channel.native_physical_provider import CommandMenu, PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
 from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt
 
 _MODULE = "pal.channel.native_installed_provider"
@@ -112,7 +112,7 @@ def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str
         raise
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> QueueOpening:
+def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = ()) -> QueueOpening:
     global _last_ticket
     digits = ticket.removeprefix("physical-")
     if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
@@ -137,7 +137,7 @@ def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str,
         # Keep even a failed attempted mount until its exact physical
         # cleanup receipt. The physical registry owns all actual instances.
         _attempts[ticket] = package
-        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket)
+        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket, command_menu)
     except Exception as error:
         logging.getLogger(__name__).error("Installed physical provider refused: %s", type(error).__name__)
         return -1

@@ -151,6 +151,23 @@ template <> struct py_backend::converter<gf::Reply> {
                      std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
   }
 };
+template <> struct py_backend::converter<c::CommandMenu> {
+  static PyObject* to(context_t& ctx, c::CommandMenu menu) {
+    auto* result = PyTuple_New(static_cast<Py_ssize_t>(menu.entries.size()));
+    if(!result) return nullptr;
+    for(std::size_t i = 0; i < menu.entries.size(); ++i) {
+      auto& row = menu.entries[i];
+      auto* item = Py_BuildValue("(NN)", Backend::converter<std::string>::to(ctx, std::move(row.name)),
+                                 Backend::converter<std::string>::to(ctx, std::move(row.description)));
+      if(!item) {
+        Py_DECREF(result);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(result, static_cast<Py_ssize_t>(i), item);
+    }
+    return result;
+  }
+};
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
@@ -355,6 +372,7 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
   return failure;
 }
 class PythonPort final : public HumanQueuePort {
+  channel::CommandMenu menu_;
   std::string module_, ticket_;
   Backend::context_t open_, input_, snapshot_, submit_, notice_, cache_, receipt_, close_;
   int fd_ = -1;
@@ -373,7 +391,8 @@ class PythonPort final : public HumanQueuePort {
   }
 
 public:
-  explicit PythonPort(std::string module, std::string ticket) : module_(std::move(module)), ticket_(std::move(ticket)) {}
+  explicit PythonPort(std::string module, std::string ticket, channel::CommandMenu menu)
+      : menu_(std::move(menu)), module_(std::move(module)), ticket_(std::move(ticket)) {}
   ~PythonPort() override {
     if(attempted_ || contexts_live_) (void)close();
   }
@@ -389,7 +408,7 @@ public:
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
       attempted_ = true;
       auto receipt = portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
-                                             std::move(value.version), ticket_);
+                                             std::move(value.version), ticket_, std::move(menu_));
       fd_ = receipt.fd;
       interactive_ = receipt.interactive;
       sleep_notice_ = receipt.sleep_notice;
@@ -643,9 +662,9 @@ class PythonLanguagePorts final : public LanguagePortFactory {
 
 public:
   explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options) : options_(std::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept override {
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu) noexcept override {
     if(!initialize()) return {};
-    return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket)));
+    return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket), std::move(menu)));
   }
   std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};

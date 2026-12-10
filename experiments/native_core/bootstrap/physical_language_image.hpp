@@ -19,7 +19,7 @@ struct EmbeddingScope {
 };
 class LanguagePortFactory {
 public:
-  virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket) noexcept = 0;
+  virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu = {}) noexcept = 0;
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
@@ -29,7 +29,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 21;
+inline constexpr std::uint32_t physical_language_abi = 22;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;
@@ -59,5 +59,6 @@ using LanguageFactory = std::variant<LanguageComposition, LanguageRegistryCode>;
 LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration>, std::unique_ptr<LanguagePortFactory>,
                                                  std::vector<ReviewProviderRegistration> = {}) noexcept;
 using LanguageHostAccess = lease::access::exclusive_access<LanguagePortFactory>;
-std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess) noexcept;
+std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess,
+                                                                            channel::CommandMenu) noexcept;
 }

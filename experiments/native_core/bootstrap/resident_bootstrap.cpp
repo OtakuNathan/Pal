@@ -1303,7 +1303,13 @@ public:
       }
     }
     if(language_ && !language_->registrations.empty()) {
-      external_factory_.port = make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports));
+      auto menu = host_->cold_command_menu();
+      if(!menu) {
+        report({{"event", "error"}, {"stage", "native_control_catalogue"}});
+        return false;
+      }
+      external_factory_.port =
+          make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports), std::move(*menu));
       if(!external_factory_.port) return false;
     }
     channel::ConfiguredChannelPlan declarations;

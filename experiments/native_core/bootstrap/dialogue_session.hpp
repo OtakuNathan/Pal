@@ -4,6 +4,7 @@
 #include "dialogue.hpp"
 #include "dialogue_effects.hpp"
 #include "configuration_query.hpp"
+#include "../channel/command_menu.hpp"
 #include "plugin_inventory.hpp"
 #include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
@@ -52,6 +53,7 @@ struct HumanLogState {
 };
 struct HumanCommandInfo {
   std::string name, usage, description;
+  bool public_menu = true;
 };
 struct HumanCommandCatalog {
   std::vector<HumanCommandInfo> commands;
@@ -325,6 +327,7 @@ public:
   [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
   [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
   [[nodiscard]] HumanControlPlan classify_control(std::string) const;
+  [[nodiscard]] std::optional<channel::CommandMenu> command_menu();
   [[nodiscard]] HumanResidentStep begin_resident_control(HumanLine);
   [[nodiscard]] HumanResidentStep begin_resident_hot_compact(model::budget::PaidHotCompact);
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);

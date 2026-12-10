@@ -191,3 +191,15 @@ the selected token; it never constructs an endpoint request or slash
 command. Menus are scoped, one-use, generation-bound and expire after
 60 seconds. A stale, wrong-scope or replayed choice is refused. A provider
 without this capability retains the complete existing text view.
+
+
+### Native slash-command menu (0.3.13)
+
+The installed Native provider receives the owning Control route
+catalogue through its physical mount binding. It publishes exactly
+those public names and descriptions using the existing Telegram SDK
+menu presenter after the paired transport starts. The provider does
+not reconstruct a command registry, add private confirmation/quit
+entries, or send a catalogue to the model. A failed optional Telegram
+menu publication is recorded in the existing provider status and log;
+the authenticated input transport continues.

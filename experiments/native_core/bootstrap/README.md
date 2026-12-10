@@ -2728,6 +2728,23 @@ The explicit fixture registry mode retains its original fixed roster.
 
 ### Native human control presentation
 
+The exact cold Native Control roster also supplies the physical provider
+command menu. The same route snapshot validation used by `/control`
+produces an owning name/description catalogue, excluding the private
+confirmation and session-quit routes. Only mounted domain rows enter
+it; aliases remain callable but are not duplicated as menu entries.
+The catalogue crosses the physical mount Portal contract once, through
+the language image ABI 22, as detached presentation data. A provider
+has no control dispatch authority through this data. The installed
+registry validates the bounded immutable tuple and does not substitute
+or truncate a malformed catalogue. Telegram 0.3.13 publishes the
+catalogue to its existing SDK command menu after successful pairing
+and polling startup. Its existing provider-side diagnostic handles an
+unconfirmed menu update (optional presentation, not failure of the
+already authenticated input transport). No generic hot plugin control
+publication or interactive control-panel buttons are claimed by this
+cold command-menu projection.
+
 The resident publishes a detached `ControlText` frame for the model
 catalogue, thinking levels, model-switch advice and settlement, control
 catalogue, prompt logging and activity/usage status. The only producer

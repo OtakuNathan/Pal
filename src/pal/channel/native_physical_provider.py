@@ -22,6 +22,7 @@ from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 
 logger = logging.getLogger(__name__)
 IngressOffer = Callable[[ChannelEnvelope, str, NativeBody], bool]
+CommandMenu = tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,7 @@ class PhysicalBinding:
     provider: str
     version: str
     ticket: str
+    command_menu: CommandMenu = ()
 
 
 class PhysicalProvider(Protocol):
@@ -221,7 +223,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str) -> QueueOpening:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = ()) -> QueueOpening:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -239,7 +241,17 @@ class PhysicalProviderRegistry:
             or registration is None or registration.version != version or kind not in registration.kinds
         ):
             return -1
-        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket)
+        # Detached display data, never a command parser or authority. Reject
+        # an invalid catalogue instead of truncating or substituting one.
+        if (not isinstance(command_menu, tuple) or len(command_menu) > 100
+                or any(not isinstance(row, tuple) or len(row) != 2
+                       or not isinstance(row[0], str) or not 1 <= len(row[0]) <= 32
+                       or not row[0].isascii() or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in row[0])
+                       or not isinstance(row[1], str) or not 1 <= len(row[1]) <= 256 or row[1] != row[1].strip()
+                       or "\0" in row[1] for row in command_menu)
+                or len({row[0] for row in command_menu}) != len(command_menu)):
+            return -1
+        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu)

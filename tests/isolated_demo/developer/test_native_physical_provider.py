@@ -605,3 +605,34 @@ def test_fixed_hot_compact_result_never_replays_to_replacement_route():
                 queue.close()
 
     asyncio.run(scenario())
+
+
+def test_physical_provider_command_menu_is_exact_detached_mount_data(tmp_path):
+    observed = []
+
+    class Provider:
+        def __init__(self, binding, offer):
+            observed.append(binding.command_menu)
+
+        async def start(self):
+            pass
+
+        async def quiesce(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    registry = PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), Provider),))
+    menu = (("control", "Human control help"), ("status", "Status"))
+    for i, bad in enumerate((
+        (("control", "a"), ("control", "b")), (("not/command", "a"),),
+        (("status", ""),), (("status", "bad\0description"),),
+    ), 1):
+        ticket = f"physical-{i}"
+        assert registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket, bad) < 0
+        assert registry.close_queue(ticket) == 0
+    assert observed == []
+    assert registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", "physical-5", menu) >= 0
+    assert observed == [menu]
+    assert registry.close_queue("physical-5") == 0

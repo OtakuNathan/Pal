@@ -16499,3 +16499,50 @@ No production activation or external traffic; the source release gate
 still refuses 18 legacy construction/effect sites. This is a passive
 configuration observation, not generic extension execution or whole
 production graph parity.
+
+### Actual Native Control catalogue at the physical channel mount
+
+The independent resident now observes the exact committed native route
+catalogue before transferring its owning text graph. Both the human
+`/control` diagnostic and physical public command menu derive from the
+same checked command declaration/mount/alias snapshot. Private
+confirmation and quit commands are excluded from the public menu only;
+the existing human command admission remains unchanged. Unmounted
+domain commands are absent, rather than inferred by the language edge.
+
+The detached name/description values travel through the registered
+physical factory and the typed Portal opening contract (physical image
+ABI 22) into the immutable provider binding. Invalid/duplicate rows
+are refused. Telegram 0.3.13 publishes this exact menu through its
+existing SDK presenter after authenticated startup; optional menu
+publication failure is recorded and does not falsely indicate a
+transport failure. No command payload, handler, model route, or
+provider metadata reaches the model. No new state machine or
+authorization route is introduced.
+
+Actual installed and explicit-registry fixtures check exact command
+names against mounted domains, optional cache-control presence, private
+route omission, description parity with the actual /control output,
+physical startup failure, and optional menu update failure with normal
+dialogue continuing. Direct provider fixtures check invalid/duplicate
+menu data and exact detached binding. Checked Release build, 10
+initial Telegram regressions, 120 physical-provider/installed-language
+regressions, 11 model/reset/cache physical regressions, seven focused
+Dialogue cases, 27 legacy provider regressions, four native CTests,
+domain mypy (132 files), formal inventory and the generated module
+roster relation plus two positive TLC models and three expected
+mutants all passed. The actual direct Native control Memcheck run
+freed all blocks with zero errors. The installed Telegram model-control
+fixture passed under unsuppressed Memcheck: three standard FDs,
+zero indirect loss and no invalid access; its 240 definite and 1,584
+possible bytes in six contexts match the prior independently recorded
+installed Reset run in sizes and first nine stack frames. No
+whole-process zero-leak claim or new suppression. The private wheel
+0.3.13 passed artifact inspection and contains the exact source and
+manifest.
+
+Evidence: `build/native-resident-cutover-direct/control-menu-evidence/`.
+This closes the cold physical command-menu projection, not generic
+hot plugin control publication, interactive control-panel buttons or
+the complete native execution/extension graph. Source gate still
+refuses 18 legacy sites. No production traffic, activation or push.

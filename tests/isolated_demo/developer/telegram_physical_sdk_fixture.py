@@ -56,6 +56,14 @@ class Bot:
         self.app = app
         self.next_message = 1000
 
+    async def set_my_commands(self, *, commands):
+        _event("telegram_command_menu", commands=[{"command": item.command, "description": item.description} for item in commands])
+        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "command-menu-failure":
+            raise OSError("offline menu update failed")
+
+    async def set_chat_menu_button(self, *, menu_button):
+        _event("telegram_command_menu_button")
+
     async def send_message(self, **kwargs):
         assert kwargs["chat_id"] == 100
         markup = kwargs.pop("reply_markup", None)

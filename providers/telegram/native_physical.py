@@ -24,7 +24,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.12"
+_VERSION = "0.3.13"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -225,6 +225,7 @@ class TelegramPhysical(NativeEndpointAdapter):
         # not a new bot installation. Preserve the existing SDK backlog.
         endpoint.drop_pending_updates_on_start = False
         self._telegram = endpoint
+        self._command_menu = binding.command_menu
         self._partial: dict[tuple[str, str, str, str], str] = {}
         super().__init__(binding, endpoint, offer, self._project, self._present)
 
@@ -236,6 +237,14 @@ class TelegramPhysical(NativeEndpointAdapter):
         await super().start()
         if not self._telegram._authorized or not self._telegram._polling_running:
             raise _rejected("telegram_startup_failed")
+        if self._command_menu:
+            # Only the exact Native Control snapshot supplies this menu.
+            # The legacy SDK presenter records provider-side failures;
+            # menu cosmetics are not a second channel admission condition.
+            await self._telegram._apply_control_catalog_async(
+                {"commands": [{"command": name, "description": description}
+                              for name, description in self._command_menu]}
+            )
 
     async def _present(self, handle: ResponseHandle, frames: tuple[NativeFrame, ...], kind: str) -> None:
         target = handle.reply_target

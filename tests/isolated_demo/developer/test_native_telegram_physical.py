@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.12"
+VERSION = "0.3.13"
 
 
 def _endpoint_row(db):
@@ -71,7 +71,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
         raise AssertionError((error.stdout, error.stderr)) from error
 
 
-@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "image", "image-no-vision", "attachment-refused"])
+@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "command-menu-failure", "image", "image-no-vision", "attachment-refused"])
 def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     root = tmp_path / "runtime"
     url, seen = provider
@@ -82,12 +82,29 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
             connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
     result = _installed_run(tmp_path, root, mode, derived=mode == "derived")
     messages = [json.loads(line) for line in result.stdout.splitlines()]
+    menu = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
+    menu_button = [item for item in messages if item["event"] == "telegram_command_menu_button"]
     if mode == "startup-failure":
+        assert not menu and not menu_button
         assert result.returncode == 1 and not seen, (messages, result.stderr)
         assert not any(item["event"] == "ready" for item in messages)
     else:
         ready = next(item for item in messages if item["event"] == "ready")
         assert ready["channel_endpoints"] == ["telegram-fixture"]
+        assert len(menu) == 1
+        # The diagnostic registry composition includes its configured
+        # cache control; installed declaration mode does not mount it
+        # unless the actual plugin is installed and enabled.
+        expected = ["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
+                    "log", "think"]
+        if mode != "derived":
+            expected.append("cache_policy")
+        expected += ["compact", "reset", "memory_review"]
+        assert [row["command"] for row in menu[0]] == expected
+        assert all(row["description"] for row in menu[0])
+        assert len(menu_button) == (0 if mode == "command-menu-failure" else 1)
+        if mode == "command-menu-failure":
+            assert "telegram control command menu update failed" in result.stderr
         if mode in ("image-no-vision", "attachment-refused"):
             assert not seen
         else:
@@ -143,6 +160,14 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     sends = [item["text"].replace("\\", "") for item in messages if item["event"] == "telegram_send"]
     assert len(sends) == 11, sends
     assert "/model" in sends[0] and "/think [<level>]" in sends[0] and "/btw <question>" in sends[0]
+    menu, = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
+    assert {row["command"] for row in menu} == {
+        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
+        "log", "think", "compact", "reset", "memory_review",
+    }
+    for row in menu:
+        assert "/" + row["command"] in sends[0] and row["description"] in sends[0]
+    assert not any(row["command"] in {"confirm", "quit", "cache_policy"} for row in menu)
     assert "fixture-offline" in sends[1] and "mirror-offline" in sends[1] and "[active]" in sends[1]
     assert "/model <endpoint> <effort>" in sends[1]
     assert "off, low, high" in sends[2]
@@ -585,6 +610,8 @@ def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
             connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("cache_policy_mode", "keep-alive", "fixture"))
     result = _installed_run(tmp_path, root, mode, derived=True)
     events = [json.loads(line) for line in result.stdout.splitlines()]
+    menu, = [item["commands"] for item in events if item["event"] == "telegram_command_menu"]
+    assert any(row["command"] == "cache_policy" for row in menu)
     if mode.endswith("unknown"):
         assert result.returncode != 0
         assert any(e["event"] == "cache_reminder_diagnostic" and "withdrawal unconfirmed" in e["diagnostic"] for e in events)

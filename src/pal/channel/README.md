@@ -255,6 +255,11 @@ This facade is not yet installed by the production provider manager.
 provider-local effects for that boundary. Native passes an exact,
 non-reused physical mount ticket; the registry retains only that
 instance's resources and never acts as a core/plugin lifecycle owner.
+The cold physical binding also carries the exact Native Control public
+command-menu projection, as a detached immutable tuple of names and
+descriptions. The provider may render this menu, but never interprets
+it as command authority. Duplicate or malformed rows are refused rather
+than being independently normalized or filtered.
 A provider explicitly supplies its normalized actor/body projection and
 actual async physical render callback. The provider-owned event loop
 executes startup, presentation, quiesce and stop on one lane. The Native

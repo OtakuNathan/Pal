@@ -299,6 +299,10 @@ HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait w
   if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
   return human_text_result(joiner.finish_side_with_configuration(*impl_->owner, DialogueStep(std::move(wait)), *this));
 }
+std::optional<channel::CommandMenu> HumanDialogueHost::cold_command_menu() {
+  if(!impl_->admitted()) return {};
+  return impl_->human->command_menu();
+}
 HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner& joiner) {
   if(!impl_->admitted() || impl_->text_loan || impl_->text_close || impl_->human->consuming() || impl_->configuration_routes->can_close())
     return HumanFailed{HumanError::not_ready};

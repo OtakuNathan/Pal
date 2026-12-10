@@ -92,8 +92,8 @@ _registry = PhysicalProviderRegistry((
 ))
 
 
-def open_queue(root, endpoint, kind, provider, version, ticket):
-    return _registry.open_queue(root, endpoint, kind, provider, version, ticket)
+def open_queue(root, endpoint, kind, provider, version, ticket, command_menu=()):
+    return _registry.open_queue(root, endpoint, kind, provider, version, ticket, command_menu)
 
 
 def take_input(ticket):
