@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 
 from pal.foundation import utc_now
 from pal.llm.endpoint_spec import LLMEndpointSpec, merge_endpoint_spec_payload
@@ -140,17 +141,27 @@ class RuntimeSettingSnapshot(PortableSettingsSnapshots):
 
     source: RuntimeSettingRepository
     endpoint_ids: tuple[str, ...] = ()
+    initial_values: Mapping[str, str | None] | None = field(default=None, repr=False)
     _values: dict[str, str | None] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
-        self.refresh()
+        if self.initial_values is None:
+            self.refresh()
+        else:
+            keys = set(self._snapshot_keys())
+            if set(self.initial_values) != keys:
+                raise ValueError("role model settings capture key mismatch")
+            self._values = dict(self.initial_values)
+            self.initial_values = None
 
-    def refresh(self) -> None:
-        keys = [
+    def _snapshot_keys(self) -> list[str]:
+        return [
             ACTIVE_LLM_ENDPOINT_SETTING_KEY,
             *(_think_level_setting_key(item) for item in self.endpoint_ids),
         ]
-        self._values = {key: self.source.get(key) for key in keys}
+
+    def refresh(self) -> None:
+        self._values = {key: self.source.get(key) for key in self._snapshot_keys()}
 
     def selection_transaction(self):
         from contextlib import contextmanager

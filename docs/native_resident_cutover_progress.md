@@ -17196,3 +17196,43 @@ network access was added. This is the existing plugin's actual
 retirement data owner, not a new native channel attachment ingestion
 or a complete standalone production graph. The original source gate
 remains refused at 18 legacy construction/effect sites.
+
+### Selected Bunshin role captures Model catalogue and settings natively
+
+The selected role now cold-binds a version-1 immutable Native reader to its
+exact configured read-only database. Schema admission prepares the fixed
+catalogue/settings statements without materializing a preliminary inventory.
+The actual capture reads the enabled catalogue, active selection and all
+its effort settings in one SQLite read transaction using the existing
+Native Model catalogue columns and settings readers. There is no model
+host, credential or provider transport attached to this data owner.
+The language facade decodes the same open-ended catalogue JSON and validates
+detached immutable LLMEndpointSpec values, rather than reconstructing
+Peewee endpoint instances. Role-specific output cap projection preserves the
+immutable Native spec and the portable role's behavior.
+
+The actual selected role runtime cold factory admits the Model reader
+before constructing the shared read-only database and passes its captured
+catalogue/settings to the existing role LLM facade. The resolver does not
+re-read even an empty capture; explicit catalogue refresh and subsequent
+noncaptured settings reads go to the fixed Native reader. Existing local
+role settings snapshots and their writes remain private. The explicit
+legacy role retains the old repository. Missing contract/schema refuses
+without initializing a runtime or creating a database. No provider
+submission, tool execution, credential read or network change is made.
+
+33 focused Native Model/role/Artifact cases passed, including exact
+catalogue/settings parity, concurrent single-snapshot observation, native
+cold startup refusal, initial capture isolation after an external edit,
+empty catalogue and legacy ORM/transport forbidden during actual role LLM
+composition. Three focused portable role output-budget tests, 22
+architecture checks, mypy (142 files), formal inventory and direct
+exception-disabled Model settings CTest passed. The final Portal image
+built; direct Valgrind reported zero errors, all heap blocks freed and
+three standard FDs. Evidence:
+build/native-resident-cutover-direct/role-model-read-evidence/.
+
+This is actual selected role Model data ownership, not retirement of the
+remaining Python LLMRuntime or an independent Bunshin execution graph.
+The original production source gate still refuses 18 construction/effect
+sites. No activation, push or real provider traffic.

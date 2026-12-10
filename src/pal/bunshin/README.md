@@ -47,6 +47,16 @@ The repository has no write commands and does not open attachment paths.
 A missing contract or invalid database schema refuses construction. This is
 not a migration of attachment ingestion, protection or processing.
 
+Selected Native Manager-proxy roles also cold-bind the exact read-only Model
+data contract. One SQLite transaction observes the enabled endpoint catalogue
+and its active/effort settings. The role uses detached validated immutable
+endpoint specs, applies its existing per-role output budget override and
+initializes its local settings snapshot from that receipt. An empty catalogue
+is a real observation, not a trigger for a second read. Explicit later
+catalogue refresh and unmemoized settings reads use the native read-only
+owner. The existing role-local settings mutations remain local; this owner
+does not initiate model requests, read credentials or change host settings.
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the

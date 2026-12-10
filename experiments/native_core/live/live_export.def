@@ -1991,6 +1991,22 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CLASS(pal_live, RoleModelRead)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_read::Capture)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(catalog)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::Inventory, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(setting)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CALLABLE_GROUP(compile_model_retry_policy)
     DECL_CALLABLE(::pal::native_v1::model::retry::Decision, ::pal::native_v1::model::retry::Input)
 END_CALLABLE_GROUP

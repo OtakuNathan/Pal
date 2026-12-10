@@ -1,4 +1,4 @@
-#include "settings_store.hpp"
+#include "role_model_read.hpp"
 #include <unistd.h>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Settings store must compile without exceptions
@@ -99,6 +99,18 @@ int main() {
                   "2000,NULL,'[\"off\"]','off',1,1,0,'[]','[]',1,0,'{}',NULL);",
                   nullptr, nullptr, nullptr) != SQLITE_OK)
     return 14;
+  namespace role = pal::native_v1::model::role_read;
+  if(!store.write({{Kind::effort, "openai-a"}, "off", "fixture"})) return 45;
+  const role::Owner role_data(1, filename);
+  if(!role_data.status()) return 46;
+  auto captured = role_data.capture();
+  if(!captured.catalogue || !captured.settings.storage || captured.catalogue.rows.size() != 1 || captured.catalogue.rows[0].endpoint_id != "openai-a" ||
+     !captured.settings.previous.empty() || captured.settings.current.size() != 2 || captured.settings.current[0].key != "active_llm_endpoint_id" ||
+     captured.settings.current[0].value != store.read({{Kind::active, ""}}).value || captured.settings.current[1].key != "think_level:openai-a" ||
+     captured.settings.current[1].value != "off")
+    return 47;
+  if(role_data.catalog(false).rows.size() != 2 || role_data.setting("think_level:openai-a").value != "off" || role_data.setting("missing-role-fixture").value)
+    return 48;
   auto enabled = store.catalog({true});
   if(!enabled || enabled.rows.size() != 1 || enabled.rows[0].endpoint_id != "openai-a" || enabled.rows[0].context_window ||
      enabled.rows[0].max_output_tokens != 1000)

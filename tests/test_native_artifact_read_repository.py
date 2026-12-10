@@ -10,13 +10,14 @@ from pal.artifact.models import ArtifactHotStateModel, ArtifactRecordModel, Arti
 from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository
 from pal.artifact.repository import ArtifactRepository
 from pal.foundation import PalV2Database
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 @pytest.fixture
 def fixture_db(tmp_path):
     db = PalV2Database(tmp_path / "artifact.sqlite3")
-    db.initialize([ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel])
+    db.initialize([ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel, LLMEndpointModel, PalRuntimeSettingModel])
     try:
         yield db
     finally:
@@ -153,3 +154,20 @@ def test_existing_read_only_manager_preserves_scope_and_ttl(native_module, fixtu
         with pytest.raises(KeyError, match="artifact_not_found"):
             native_manager.info("owned", "another-scope")
     assert old.get_hot_state(hot.hot_id) == hot
+
+
+def test_selected_role_missing_model_read_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
+    from contextlib import ExitStack
+    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
+    from pal.bunshin.runner_components import runtime_build
+
+    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
+    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr(native_module, "ROLE_MODEL_READ_ENABLED", 0)
+    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
+    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native role model configuration contract unavailable"):
+        runtime_build._build_role_runtime(
+            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
+            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
+            cleanup=cleanup)

@@ -63,6 +63,7 @@
 #include "persistence_binding.hpp"
 #ifdef PAL_NATIVE_MODEL_SERVICE
 #include "model_host_binding.hpp"
+#include "role_model_read_binding.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
@@ -1086,6 +1087,7 @@ namespace portal::pal_live {
 #include "model_host_converters.hpp"
 #include "model_settings_converters.hpp"
 #include "endpoint_catalog_converters.hpp"
+#include "role_model_read_converters.hpp"
 #include "model_usage_converters.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1722,9 +1724,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_prepare_replay_policy(*state->context, module, portal::pal_live::prepare_replay_policy);
     portal::export_prepare_model_mount(*state->context, module, portal::pal_live::prepare_model_mount);
     portal::exports::ModelHost::register_all(*state->context, module);
+    portal::exports::RoleModelRead::register_all(*state->context, module);
+    constexpr int role_model_read_version = ::pal::native_v1::model::role_read::contract_version;
     constexpr int model_enabled = 1;
 #else
     constexpr int model_enabled = 0;
+    constexpr int role_model_read_version = 0;
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
@@ -1836,6 +1841,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_MODEL_READ_ENABLED", role_model_read_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||

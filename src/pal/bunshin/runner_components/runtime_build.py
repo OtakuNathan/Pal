@@ -18,6 +18,7 @@ from pal.foundation.workers import join_owned_task
 from pal.llm import LLMEndpointRepository, LLMRuntime, LLMCredentialResolver, RuntimeSettingRepository, build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.repository import RuntimeSettingSnapshot
+from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.secret_store import EncryptedFileSecretStore
 from pal.lsp import build_lsp_plugin
 from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, BUNSHIN_NATIVE_MODEL_RPC_ENV
@@ -27,6 +28,7 @@ from pal.skill.repository import ReadOnlySkillRepository
 from pal.bunshin.llm_transport import ManagerProxyTransport
 from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+from pal.bunshin.native_role_model_data import NativeRoleModelData, RoleModelCapture
 from pal.bunshin.web_broker import BunshinBrokerWebClient
 from pal.plugins.l3 import register_with_core as register_l3_with_core
 from pal.web_fetch import BrowserServiceManager, WebFetchService, register_with_core as register_web_fetch_with_core
@@ -81,9 +83,13 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     read_only_database = llm_authority == "manager_proxy"
     configured_db_path = str(os.environ.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or "").strip()
     database_path = Path(configured_db_path) if configured_db_path else Path(runtime_root) / "pal.sqlite3"
+    native_role_model: NativeRoleModelData | None = None
+    role_model_capture: RoleModelCapture | None = None
     if native_extension is not None:
         from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository
         artifact_repository: ArtifactRepository = NativeReadOnlyArtifactRepository(native_extension, database_path)
+        native_role_model = NativeRoleModelData(native_extension, database_path)
+        role_model_capture = native_role_model.capture()
     else:
         artifact_repository = ArtifactRepository()
     database = PalV2Database(
@@ -92,14 +98,14 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     )
     cleanup.callback(database.close)
     database.initialize(ALL_MODELS)
-    llm_repository = LLMEndpointRepository()
+    llm_repository = (native_role_model.endpoint_repository if native_role_model is not None else LLMEndpointRepository())
     web_search_repository = WebSearchProviderRepository()
     if not read_only_database:
         if not llm_repository.list_enabled():
             llm_repository.ensure_defaults(DEFAULT_LLM_ENDPOINTS)
         if not web_search_repository.list_all():
             web_search_repository.ensure_defaults(DEFAULT_WEB_SEARCH_PROVIDERS)
-    settings = RuntimeSettingRepository()
+    settings = (native_role_model.settings_repository if native_role_model is not None else RuntimeSettingRepository())
     if not read_only_database:
         settings.ensure_defaults()
         if settings.get("active_web_search_provider_id") is None:
@@ -129,7 +135,7 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     )
     llm_runtime = build_role_llm(llm_authority=llm_authority, runtime_root=runtime_root, run_id=run_id,
                                  llm_repository=llm_repository, settings=settings, config=config,
-                                 max_output_tokens_override=max_output_tokens_override)
+                                 max_output_tokens_override=max_output_tokens_override, role_model_capture=role_model_capture)
     if llm_runtime is not None:
         cleanup.callback(llm_runtime.close)
     register_execution_with_core(context)
@@ -215,18 +221,21 @@ async def _bunshin_noop_failure_handler(*args: Any, **kwargs: Any) -> _BunshinFa
 
 def build_role_llm(
     *, llm_authority: Literal["manager_proxy", "host", "none"], runtime_root: Path, run_id: str,
-    llm_repository: LLMEndpointRepository, settings: RuntimeSettingRepository, config: RuntimeConfig,
+    llm_repository: LLMEndpointRepository | NativeLLMEndpointRepository, settings: RuntimeSettingRepository, config: RuntimeConfig,
     max_output_tokens_override: int | None = None,
+    role_model_capture: RoleModelCapture | None = None,
 ) -> LLMRuntime | None:
     if llm_authority == "manager_proxy":
         endpoint_resolver = BunshinEndpointResolver(
             repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
+            initial_capture=role_model_capture.endpoints if role_model_capture is not None else None,
         )
         local_settings = RuntimeSettingSnapshot(
             settings,
             endpoint_ids=tuple(
                 endpoint.endpoint_id for endpoint in endpoint_resolver.endpoints
             ),
+            initial_values=role_model_capture.settings if role_model_capture is not None else None,
         )
         llm_runtime = LLMRuntime(
             endpoint_resolver=endpoint_resolver,
