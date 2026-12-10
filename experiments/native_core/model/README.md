@@ -2032,3 +2032,17 @@ continuation settings remain admissible on other shapes where they do
 not request an unsupported strategy; the route policy still rejects
 unavailable native Compact operations. Non-strict portable comparison
 behavior is unchanged.
+
+### Cold binding of the remaining model data declarations
+
+The selected composition checks model binding policy, switch advice, cache
+lifetime and anchor-source contracts, budget planning and count receipt
+versions, and immutable mount pin support through NativeModelDataContract
+before the mutable Memory startup. The actual value compiler callables
+(effort resolution, mount preparation, count settlement and anchor range/
+read/identity operations) are retained by the admitted contract. Native
+Host construction consumes that contract; it does not re-probe these
+module attributes. Its bound-owner method validation additionally checks
+the catalogue, policy, cache and budget data methods and joins the
+constructed lane on refusal. This is admission of the existing data
+surface, not a change to the model/transport or execution lifecycle.

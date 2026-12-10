@@ -27,6 +27,18 @@ from tests.test_native_model_settings import prepare_database, rows
     ("MODEL_MOUNT_OPTIONS_ENABLED", 0, "model data contract unavailable: mount_options"),
     ("MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0, "model data contract unavailable: endpoint_catalog_revision"),
     ("MODEL_USAGE_LEDGER_ENABLED", 0, "model data contract unavailable: usage_ledger"),
+    ("MODEL_BINDING_POLICY_ENABLED", 0, "model data contract unavailable: binding_policy"),
+    ("MODEL_SWITCH_ASSESSMENT_ENABLED", 0, "model data contract unavailable: switch_assessment"),
+    ("MODEL_ANCHOR_SOURCE_ENABLED", 0, "model data contract unavailable: anchor_source"),
+    ("MODEL_CACHE_LIFETIME_ENABLED", 0, "model data contract unavailable: cache_lifetime"),
+    ("MODEL_BUDGET_POLICY_ENABLED", 0, "model data contract unavailable: budget_policy"),
+    ("MODEL_BUDGET_COUNT_ENABLED", 0, "model data contract unavailable: budget_count"),
+    ("MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", 0, "model data contract unavailable: initial_count_settlement"),
+    ("MODEL_COUNT_INPUT_ENABLED", 0, "model data contract unavailable: count_input"),
+    ("MODEL_MOUNT_PIN_ENABLED", 0, "model data contract unavailable: mount_pin"),
+    ("prepare_model_mount", None, "model data contract unavailable: mount_pin"),
+    ("resolve_effort_setting", None, "model data contract unavailable: effort_setting"),
+    ("settle_budget_count", None, "model data contract unavailable: count_settlement"),
     ("ModelHost", None, "model-enabled extension"),
 ])
 def test_default_model_data_abi_refuses_before_memory_migration(native_module, tmp_path, monkeypatch,
@@ -90,7 +102,10 @@ def test_admitted_model_data_contract_retains_constructor_and_versions(native_mo
         NativeModelDataContract.bind(native_module, required=True)
 
 
-@pytest.mark.parametrize("missing", ["read_endpoint_catalog_revision", "cache_configuration"])
+@pytest.mark.parametrize("missing", [
+    "read_endpoint_catalog_revision", "cache_configuration", "typed_binding_policy",
+    "cache_lifetime", "cache_anchor", "plan_count_request", "measure_switch_advice",
+])
 def test_missing_model_data_method_joins_constructed_lane(native_module, monkeypatch, missing):
     constructor = native_module.ModelHost
     receipts = []
@@ -120,3 +135,52 @@ def test_model_data_binding_cannot_be_used_with_a_different_extension(native_mod
     contract = NativeModelDataContract.bind(native_module, required=True)
     with pytest.raises(RuntimeError, match="belongs to another extension"):
         NativeModelHost(SimpleNamespace(), data_contract=contract)
+
+
+@pytest.mark.parametrize("field,value,diagnostic", [
+    ("HISTORY_RANGE_COMPOSITION_ENABLED", 0, "anchor_history_ranges"),
+    ("HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", 0, "anchor_projection_facts"),
+    ("compose_history_ranges", None, "anchor_compose"),
+    ("read_compact_input", None, "anchor_read"),
+    ("compact_conversation_ids", None, "anchor_conversation_ids"),
+])
+def test_anchor_contract_refuses_missing_data_surface(native_module, monkeypatch, field, value, diagnostic):
+    def forbidden(_capacity):
+        pytest.fail("cold model data admission opened a Host")
+    monkeypatch.setattr(native_module, "ModelHost", forbidden)
+    monkeypatch.setattr(native_module, field, value)
+    with pytest.raises(RuntimeError, match=f"model data contract unavailable: {diagnostic}"):
+        NativeModelDataContract.bind(native_module, required=True)
+
+
+def test_admitted_model_policy_retains_data_versions_and_value_compilers(native_module, monkeypatch):
+    contract = NativeModelDataContract.bind(native_module, required=True)
+    for name in ("MODEL_BINDING_POLICY_ENABLED", "MODEL_SWITCH_ASSESSMENT_ENABLED",
+                 "MODEL_ANCHOR_SOURCE_ENABLED", "MODEL_CACHE_LIFETIME_ENABLED",
+                 "MODEL_BUDGET_POLICY_ENABLED", "MODEL_BUDGET_COUNT_ENABLED",
+                 "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", "MODEL_COUNT_INPUT_ENABLED",
+                 "MODEL_MOUNT_PIN_ENABLED", "HISTORY_RANGE_COMPOSITION_ENABLED",
+                 "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED"):
+        monkeypatch.setattr(native_module, name, 0)
+    for name in ("prepare_model_mount", "resolve_effort_setting", "settle_budget_count",
+                 "compose_history_ranges", "read_compact_input", "compact_conversation_ids"):
+        monkeypatch.setattr(native_module, name, None)
+    host = NativeModelHost(native_module, data_contract=contract)
+    try:
+        assert host.owns_binding_policy and host.owns_switch_assessment
+        assert host.owns_anchor_source and host.owns_cache_lifetime
+        assert host.plans_budget and host.joins_budget_count
+        assert host.owns_initial_count_settlement and host.retains_count_input
+        assert host.retains_mount_plan
+        assert host._prepare_model_mount is contract.mount_pin
+        assert host._anchor_source is contract.anchor_source
+        assert host.resolve_effort_setting is contract.effort_setting
+        assert host._settle_count is contract.count_settlement
+        assert host.resolve_effort_setting((("low", "high"), None, "high", "low")) == (0, "high", False)
+        from pal.llm.native_model_service import NativeEndpointConfig
+        plan = host.prepare_endpoint_plan(NativeEndpointConfig(
+            "fixture", "model", "https://fixture.invalid", "openai_response", "scope", (),
+        ))
+        assert plan.endpoint_id == "fixture"
+    finally:
+        host.close()

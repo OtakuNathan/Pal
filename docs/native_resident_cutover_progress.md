@@ -18173,3 +18173,32 @@ each). Formal inventory passed; the change is a static payload guard,
 not a new transition topology. No external provider traffic,
 production activation or push. Evidence:
 build/native-resident-cutover-direct/model-static-declaration-evidence/.
+
+### Complete cold admission of selected Model data observations
+
+The default selected composition now requires the existing model binding,
+switch-advice, cache-lifetime, anchor source/range/projection, budget,
+count-settlement and mount-pin declarations at NativeModelDataContract
+binding, before mutable Memory migration. It retains the exact module
+callables for effort, mount, count settlement and the three anchor
+observations. The Host does not re-probe these declarations. Strict
+instance admission additionally checks actual bound catalogue, cache,
+policy and budget methods before using a constructed lane; on a missing
+method it joins that lane and reports the precise refusal. No new
+provider access, tool authority or state topology.
+
+657 focused policy, selection, model data, cache-anchor, recovery and role
+model regressions passed on the matching Native build; 46 direct cold
+contract cases verify missing declarations before migration, missing
+bound methods with joined lanes, and exact callable retention. Eight
+additional actual local anchor regressions pass with the module
+observation attributes replaced after admission, including a deferred
+explicit source read. 22 architecture gates, the 144-file domain mypy
+and formal inventory passed. Direct strict mypy of the larger existing
+Model service file still reports 22 pre-existing issues (24 before this
+change using the same module path and a shadow copy); no new diagnostic.
+The already-known dynamic-access audit debt is not newly admitted.
+Source/binary audit still refuses 18 legacy owner construction/effect
+sites. Evidence:
+build/native-resident-cutover-direct/model-data-contract-evidence/.
+No production activation or push.

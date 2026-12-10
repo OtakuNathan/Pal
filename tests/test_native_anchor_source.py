@@ -106,7 +106,10 @@ def test_native_anchor_source_owns_original_prefix_and_later_read(native_module,
     try:
         assert generate(request) == "ok"
         point = max((p for p in seen[0].points if p.closed_anchor), key=lambda p: p.message_position)
-        selected = invoker.prompt_cache.eligible_anchor_request(endpoint_id="anchor")
+        with monkeypatch.context() as scoped:
+            for name in ("compose_history_ranges", "read_compact_input", "compact_conversation_ids"):
+                scoped.setattr(native_module, name, forbidden)
+            selected = invoker.prompt_cache.eligible_anchor_request(endpoint_id="anchor")
         assert selected["anchor_message_id"] == point.message_id == expected["anchor_message_id"]
         source = selected["request"]
         assert isinstance(source.messages, NativeRightMessages) and not source.messages.materialized
@@ -143,8 +146,13 @@ def test_native_anchor_source_owns_original_prefix_and_later_read(native_module,
         assert generate(later) == "ok"
         confirmed = invoker.prompt_cache.confirmed_anchor_request(endpoint_id="anchor")
         assert confirmed["request"].metadata["continuity_id"] == "original"
-        assert confirmed["request"].conversation_message_ids() == source.conversation_message_ids()
-        assert not source.messages.materialized and not confirmed["request"].messages.materialized
+        with monkeypatch.context() as scoped:
+            for name in ("compose_history_ranges", "read_compact_input", "compact_conversation_ids"):
+                scoped.setattr(native_module, name, forbidden)
+            assert confirmed["request"].conversation_message_ids() == source.conversation_message_ids()
+            assert not source.messages.materialized and not confirmed["request"].messages.materialized
+            # Explicit diagnostic reads use the same retained compiler too.
+            assert tuple(message.message_id for message in source.messages) == source.message_ids()
         # Endpoint retirement invalidates the local source without a provider call.
         host.retain_endpoints(())
         assert not invoker.prompt_cache.eligible_anchor_request(endpoint_id="anchor")

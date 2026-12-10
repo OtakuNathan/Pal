@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, NewType, Protocol, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, NewType, ParamSpec, Protocol, TypeVar, cast
 
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -1536,6 +1536,8 @@ class NativeModelModule(Protocol):
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
+    MODEL_BINDING_POLICY_ENABLED: int
+    MODEL_CACHE_LIFETIME_ENABLED: int
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
     MODEL_RETRY_POLICY_ENABLED: int
     def compile_model_recovery_policy(self, value: RecoveryPolicyInput) -> tuple[bool, int, int]: ...
@@ -1669,6 +1671,22 @@ class NativeCompactFinished:
 NativeCompactProgramResult = NativeStreamReceipt | NativeCompactNeedPending | NativeCompactSubmitReady | NativeCompactFinished
 
 
+_AnchorRanges = tuple[tuple[object, object, int, int, None], ...]
+_AnchorRangeReceipt = tuple[int, str, tuple[str, ...], object, object,
+                            tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...], bool]]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnchorSourceContract:
+    compose: Callable[[_AnchorRanges], _AnchorRangeReceipt]
+    read: Callable[[object], tuple[int, str, str]]
+    conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
+
+
+_ModelOperationParams = ParamSpec("_ModelOperationParams")
+_ModelOperationResult = TypeVar("_ModelOperationResult")
+
+
 @dataclass(frozen=True, slots=True)
 class NativeModelDataContract:
     """Cold model data declarations; no endpoint, access or transport is opened."""
@@ -1696,6 +1714,17 @@ class NativeModelDataContract:
     replay_catalogue: NativeReplayCatalogueCompiler | None
     catalogue_facts: _SelectedCatalogueCompiler | None
     mount_options: _MountOptionsCompiler | None
+    binding_policy: bool
+    switch_assessment: bool
+    anchor_source: NativeAnchorSourceContract | None
+    cache_lifetime: bool
+    budget_policy: bool
+    budget_count: bool
+    initial_count_settlement: bool
+    count_input: bool
+    mount_pin: Callable[[MountValue], MountPinValue] | None
+    effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
+    count_settlement: Callable[[tuple[object, int | None]], tuple[int, int, int, int, bool]] | None
 
     @classmethod
     def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
@@ -1711,6 +1740,31 @@ class NativeModelDataContract:
             if required and not available:
                 raise RuntimeError(f"native model data contract unavailable: {name}")
             return available
+
+        def operation(read: Callable[[], Callable[_ModelOperationParams, _ModelOperationResult]],
+                      name: str) -> Callable[_ModelOperationParams, _ModelOperationResult] | None:
+            method: Callable[_ModelOperationParams, _ModelOperationResult] | None
+            try:
+                method = read()
+            except AttributeError:
+                method = None
+            if callable(method):
+                return method
+            if required:
+                raise RuntimeError(f"native model data contract unavailable: {name}")
+            return None
+
+        def anchor_contract() -> NativeAnchorSourceContract | None:
+            if not (declared(lambda: native.MODEL_ANCHOR_SOURCE_ENABLED, 1, "anchor_source")
+                    and declared(lambda: native.HISTORY_RANGE_COMPOSITION_ENABLED, 1, "anchor_history_ranges")
+                    and declared(lambda: native.HISTORY_COMPACT_PROJECTION_FACTS_ENABLED, 1, "anchor_projection_facts")):
+                return None
+            compose = operation(lambda: native.compose_history_ranges, "anchor_compose")
+            read = operation(lambda: native.read_compact_input, "anchor_read")
+            identities = operation(lambda: native.compact_conversation_ids, "anchor_conversation_ids")
+            if compose is None or read is None or identities is None:
+                return None
+            return NativeAnchorSourceContract(compose, read, identities)
 
         return cls(native, factory, required,
                    settings_store=declared(lambda: native.MODEL_SETTINGS_STORE_ENABLED, 1, "settings_store"),
@@ -1736,7 +1790,19 @@ class NativeModelDataContract:
                    if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 2, "catalogue_facts") else None,
                    mount_options=bind_native_factory(lambda: ((native.MODEL_MOUNT_OPTIONS_ENABLED,), native.compile_model_mount_options),
                                                       (1,), "native model mount options unavailable")
-                   if declared(lambda: native.MODEL_MOUNT_OPTIONS_ENABLED, 1, "mount_options") else None)
+                   if declared(lambda: native.MODEL_MOUNT_OPTIONS_ENABLED, 1, "mount_options") else None,
+                   binding_policy=declared(lambda: native.MODEL_BINDING_POLICY_ENABLED, 1, "binding_policy"),
+                   switch_assessment=declared(lambda: native.MODEL_SWITCH_ASSESSMENT_ENABLED, 1, "switch_assessment"),
+                   anchor_source=anchor_contract(),
+                   cache_lifetime=declared(lambda: native.MODEL_CACHE_LIFETIME_ENABLED, 1, "cache_lifetime"),
+                   budget_policy=(budget := declared(lambda: native.MODEL_BUDGET_POLICY_ENABLED, 1, "budget_policy")),
+                   budget_count=declared(lambda: native.MODEL_BUDGET_COUNT_ENABLED, 1, "budget_count"),
+                   initial_count_settlement=declared(lambda: native.MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED, 1, "initial_count_settlement"),
+                   count_input=declared(lambda: native.MODEL_COUNT_INPUT_ENABLED, 1, "count_input"),
+                   mount_pin=operation(lambda: native.prepare_model_mount, "mount_pin")
+                   if declared(lambda: native.MODEL_MOUNT_PIN_ENABLED, 1, "mount_pin") else None,
+                   effort_setting=operation(lambda: native.resolve_effort_setting, "effort_setting"),
+                   count_settlement=operation(lambda: native.settle_budget_count, "count_settlement") if budget else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -1771,6 +1837,16 @@ class NativeModelDataContract:
             ("read_catalogue_output", lambda: binding.read_catalogue_output),
             ("capture_catalogue_settings", lambda: binding.capture_catalogue_settings),
             ("assess_catalogue_switch", lambda: binding.assess_catalogue_switch),
+            ("finish_selection", lambda: binding.finish_selection),
+            ("select_catalogue_route", lambda: binding.select_catalogue_route),
+            ("compile_catalog_policy", lambda: binding.compile_catalog_policy),
+            ("typed_binding_policy", lambda: binding.typed_binding_policy),
+            ("cache_lifetime", lambda: binding.cache_lifetime),
+            ("cache_reminder", lambda: binding.cache_reminder),
+            ("cache_anchor", lambda: binding.cache_anchor),
+            ("measure_switch_advice", lambda: binding.measure_switch_advice),
+            ("plan_budget", lambda: binding.plan_budget),
+            ("plan_count_request", lambda: binding.plan_count_request),
         ):
             if not self._callable(read):
                 raise RuntimeError(f"native model data method unavailable: {name}")
@@ -1953,27 +2029,12 @@ class NativeModelHost:
         except AttributeError:
             self.filters_presentation_activity = False
         self._endpoint_plan_limit = max(1, capacity)
-        try:
-            self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
-        except AttributeError:
-            self._prepare_model_mount = None
+        self._prepare_model_mount = contract.mount_pin
         self.retains_mount_plan = self._prepare_model_mount is not None
-        try:
-            self.plans_budget = binding_module.MODEL_BUDGET_POLICY_ENABLED == 1
-        except AttributeError:  # Earlier model images expose measurement only.
-            self.plans_budget = False
-        try:
-            self.joins_budget_count = binding_module.MODEL_BUDGET_COUNT_ENABLED == 1
-        except AttributeError:  # Earlier images settle counts separately.
-            self.joins_budget_count = False
-        try:
-            self.owns_initial_count_settlement = binding_module.MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED == 1
-        except AttributeError:
-            self.owns_initial_count_settlement = False
-        try:
-            self.retains_count_input = binding_module.MODEL_COUNT_INPUT_ENABLED == 1
-        except AttributeError:
-            self.retains_count_input = False
+        self.plans_budget = contract.budget_policy
+        self.joins_budget_count = contract.budget_count
+        self.owns_initial_count_settlement = contract.initial_count_settlement
+        self.retains_count_input = contract.count_input
         try:
             self.retains_usage_prefix = binding_module.MODEL_USAGE_PREFIX_ENABLED == 1
         except AttributeError:
@@ -2031,25 +2092,11 @@ class NativeModelHost:
         self.owns_endpoint_catalog = contract.endpoint_catalog
         self.owns_endpoint_catalog_revision = contract.endpoint_catalog_revision
         self.owns_usage_ledger = contract.usage_ledger
-        try:
-            self.owns_switch_assessment = binding_module.MODEL_SWITCH_ASSESSMENT_ENABLED == 1
-        except AttributeError:
-            self.owns_switch_assessment = False
-        try:
-            self.owns_binding_policy = (binding_module.MODEL_BINDING_POLICY_ENABLED == 1
-                                        and contract.typed_binding_policy)
-        except AttributeError:
-            self.owns_binding_policy = False
-        try:
-            self.owns_anchor_source = (binding_module.MODEL_ANCHOR_SOURCE_ENABLED == 1
-                                       and binding_module.HISTORY_RANGE_COMPOSITION_ENABLED == 1
-                                       and binding_module.HISTORY_COMPACT_PROJECTION_FACTS_ENABLED == 1)
-        except AttributeError:
-            self.owns_anchor_source = False
-        try:
-            self.owns_cache_lifetime = binding_module.MODEL_CACHE_LIFETIME_ENABLED == 1
-        except AttributeError:
-            self.owns_cache_lifetime = False
+        self.owns_switch_assessment = contract.switch_assessment
+        self.owns_binding_policy = contract.binding_policy and contract.typed_binding_policy
+        self._anchor_source = contract.anchor_source
+        self.owns_anchor_source = self._anchor_source is not None
+        self.owns_cache_lifetime = contract.cache_lifetime
         try:
             self.supports_retained_marker_keepalive = binding_module.MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED == 1
         except AttributeError:
@@ -2097,11 +2144,7 @@ class NativeModelHost:
             and getattr(binding_module, "MODEL_GENERATION_LOGICAL_LEDGER_ENABLED", 0) == 1
             and getattr(binding_module, "MODEL_GENERATION_CALL_ENABLED", 0) == 1
             and callable(getattr(self._binding, "finish_catalogue_generation", None)))
-        self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
-        try:
-            self.resolve_effort_setting = binding_module.resolve_effort_setting
-        except AttributeError:
-            self.resolve_effort_setting = None
+        self.resolve_effort_setting = contract.effort_setting
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -2147,7 +2190,7 @@ class NativeModelHost:
             self._bound_compact_marker = binding_module.bound_compact_marker
             self._read_compact_marker_fields = binding_module.read_compact_marker_fields
             self._read_compact_marker_prefix = binding_module.read_compact_marker_prefix
-        self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
+        self._settle_count = contract.count_settlement
         code, system = self._binding.status()
         if code != 0:
             raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)
@@ -2908,7 +2951,8 @@ class NativeModelHost:
         return value
 
     def cache_anchor_source(self, *, logical_scope_id: str, endpoint_id: str, confirmed_only: bool) -> dict[str, Any]:
-        if not self.owns_anchor_source:
+        anchor = self._anchor_source
+        if anchor is None:
             raise LLMTransportError("native cache source owner unavailable")
         value = _tagged(self._require().cache_anchor((logical_scope_id, endpoint_id, confirmed_only)))
         if value is None:
@@ -2920,19 +2964,18 @@ class NativeModelHost:
         request = request_from_payload(json.loads(shell))
         if request.messages or request.request_instructions:
             raise LLMTransportError("native anchor shell contains request body")
-        module = self._binding_module
-        code, detail, ids, wire, raw, facts = module.compose_history_ranges(((prefix, prefix, 0, count, None),))
+        code, detail, ids, wire, raw, facts = anchor.compose(((prefix, prefix, 0, count, None),))
         if code or wire is None or raw is None or len(ids) != count or ids[-1] != message_id:
             raise LLMTransportError("native anchor prefix receipt disagrees with its boundary")
 
         def read_messages() -> tuple[LLMMessageIR, ...]:
-            status, diagnostic, body = module.read_compact_input(raw)
+            status, diagnostic, body = anchor.read(raw)
             if status:
                 raise LLMTransportError("native anchor prefix read refused")
             return tuple(message_from_payload(message) for message in json.loads(body))
 
         def conversation_ids(pin: object) -> tuple[str, ...]:
-            status, diagnostic, extent, selected = module.compact_conversation_ids(pin)
+            status, diagnostic, extent, selected = anchor.conversation_ids(pin)
             if status or extent != len(selected):
                 raise LLMTransportError("native anchor conversation identity changed")
             return selected
