@@ -188,10 +188,37 @@ class EndpointResolver:
             LLMEndpointSpec.from_value(endpoint)
         return candidate
 
+    def publish(self, candidate: tuple[LLMEndpointModel | LLMEndpointSpec, ...]) -> None:
+        self.endpoints = candidate
+
     def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
         # Prepare the entire new inventory before publishing it.
-        self.endpoints = self.candidate()
+        self.publish(self.candidate())
         return self.endpoints
+
+    def lookup(self, identity: str, *, requires_vision: bool = False) -> LLMEndpointModel | LLMEndpointSpec | None:
+        endpoint = next((item for item in self.endpoints if item.endpoint_id == identity), None)
+        return endpoint if endpoint is not None and (not requires_vision or bool(endpoint.supports_vision)) else None
+
+    def output_limit(self, identity: str) -> int | None:
+        endpoint = self.lookup(identity)
+        if endpoint is None:
+            return None
+        if endpoint.max_output_tokens is not None:
+            return int(endpoint.max_output_tokens)
+        return int(endpoint.context_window) if endpoint.context_window is not None else None
+
+    def output_budget(self, identity: str, requested: int | None, fallback: int | None) -> int:
+        limit = self.output_limit(identity)
+        if requested is not None:
+            if requested < 1:
+                raise ValueError("Requested output budget must be positive")
+            return min(requested, limit or OUTPUT_LIMIT, OUTPUT_LIMIT)
+        if limit is not None:
+            return min(limit, OUTPUT_LIMIT)
+        if fallback is None:
+            raise AttributeError("runtime configuration has no fallback_max_output_tokens")
+        return min(fallback, OUTPUT_LIMIT)
 
     def _validate(self) -> None:
         for endpoint in self.endpoints:
@@ -210,7 +237,7 @@ class EndpointResolver:
             normalized = str(endpoint_id or "").strip()
             if not normalized or normalized in seen:
                 continue
-            match = next((item for item in items if item.endpoint_id == normalized), None)
+            match = self.lookup(normalized)
             if match is not None:
                 ordered.append(match)
                 seen.add(normalized)
@@ -223,7 +250,7 @@ class EndpointResolver:
         *,
         preferred_endpoint_id: str | None = None,
     ) -> LLMEndpointModel | LLMEndpointSpec | None:
-        return next((item for item in self.endpoints if item.endpoint_id == preferred_endpoint_id), None)
+        return self.lookup(preferred_endpoint_id) if preferred_endpoint_id is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1521,7 +1548,7 @@ class LLMRuntime:
         if receipt.keepalive_cleared:
             invoker.discard_native_keepalive_observation()
         self._require_catalog_receipt(receipt)
-        self.endpoint_resolver.endpoints = candidate
+        self.endpoint_resolver.publish(candidate)
         self.model_hooks = models
         self.model_adapters = adapters
         self.provider_response_hooks = responses
@@ -1553,26 +1580,23 @@ class LLMRuntime:
         )
         before = {endpoint.endpoint_id for endpoint in self.endpoint_resolver.endpoints}
         previous_endpoints = self.endpoint_resolver.endpoints
-        try:
-            self.endpoint_resolver.refresh()
-            # The supported config path performs a semantic handoff and an
-            # offline replacement. An external edit must not bypass it by
-            # refreshing the same ID while its old route is still resident.
-            from pal.llm.effort_updates import effort_route_changed
-            previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
-            def changed(source, target):
-                if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
-                    return (native_origin(source) != native_origin(target)
-                            or self._effort_policy_facts(source) != self._effort_policy_facts(target)
-                            or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
-                return effort_route_changed(source, target)
-            if any(ep.endpoint_id in previous_by_id and changed(previous_by_id[ep.endpoint_id], ep)
-                   for ep in self.endpoint_resolver.endpoints):
-                raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
-            adapters = self._bind_model_adapters(self.endpoint_resolver.endpoints, model_hooks, response_hooks)
-        except Exception:
-            self.endpoint_resolver.endpoints = previous_endpoints
-            raise
+        candidate = self.endpoint_resolver.candidate()
+        # The supported config path performs a semantic handoff and an
+        # offline replacement. An external edit must not bypass it by
+        # refreshing the same ID while its old route is still resident.
+        from pal.llm.effort_updates import effort_route_changed
+        previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
+        def changed(source, target):
+            if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
+                return (native_origin(source) != native_origin(target)
+                        or self._effort_policy_facts(source) != self._effort_policy_facts(target)
+                        or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
+            return effort_route_changed(source, target)
+        if any(ep.endpoint_id in previous_by_id and changed(previous_by_id[ep.endpoint_id], ep)
+               for ep in candidate):
+            raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
+        adapters = self._bind_model_adapters(candidate, model_hooks, response_hooks)
+        self.endpoint_resolver.publish(candidate)
         refresh_settings = getattr(self.settings_repository, "refresh", None)
         if callable(refresh_settings):
             refresh_settings()
@@ -2303,13 +2327,9 @@ class LLMRuntime:
         preferred_endpoint_source: str | None = None, requested: int | None = None) -> int:
         if self._selection_store() is not None:
             return self._catalogue_output(preferred_endpoint_id, requested)[1]
-        limit = self.resolve_max_output_tokens(preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source)
-        if requested is not None:
-            if requested < 1:
-                raise ValueError("Requested output budget must be positive")
-            return min(requested, limit or OUTPUT_LIMIT, OUTPUT_LIMIT)
-        return min(limit or self.config.fallback_max_output_tokens, OUTPUT_LIMIT)
+        selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
+        fallback = (self.config.fallback_max_output_tokens if self.config is not None and requested is None else None)
+        return self.endpoint_resolver.output_budget(selected, requested, fallback)
 
     def resolve_max_output_tokens(
         self,
@@ -2319,16 +2339,8 @@ class LLMRuntime:
     ) -> int | None:
         if self._selection_store() is not None:
             return self._catalogue_output(preferred_endpoint_id, None)[0]
-        endpoints = self._enabled_endpoints_for_preference(
-            preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source,
-        )
-        endpoint = endpoints[0] if endpoints else None
-        if endpoint is None:
-            return None
-        if endpoint.max_output_tokens is not None:
-            return int(endpoint.max_output_tokens)
-        return int(endpoint.context_window) if endpoint.context_window is not None else None
+        selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
+        return self.endpoint_resolver.output_limit(selected)
 
     def _generate_response(
         self, request: LLMRequestIR, *,
@@ -4399,8 +4411,8 @@ class LLMRuntime:
                 raise LLMEndpointSpecStaleError("native catalogue endpoint missing from its facade snapshot")
             return [endpoint]
         selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
-        endpoint = self._endpoint_by_id(selected)
-        return [endpoint] if endpoint is not None and (not requires_vision or bool(endpoint.supports_vision)) else []
+        endpoint = self.endpoint_resolver.lookup(selected, requires_vision=requires_vision)
+        return [endpoint] if endpoint is not None else []
 
     def _effort_declaration(self, endpoint: LLMEndpointModel) -> EffortDeclaration:
         declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
@@ -4465,7 +4477,7 @@ class LLMRuntime:
 
     def _endpoint_by_id(self, endpoint_id: str | None) -> LLMEndpointModel | None:
         normalized = str(endpoint_id or "").strip()
-        return next((endpoint for endpoint in self.endpoint_resolver.endpoints if endpoint.endpoint_id == normalized), None)
+        return self.endpoint_resolver.lookup(normalized)
 
     def _needs_compaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> bool:
         return self._budget_request(LLMEndpointSpec.from_value(endpoint), request, verify=True).compact_required

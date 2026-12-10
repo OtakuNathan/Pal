@@ -415,3 +415,105 @@ def test_native_manager_model_observation_version_required(native_module, role_d
     monkeypatch.setattr(native_module, "ROLE_MODEL_OBSERVE_ENABLED", 0)
     with pytest.raises(RuntimeError, match="native manager model observation contract unavailable"):
         NativeManagerModelData(native_module, role_db.db_path)
+
+
+def test_native_local_model_view_matches_portable_lookup_budget_and_publication(native_module, role_db, monkeypatch):
+    from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+    from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
+
+    repository = LLMEndpointRepository()
+    text = fixture_endpoint(repository, "text", context_window=1000, max_output_tokens=500, supports_vision=False)
+    vision = fixture_endpoint(repository, "vision", context_window=800, supports_vision=True)
+    unbounded = fixture_endpoint(repository, "unbounded", context_window=None, max_output_tokens=None)
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    capture = data.capture()
+    for override in (None, 400, 2**100):
+        portable = BunshinEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
+            max_output_tokens_override=override)
+        selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
+            max_output_tokens_override=override, view_factory=data.endpoint_view_factory)
+        for identity in ("", "missing", text.endpoint_id, vision.endpoint_id, unbounded.endpoint_id):
+            for requires_vision in (False, True):
+                assert selected.lookup(identity, requires_vision=requires_vision) == portable.lookup(identity, requires_vision=requires_vision)
+            assert selected.output_limit(identity) == portable.output_limit(identity)
+            for requested in (None, 1, 500, 65536, 2**100):
+                assert selected.output_budget(identity, requested, 2048) == portable.output_budget(identity, requested, 2048)
+            for requested in (0, -1):
+                with pytest.raises(ValueError, match="Requested output budget must be positive"):
+                    selected.output_budget(identity, requested, 2048)
+        before = selected.endpoints
+        with pytest.raises(RuntimeError, match="catalogue view refused"):
+            selected.publish((before[0], before[0]))
+        assert selected.endpoints is before
+        assert selected.output_limit(unbounded.endpoint_id) == portable.output_limit(unbounded.endpoint_id)
+        # The selected native view never silently remounts following an
+        # unowned assignment to the Python facade snapshot.
+        selected.endpoints = tuple(reversed(before))
+        with pytest.raises(RuntimeError, match="outside publication"):
+            selected.lookup(text.endpoint_id)
+        selected.publish(before)
+
+    # Explicit refresh admits the whole replacement, including its role cap.
+    selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
+        max_output_tokens_override=400, view_factory=data.endpoint_view_factory)
+    changed = LLMEndpointSpec.from_value(text).to_payload()
+    repository.upsert(**{**changed, "enabled": False})
+    new = fixture_endpoint(repository, "later", context_window=300)
+    selected.refresh()
+    assert selected.lookup(text.endpoint_id) is None
+    assert selected.output_limit(new.endpoint_id) == 300
+    assert selected.output_limit(vision.endpoint_id) == 400
+
+
+def test_native_local_model_view_empty_capture_and_cold_contract(native_module, role_db, monkeypatch):
+    from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    capture = data.capture()
+    assert capture.endpoints == ()
+    fixture_endpoint(LLMEndpointRepository(), "added-after-capture")
+    selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
+        view_factory=data.endpoint_view_factory)
+    assert selected.endpoints == ()
+    assert selected.output_budget("missing", None, 4096) == 4096
+    selected.refresh()
+    assert len(selected.endpoints) == 1
+    monkeypatch.setattr(native_module, "ROLE_ENDPOINT_VIEW_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="native local model catalogue view unavailable"):
+        NativeRoleModelData(native_module, role_db.db_path)
+
+
+def test_selected_role_runtime_uses_native_local_model_view_for_selection_and_budget(native_module, role_db, monkeypatch):
+    from pal.llm.runtime import EndpointResolver
+    from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
+
+    source = RuntimeSettingRepository()
+    endpoint = fixture_endpoint(LLMEndpointRepository(), "role-view", context_window=1000, max_output_tokens=500)
+    source.set_active_llm_endpoint_id(endpoint.endpoint_id)
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    monkeypatch.setenv("PAL_BUNSHIN_NATIVE_MODEL_RPC", "1")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("selected role entered portable endpoint lookup or output policy")
+
+    for name in ("lookup", "output_limit", "output_budget"):
+        monkeypatch.setattr(EndpointResolver, name, forbidden)
+    runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,
+        run_id="view-fixture", llm_repository=data.endpoint_repository, settings=data.settings_repository,
+        config=RuntimeConfig.defaults(), role_model_capture=data.capture(), native_role_model=data, max_output_tokens_override=400)
+    try:
+        assert isinstance(runtime.endpoint_resolver, NativeRoleEndpointResolver)
+        assert runtime.active_endpoint().endpoint_id == endpoint.endpoint_id
+        assert runtime.resolve_max_output_tokens() == 400
+        assert runtime.resolve_output_budget(requested=65536) == 400
+        assert runtime.resolve_output_budget(preferred_endpoint_id=" ") == RuntimeConfig.defaults().fallback_max_output_tokens
+        assert runtime.resolve_max_output_tokens(preferred_endpoint_id="missing") is None
+        assert runtime._enabled_endpoints_for_preference(preferred_endpoint_id="missing") == []
+        before = runtime.endpoint_resolver.endpoints
+        current = LLMEndpointSpec.from_value(endpoint).to_payload()
+        LLMEndpointRepository().upsert(**{**current, "base_url": "https://changed.invalid/v1"})
+        with pytest.raises(ValueError, match="Replay-affecting endpoint changes"):
+            runtime.refresh_llm_endpoints()
+        assert runtime.endpoint_resolver.endpoints is before
+        assert runtime.resolve_max_output_tokens() == 400
+    finally:
+        runtime.close()

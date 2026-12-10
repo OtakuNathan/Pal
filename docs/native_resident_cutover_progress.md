@@ -17558,3 +17558,42 @@ No production activation, real provider traffic or push.
 
 The Python model business facade and complete independent Resident remain
 outstanding.
+
+### Selected role and Manager immutable native model catalogue view
+
+Both actual local model runtime constructors now cold-bind version 1 of
+the Native enabled-catalogue view. Its immutable typed rows own exact
+endpoint/vision lookup, output-limit source selection and output-budget
+calculation; the same constexpr budget rule is used by the resident
+Model Host. Python retains the detached validated endpoint DTOs and
+checks index receipt identity, preserving exact integer declarations
+(including a role-local override larger than uint64). The existing role
+budget override projection remains the cold DTO converter; the native
+budget calculation saturates only at its specified ceiling. Neither
+endpoint authorization nor physical model/transport operation is changed.
+
+The resolver's explicit candidate/publication contract binds a complete
+native view before replacing the DTO snapshot. Role-cap projection is
+applied to candidates before publication, and model adapter/replay
+validation precedes local catalogue publication; a refused candidate
+leaves the old view in place. An unowned direct assignment to the
+selected native facade snapshot refuses subsequent reads rather than
+silently constructing a different native view. The selected runtime
+no longer calls the portable lookup/output helpers. The explicit
+portable oracle remains available independently.
+
+Coherent native Model Host and Portal images rebuilt. 96 focused tests
+passed, including resident catalogue budget and model-switch parity,
+the selected Manager and role with portable lookup/output helpers
+forbidden, empty captures, duplicate and failed publication, vision
+filtering, missing preferences and arbitrary-width output requests.
+22 architecture checks passed. Exception-disabled direct settings/view
+driver and Memcheck passed (zero errors, zero definite/indirect/possible
+loss, 200 reachable bytes). Domain mypy (144 files), strict new data/view
+facade check and formal inventory passed. No new mutable native
+transition topology or real provider traffic.
+Evidence: build/native-resident-cutover-direct/local-model-view-evidence/.
+
+The selected data/view owner is now native; the complete independent
+Resident and existing Python model business facade remain outstanding.
+No activation or push.

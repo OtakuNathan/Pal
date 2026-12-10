@@ -10,6 +10,7 @@ from typing import Any, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
+from pal.bunshin.native_role_endpoint_view import bind_role_endpoint_view
 from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
@@ -127,6 +128,7 @@ class _NativeModelData:
             (1,), "native role model effort contract unavailable",
         )
         self._settings_factory = bind_role_settings(module)
+        self.endpoint_view_factory = bind_role_endpoint_view(module)
 
     def _admit_reader(self, database_path: Path) -> None:
         self._database_path = database_path

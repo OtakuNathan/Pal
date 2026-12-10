@@ -68,6 +68,16 @@ process-lifetime counters, attempt deduplication and typed snapshots.
 Settings transactions do not roll back independently observed usage.
 Neither owner initiates model requests or reads credentials.
 
+The selected role and Manager also bind an immutable Native catalogue view
+to their exact captured endpoint DTO sequence. It owns exact-ID/vision
+lookup, output-limit source selection and the common output budget rule
+shared with the resident Model Host. The facade retains the original exact
+integer declaration and checks the native index against its captured DTO.
+Catalogue and role-cap projection candidates are prepared before
+publication; an invalid or replay-affecting candidate does not replace the
+prior view. An out-of-band facade snapshot assignment is refused, not
+silently remounted.
+
 The selected Manager also uses the existing read-only Native Model data
 owner, from the configured runtime database path. Its model catalogue and
 private settings are initialized from one detached coherent capture; the

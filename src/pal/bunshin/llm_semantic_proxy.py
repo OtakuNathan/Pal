@@ -134,7 +134,7 @@ class NativeSemanticBroker:
         from pal.core.runtime_config import RuntimeConfig
         from pal.llm.native_model_invocation import NativeProjectionBridge
         from pal.llm.native_model_service import NativeModelHost
-        from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+        from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
         from pal.llm.transport import DirectEndpointTransport
 
         extension = load_native_extension()
@@ -153,7 +153,8 @@ class NativeSemanticBroker:
             invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve, response_hooks=hooks),
                 response_hooks=hooks, native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
                 native_model_auto=True, native_model_required=True)
-            endpoints = BunshinEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints)
+            endpoints = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
+                view_factory=data.endpoint_view_factory)
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,

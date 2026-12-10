@@ -33,6 +33,7 @@ from pal.skill.repository import ReadOnlySkillRepository
 from pal.bunshin.llm_transport import ManagerProxyTransport
 from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
 from pal.bunshin.native_role_model_data import NativeRoleModelData, RoleModelCapture
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
 from pal.bunshin.web_broker import BunshinBrokerWebClient
@@ -270,13 +271,12 @@ def build_role_llm(
     native_role_model: NativeRoleModelData | None = None,
 ) -> LLMRuntime | None:
     if llm_authority == "manager_proxy":
-        endpoint_resolver = BunshinEndpointResolver(
-            repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
-            initial_capture=role_model_capture.endpoints if role_model_capture is not None else None,
-        )
         if (native_role_model is None) != (role_model_capture is None):
             raise RuntimeError("native role settings require their exact captured model data")
         if native_role_model is None:
+            endpoint_resolver = BunshinEndpointResolver(
+                repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
+            )
             local_settings = RuntimeSettingSnapshot(
                 settings,
                 endpoint_ids=tuple(endpoint.endpoint_id for endpoint in endpoint_resolver.endpoints),
@@ -291,6 +291,10 @@ def build_role_llm(
             )
         else:
             assert role_model_capture is not None
+            endpoint_resolver = NativeRoleEndpointResolver(
+                repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
+                initial_capture=role_model_capture.endpoints, view_factory=native_role_model.endpoint_view_factory,
+            )
             selected_settings = native_role_model.local_settings(role_model_capture)
             try:
                 llm_runtime = _NativeRoleLLMRuntime(

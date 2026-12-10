@@ -1,4 +1,5 @@
 #include "role_settings.hpp"
+#include "role_endpoint_view.hpp"
 #ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
 #include "role_data_lane.hpp"
 #include <thread>
@@ -126,6 +127,17 @@ int main() {
     return 70;
   auto absent = role_data.observe_endpoint("missing'endpoint", false, false);
   if(absent.catalogue.code != Code::ok || !absent.catalogue.rows.empty() || !absent.settings.storage || !absent.settings.current.empty()) return 71;
+  namespace view = pal::native_v1::model::role_endpoint_view;
+  view::Owner catalogue(1, {{{"text", false, 200, 1000}, {"vision", true, {}, 400}, {"unbounded", false, {}, {}}}});
+  if(catalogue.status() != view::Code::ok || catalogue.lookup("text", false).index != 0 || catalogue.lookup("text", true).index ||
+     catalogue.lookup("vision", true).limit != view::Limit::context || catalogue.lookup("absent", false).index)
+    return 72;
+  if(catalogue.output({"text", 250, 4096}).value != 200 || catalogue.output({"vision", {}, 4096}).value != 400 ||
+     catalogue.output({"unbounded", {}, 4096}).value != 4096 || catalogue.output({"absent", 100000, 4096}).value != 65535 ||
+     catalogue.output({"absent", 0, 4096}).code != view::Code::invalid)
+    return 73;
+  view::Owner duplicate(1, {{{"text", false, {}, {}}, {"text", true, {}, {}}}});
+  if(duplicate.status() != view::Code::invalid || duplicate.lookup("text", false).code != view::Code::invalid) return 74;
   namespace local = pal::native_v1::model::role_settings;
   using Op = local::Operation;
   local::Owner settings;

@@ -771,8 +771,11 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
 def test_selected_manager_uses_native_model_data_on_configured_database(native_module, monkeypatch, tmp_path):
     from pal.bunshin.manager import BunshinManager
     from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
+    from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
+    from pal.llm.runtime import EndpointResolver
     from pal.bunshin.llm_proxy import LLMProxyError
     from pal.foundation import PalV2Database
+    from pal.core.runtime_config import RuntimeConfig
     from pal.llm.compaction import native_origin
     from pal.llm.endpoint_spec import LLMEndpointSpec
     from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository, RuntimeSettingSnapshot
@@ -814,12 +817,18 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
                 patch.setattr(LLMEndpointRepository, name, forbidden)
             patch.setattr(RuntimeSettingRepository, "get", forbidden)
             patch.setattr(RuntimeSettingSnapshot, "__post_init__", forbidden)
+            for name in ("lookup", "output_limit", "output_budget"):
+                patch.setattr(EndpointResolver, name, forbidden)
             manager = BunshinManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
             broker = manager.native_semantic_broker
             assert broker is not None and broker.runtime is not None
             settings = broker.local_settings
             assert isinstance(settings, NativeRoleSettingsSnapshot)
             assert settings is broker.runtime.settings_repository
+            assert isinstance(broker.runtime.endpoint_resolver, NativeRoleEndpointResolver)
+            assert broker.runtime.resolve_max_output_tokens() == 256
+            assert broker.runtime.resolve_output_budget(requested=1024) == 256
+            assert broker.runtime.resolve_output_budget(preferred_endpoint_id="unknown") == RuntimeConfig.defaults().fallback_max_output_tokens
             assert {item.endpoint_id for item in broker.runtime.endpoint_resolver.endpoints} == {first.endpoint_id, second.endpoint_id}
             assert settings.get_active_llm_endpoint_id() == first.endpoint_id
 

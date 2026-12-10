@@ -2065,6 +2065,19 @@ BEGIN_CLASS(pal_live, RoleSettings)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, RoleEndpointView)
+    DECL_CONSTRUCTOR(unsigned, ::pal::native_v1::model::role_endpoint_view::Rows)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_endpoint_view::Route, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(output)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_endpoint_view::Budget, ::pal::native_v1::model::role_endpoint_view::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleModelRead)
     DECL_CONSTRUCTOR(unsigned, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

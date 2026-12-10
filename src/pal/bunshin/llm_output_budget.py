@@ -31,15 +31,11 @@ class BunshinEndpointResolver(EndpointResolver):
             super().__post_init__()
             return
         # Empty is an actual observed inventory, not permission to re-read.
-        self.endpoints = tuple(with_role_output_budget(item, self.max_output_tokens_override)
-                               for item in self.initial_capture)
+        self.publish(tuple(with_role_output_budget(item, self.max_output_tokens_override)
+                           for item in self.initial_capture))
         self.initial_capture = None
         self._validate()
 
-    def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
-        endpoints = super().refresh()
-        self.endpoints = tuple(
-            with_role_output_budget(endpoint, self.max_output_tokens_override)
-            for endpoint in endpoints
-        )
-        return self.endpoints
+    def candidate(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        return tuple(with_role_output_budget(endpoint, self.max_output_tokens_override)
+                     for endpoint in super().candidate())
