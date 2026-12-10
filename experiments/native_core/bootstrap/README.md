@@ -1136,6 +1136,17 @@ presentation; every returned command and its declared aliases are checked
 against the exact admitted mount and slot. Aliases share the canonical
 command's slot and do not create separate catalogue entries. This is not a
 list of model tools or a plugin discovery API.
+
+The resident, model, memory, review and cache-reminder declarations now
+have separate Native mount identities. The complete selected roster is
+published by one batch generation CAS in the existing generated mount
+relation, and the exact roster is withdrawn together at session close.
+Optional declarations have no route or catalogue row unless their domain
+was selected. The slot-indexed declaration table checks the exact domain
+mount on all ordinary and immediate control dispatches; it does not
+reinterpret a route from another mount. Catalogue presentation retains its
+existing canonical order, aliases and public status shape. This is the
+bounded native domain roster, not arbitrary plugin callback publication.
 The existing session scope and pending-confirmation retirement semantics are
 unchanged. Both the private stdin and local socket presentation paths consume
 the typed receipt. The common Resident uses the same native declaration

@@ -34,6 +34,11 @@ struct RouteQuery {
 struct MountNumber {
   std::uint64_t value;
 };
+struct BatchPublished {
+  execution::GateCode code = execution::GateCode::invalid;
+  std::uint64_t generation = 0;
+  std::vector<MountNumber> mounts;
+};
 struct RoutePin {
   execution::GateCode code = execution::GateCode::withdrawn;
   std::uint64_t mount = 0, slot = 0;
@@ -77,64 +82,91 @@ class RouteRegistry final {
     if(kind == RouteKind::interaction) return key != "control.command.run" && key != "control.action.dispatch";
     return kind == RouteKind::action;
   }
-  std::vector<execution::MountNumber> retained(std::uint64_t except = 0) const {
+  std::vector<execution::MountNumber> retained(std::set<std::uint64_t> const& except = {}) const {
     std::vector<execution::MountNumber> result;
     result.reserve(mounted_.size() + 1);
     for(auto const& [mount, _] : mounted_)
-      if(mount != except) result.push_back({mount});
+      if(!except.contains(mount)) result.push_back({mount});
     return result;
   }
 
 public:
   // Owner-lane methods are bounded synchronous publication transactions. The
   // language facade retains callback payloads by mount/slot, not by name.
-  [[nodiscard]] Published install(Contribution contribution) {
+  // All contributions are verified and staged before one generation CAS.
+  // The returned mount order is exactly the caller's contribution order.
+  [[nodiscard]] BatchPublished install_batch(std::vector<Contribution> contributions) {
     auto current = authority_.snapshot().generation;
-    if(contribution.owner.empty() || contribution.routes.empty() || current == std::numeric_limits<std::uint64_t>::max()) return {Code::invalid, current};
+    if(contributions.empty() || current == std::numeric_limits<std::uint64_t>::max()) return {Code::invalid, current};
     std::set<Key> unique;
-    for(auto const& row : contribution.routes) {
-      if(!row.slot || !valid_key(row.kind, row.key)) return {Code::invalid, current};
-      Key key{row.kind, row.key};
-      if(routes_.contains(key) || !unique.insert(std::move(key)).second) return {Code::conflict, current};
+    for(auto const& contribution : contributions) {
+      if(contribution.owner.empty() || contribution.routes.empty()) return {Code::invalid, current};
+      for(auto const& row : contribution.routes) {
+        if(!row.slot || !valid_key(row.kind, row.key)) return {Code::invalid, current};
+        Key key{row.kind, row.key};
+        if(routes_.contains(key) || !unique.insert(std::move(key)).second) return {Code::conflict, current};
+      }
     }
     auto children = retained();
-    // Stage even the mount authority. An allocation failure at the language
-    // boundary cannot leave an orphan Prepared mount in the live registry.
+    // Prepare the entire detached mount relation and route payload before
+    // publication. A refused later contribution cannot expose an earlier one.
     auto candidate_authority = authority_;
-    auto prepared = candidate_authority.prepare();
-    if(prepared.code != Code::ok) return {prepared.code, current};
-    auto id = prepared.mount.value;
-    children.push_back(prepared.mount);
     auto candidate = routes_;
     auto candidate_mounts = mounted_;
-    Mounted entry{std::move(contribution.owner), {}};
-    entry.keys.reserve(contribution.routes.size());
-    for(auto& row : contribution.routes) {
-      Key key{row.kind, std::move(row.key)};
-      entry.keys.push_back(key);
-      candidate.emplace(std::move(key), RoutePin{Code::ok, id, row.slot});
+    std::vector<MountNumber> installed;
+    installed.reserve(contributions.size());
+    for(auto& contribution : contributions) {
+      auto prepared = candidate_authority.prepare();
+      if(prepared.code != Code::ok) return {prepared.code, current};
+      auto id = prepared.mount.value;
+      children.push_back(prepared.mount);
+      installed.push_back({id});
+      Mounted entry{std::move(contribution.owner), {}};
+      entry.keys.reserve(contribution.routes.size());
+      for(auto& row : contribution.routes) {
+        Key key{row.kind, std::move(row.key)};
+        entry.keys.push_back(key);
+        candidate.emplace(std::move(key), RoutePin{Code::ok, id, row.slot});
+      }
+      candidate_mounts.emplace(id, std::move(entry));
     }
-    candidate_mounts.emplace(id, std::move(entry));
     auto published = candidate_authority.publish({current, current + 1, std::move(children)});
     if(published.code != Code::ok) return {published.code, published.generation};
     authority_ = std::move(candidate_authority);
     routes_.swap(candidate);
     mounted_.swap(candidate_mounts);
-    return {Code::ok, published.generation, id};
+    return {Code::ok, published.generation, std::move(installed)};
+  }
+  [[nodiscard]] Published install(Contribution contribution) {
+    std::vector<Contribution> values;
+    values.push_back(std::move(contribution));
+    auto result = install_batch(std::move(values));
+    return {result.code, result.generation, result.mounts.empty() ? 0 : result.mounts.front().value};
   }
 
-  [[nodiscard]] Published withdraw(std::uint64_t mount) {
+  [[nodiscard]] BatchPublished withdraw_batch(std::vector<MountNumber> mounts) {
     auto current = authority_.snapshot().generation;
-    auto it = mounted_.find(mount);
-    if(it == mounted_.end()) return {Code::withdrawn, current};
+    if(mounts.empty()) return {Code::invalid, current};
+    std::set<std::uint64_t> retired;
+    for(auto mount : mounts) {
+      if(!mounted_.contains(mount.value)) return {Code::withdrawn, current};
+      if(!retired.insert(mount.value).second) return {Code::invalid, current};
+    }
     if(current == std::numeric_limits<std::uint64_t>::max()) return {Code::unavailable, current};
-    auto receipt = authority_.publish({current, current + 1, retained(mount)});
+    auto receipt = authority_.publish({current, current + 1, retained(retired)});
     if(receipt.code != Code::ok) return {receipt.code, receipt.generation};
-    // Keys are exactly those admitted with this mount. No removal by owner
-    // name can accidentally erase a later generation.
-    for(auto const& key : it->second.keys) routes_.erase(key);
-    mounted_.erase(it);
-    return {Code::ok, receipt.generation, mount};
+    // All keys belong to exact admitted mount identities; no owner-name
+    // lookup may accidentally withdraw a successor or unrelated domain.
+    for(auto mount : mounts) {
+      auto entry = mounted_.find(mount.value);
+      for(auto const& key : entry->second.keys) routes_.erase(key);
+      mounted_.erase(entry);
+    }
+    return {Code::ok, receipt.generation, std::move(mounts)};
+  }
+  [[nodiscard]] Published withdraw(std::uint64_t mount) {
+    auto result = withdraw_batch({{mount}});
+    return {result.code, result.generation, result.mounts.empty() ? 0 : result.mounts.front().value};
   }
 
   [[nodiscard]] RoutePin resolve(RouteQuery query) const {

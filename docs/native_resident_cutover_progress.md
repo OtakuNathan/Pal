@@ -16058,3 +16058,57 @@ shape and opaque routes; it does not mount active tools, physical artifact
 protection, a complete extension lifecycle or Bunshin. Source gate still
 refuses 18 legacy construction/effect sites and public production run.
 No activation, push, or real provider traffic.
+
+### One atomic Native human command roster with independent domain mounts
+
+The actual HumanDialogueSession previously published all selected commands
+under one synthetic `native.human.dialogue` mount, including optional
+Review and Cache Reminder controls. The existing RouteRegistry now accepts
+a batch of separate typed contributions and performs one generation CAS
+against its generated mount relation. Whole-batch validation rejects a
+collision with either a live route or another candidate, before any route
+is visible. Withdrawal likewise validates all exact mount numbers before
+retiring any of them; unrelated mounts survive. Single-install/withdraw
+adapters retain the existing ABI and result semantics.
+
+The common resident now assigns each command an explicit domain in its
+authoritative declaration: Resident, Model, Memory, Memory Review or Cache
+Reminder. It publishes exactly the selected domain mounts at startup and
+joins their exact batch retirement at close. A constexpr slot table checks
+that each dispatch's resolved mount belongs to that command's domain.
+The human catalogue uses the committed route rows and exact aliases, while
+retaining its prior presentation order and public status shape. No model
+tool registry or arbitrary callback authority is added.
+
+The new actual installed-roster regression selects the real first-party
+Cache Reminder declaration enabled and disabled, without initializing
+Python. It checks the real /control text and /cache_policy success/refusal,
+other domain controls, and that both control requests make no model
+submission. Existing empty/disabled rosters also exercise the absence
+route. Native batch tests include a later conflict, invalid name, duplicate
+withdrawal, unknown mount, same-slot different-domain isolation, aliases,
+preservation of unrelated mounts and stale replacement pins.
+
+Final direct Release/no-exceptions resident and driver rebuild passed:
+16 selected resident/bundle regressions, 12 actual installed declaration
+cases, 14 actual Telegram Model/Think/Reset/Cache/Review cases, and five
+Native CTest cases. Rebuilt the actual rich Portal extension and passed
+48 existing human control/lexer/pending regressions against it. Domain
+mypy 132 files and formal inventory passed. Generated mount/pending/model
+selection conformance and TLC: nine positive cases and 15 expected
+mutants, including the new batch payload model (one positive and six
+mutants). No new handwritten runtime state machine.
+
+Actual enabled- and disabled-Cache resident Memcheck in short private
+runtime roots passed both fixtures: zero definite, indirect or possible
+loss, zero memory-access errors, three standard descriptors at exit.
+The first Memcheck invocation used a workspace-relative base path too
+long for a Unix-domain socket; this correctly refused startup and was
+rerun in short temporary roots. Evidence:
+`build/native-resident-cutover-direct/control-domain-evidence/`.
+
+This is independent publication of the existing native domain controls,
+not generic production extension callback publication or a dynamic plugin
+lifecycle. The full native agent effect graph, active Artifact ownership,
+Bunshin and release gates remain open. Source gate still refuses 18 old
+construction/effect sites. No activation, real model calls or push.

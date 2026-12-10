@@ -65,6 +65,30 @@ def main() -> int:
         (human_mutant / human.with_suffix(".cfg").name).write_text(human.with_suffix(".cfg").read_text())
         check(human_mutant / human.name, "human_stale_dispatch", SPEC / f"{phase}.tla", "NoStaleDispatch")
 
+        batch = SPEC / "HumanControlBatchSafety.tla"
+        check(batch, "human_control_batch_safety", SPEC / f"{phase}.tla")
+        source = batch.read_text()
+        for name, before, after, invariant in (
+            ("human_batch_partial_install", r"members'=members \cup Batch", r"""members'=members \cup {"memory"}""", "AtomicBatch"),
+            ("human_batch_partial_withdraw", r"members'=members \ Batch", r"""members'=members \ {"memory"}""", "AtomicBatch"),
+            ("human_batch_alien_withdraw", r"members'=members \ Batch", "members'={}", "PreserveResident"),
+            ("human_batch_wrong_revision", r"members'=members \cup Batch /\ generation'=generation+1",
+             r"members'=members \cup Batch /\ generation'=generation+2", "RevisionStep"),
+            ("human_batch_partial_refusal", r"/\ UNCHANGED <<state,event,memoryState,memoryEvent,modelState,modelEvent,members,generation,held>>"
+             + "\n  " + r'''/\ last'="collision"''',
+             r"/\ UNCHANGED <<state,event,memoryState,memoryEvent,modelState,modelEvent,generation,held>>"
+             + "\n  " + r'''/\ members'=members \cup {"memory"} /\ last'="collision"''', "RefusalUntouched"),
+            ("human_batch_stale_admission", r"""allowed'=("memory" \in members)""", "allowed'=TRUE", "ExactAdmission"),
+        ):
+            if source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            directory = work / name
+            directory.mkdir()
+            (directory / batch.name).write_text(source.replace(before, after, 1))
+            (directory / batch.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(directory / batch.name, name, SPEC / f"{phase}.tla", invariant)
+
         pending_phase = "PendingControlPhase"
         pending_emitter = work / pending_phase
         emit(SPEC.parent / "control", "pending_control_phase.inc", pending_emitter)

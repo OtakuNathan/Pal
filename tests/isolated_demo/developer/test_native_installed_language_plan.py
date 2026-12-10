@@ -85,6 +85,8 @@ print(json.dumps({"created":True}))
     ("no-declarations", None),
     ("disabled-memory", None),
     ("disabled-channel", None),
+    ("enabled-cache", None),
+    ("disabled-cache", None),
     ("enabled-memory", "installed_language_unavailable"),
     ("enabled-channel", "installed_language_unavailable"),
     ("missing-committed-memory", "review_provider_binding"),
@@ -134,6 +136,13 @@ def test_native_installed_composition_without_language_image(tmp_path, provider,
         with sqlite3.connect(db) as connection:
             connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
                                ("plugin.enabled:cache_reminder", "true", "fixture"))
+    if mode in {"enabled-cache", "disabled-cache"}:
+        manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+        with sqlite3.connect(db) as connection:
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:cache_reminder", "true" if mode == "enabled-cache" else "false", "fixture"))
     if mode == "incompatible-cache":
         manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
         manifest.parent.mkdir(parents=True)
@@ -189,6 +198,17 @@ print('{}')
                             replies.append(frame)
                             if frame["type"] in ("llm_done", "done", "error"):
                                 return replies
+                    # Actual cold owner selection determines the published
+                    # human routes. No compatibility or model fallback is
+                    # allowed for an absent optional module.
+                    panel = send("commands", "/control")
+                    assert panel[-1]["type"] == "done", panel
+                    text = "".join(frame.get("text", "") for frame in panel)
+                    assert "/model" in text and "/compact" in text and "/memory_review" in text
+                    assert ("/cache_policy" in text) == (mode == "enabled-cache"), panel
+                    policy = send("cache", "/cache_policy")
+                    assert policy[-1]["type"] == ("done" if mode == "enabled-cache" else "error"), policy
+                    assert not seen
                     response = send("question", "Native declared graph without a language image.")
                     assert response[-1]["type"] == "llm_done"
                     assert "answer 1" in "".join(frame.get("text", "") for frame in response)

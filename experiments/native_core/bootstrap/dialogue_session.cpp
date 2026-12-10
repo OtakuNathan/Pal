@@ -264,8 +264,15 @@ enum class Command : std::uint64_t {
   memory_review,
   cache_policy
 };
+// Independent domain mounts share only the human control publication
+// authority. A command declares its owner explicitly at the catalogue.
+enum class CommandDomain : std::size_t { resident, model, memory, review, cache, count };
+constexpr std::array<std::string_view, static_cast<std::size_t>(CommandDomain::count)> command_domains{
+    "native.control.resident", "native.control.model", "native.control.memory", "native.control.memory-review", "native.control.cache-reminder"};
+constexpr std::size_t domain_index(CommandDomain domain) noexcept { return static_cast<std::size_t>(domain); }
 struct CommandDeclaration {
   Command command;
+  CommandDomain domain;
   std::string_view name, usage, description;
   std::array<std::string_view, 2> aliases{};
   HumanControlRoute ingress = HumanControlRoute::catalogue;
@@ -273,28 +280,68 @@ struct CommandDeclaration {
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
 constexpr std::array human_commands{
-    CommandDeclaration{
-        Command::btw, "btw", "/btw <question>", "Ask a read-only text side question without adding history.", {}, HumanControlRoute::side_question},
-    CommandDeclaration{Command::control, "control", "/control", "Show the control panel and command help."},
-    CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage.", {}, HumanControlRoute::status},
-    CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary.", {}, HumanControlRoute::interrupt},
-    CommandDeclaration{Command::model, "model", "/model [<endpoint> [<effort>] | refresh]",
+    CommandDeclaration{Command::btw,
+                       CommandDomain::resident,
+                       "btw",
+                       "/btw <question>",
+                       "Ask a read-only text side question without adding history.",
+                       {},
+                       HumanControlRoute::side_question},
+    CommandDeclaration{Command::control, CommandDomain::resident, "control", "/control", "Show the control panel and command help."},
+    CommandDeclaration{Command::status,
+                       CommandDomain::resident,
+                       "status",
+                       "/status",
+                       "Show activity, queued messages, active model and usage.",
+                       {},
+                       HumanControlRoute::status},
+    CommandDeclaration{Command::interrupt,
+                       CommandDomain::resident,
+                       "interrupt",
+                       "/interrupt",
+                       "Interrupt the active turn at its safe boundary.",
+                       {},
+                       HumanControlRoute::interrupt},
+    CommandDeclaration{Command::model, CommandDomain::model, "model", "/model [<endpoint> [<effort>] | refresh]",
                        "List models, show target thinking levels, or assess a model switch."},
-    CommandDeclaration{
-        Command::refresh_model, "refresh_llm_endpoint", "/refresh_llm_endpoint", "Refresh the model catalogue.", {"refresh_llm_endpoints", "llm_refresh"}},
-    CommandDeclaration{Command::log, "log", "/log [start|end]", "Show or change prompt debug logging for new human turns."},
-    CommandDeclaration{Command::think, "think", "/think [<level>]", "Show or change the thinking level."},
-    CommandDeclaration{Command::cache_policy, "cache_policy", "/cache_policy [reminder|keep-alive]", "Inspect or change persisted idle cache policy."},
-    CommandDeclaration{Command::compact, "compact", "/compact [<timezone>]", "Compact conversation history."},
-    CommandDeclaration{Command::reset, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
-    CommandDeclaration{Command::confirm, "confirm", "/confirm", "Confirm the pending model-switch advice."},
-    CommandDeclaration{Command::quit, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit},
+    CommandDeclaration{Command::refresh_model,
+                       CommandDomain::model,
+                       "refresh_llm_endpoint",
+                       "/refresh_llm_endpoint",
+                       "Refresh the model catalogue.",
+                       {"refresh_llm_endpoints", "llm_refresh"}},
+    CommandDeclaration{Command::log, CommandDomain::resident, "log", "/log [start|end]", "Show or change prompt debug logging for new human turns."},
+    CommandDeclaration{Command::think, CommandDomain::model, "think", "/think [<level>]", "Show or change the thinking level."},
+    CommandDeclaration{Command::cache_policy, CommandDomain::cache, "cache_policy", "/cache_policy [reminder|keep-alive]",
+                       "Inspect or change persisted idle cache policy."},
+    CommandDeclaration{Command::compact, CommandDomain::memory, "compact", "/compact [<timezone>]", "Compact conversation history."},
+    CommandDeclaration{Command::reset, CommandDomain::memory, "reset", "/reset [confirm <request-id>]", "Offer or confirm a conversation reset."},
+    CommandDeclaration{Command::confirm, CommandDomain::model, "confirm", "/confirm", "Confirm the pending model-switch advice."},
+    CommandDeclaration{Command::quit, CommandDomain::resident, "quit", "/quit", "Close the private dialogue session.", {}, HumanControlRoute::quit},
     CommandDeclaration{Command::memory_review,
+                       CommandDomain::review,
                        "memory_review",
                        "/memory_review [batch_id]",
                        "Open a saved memory proposal for human review.",
                        {},
                        HumanControlRoute::review_open}};
+
+// Slot-indexed compile-time descriptors, separate from display order.
+// A route pin is still required; this table never admits a name by itself.
+constexpr auto command_slots = [] {
+  std::array<std::optional<CommandDeclaration>, human_commands.size() + 1> values{};
+  for(auto declaration : human_commands) {
+    auto slot = static_cast<std::size_t>(declaration.command);
+    if(!slot || slot >= values.size() || values[slot] || domain_index(declaration.domain) >= command_domains.size()) return decltype(values){};
+    values[slot] = declaration;
+  }
+  return values;
+}();
+static_assert([] {
+  for(std::size_t i = 1; i < command_slots.size(); ++i)
+    if(!command_slots[i]) return false;
+  return true;
+}());
 
 bool selected_command(Command command, HumanSessionOptions options) noexcept {
   return (command != Command::memory_review || options.review) && (command != Command::cache_policy || options.cache_control == CacheControlMount::configured);
@@ -469,7 +516,15 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   std::unique_ptr<IdentitySource> identity_;
   std::unique_ptr<HumanModelRefreshSource> refresh_source_;
   control::RouteRegistry routes_;
-  std::uint64_t generation_ = 0, mount_ = 0, scope_ = 0;
+  std::array<std::uint64_t, command_domains.size()> command_mounts_{};
+  std::uint64_t generation_ = 0, scope_ = 0;
+  [[nodiscard]] bool controls_mounted() const noexcept { return command_mounts_[domain_index(CommandDomain::resident)] != 0; }
+  [[nodiscard]] std::optional<Command> bound_command(control::RoutePin pin) const noexcept {
+    if(pin.code != execution::GateCode::ok || !pin.mount || !pin.slot || pin.slot >= command_slots.size()) return {};
+    auto declaration = command_slots[pin.slot];
+    if(!declaration || pin.mount != command_mounts_[domain_index(declaration->domain)]) return {};
+    return declaration->command;
+  }
   // Registry owns confirmation admission; the detached payload only binds
   // the exact registry token to its domain ticket.
   enum class DraftKind { selection, reset };
@@ -898,18 +953,26 @@ public:
     if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.compact_ms || !options_.fallback_output)
       return false;
     using K = control::RouteKind;
-    control::Contribution contribution{"native.human.dialogue", {}};
-    contribution.routes.reserve(human_commands.size());
+    std::array<control::Contribution, command_domains.size()> by_domain{};
+    for(std::size_t i = 0; i < by_domain.size(); ++i) by_domain[i].owner = command_domains[i];
     for(auto declaration : human_commands) {
       if(!selected_command(declaration.command, options_)) continue;
       auto slot = static_cast<std::uint64_t>(declaration.command);
-      contribution.routes.push_back({K::command, std::string(declaration.name), slot});
+      auto& routes = by_domain[domain_index(declaration.domain)].routes;
+      routes.push_back({K::command, std::string(declaration.name), slot});
       for(auto alias : declaration.aliases)
-        if(!alias.empty()) contribution.routes.push_back({K::command, std::string(alias), slot});
+        if(!alias.empty()) routes.push_back({K::command, std::string(alias), slot});
     }
-    auto mounted = routes_.install(std::move(contribution));
-    if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
-    mount_ = mounted.mount;
+    std::vector<control::Contribution> contributions;
+    std::vector<std::size_t> domains;
+    for(std::size_t i = 0; i < by_domain.size(); ++i)
+      if(!by_domain[i].routes.empty()) {
+        domains.push_back(i);
+        contributions.push_back(std::move(by_domain[i]));
+      }
+    auto mounted = routes_.install_batch(std::move(contributions));
+    if(mounted.code != execution::GateCode::ok || mounted.mounts.size() != domains.size()) return false;
+    for(std::size_t i = 0; i < domains.size(); ++i) command_mounts_[domains[i]] = mounted.mounts[i].value;
     generation_ = generation;
     return phase_.dispatch<E::Activate>();
   }
@@ -917,7 +980,13 @@ public:
     if(!on_owner() || phase_.state() == S::Consuming) return false;
     if(phase_.state() == S::Closed) return true;
     if(identity_ && !identity_->close()) return false;
-    if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
+    std::vector<control::MountNumber> mounted;
+    for(auto mount : command_mounts_)
+      if(mount) mounted.push_back({mount});
+    if(!mounted.empty()) {
+      if(routes_.withdraw_batch(std::move(mounted)).code != execution::GateCode::ok) return false;
+      command_mounts_.fill(0);
+    }
     auto retired = pending_.invalidate(true);
     if(retired.code != control::PendingCode::ok || (draft_  ? retired.tokens != std::vector{draft_->token}
                                                     : menu_ ? retired.tokens != std::vector{menu_->token}
@@ -925,7 +994,7 @@ public:
       return false;
     draft_.reset();
     menu_.reset();
-    mount_ = generation_ = scope_ = 0;
+    generation_ = scope_ = 0;
     identity_.reset();
     refresh_source_.reset();
     return resident_phase_.dispatch<RE::Close>() && phase_.dispatch<E::Close>();
@@ -933,7 +1002,7 @@ public:
   ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) override {
     if(!on_owner()) return ConfigurationUnavailable{};
     auto phase = phase_.state();
-    if((phase != S::Ready && phase != S::Consuming) || !generation_ || !mount_ || !identity_) return ConfigurationUnavailable{};
+    if((phase != S::Ready && phase != S::Consuming) || !generation_ || !controls_mounted() || !identity_) return ConfigurationUnavailable{};
     switch(query) {
     case ConfigurationQuery::identity_inspect:
       return identity_->configuration(false, joiner);
@@ -957,7 +1026,7 @@ public:
     return ConfigurationUnavailable{};
   }
   ConfigurationStep begin_configuration(ConfigurationQuery query) {
-    if(!on_owner() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !generation_ || !mount_ || !identity_)
+    if(!on_owner() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !generation_ || !controls_mounted() || !identity_)
       return ConfigurationReply{ConfigurationUnavailable{}};
     if(query == ConfigurationQuery::control_inspect) return ConfigurationReply{routes_.status()};
     // Prompt capture for a mutable human control owns the same read lane.
@@ -1059,28 +1128,31 @@ public:
     if(snapshot.code != execution::GateCode::ok) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
     catalog.commands.reserve(snapshot.rows.size());
-    std::size_t i = 0;
+    std::size_t admitted = 0;
     for(auto declaration : human_commands) {
       if(!selected_command(declaration.command, options_)) continue;
-      if(i == snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
-      auto& route = snapshot.rows[i++];
+      auto slot = static_cast<std::uint64_t>(declaration.command);
+      auto found = std::ranges::find(snapshot.rows, slot, &control::CommandRoute::slot);
+      if(found == snapshot.rows.end()) return HumanFailed{HumanError::not_ready};
+      auto& route = *found;
       std::vector<std::string> aliases;
       for(auto alias : declaration.aliases)
         if(!alias.empty()) aliases.emplace_back(alias);
-      if(route.mount != mount_ || route.slot != static_cast<std::uint64_t>(declaration.command) || route.name != declaration.name || route.aliases != aliases)
-        return HumanFailed{HumanError::not_ready};
+      auto kind = bound_command({execution::GateCode::ok, route.mount, route.slot});
+      if(kind != declaration.command || route.name != declaration.name || route.aliases != aliases) return HumanFailed{HumanError::not_ready};
       catalog.commands.push_back({std::move(route.name), std::string(declaration.usage), std::string(declaration.description)});
+      ++admitted;
     }
-    if(i != snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
+    if(admitted != snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
     return catalog;
   }
   HumanControlPlan classify_control(std::string text) const {
-    if(!on_owner() || !generation_ || !mount_ || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
+    if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
       return {HumanControlRoute::unavailable, {}};
     if(!control::slash_candidate(text, false)) return {HumanControlRoute::ordinary, std::move(text)};
     auto command = control::lex_command(std::move(text));
     auto pin = routes_.resolve({control::RouteKind::command, command.name});
-    auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
+    auto kind = bound_command(pin);
     return command_plan(std::move(command), kind);
   }
   HumanResidentStep begin_resident_hot_compact(m::budget::PaidHotCompact permit) {
@@ -1144,7 +1216,7 @@ public:
       if(auto* effort = std::get_if<MenuCurrentEffort>(&*selected_menu)) menu_effort_endpoint = effort->endpoint;
     auto command = selected_menu ? menu_command(std::move(*selected_menu)) : control::lex_command(std::move(line.text));
     auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
-    auto kind = pin.code == execution::GateCode::ok && pin.mount == mount_ ? std::optional{static_cast<Command>(pin.slot)} : std::nullopt;
+    auto kind = bound_command(pin);
     if(kind == Command::reset) {
       if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
       if(command.arguments.empty()) {
@@ -1508,12 +1580,13 @@ private:
       auto command = control::lex_command(std::move(input.text));
       auto& args = command.arguments;
       auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
-      if(pin.code != execution::GateCode::ok || pin.mount != mount_) {
+      auto selected = bound_command(pin);
+      if(!selected) {
         if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);
         if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
         return HumanRefused{HumanRefusal::unknown_command};
       }
-      auto kind = static_cast<Command>(pin.slot);
+      auto kind = *selected;
       if(kind == Command::reset) return reset_control(owner, joiner, std::move(args));
       if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
