@@ -18862,3 +18862,30 @@ TLC claim is made for this transport-accounting use of FF close_gate.
 The shared facet allocation remains: this establishes its normal
 shutdown join boundary, not the final unique-owner/Lease conversion.
 Evidence: build/native-resident-cutover-direct/tool-drain-evidence/.
+
+### Include escaped delivery callbacks in tool retirement custody
+
+The host's existing FF close_gate ticket now follows both the physical
+job and any exported commit/abort/acknowledge closures. The callback
+copies retain one per-invocation custody object, whose destruction
+returns that single admission ticket. Closing the libuv handle alone
+cannot therefore signal quiescence while a delivery closure remains.
+Once all tickets return, the host destroys the language-owned facet
+before notifying retirement waiters; temporary host-side guard copies
+cannot defer its virtual destructor past language-image retirement.
+Settlement remains with the existing delivery callbacks; custody does
+not create an extra settlement state machine or replay an operation.
+
+An actual worker regression retains its result past handle closure,
+copies acknowledge, commits, destroys the result, then acknowledges
+and releases the final closure. Drain stays pending until that final
+release and observes the facet already destroyed exactly once.
+The previous drain regression now checks destruction before notification.
+Two focused CTests and three actual Portal active-tool end-to-end
+tests passed; independent pal-native and the driver rebuilt.
+Unsuppressed Memcheck: zero errors, zero definite/indirect/possible
+loss and 896 reachable bytes. The per-invocation shared custody
+allocation is explicit migration debt, together with the host shared
+state and pthread dispatch; this is lifecycle correctness work, not a
+claim that the unique-owner/Lease/FF migration is finished.
+Evidence: build/native-resident-cutover-direct/delivery-custody-evidence/.

@@ -212,6 +212,9 @@ struct SharedFacetState {
   std::vector<std::function<void()>> waiters;
   void notify_drained() noexcept {
     if(!calls.drained()) return;
+    // All physical work and escaped delivery closures have released custody.
+    // Destroy the language-owned facet before any waiter may unload its image.
+    facet.reset();
     auto done = std::move(waiters);
     for(auto& callback : done)
       if(callback) callback();
@@ -220,6 +223,15 @@ struct SharedFacetState {
     calls.release();
     notify_drained();
   }
+};
+
+// One physical admission owns this ticket. Copied delivery callbacks borrow
+// the same custody; shutdown joins the last callback's destruction as well
+// as the libuv job. This adds no second delivery settlement authority.
+struct FacetReceiptCustody {
+  std::shared_ptr<SharedFacetState> state;
+  explicit FacetReceiptCustody(std::shared_ptr<SharedFacetState> value) : state(std::move(value)) {}
+  ~FacetReceiptCustody() { state->complete(); }
 };
 
 } // namespace
@@ -251,6 +263,7 @@ struct NativeToolExecutionHost::Impl {
     pthread_t worker{};
     bool worker_started = false;
     std::shared_ptr<SharedFacetState> shared;
+    std::shared_ptr<FacetReceiptCustody> custody;
     ToolFacetInvokeRequest invoke_req;
     ToolCallRequest original;
     std::size_t max_inline_chars = 65536;
@@ -445,6 +458,7 @@ struct NativeToolExecutionHost::Impl {
       delete job;
       return Enqueue::closed;
     }
+    job->custody = std::make_shared<FacetReceiptCustody>(job->shared);
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
                        std::move(mode), req.round_index, req.position.index, req.position.count};
     job->original = std::move(req);
@@ -461,15 +475,14 @@ struct NativeToolExecutionHost::Impl {
          }
          auto cb = std::move(self->finish);
          auto shared = self->shared;
+         auto custody = self->custody;
          auto original = std::move(self->original);
          auto reply = std::move(self->reply);
          auto max_chars = self->max_inline_chars;
          auto snap_root = std::move(self->snapshot_root);
          uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) {
            auto* job = static_cast<FacetWorkJob*>(h->data);
-           auto guard = std::move(job->shared);
            delete job;
-           guard->complete();
          });
          // A physical invocation may have reserved a delivery even when
          // its consumer retired or its transport receipt failed. No L1
@@ -504,20 +517,19 @@ struct NativeToolExecutionHost::Impl {
          out.success_hint = std::move(reply.success_hint);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
            auto token = *reply.delivery_token;
-           out.commit_delivery = [shared, token]() noexcept {
-             return shared && shared->facet && shared->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
+           out.commit_delivery = [custody, token]() noexcept {
+             return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
            };
-           out.abort_delivery = [shared, token]() noexcept {
-             if(shared && shared->facet) (void)shared->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
+           out.abort_delivery = [custody, token]() noexcept {
+             if(custody->state->facet) (void)custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
            };
-           out.acknowledge = [shared, token]() noexcept {
-             if(shared && shared->facet) (void)shared->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
+           out.acknowledge = [custody, token]() noexcept {
+             if(custody->state->facet) (void)custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
            };
          }
          attach_spill_rollback(out, std::move(spilled.spilled_path));
          cb(std::move(out));
        }) != 0) {
-      job->shared->complete();
       delete job;
       return Enqueue::full;
     }
@@ -536,9 +548,7 @@ struct NativeToolExecutionHost::Impl {
     if(started != 0) {
       uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) {
         auto* job = static_cast<FacetWorkJob*>(h->data);
-        auto guard = std::move(job->shared);
         delete job;
-        guard->complete();
       });
       return Enqueue::full;
     }

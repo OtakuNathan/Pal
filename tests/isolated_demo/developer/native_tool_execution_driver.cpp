@@ -498,7 +498,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     if(mode == 0) host.reset();
     if(mode == 4) {
       host->quiesce([&] {
-        check(callbacks == 1 && retired.destroyed.load() == 0);
+        check(callbacks == 1 && retired.destroyed.load() == 1);
         joined = true;
         host.reset();
       });
@@ -514,6 +514,34 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     check(uv_loop_close(&loop) == 0);
   }
 
+  {
+    Stats retained;
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    std::optional<b::ToolCallResult> held;
+    check(host->submit_call({"retained", "retained-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                            [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
+    bool joined = false;
+    host->quiesce([&] {
+      check(retained.destroyed.load() == 1);
+      joined = true;
+      host.reset();
+    });
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(held.has_value() && !joined && retained.destroyed.load() == 0);
+    check(held->commit_delivery());
+    auto acknowledge = held->acknowledge;
+    held.reset();
+    check(!joined);
+    acknowledge();
+    check(retained.committed.load() == 1 && retained.acked.load() == 1);
+    acknowledge = {};
+    check(joined && retained.destroyed.load() == 1 && retained.aborted.load() == 0);
+    check(uv_loop_close(&loop) == 0);
+  }
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }
