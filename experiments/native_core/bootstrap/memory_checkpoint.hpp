@@ -64,6 +64,7 @@ struct MemoryResetJoin {
   // Only the exact successful durable save yields a new owning graph.
   // A subsequent archive failure is still a failure, requiring recovery.
   std::unique_ptr<ColdMemory> replacement;
+  persistence::Failure cleanup{};
 };
 // Detached evidence of exactly one staged archive; this is not a
 // history-install permit. The resident must revalidate its run and cut
@@ -104,6 +105,7 @@ struct MemoryArchiveReconcileJoin {
   bool ready = false;
   persistence::Failure checkpoint{};
   std::optional<persistence::archive_outbox::ReconcileReceipt> archive{};
+  std::optional<persistence::snapshot_retirement::Settlement> cleanup{};
 };
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
@@ -144,6 +146,7 @@ class MemoryCheckpoint final {
     std::optional<MemoryArchiveStaged> archive{};
     std::optional<history::OwnerStamp> cut{};
     std::unique_ptr<ColdMemory> replacement{};
+    std::size_t cleanup_count{};
   };
   std::optional<Pending> pending_;
   std::optional<MemoryArchiveStaged> staged_;
@@ -187,7 +190,8 @@ public:
   // enclosing graph's prepared fresh owners. The old graph is not mutated.
   [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory& source, std::string operation, std::string timezone,
                                                       std::vector<persistence::ModuleContribution> fresh, std::optional<LogicalRetirementProof> proof = {},
-                                                      std::optional<SnapshotResetProof> snapshots = {}) noexcept;
+                                                      std::optional<SnapshotResetProof> snapshots = {},
+                                                      std::optional<persistence::snapshot_retirement::Plan> cleanup = {}) noexcept;
   [[nodiscard]] MemoryResetJoin take_reset(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,
@@ -208,7 +212,7 @@ public:
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.
-  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory&) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory&, std::optional<persistence::snapshot_retirement::Plan> cleanup = {}) noexcept;
   [[nodiscard]] MemoryArchiveReconcileJoin take_archive_reconcile(std::uint64_t ticket) noexcept;
   [[nodiscard]] MemoryCheckpointView view() const;
   [[nodiscard]] persistence::Failure close() noexcept;

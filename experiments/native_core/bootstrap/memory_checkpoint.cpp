@@ -291,7 +291,8 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   return {value.transport, true, std::move(value.reply)};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone, std::vector<ModuleContribution> fresh,
-                                                        std::optional<LogicalRetirementProof> proof, std::optional<SnapshotResetProof> snapshots) noexcept {
+                                                        std::optional<LogicalRetirementProof> proof, std::optional<SnapshotResetProof> snapshots,
+                                                        std::optional<snapshot_retirement::Plan> cleanup) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(!*sequence_ || !bound_table_ || !durable_cut_) return {MemoryCheckpointCode::unobserved};
@@ -327,6 +328,13 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
   }
   if(auto references = reference_retirement(source, {}, proof, snapshots.has_value()); references.code != MemoryCheckpointCode::ok) return references;
   if(proof && !proof->matches_contributions(fresh)) return {MemoryCheckpointCode::reference_owner};
+  auto cleanup_count = cleanup ? cleanup->count() : 0;
+  if(cleanup) {
+    auto execution = std::ranges::find(fresh, "execution", &ModuleContribution::module_id);
+    if(!snapshots || !cleanup_count || snapshots->pending() != cleanup_count || execution == fresh.end() || !cleanup->matches_source(execution->payload.bytes))
+      return {MemoryCheckpointCode::reference_owner};
+  }
+
   auto modules = prepare_modules(std::move(fresh), true);
   if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
   auto empty = empty_memory();
@@ -359,9 +367,10 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
                                              stamp.incarnation,
                                              HistoryShellValue(std::move(shell)),
                                              {std::move(capture.payload)},
-                                             std::move(*metadata.value)});
+                                             std::move(*metadata.value),
+                                             std::move(cleanup)});
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
-  pending_.emplace(Pending{Operation::reset, receipt.ticket.value, std::move(capture.cursor), {}, std::move(stamp), std::move(replacement)});
+  pending_.emplace(Pending{Operation::reset, receipt.ticket.value, std::move(capture.cursor), {}, std::move(stamp), std::move(replacement), cleanup_count});
   admitted.ticket = receipt.ticket.value;
   admitted.fd = lane_->archive_wake_fd();
   return admitted;
@@ -394,10 +403,19 @@ MemoryResetJoin MemoryCheckpoint::take_reset(std::uint64_t ticket) noexcept {
   durable_cut_ = std::move(candidate.cut);
   restored_archive_cursor_.reset();
   staged_.reset();
+  Failure cleanup_failure{};
   if(!reset_archive_complete(*receipt->reconciled) || receipt->phase != ResetCommitMachine::State::Done) reset_archive_debt_ = sequence_;
-  // The new durable graph is returned even if subsequent archive publication
-  // failed. The caller must fence further use until exact reconciliation.
-  return {joined.transport, true, std::move(*receipt), std::move(candidate.replacement)};
+  else if(candidate.cleanup_count || receipt->cleanup) {
+    if(receipt->cleanup && receipt->cleanup->matches(*sequence_, candidate.cleanup_count, stored_spec_)) sequence_ = receipt->cleanup->journal.sequence;
+    else {
+      cleanup_failure = receipt->cleanup && !receipt->cleanup->journal.failure.ok() ? receipt->cleanup->journal.failure : Failure{Code::invalid};
+      invalidate();
+    }
+  }
+  // The initial reset graph is returned even if the subsequent archive
+  // or cleanup acknowledgement failed. No further ingress is admitted
+  // until the exact durable head has been recovered.
+  return {joined.transport, true, std::move(*receipt), std::move(candidate.replacement), cleanup_failure};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory const& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                   std::string timezone, std::optional<FixedPreambleCommit> next_preamble) noexcept {
@@ -615,7 +633,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   if(source.active_tail) active_compact_debt_.emplace(ActiveCompactDebt{expected_sequence, *result.cut, std::move(*source.active_tail)});
   return result;
 }
-MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& memory) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& memory, std::optional<snapshot_retirement::Plan> cleanup) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(pending_) return {MemoryCheckpointCode::busy};
@@ -642,9 +660,22 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& 
   archive_outbox::Checkpoint checkpoint{durable_cut_->incarnation, {}, std::move(membership.compact_ids)};
   checkpoint.live.reserve(membership.live.size());
   for(auto& id : membership.live) checkpoint.live.emplace_back(checkpoint.incarnation, std::move(id));
-  auto receipt = lane_->submit_bound_archive(*sequence_, {std::move(checkpoint), true});
+  auto cleanup_count = cleanup ? cleanup->count() : 0;
+  if(cleanup) {
+    // Current and original durable History must both be disjoint from the
+    // proposed retired identities. This is cold recovery, not a request
+    // preflight, and never supplies a path to the physical effect.
+    if(!cleanup_count || memory.references.legacy || !cleanup->disjoint(memory.references.references)) return {MemoryCheckpointCode::reference_owner};
+    auto references = memory.records->initial_snapshot_references();
+    if(!references.outcome) return {MemoryCheckpointCode::history, {}, references.outcome};
+    for(auto const& row : references.rows) {
+      auto* pin = std::get_if<ToolReferencePin>(&row);
+      if(!pin || !pin->value || pin->value->legacy || !cleanup->disjoint(pin->value->refs)) return {MemoryCheckpointCode::reference_owner};
+    }
+  }
+  auto receipt = lane_->submit_bound_archive(*sequence_, {std::move(checkpoint), true}, std::move(cleanup));
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
-  pending_.emplace(Pending{Operation::archive_reconcile, receipt.ticket.value, {}});
+  pending_.emplace(Pending{Operation::archive_reconcile, receipt.ticket.value, {}, {}, {}, {}, cleanup_count});
   admitted.ticket = receipt.ticket.value;
   admitted.fd = lane_->archive_wake_fd();
   return admitted;
@@ -654,6 +685,7 @@ MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_
   if(!pending_ || pending_->operation != Operation::archive_reconcile || pending_->ticket != ticket) return {{Code::stale}};
   auto value = lane_->take_archive({ticket});
   if(!value.ready) return {value.transport};
+  auto cleanup_count = pending_->cleanup_count;
   pending_.reset();
   auto* receipt = std::get_if<BoundArchiveReceipt>(&value.reply);
   if(!receipt) return {{Code::invalid}, true};
@@ -663,8 +695,15 @@ MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_
   else if(receipt->checkpoint.ok() && receipt->archive && reset_archive_complete(*receipt->archive)) {
     if(reset_archive_debt_ && sequence_ == reset_archive_debt_) reset_archive_debt_.reset();
     if(active_compact_debt_ && sequence_ == active_compact_debt_->sequence) active_compact_debt_.reset();
+    if(cleanup_count || receipt->cleanup) {
+      if(sequence_ && receipt->cleanup && receipt->cleanup->matches(*sequence_, cleanup_count, stored_spec_)) sequence_ = receipt->cleanup->journal.sequence;
+      else {
+        receipt->checkpoint = receipt->cleanup && !receipt->cleanup->journal.failure.ok() ? receipt->cleanup->journal.failure : Failure{Code::invalid};
+        invalidate();
+      }
+    }
   }
-  return {value.transport, true, receipt->checkpoint, std::move(receipt->archive)};
+  return {value.transport, true, receipt->checkpoint, std::move(receipt->archive), std::move(receipt->cleanup)};
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};

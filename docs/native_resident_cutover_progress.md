@@ -16298,3 +16298,63 @@ resident join. Next connect the FF reset/cold-reconciliation receipts to the
 detached candidate, revalidate current Memory custody at admission,
 publish only the exact committed sequence, and cover actual resident
 failure/restart cases. No production activation or cleanup route yet.
+
+#### Actual FF Reset and cold recovery join physical snapshot acknowledgement
+
+The actual native common resident now closes the confirmed Reset
+physical-snapshot lifecycle. A detached successor owns the durable debt,
+and a separately prepared acknowledgement graph owns precisely the
+retained records. The one existing FF Reset storage receipt first
+commits the new History/Execution state and reconciles the calendar
+archive. Only then may the storage lane reacquire the exact authenticated
+journal head and execute the private debt transaction. The same bound
+archive receipt settles outstanding debt at cold startup. There is no
+new externally callable file or execution route and no per-turn scan.
+
+Memory verifies the exact successor contribution at Reset admission,
+and current plus original durable History disjointness at cold admission.
+It joins the exact cleanup count, manifest, sequence, changed receipt
+and absence of failures. Successful Reset advances by two sequences when
+there was real debt, and by the existing single sequence otherwise.
+The separate cleanup acknowledgement does not change the History cursor.
+Dialogue publishes the cleaned auxiliary owner only after the exact
+receipt. Archive or cleanup failure retains the durable recovery point;
+the actual resident refuses readiness rather than falsely reporting a
+fully completed reset. A subsequent authenticated cold recovery retries
+identical debt, including missing managed files. A post-commit archive
+failure cannot trigger physical cleanup. Typed diagnostics carry
+requested/confirmed counts, journal extent and the physical error stage
+without publishing file contents.
+
+Actual four-shape/history-only/shared/missing/module-only fixtures now
+verify both durable sequences and exact retained inventories. The new
+mixed fixture proves that unbound records are not deleted. A second new
+fixture substitutes same-size wrong bytes after startup, observes
+the published Reset and failed cleanup receipt, verifies that a cold
+attempt still refuses and preserves the exact debt, then restores the
+private original and verifies cold acknowledgement and ordinary chat.
+The existing precommit and postcommit archive failures now verify no
+early removal, and recovery of the committed debt after the obstruction
+is repaired. Native Compact still refuses physical-history retirement.
+The direct owner/journal also injects uncertain acknowledgement-head
+sync after both physical receipts; no exact receipt is manufactured,
+retry before authenticated observation refuses, and a new journal
+reads the actual committed head.
+
+Final checked Release/no-exceptions build and independent private
+resident validation: 52 historical regressions, 13 Native CTests,
+12 positive TLC cases and 34 expected mutants on the persistence gate
+(including the new no-cleanup-before-archive mutant), and domain mypy
+132 files plus formal inventory. The actual mixed, partial archive
+failure and cleanup failure/restart cases ran unsuppressed under
+Memcheck: ten logged resident lifetimes, all zero definite, indirect
+or possible loss, zero memory-access errors, three standard descriptors.
+Direct owner/journal Memcheck likewise zero loss/errors (328 reachable
+Lease registry bytes). Evidence:
+`build/native-resident-cutover-direct/snapshot-resident-join-evidence/`.
+
+This closes physical Reset/restart cleanup, not physical Compact,
+active Artifact ingestion, the full extension graph or Bunshin
+composition. Known source admission still refuses 18 legacy sites and
+the independent binary does not advertise production run. No production
+activation, real provider traffic or push.

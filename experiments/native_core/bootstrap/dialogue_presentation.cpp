@@ -7,6 +7,24 @@
 namespace pal::native_v1::bootstrap::presentation {
 namespace m = model;
 namespace p = persistence;
+Json cleanup_json(p::snapshot_retirement::Settlement const& receipt) {
+  Json result{{"requested", receipt.requested},
+              {"confirmed", receipt.confirmed},
+              {"code", static_cast<int>(receipt.journal.failure.code)},
+              {"extent", static_cast<int>(receipt.journal.failure.extent)},
+              {"system", receipt.journal.failure.system},
+              {"storage_cleanup", receipt.journal.failure.cleanup},
+              {"changed", receipt.journal.changed},
+              {"sequence", receipt.journal.sequence}};
+  if(receipt.physical_failure) {
+    auto const& physical = *receipt.physical_failure;
+    result["physical_code"] = static_cast<int>(physical.code);
+    result["physical_stage"] = static_cast<int>(physical.stage);
+    result["physical_system"] = physical.system_error;
+    result["physical_cleanup"] = physical.cleanup_error;
+  }
+  return result;
+}
 Json fault_json(std::optional<DialogueFault> const& fault) {
   if(!fault) return nullptr;
   Json result = {{"code", static_cast<int>(fault->code)}};
@@ -91,6 +109,7 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
   if(auto* archive = std::get_if<MemoryArchiveReconcileJoin>(&fault->evidence)) {
     result["archive_transport"] = static_cast<int>(archive->transport.code);
     result["archive_checkpoint"] = static_cast<int>(archive->checkpoint.code);
+    if(archive->cleanup) result["snapshot_cleanup"] = cleanup_json(*archive->cleanup);
     if(archive->archive) {
       result["archive_stage"] = static_cast<int>(archive->archive->stage);
       result["archive_code"] = static_cast<int>(archive->archive->receipt.code);
@@ -175,7 +194,8 @@ channel::HumanFrame control_text(Json event) {
   } else if(name == "reset") {
     human = "Working dialogue reset. Searchable history is preserved in the archive.";
     if(event.contains("pending_snapshot_retirements"))
-      human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements") + ". Files remain preserved.";
+      human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements") +
+               ". Unconfirmed cleanup will be retried after recovery.";
   } else if(name == "reset_cancelled") {
     human = "Reset cancelled.";
   } else if(name == "effort_view") {
@@ -652,6 +672,7 @@ bool reset_result(EventSink const& output, DialogueResetReport value) {
              {"already_empty", value.already_empty},
              {"checkpoint", value.checkpoint ? Json(*value.checkpoint) : Json(nullptr)}};
   if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
+  if(value.storage && value.storage->cleanup) event["snapshot_cleanup"] = cleanup_json(*value.storage->cleanup);
   if(!value.ready) {
     event["fault"] = fault_json(value.failure);
     if(value.storage) {

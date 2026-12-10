@@ -1732,6 +1732,17 @@ void inline_history_compact_source() {
   check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), std::move(external)})));
 }
 
+struct SnapshotAckFaultSync {
+  inline static bool fail = false;
+  static int sync(int dir) noexcept {
+    if(std::exchange(fail, false)) {
+      errno = EIO;
+      return -1;
+    }
+    return ::fsync(dir);
+  }
+};
+
 void passive_snapshot_custody() {
   std::error_code error;
   auto directory = (std::filesystem::temp_directory_path(error) / "pal-snapshot-custody-XXXXXX").string();
@@ -1906,6 +1917,40 @@ void passive_snapshot_custody() {
     durable["sequence"] = 2;
     check(observed.value == durable);
     journal.close();
+
+    // Publication can become uncertain after all physical receipts.
+    // Recreate only the synthetic debt fixture and inject head-directory
+    // sync failure; no live candidate may be treated as committed.
+    p::JournalOwner<SnapshotAckFaultSync> uncertain(directory, p::Key(key), false);
+    check(uncertain.read().sequence == 2);
+    auto debt_fixture = durable;
+    debt_fixture["modules"]["execution"]["payload"] = next.value;
+    debt_fixture["sequence"] = 3;
+    auto repacked = p::encode_value(debt_fixture);
+    check(repacked.failure.ok());
+    auto republished = uncertain.save({std::move(repacked.value)}, false);
+    check(republished.failure.ok() && republished.sequence == 3);
+    std::ofstream(first.path) << "abc";
+    std::ofstream(second.path) << "abc";
+    auto unjoined = prepare();
+    SnapshotAckFaultSync::fail = true;
+    auto unknown = uncertain.settle_snapshot_retirements(3, std::move(unjoined.plan));
+    check(unknown.confirmed == 2 && !unknown.physical_failure && unknown.journal.failure.extent == p::Extent::unknown && !unknown.journal.changed &&
+          !unknown.matches(3, 2, "private-test"));
+    check(pending->pending_snapshot_retirements() == 2 && !std::filesystem::exists(first.path) && !std::filesystem::exists(second.path));
+    auto refused = prepare();
+    check(uncertain.settle_snapshot_retirements(3, std::move(refused.plan)).journal.failure.code == p::Code::stale);
+    uncertain.close();
+    // The actual authenticated head, not the uncertain receipt, decides
+    // the cold successor. Here rename happened before the injected sync
+    // error; the on-disk head already contains the exact ack.
+    p::Journal recovered(directory, p::Key(key), false);
+    auto completed = recovered.read();
+    auto payload = p::decode_value(std::move(completed.snapshot));
+    durable["sequence"] = 4;
+    check(completed.failure.ok() && completed.sequence == 4 && payload.failure.ok() && payload.value == durable);
+    check(std::filesystem::exists(unrelated.path));
+    recovered.close();
   }
   std::filesystem::remove_all(directory, error);
   check(!error);

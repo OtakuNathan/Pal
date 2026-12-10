@@ -288,9 +288,10 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
      ("openai_completion", "custody-history-conflict"), ("openai_completion", "custody-shared"),
      ("openai_completion", "custody-symlink"), ("openai_completion", "custody-debt-conflict"),
      ("openai_completion", "custody-unknown-debt"), ("openai_completion", "custody-reset-failed"),
-     ("openai_completion", "custody-reset-published-failed")])
+     ("openai_completion", "custody-reset-published-failed"),
+     ("openai_completion", "custody-cleanup-failed"), ("openai_completion", "custody-mixed")])
 def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_provider, shape, operation):
-    """Preserve real legacy-shaped snapshot metadata without opening its contents."""
+    """Keep historical custody and join only the exact durable reset retirement."""
     root = tmp_path / "r"
     url, seen = historical_provider
     db = _seed(root, url)
@@ -324,6 +325,12 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
         path.write_bytes(content)
     reference = {"snapshot_id": identity, "path": str(path), "digest": hashlib.sha256(content).hexdigest(),
                  "size_bytes": len(content), "origin_call_id": "closed-result", "coverage": "unknown"}
+    unbound = None
+    unbound_path = directory / ("c" * 32 + ".txt")
+    if operation == "custody-mixed":
+        unbound_path.write_bytes(b"unbound managed record")
+        unbound = dict(reference, snapshot_id="c" * 32, path=str(unbound_path),
+                       size_bytes=len(b"unbound managed record"), digest=hashlib.sha256(b"unbound managed record").hexdigest())
     journal = open_resident_journal(root)
     checkpoint = journal.read()
     initial_sequence = checkpoint["sequence"]
@@ -336,7 +343,7 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
         module_ref = dict(reference)
         if operation == "custody-conflict":
             module_ref["digest"] = "b" * 64
-        execution["result_snapshots"]["refs"] = [module_ref]
+        execution["result_snapshots"]["refs"] = [module_ref] + ([unbound] if unbound else [])
         if operation == "custody-debt-conflict":
             execution["result_snapshots"]["pending_retirements"] = [identity]
         if operation == "custody-unknown-debt":
@@ -372,7 +379,7 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
     assert any(seen[-1][field][i:i + len(oracle["wire"])] == oracle["wire"] for i in range(len(seen[-1][field])))
     before = open_resident_journal(root, read_only=True).read()
     assert before["sequence"] == initial_sequence + 4
-    assert before["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference]}
+    assert before["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference] + ([unbound] if unbound else [])}
     assert [row["messages"] for row in before["modules"]["memory"]["payload"]["l1_turns"][:initial_turns]] == original_rows
 
     if operation in {"custody-reset-failed", "custody-reset-published-failed"}:
@@ -404,51 +411,88 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
                 calendar.unlink()
                 backup.rename(calendar)
         ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after reset storage recovery"]))
-        assert ready["checkpoint"] == durable["sequence"] and replies[-1][-1]["type"] == "llm_done", replies
+        assert ready["checkpoint"] == durable["sequence"] + int(postcommit_failure) and replies[-1][-1]["type"] == "llm_done", replies
         restored = open_resident_journal(root, read_only=True).read()
-        assert restored["modules"]["execution"]["payload"]["result_snapshots"] == durable["modules"]["execution"]["payload"]["result_snapshots"]
-        assert path.read_bytes() == content
+        if postcommit_failure:
+            assert restored["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": []}
+            assert not path.exists()
+        else:
+            assert restored["modules"]["execution"]["payload"]["result_snapshots"] == durable["modules"]["execution"]["payload"]["result_snapshots"]
+            assert path.read_bytes() == content
         return
 
-    # Reset retires history and logical state atomically while preserving
-    # physical records as durable cleanup debt. Compact still refuses the
-    # unresolved reference lifecycle. No control submits a model request.
+    if operation == "custody-cleanup-failed":
+        wrong = b"x" * len(content)
+        def corrupt(line):
+            if line == "/reset-confirmed":
+                path.write_bytes(wrong)
+        _, replies = asyncio.run(_resident(root, executable, ["/reset-confirmed"], before_command=corrupt, expected_exit=1))
+        assert replies[0][-1]["type"] == "error", replies
+        failure = json.loads(replies[0][-1]["error_text"])[-1]
+        assert failure["event"] == "reset_failed" and failure["published"] and not failure["ready"]
+        assert failure["snapshot_cleanup"]["requested"] == 1 and failure["snapshot_cleanup"]["confirmed"] == 0
+        assert failure["snapshot_cleanup"]["physical_code"] != 0
+        durable = open_resident_journal(root, read_only=True).read()
+        assert durable["sequence"] == before["sequence"] + 1 and durable["modules"]["memory"]["payload"]["l1_turns"] == []
+        assert durable["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference], "pending_retirements": [identity]}
+        assert path.read_bytes() == wrong and len(seen) == initial_requests + 1
+        # A second cold attempt still refuses the substituted file; the
+        # durable checkpoint remains unchanged until the original is restored.
+        failed = subprocess.run(_command(executable, root), env=_environment(), input="", capture_output=True, text=True, timeout=30)
+        assert failed.returncode != 0 and "restore" in failed.stdout + failed.stderr
+        assert path.read_bytes() == wrong and open_resident_journal(root, read_only=True).read() == durable
+        path.write_bytes(content)
+        ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after exact cleanup retry"]))
+        assert ready["checkpoint"] == durable["sequence"] + 1 and replies[-1][-1]["type"] == "llm_done"
+        assert not path.exists()
+        recovered = open_resident_journal(root, read_only=True).read()
+        assert recovered["sequence"] == durable["sequence"] + 4
+        assert recovered["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": []}
+        assert len(seen) == initial_requests + 2 and content.decode() not in json.dumps(seen)
+        return
+
+    # Reset durably transfers history ownership into debt, then joins exact
+    # physical retirement and acknowledgement. Compact still refuses this
+    # reference-bearing history. No control submits a model request.
     ready, replies = asyncio.run(_resident(root, executable, ["/compact", "/reset-confirmed", "/status"]))
     assert ready["checkpoint"] == before["sequence"]
     assert [frames[-1]["type"] for frames in replies] == ["error", "done", "done"], replies
-    expected_pending = [] if operation == "custody-module-only" else [identity]
+    retired = operation != "custody-module-only"
     def event(frames, name):
         return next(json.loads(frame["text"].splitlines()[0]) for frame in frames
                     if frame.get("text", "").startswith("{") and json.loads(frame["text"].splitlines()[0])["event"] == name)
     reset, status = event(replies[1], "reset"), event(replies[2], "status")
-    assert reset["published"] and reset["ready"] and reset["checkpoint"] == before["sequence"] + 1
-    assert reset.get("pending_snapshot_retirements", 0) == status.get("pending_snapshot_retirements", 0) == len(expected_pending)
+    assert reset["published"] and reset["ready"] and reset["checkpoint"] == before["sequence"] + 1 + int(retired)
+    assert reset.get("pending_snapshot_retirements", 0) == status.get("pending_snapshot_retirements", 0) == 0
+    if retired:
+        assert reset["snapshot_cleanup"]["requested"] == reset["snapshot_cleanup"]["confirmed"] == 1
+        assert reset["snapshot_cleanup"]["code"] == 0 and reset["snapshot_cleanup"]["changed"]
     reset_state = open_resident_journal(root, read_only=True).read()
-    assert reset_state["sequence"] == before["sequence"] + 1
+    assert reset_state["sequence"] == before["sequence"] + 1 + int(retired)
     assert reset_state["modules"]["memory"]["payload"]["l1_turns"] == []
     execution = reset_state["modules"]["execution"]["payload"]
-    expected_snapshots = {"refs": [reference]}
-    if expected_pending:
-        expected_snapshots["pending_retirements"] = expected_pending
+    expected_snapshots = {"refs": ([reference] if not retired else []) + ([unbound] if unbound else [])}
     assert execution["result_snapshots"] == expected_snapshots
     assert execution["logical_execution"] == {"sessions": {}} and execution["turn_contexts"] == {}
     assert len(seen) == initial_requests + 1 and all(not body.get("tools") for body in seen)
     archive = list((root / "data/conversation-history").glob("*.jsonl"))
     assert archive and "private initial history" in "".join(path.read_text() for path in archive)
-    # The next independent resident must retain the exact debt and not
-    # resurrect the old L1. Ordinary generation continues through all
-    # three durable points without opening the managed snapshot.
-    ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after reset with debt"]))
+    # A new resident must keep the acknowledged inventory and not
+    # resurrect the retired L1. Ordinary generation continues through
+    # all three durable points without a second retirement transaction.
+    ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after reset with acknowledgement"]))
     assert ready["checkpoint"] == reset_state["sequence"]
     assert replies[0][-1]["type"] == "done" and replies[1][-1]["type"] == "llm_done"
-    assert event(replies[0], "status").get("pending_snapshot_retirements", 0) == len(expected_pending)
+    assert event(replies[0], "status").get("pending_snapshot_retirements", 0) == 0
     assert len(seen) == initial_requests + 2 and all(not body.get("tools") for body in seen)
     assert content.decode() not in json.dumps(seen) and "closed-result" not in json.dumps(seen[-1])
     after = open_resident_journal(root, read_only=True).read()
     assert after["sequence"] == reset_state["sequence"] + 3
     assert len(after["modules"]["memory"]["payload"]["l1_turns"]) == 1
     assert after["modules"]["execution"]["payload"]["result_snapshots"] == expected_snapshots
-    if operation == "custody-missing":
+    if retired:
         assert not path.exists()
     else:
         assert path.read_bytes() == content
+    if unbound:
+        assert unbound_path.read_bytes() == b"unbound managed record"

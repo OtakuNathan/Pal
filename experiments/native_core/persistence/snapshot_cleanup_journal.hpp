@@ -1,17 +1,9 @@
 #pragma once
-#include "journal.hpp"
+#include "snapshot_cleanup_receipt.hpp"
 #include "snapshot_cleanup_value.hpp"
 #include "snapshot_retirement_io.hpp"
 
 namespace pal::native_v1::persistence {
-namespace snapshot_retirement {
-struct Settlement {
-  Reply journal{};
-  std::optional<files::Failure> physical_failure{};
-  std::size_t confirmed{};
-  std::size_t requested{};
-};
-}
 // This transaction runs on the storage owner under the existing journal's
 // exclusive directory fence. The head contains either the entire original
 // debt or the entire acknowledgement. A failed/unknown publication never

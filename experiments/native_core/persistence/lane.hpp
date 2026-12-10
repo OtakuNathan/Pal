@@ -18,6 +18,7 @@ namespace pal::native_v1::persistence {
 struct BoundArchiveReceipt {
   Failure checkpoint{};
   std::optional<archive_outbox::ReconcileReceipt> archive{};
+  std::optional<snapshot_retirement::Settlement> cleanup{};
 };
 using ArchiveValue =
     std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory, BoundArchiveReceipt, ResetStorageReceipt>;
@@ -223,14 +224,18 @@ public:
   [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
     return submit_archive_effect([this, input = std::move(query)]() mutable { return reconcile_archive(std::move(input)); });
   }
-  [[nodiscard]] Admission submit_bound_archive(std::uint64_t sequence, archive_outbox::ReconcileQuery query) noexcept {
-    return submit_archive_effect([this, sequence, input = std::move(query)]() mutable -> BoundArchiveReceipt {
-      return cell_->write([this, sequence, input = std::move(input)](Journal& journal) mutable -> BoundArchiveReceipt {
+  [[nodiscard]] Admission submit_bound_archive(std::uint64_t sequence, archive_outbox::ReconcileQuery query,
+                                               std::optional<snapshot_retirement::Plan> cleanup = {}) noexcept {
+    return submit_archive_effect([this, sequence, input = std::move(query), cleanup = std::move(cleanup)]() mutable -> BoundArchiveReceipt {
+      return cell_->write([this, sequence, input = std::move(input), cleanup = std::move(cleanup)](Journal& journal) mutable -> BoundArchiveReceipt {
         auto guard = journal.guard_checkpoint(sequence);
         if(!guard.failure.ok()) return {guard.failure};
         auto joined = reconcile_archive(std::move(input));
         auto released = guard.value.close();
-        return {released ? Failure{Code::cleanup, released, Extent::not_applied, released} : Failure{}, std::move(joined)};
+        BoundArchiveReceipt result{released ? Failure{Code::cleanup, released, Extent::not_applied, released} : Failure{}, std::move(joined)};
+        if(cleanup && result.checkpoint.ok() && reset_archive_complete(*result.archive))
+          result.cleanup = journal.settle_snapshot_retirements(sequence, std::move(*cleanup));
+        return result;
       });
     });
   }
@@ -288,6 +293,7 @@ public:
         if(auto error = successor.value.close()) result.target_release = {Code::cleanup, error, Extent::not_applied, error};
         if(!reset_archive_complete(*result.reconciled) || !result.target_release.ok() || !phase.dispatch<E::Reconcile>()) return failed();
         result.phase = phase.state();
+        if(input.cleanup) result.cleanup = journal.settle_snapshot_retirements(result.saved->sequence, std::move(*input.cleanup));
         return result;
       });
     });

@@ -1,5 +1,6 @@
 #pragma once
 #include "journal.hpp"
+#include "snapshot_cleanup_receipt.hpp"
 #include "pal_native/archive_outbox.hpp"
 #define SM_DEF "reset_commit_phase.inc"
 #include "jacquard/machine.hpp"
@@ -22,6 +23,7 @@ struct ResetStorageCommand {
   HistoryShellValue shell;
   PackedValue history;
   memory_metadata::WriteQuery metadata;
+  std::optional<snapshot_retirement::Plan> cleanup;
 };
 struct ResetStorageReceipt {
   ResetCommitMachine::State phase = ResetCommitMachine::State::New;
@@ -29,6 +31,7 @@ struct ResetStorageReceipt {
   std::optional<archive_outbox::ReconcileReceipt> prior, reconciled;
   std::optional<archive_outbox::Receipt> staged, targeted;
   std::optional<Reply> saved;
+  std::optional<snapshot_retirement::Settlement> cleanup;
 };
 inline bool reset_archive_complete(archive_outbox::ReconcileReceipt const& value) noexcept {
   return value.stage == archive_outbox::ReconcileStage::complete && value.receipt.code == archive_outbox::Code::ok && !value.receipt.system &&

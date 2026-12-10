@@ -53,6 +53,7 @@ def main() -> int:
         check(cleanup, cleanup.stem, support=True)
         cleanup_source = cleanup.read_text()
         for name, before, after, invariant in (
+            ("cleanup_before_archive", r"/\ guarded /\ debt#{} /\ archiveReady", r"/\ guarded /\ debt#{}", "EffectNeedsArchive"),
             ("cleanup_unbound", r"\E ref \in debt:", r"\E ref \in refs:", "ExactDeletion"),
             ("cleanup_early_ack", r'/\ state="Ready" /\ exact /\ guarded /\ debt#{} /\ confirmed=debt',
              r'/\ state="Ready" /\ exact /\ guarded /\ debt#{}', "NoEarlyAck"),

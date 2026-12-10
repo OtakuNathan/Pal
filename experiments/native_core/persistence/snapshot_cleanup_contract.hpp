@@ -22,6 +22,13 @@ public:
   Plan(Plan const&) = delete;
   Plan& operator=(Plan const&) = delete;
   [[nodiscard]] std::size_t count() const noexcept { return retired_.size(); }
+  [[nodiscard]] bool matches_source(Bytes const& source) const noexcept { return source_ == source; }
+  [[nodiscard]] bool disjoint(std::vector<ir::SnapshotRef> const& references) const noexcept {
+    for(auto const& ref : references)
+      for(auto const& retired : retired_)
+        if(ref.snapshot_id == retired.snapshot_id) return false;
+    return true;
+  }
 
   struct Command {
     Bytes source, successor;

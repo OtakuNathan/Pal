@@ -337,7 +337,7 @@ class DialogueOwner::Impl {
     std::chrono::steady_clock::time_point expires;
   };
   std::optional<ResetPermit> reset_offer_;
-  std::unique_ptr<PassiveCheckpointModules> reset_candidate_;
+  std::unique_ptr<PassiveCheckpointModules> reset_candidate_, cleanup_candidate_;
   std::variant<PassiveContributions, DialogueFault> capture_modules() {
     if(!passive_modules_) return fault(DialogueCode::invariant);
     auto captured = passive_modules_->capture();
@@ -1326,14 +1326,26 @@ class DialogueOwner::Impl {
   }
   DialogueStep restore_fault(DialogueFault error) {
     starting_.reset();
+    cleanup_candidate_.reset();
     if(pending_ || !phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
     return error;
   }
   DialogueStep reconcile_restored() {
     if(!starting_ || !available_ticket()) return restore_fault(fault(DialogueCode::exhausted));
-    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state); });
+    std::unique_ptr<PassiveCheckpointModules> candidate;
+    std::optional<p::snapshot_retirement::Plan> cleanup;
+    if(!passive_modules_ || !passive_plan_ || cleanup_candidate_) return restore_fault(fault(DialogueCode::invariant));
+    if(passive_modules_->pending_snapshot_retirements()) {
+      auto prepared = passive_plan_->prepare_snapshot_cleanup(*passive_modules_);
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
+      auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
+      candidate = std::move(result.modules);
+      cleanup = std::move(result.plan);
+    }
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state, std::move(cleanup)); });
     auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) return restore_fault(std::move(*error));
+    cleanup_candidate_ = std::move(candidate);
     return std::get<DialogueWait>(std::move(operation));
   }
   DialogueStep restored_active_saved(MemorySaveJoin value) {
@@ -1421,6 +1433,7 @@ class DialogueOwner::Impl {
       starting_.emplace(DialogueStarted{result.sequence, true});
       return reconcile_restored();
     }
+    if(passive_modules_->pending_snapshot_retirements()) return restore_fault(fault(DialogueCode::reference_owner));
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
     return DialogueStarted{result.sequence, existed};
   }
@@ -1428,9 +1441,13 @@ class DialogueOwner::Impl {
     if(!starting_) return fault(DialogueCode::invariant);
     auto started = std::move(*starting_);
     starting_.reset();
-    if(!archive_complete(value)) {
-      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
-      return fault(DialogueCode::storage, std::move(value));
+    if(!archive_complete(value)) return restore_fault(fault(DialogueCode::storage, std::move(value)));
+    if(bool(cleanup_candidate_) != bool(value.cleanup)) return restore_fault(fault(DialogueCode::invariant));
+    if(cleanup_candidate_) {
+      // Memory joined the exact committed acknowledgement sequence. The
+      // detached replacement and its durable representation publish together.
+      started.sequence = value.cleanup->journal.sequence;
+      passive_modules_ = std::move(cleanup_candidate_);
     }
     started.reconciliation.emplace(std::move(value));
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
@@ -1622,7 +1639,8 @@ public:
   }
   DialogueStep reset(DialogueResetInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || compact_ || handoff_ || reset_candidate_)
+    if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ || compact_ || handoff_ || reset_candidate_ ||
+       cleanup_candidate_)
       return fault(DialogueCode::busy);
     if(!reset_offer_ || reset_offer_->offer.ticket != input.offer) return fault(DialogueCode::advice_required);
     auto permit = std::move(*reset_offer_);
@@ -1672,13 +1690,23 @@ public:
       if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
       contributions = std::get<PassiveContributions>(std::move(captured));
     }
+    std::unique_ptr<PassiveCheckpointModules> cleaned;
+    std::optional<p::snapshot_retirement::Plan> cleanup;
+    if(fresh->pending_snapshot_retirements()) {
+      auto prepared = passive_plan_->prepare_snapshot_cleanup(*fresh);
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+      auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
+      cleaned = std::move(result.modules);
+      cleanup = std::move(result.plan);
+    }
     auto offered = memory_->write([&](ColdMemory& state) {
       return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof),
-                                   std::move(snapshot_proof));
+                                   std::move(snapshot_proof), std::move(cleanup));
     });
     auto submitted = storage_operation<E::Reset>(DialogueOperation::reset_commit, offered);
     if(auto* failed = std::get_if<DialogueFault>(&submitted)) return std::move(*failed);
     reset_candidate_ = std::move(fresh);
+    cleanup_candidate_ = std::move(cleaned);
     return std::get<DialogueWait>(std::move(submitted));
   }
   DialogueStep reset_joined(MemoryResetJoin joined) {
@@ -1692,13 +1720,22 @@ public:
       // owning values in the same resident callback, with no reentry.
       memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*joined.replacement));
       passive_modules_ = std::move(reset_candidate_);
-      report.pending_snapshot_retirements = passive_modules_->pending_snapshot_retirements();
       report.published = true;
-      report.ready =
-          report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled && p::reset_archive_complete(*report.storage->reconciled);
+      report.ready = report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled &&
+                     p::reset_archive_complete(*report.storage->reconciled) && joined.cleanup.ok();
+      if(report.ready && bool(cleanup_candidate_) != bool(report.storage->cleanup)) report.ready = false;
+      if(report.ready && cleanup_candidate_) {
+        passive_modules_ = std::move(cleanup_candidate_);
+        report.checkpoint = report.storage->cleanup->journal.sequence;
+      }
+      report.pending_snapshot_retirements = passive_modules_->pending_snapshot_retirements();
     }
     reset_candidate_.reset();
-    if(!report.ready) report.failure = joined.transport.ok() ? fault(DialogueCode::storage) : fault(DialogueCode::storage, joined.transport);
+    cleanup_candidate_.reset();
+    if(!report.ready) {
+      auto failure = joined.transport.ok() ? joined.cleanup : joined.transport;
+      report.failure = failure.ok() ? fault(DialogueCode::storage) : fault(DialogueCode::storage, failure);
+    }
     if(!(report.ready ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>())) return fault(DialogueCode::invariant);
     return report;
   }
@@ -2497,7 +2534,7 @@ public:
   std::optional<DialogueFault> close_refusal() const {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() == S::Closed) return {};
-    if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ || paid_key_ || paid_cancel_ ||
+    if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ || cleanup_candidate_ || paid_key_ || paid_cancel_ ||
        (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
       return fault(DialogueCode::busy);
     return {};
