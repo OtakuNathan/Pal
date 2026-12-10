@@ -1,4 +1,5 @@
 #include "frozen_compact_input.hpp"
+#include "warm_suffix.hpp"
 #include "../../../experiments/native_core/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
 #include "checkpoint_recovery.hpp"
@@ -237,6 +238,60 @@ void typed_tool_result_fields() {
   check(std::holds_alternative<ir::ToolResult>(ir::decode_authored_tool_result({limit_value, "{}", "{}"})));
   limit_value.content += 'x';
   error({std::move(limit_value), "{}", "{}"}, ir::ErrorKind::limit);
+}
+void warm_coverage_contract() {
+  namespace w = warm_suffix;
+  auto batch = [](std::string ids) {
+    std::vector<ir::Message> messages;
+    for(auto id : ids) {
+      ir::Message message;
+      message.role = ir::Role::user;
+      message.message_id.assign(1, id);
+      message.parts.emplace_back(ir::Text{std::string(128, id)});
+      messages.push_back(std::move(message));
+    }
+    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    check(std::holds_alternative<ir::MessageBatch>(sealed));
+    return std::get<ir::MessageBatch>(std::move(sealed));
+  };
+  auto left = batch("ab"), first = batch("xcd"), last = batch("efy");
+  auto one = ir::MessageSlice::select(first, 1, 2), two = ir::MessageSlice::select(last, 0, 2);
+  check(std::holds_alternative<ir::MessageSlice>(one) && std::holds_alternative<ir::MessageSlice>(two));
+  auto frozen = ir::NativeValues::seal_input({std::get<ir::MessageSlice>(std::move(one)), std::get<ir::MessageSlice>(std::move(two))});
+  check(std::holds_alternative<ir::FrozenInput>(frozen));
+  auto right = std::get<ir::FrozenInput>(std::move(frozen));
+  auto ids = [](std::string chars) {
+    std::vector<std::string> values;
+    for(auto c : chars) values.emplace_back(1, c);
+    return values;
+  };
+  auto receipt = [&](std::string cut, std::vector<std::string> prefix, std::string anchor, std::string seed = {}) {
+    return w::plan({true, {left, right}, ids(std::move(cut)), std::move(prefix), std::move(anchor), std::move(seed)});
+  };
+  auto contiguous = receipt("abcdef", {"continuity:a", "b"}, "b", "a");
+  check(contiguous.code == w::Code::ok && contiguous.ranges.size() == 1);
+  auto row = contiguous.ranges.front();
+  check(row.batch == 1 && row.first == 0 && row.count == 4);
+  auto sparse = receipt("abdf", {"a", "b"}, "b");
+  check(sparse.code == w::Code::ok && sparse.ranges.size() == 2);
+  check(sparse.ranges[0].batch == 1 && sparse.ranges[0].first == 1 && sparse.ranges[0].count == 1);
+  check(sparse.ranges[1].batch == 1 && sparse.ranges[1].first == 3 && sparse.ranges[1].count == 1);
+  for(auto refused : {receipt("abcdef", {"a", "b"}, "b", "a"), receipt("abcdef", {"a"}, "b"), receipt("abcdef", {"a", "b", "c"}, "b"),
+                      receipt("abfedc", {"a", "b"}, "b"), receipt("abcdefg", {"a", "b"}, "b"), receipt("ab", {"a", "b"}, "c")}) {
+    check(refused.code == w::Code::coverage && refused.ranges.empty());
+  }
+  auto empty = receipt("ab", {"a", "b"}, "b");
+  check(empty.code == w::Code::ok && empty.ranges.empty());
+  auto repeated = w::plan({true, {left, right, right}, {}, {}, "b", {}});
+  check(repeated.code == w::Code::coverage && repeated.ranges.empty());
+  auto invalid = w::plan({true, {left, ir::FrozenInput{}}, {}, {}, "b", {}});
+  check(invalid.code == w::Code::invalid && invalid.ranges.empty());
+  auto no_cut = w::plan({true, {left, right}, {}, {}, "d", {}});
+  check(no_cut.code == w::Code::ok && no_cut.ranges.size() == 1 && no_cut.ranges.front().first == 2 && no_cut.ranges.front().count == 2);
+  // The returned ranges are detached values. The source leases retain their
+  // exact slice identities and can be safely reused after any refusal.
+  check(right->slices().size() == 2 && right->count == 4);
+  check(receipt("abcdef", {"a", "b"}, "b").ranges.front().count == 4);
 }
 void message_series_contract() {
   auto text = [](std::string id, std::string body) {
@@ -1761,6 +1816,8 @@ void conversation_stamps_owned() {
 #endif
 
 int main(int argc, char** argv) {
+  warm_coverage_contract();
+  if(argc == 2 && std::string_view(argv[1]) == "--warm-coverage") return 0;
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
   conversation_stamps_owned();
 #endif

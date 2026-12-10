@@ -18399,3 +18399,29 @@ provider traffic, activation or push. Evidence:
 build/native-resident-cutover-direct/warm-prefix-native-evidence/.
 This retires the pinned warm coverage computation, not any of the 17
 remaining full-production owner sites.
+
+### Independent history coverage contract acceptance
+
+The unified Warm Compact coverage operation is now also exercised by
+`native_warm_coverage_test` in the standalone no-exceptions turn
+table driver. It covers nonzero slice offsets, contiguous ranges
+across two frozen slices, sparse ranges, canonical summary substitution,
+exact cached prefix, ordered/missing coverage, duplicate and missing pins,
+empty suffix, and reuse of unchanged input pins after refusals. It runs
+with `PAL_NATIVE_BUILD_LIVE=OFF` and lease checking enabled; the
+rebuilt test executable has no Python dynamic dependency.
+
+31 focused independent CTest cases (history, checkpoint/restore, archive,
+metadata, prompt and four shape modules) passed. 401 offline SDK,
+independent public recording and actual image protocol fixtures passed.
+The three existing projection TLC cases passed (including rejection of
+the stale-replay mutant) with the pinned TLC 1.7.4 jar. The new
+standalone coverage test passed unsuppressed Memcheck: zero errors,
+zero definite/indirect/possible loss, 200 bytes still reachable.
+No state topology change or provider credential/network activity.
+
+Re-ran the actual independent source/binary cutover audit: still 17
+legacy production owner sites and release refused. These data-domain
+acceptance results do not certify the remaining owner integration or
+change the release gate.
+Evidence: build/native-resident-cutover-direct/warm-standalone-evidence/.
