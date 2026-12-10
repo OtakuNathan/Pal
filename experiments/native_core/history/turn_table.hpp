@@ -1173,6 +1173,7 @@ class TurnTable final {
     SummaryIdentity seed_identity{};
     bool seed_selected = false;
     ProjectionFacts control_facts;
+    std::vector<TurnKey> control_keys;
     std::size_t control_count{};
     SubmissionPosition control_cut{};
     std::optional<TableControlProjection> control_adjustment;
@@ -2422,7 +2423,9 @@ public:
     // Derive the seed placement facts once per settled selection, not
     // once per model round. The exact published summary is part of the
     // same owner observation as the selected series.
-    const bool inspect_control = scope == ProjectionScope::preserve && input.empty();
+    const bool inspect_control = input.empty();
+    std::vector<TurnKey> control_keys;
+    if(inspect_control) control_keys.reserve(current_.records.size());
     auto summary = summary_identity();
     if(!summary.outcome) return {summary.outcome};
     auto identity = std::move(summary.value);
@@ -2461,6 +2464,7 @@ public:
       // Retain only the indexed evidence used by checklist projection.
       // The actual message bodies stay in their existing immutable pins.
       if(scope == ProjectionScope::ordinary && !record.selected_raw.checklist->empty()) checklist_evidence.push_back(record.selected_raw);
+      if(inspect_control) control_keys.push_back({record.turn.id, record.token});
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
     }
     auto sealed = ir::BatchSeries::seal(std::move(selected_batches));
@@ -2480,6 +2484,7 @@ public:
     cache.seed_identity = std::move(identity);
     cache.seed_selected = seed_selected;
     cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
+    cache.control_keys = std::move(control_keys);
     cache.control_count = inspect_control ? result.message_count : 0;
     cache.control_adjustment.reset();
     result.token = {cache.token};
@@ -2570,15 +2575,28 @@ public:
   // legacy anchored or leading-header placement adjusts only one batch
   // on a cold selection and retains that detached series for warm advice.
   // Neither path publishes a cut, summary anchor or history change.
-  template <class Project> [[nodiscard]] TableControlProjection control_projection(TableNumber token, SubmissionPosition cut, Project project) {
-    auto control = control_selection(token, ProjectionScope::preserve);
+  enum class ClosedContinuityView { idle_control, borrowed_ordinary };
+  template <class Project>
+  [[nodiscard]] TableControlProjection closed_continuity_projection(TableNumber token, SubmissionPosition cut, ClosedContinuityView view, Project project) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto scope = view == ClosedContinuityView::idle_control ? ProjectionScope::preserve : ProjectionScope::ordinary;
+    auto& cache = selections_[projection_index(scope)];
+    auto control =
+        view == ClosedContinuityView::idle_control ? control_selection(token, scope) : TableControlSelection{{}, cache.control_handoff, cache.control_unbound};
     if(!control.outcome) return {control.outcome};
-    auto& cache = selections_[projection_index(ProjectionScope::preserve)];
-    if(cache.control_adjustment && cache.control_cut == cut) return *cache.control_adjustment;
+    if(!token.value || token.value != cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() || !cache.series ||
+       cache.series.size() != cache.record_count || cache.control_keys.size() != cache.record_count)
+      return {{TableCode::stale, "closed continuity selection changed"}};
     auto summary = summary_identity();
     if(!summary.outcome) return {summary.outcome};
     auto& identity = summary.value;
     if(identity.source_id.empty()) return {{}, control.handoff, control.unbound_opaque};
+    // The borrowed view must not consume an active or foreign summary.
+    // Revalidate even a cached adjustment before reusing its immutable pin.
+    if(!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id || cache.seed_identity.source_id != identity.source_id ||
+       cache.seed_identity.token != identity.token)
+      return {{TableCode::stale, "summary is not in the selected closed history"}};
+    if(cache.control_adjustment && cache.control_cut == cut) return *cache.control_adjustment;
     if(cache.seed_duplicate) return {{TableCode::unsupported, "duplicate continuity in control projection"}};
     auto const& record = *current_.index.find(identity.turn_id)->second;
     if(identity.position >= record.turn.messages->size()) return {{TableCode::schema, "missing control continuity source"}};
@@ -2634,9 +2652,11 @@ public:
     auto target = standalone ? std::optional<Location>{} : anchor.empty() ? first_user : explicit_anchor;
     bool inserted = !target;
     auto location = target ? *target : first_history.value_or(Location{cache.series.size() - 1, cache.series.local(cache.series.size() - 1)->size(), offset});
-    auto actual = position_at(location.batch);
-    if(actual == current_.records.end()) return {{TableCode::schema, "missing adjusted control record"}};
-    auto original = project_settled(actual->turn.id, {actual->token}, ProjectionScope::preserve);
+    auto const& key = cache.control_keys[location.batch];
+    auto found = current_.index.find(key.id);
+    if(found == current_.index.end() || found->second->token != key.token) return {{TableCode::stale, "adjusted closed record changed"}};
+    auto actual = found->second;
+    auto original = project_settled(key.id, {key.token}, scope);
     if(!original.outcome) return {original.outcome};
     if(original.messages != cache.series.local(location.batch)) return {{TableCode::stale, "adjusted control batch changed"}};
     if(!inserted) {
@@ -2695,6 +2715,12 @@ public:
     cache.control_cut = cut;
     cache.control_adjustment = TableControlProjection{{}, control.handoff || added.native_window, control.unbound_opaque, {}, std::move(adjustment)};
     return *cache.control_adjustment;
+  }
+  template <class Project> [[nodiscard]] TableControlProjection control_projection(TableNumber token, SubmissionPosition cut, Project project) {
+    return closed_continuity_projection(token, cut, ClosedContinuityView::idle_control, std::move(project));
+  }
+  template <class Project> [[nodiscard]] TableControlProjection borrowed_continuity_projection(TableNumber token, SubmissionPosition cut, Project project) {
+    return closed_continuity_projection(token, cut, ClosedContinuityView::borrowed_ordinary, std::move(project));
   }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -4811,6 +4837,7 @@ public:
         selection.seed_identity = {};
         selection.seed_selected = false;
         selection.control_facts = {};
+        selection.control_keys.clear();
         selection.control_count = 0;
         selection.control_adjustment.reset();
       }

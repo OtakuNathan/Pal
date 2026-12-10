@@ -32,12 +32,12 @@ public:
       fixed = std::move(pinned.wire);
     }
     if(!fixed || !valid_fixed_epoch(fixed)) return history::TableOutcome{history::TableCode::schema, "invalid side-question preamble"};
-    auto history = table.borrow_closed_model_projection();
-    if(!history.outcome) return history.outcome;
-    auto continuity = project_continuity(table);
-    if(!continuity.wire.outcome) return continuity.wire.outcome;
+    auto projected = project_closed_continuity(table, cut, history::TurnTable::ClosedContinuityView::borrowed_ordinary);
+    if(auto* error = std::get_if<history::TableOutcome>(&projected)) return *error;
+    if(auto* error = std::get_if<EpochFailure>(&projected)) return *error;
+    auto closed = std::get<ClosedContinuity>(std::move(projected));
     std::vector<ir::MessageBatch> leading{std::move(fixed)};
-    if(continuity.wire.messages) leading.push_back(std::move(continuity.wire.messages));
+    if(closed.seed) leading.push_back(std::move(closed.seed));
     // The human side question is text only. No model result can create
     // another operation, and no side input is published to history.
     ir::Message user;
@@ -57,7 +57,7 @@ public:
     auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(frozen)));
     if(!std::holds_alternative<ir::ActiveInput>(active)) return history::TableOutcome{history::TableCode::schema, "side-question active input refused"};
     auto right = std::get<ir::ActiveInput>(std::move(active));
-    auto stable = ir::StableBatchList(std::move(leading), history.series);
+    auto stable = ir::StableBatchList(std::move(leading), std::move(closed.series));
     model::budget::Input budget{
         {policy.endpoint, surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", stable, ""};
     budget.active_input = right;

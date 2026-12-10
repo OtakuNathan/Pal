@@ -18488,3 +18488,31 @@ losses, 200 bytes still reachable. No new state topology or external
 provider traffic. The actual source/binary audit still refuses release
 with 17 production owner sites. No deployment or push.
 Evidence: build/native-resident-cutover-direct/switch-continuity-evidence/.
+
+### Shared closed continuity for borrowed human text projection
+
+The independent human side-question projection now shares the actual
+native closed-history continuity operation with model advice. The
+History owner distinguishes the existing preserved idle view from its
+ordinary borrowed closed selection: the latter excludes active main
+history and expired next-user instructions. Cold closed selection
+retains the exact selected record keys; adjustment addresses that
+record/token rather than guessing a physical table position. Cached
+adjustments revalidate the selected summary identity. Existing anchor,
+leading-header and L-owned standalone placement rules are shared;
+a side question never persists an anchor or changes main history. No
+change to model submission, side-question scheduling or tool access.
+
+Rebuilt the complete independent artifact and actual Portal extension.
+Eight focused standalone CTest cases, 321 native/portable history,
+model-switch, prompt and passive-contract regressions and five actual
+private local human/side-question/Compact-switch fixtures passed.
+The standalone borrowed fixture covers six cut/anchor combinations,
+active main exclusion, expired scoped instruction omission, exact one
+side-input pin, unchanged summary and pin reuse after active-only
+publication. Unsuppressed Memcheck: zero errors, zero definite,
+indirect or possible losses, 328 bytes reachable. Formal inventory
+passed; no new state topology. Actual source/binary audit remains
+refused with 17 production owner sites. No external provider traffic,
+deployment or push.
+Evidence: build/native-resident-cutover-direct/borrowed-continuity-evidence/.

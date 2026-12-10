@@ -262,3 +262,14 @@ cut-owned standalone seed follow the existing control placement rules.
 Missing anchors are interpreted read-only, never persisted by advice.
 Repeated advice reuses the same adjusted series. Neither projection
 grants submission authority.
+
+The human one-shot side question uses that same closed continuity
+operation in its borrowed-ordinary scope. The idle model-advice
+scope still requires exact preserved closed history. The borrowed
+scope intentionally omits expired next-user instruction ranges and
+never includes the active main record. The cold selection retains the
+exact selected record keys with its native series, so a one-batch
+adjustment cannot address a different physical record. The current
+summary identity is revalidated before a cached adjustment is reused.
+Active-only publication keeps the borrowed series intact. Neither
+scope persists an anchor or alters the main conversation.

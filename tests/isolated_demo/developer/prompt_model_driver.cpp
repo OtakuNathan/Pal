@@ -3,6 +3,7 @@
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include "../../../experiments/native_core/prompt/model_projection.hpp"
 #include "../../../experiments/native_core/prompt/switch_projection.hpp"
+#include "../../../experiments/native_core/prompt/transient_projection.hpp"
 #include "../../../experiments/native_core/prompt/epoch.hpp"
 #include "../../../experiments/native_core/prompt/core_guidance.hpp"
 #include "pal_native/model_host_port.hpp"
@@ -383,7 +384,7 @@ void epoch_only() {
 }
 // The advice projection is pure data: no model host, request submission,
 // provider credentials, channel or execution callbacks.
-void switch_continuity_only() {
+void switch_continuity_only(bool borrowed = false) {
   for(bool cut_owned : {false, true})
     for(std::string anchor : {"", "user", "missing"}) {
       h::TurnTable table;
@@ -442,9 +443,49 @@ void switch_continuity_only() {
       auto after = table.summary_identity();
       check(bool(after.outcome) && after.value.token == before.value.token && after.value.source_id == before.value.source_id);
       check(table.read("summary-turn", {before.value.token}).payload == before_payload);
+      if(!borrowed) continue;
+      auto scoped = text("expired-scope", ir::Role::developer, "only next user");
+      scoped.instruction_scope = ir::Scope::next_user_message;
+      auto scope_row = row("scope-turn", {std::move(scoped)});
+      auto active_row = ir::Json::parse(row("main-active", {text("main-private", ir::Role::user, "not borrowed")}), nullptr, false);
+      active_row["state"] = "active";
+      for(auto value : {scope_row, active_row.dump()}) {
+        auto candidate = table.prepare(h::TableChange::append, {{std::move(value)}});
+        check(bool(candidate.outcome) && bool(table.publish(candidate.ticket)));
+      }
+      using View = h::TurnTable::ClosedContinuityView;
+      auto closed = take<pr::ClosedContinuity>(pr::project_closed_continuity(table, cut, View::borrowed_ordinary));
+      auto current = table.borrow_closed_model_projection();
+      check(bool(current.outcome) && current.series.size() == 3);
+      check(std::get<h::TableOutcome>(pr::project_closed_continuity(table, cut, View::idle_control)).code == h::TableCode::stale);
+      auto inputs = request("unused", {}, 1);
+      auto side = take<pr::TransientProjection>(pr::TransientProjection::capture(table, cut, epoch, contributions(true), "side-id", "side question",
+                                                                                 std::move(inputs.policy), std::move(inputs.surface), inputs.limits));
+      auto side_input = side.preparation().budget.request;
+      std::vector<std::string> ids;
+      for(std::size_t i = 1; i < side_input.stable.size(); ++i)
+        for(auto const& m : *side_input.stable[i]) ids.push_back(m.message_id);
+      std::vector<std::string> expected = inserted ? std::vector<std::string>{"header", "continuity:seed", "user"} : std::vector<std::string>{"header", "user"};
+      check(ids == expected && side_input.active_input && side_input.active_input->count == 1);
+      for(auto const& slice : side_input.active_input->slices())
+        for(auto const& m : slice.messages()) check(m.message_id == "side-id");
+      // An active-only publication does not invalidate the borrowed
+      // immutable series or let its new body enter the side view.
+      active_row["revision"] = 1;
+      active_row["messages"][0]["parts"][0]["text"] = "changed main input";
+      auto mutation = table.prepare(h::TableChange::replace, {{active_row.dump()}});
+      check(bool(mutation.outcome) && bool(table.publish(mutation.ticket)));
+      auto repeat = take<pr::ClosedContinuity>(pr::project_closed_continuity(table, cut, View::borrowed_ordinary));
+      check(closed.series == repeat.series && closed.seed == repeat.seed);
+      check(table.summary_identity().value.token == before.value.token);
+      check(table.read("summary-turn", {before.value.token}).payload == before_payload);
     }
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--borrowed-continuity") {
+    switch_continuity_only(true);
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--switch-continuity") {
     switch_continuity_only();
     return 0;

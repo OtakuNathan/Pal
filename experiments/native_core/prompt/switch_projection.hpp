@@ -31,35 +31,13 @@ using SwitchProjection = std::variant<model::HostCatalogueSwitchQuery, history::
     if(!pinned.wire) return history::TableOutcome{history::TableCode::unsupported, "missing fixed model-facing prompt"};
     fixed = std::move(pinned.wire);
   }
-  auto closed = table.idle_model_projection();
-  if(!closed.outcome) return closed.outcome;
-  // Use the same immutable closed-history control view as the live
-  // facade, including an old text anchor or leading historical headers.
-  // Advice never binds a new anchor or changes the resident history.
-  auto position = cut.read();
-  if(position.status != history::Status::ok || !position.stamp)
-    return EpochFailure{EpochCode::cut, {}, position.status == history::Status::ok ? history::Status::invalid : position.status};
-  if(position.stamp->whole > std::numeric_limits<std::size_t>::max() || position.stamp->intra > std::numeric_limits<std::size_t>::max())
-    return history::TableOutcome{history::TableCode::invalid, "model advice cut outside native range"};
-  auto continuity =
-      table.control_projection(closed.selection, {static_cast<std::size_t>(position.stamp->whole), static_cast<std::size_t>(position.stamp->intra)},
-                               [](auto const& seed) { return history::compact_continuity(seed, model::replay::window_schema); });
-  if(!continuity.outcome) return continuity.outcome;
+  auto projected = project_closed_continuity(table, cut, history::TurnTable::ClosedContinuityView::idle_control);
+  if(auto* error = std::get_if<history::TableOutcome>(&projected)) return *error;
+  if(auto* error = std::get_if<EpochFailure>(&projected)) return *error;
+  auto closed = std::get<ClosedContinuity>(std::move(projected));
   auto const& target = input.policy.endpoint;
   std::vector<ir::MessageBatch> leading{fixed};
-  closed.handoff |= continuity.handoff;
-  closed.incompatible |= continuity.unbound_opaque;
-  if(continuity.seed) {
-    auto& seed = *continuity.seed;
-    if(!seed.wire.messages || !seed.raw) return history::TableOutcome{history::TableCode::schema, "invalid advice continuity seal"};
-    closed.handoff |= seed.wire.facts.native_window;
-    closed.incompatible |= seed.wire.facts.unbound_reasoning;
-    leading.push_back(std::move(seed.wire.messages));
-  }
-  if(continuity.adjustment) {
-    if(continuity.seed || !continuity.adjustment->series) return history::TableOutcome{history::TableCode::schema, "invalid advice continuity adjustment"};
-    closed.series = std::move(continuity.adjustment->series);
-  }
+  if(closed.seed) leading.push_back(std::move(closed.seed));
   model::budget::Input full{{target, ""}, std::string{}, "[]", ir::StableBatchList(std::move(leading), std::move(closed.series)), ""};
   full.surface = input.surface;
   model::budget::Input base{{target, ""}, std::string{}, "[]", ir::StableBatchList({std::move(fixed)}), ""};
