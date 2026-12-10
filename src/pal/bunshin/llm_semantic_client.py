@@ -10,7 +10,8 @@ from typing import Any
 from uuid import uuid4
 
 from pal.bunshin.ipc import BunshinManagerClient, BunshinRoleGatewayClient, LLM_SEMANTIC_STREAM_METHOD, ROLE_GATEWAY_TOKEN_ENV
-from pal.bunshin.semantic_receipts import PortableSemanticReceiptGuard, SemanticReceiptGuard
+from pal.bunshin.semantic_receipts import (AuxiliaryGuardFactory, PortableSemanticAuxiliaryGuard,
+                                             PortableSemanticReceiptGuard, SemanticReceiptGuard)
 from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
@@ -65,6 +66,7 @@ class ManagerSemanticInvoker:
     run_id: str
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.native_builtin)
     receipt_guard_factory: Callable[[str], SemanticReceiptGuard] = PortableSemanticReceiptGuard
+    auxiliary_guard_factory: AuxiliaryGuardFactory = PortableSemanticAuxiliaryGuard
     _attempt_sink: Callable[[LLMAttemptResult], Any] | None = field(default=None, init=False, repr=False)
     _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
@@ -281,16 +283,15 @@ class ManagerSemanticInvoker:
             control=stream_control or LLMStreamControl(), projection=projection, submission_sink=submission_sink)
 
     def _auxiliary(self, endpoint, request, operation, *, stream_control, timeout_seconds, **options):
+        guard = self.auxiliary_guard_factory(operation, str(endpoint.endpoint_id), str(endpoint.model_id), str(endpoint.wire_shape))
         events = self._events(endpoint, request, operation=operation, stream=False, timeout=timeout_seconds,
             control=stream_control or LLMStreamControl(), request_id="llm_" + uuid4().hex, **options)
         try:
             receipt = None
             for event in events:
-                if event.get("event") == "provider_started":
-                    continue
-                if receipt is not None:
-                    raise LLMTransportError("duplicate semantic auxiliary receipt")
-                receipt = event
+                if guard.observe(event):
+                    receipt = event
+            guard.finish()
             if receipt is None:
                 raise LLMTransportError("semantic auxiliary omitted receipt")
             return receipt
@@ -300,16 +301,7 @@ class ManagerSemanticInvoker:
     def preflight_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
                           timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice:
         receipt = self._auxiliary(endpoint, request, "preflight", timeout_seconds=timeout_seconds, stream_control=stream_control)
-        advice = receipt.get("advice")
-        if (set(receipt) != {"event", "advice"} or receipt["event"] != "semantic_preflight_advice"
-                or not isinstance(advice, Mapping)
-                or set(advice) != {"status", "active_model", "fallback_chain", "target_input_budget", "reserved_output_tokens", "breakdown"}
-                or advice["status"] not in {"ready", "compact_required"} or advice["active_model"] != endpoint.model_id
-                or advice["fallback_chain"] != [] or type(advice["target_input_budget"]) is not int or advice["target_input_budget"] < 0
-                or type(advice["reserved_output_tokens"]) is not int or advice["reserved_output_tokens"] <= 0
-                or not isinstance(advice["breakdown"], Mapping)
-                or any(type(value) not in {str, int, bool, type(None)} for value in advice["breakdown"].values())):
-            raise LLMTransportError("invalid semantic preflight receipt")
+        advice = receipt["advice"]
         return LLMPreflightAdvice(status=advice["status"], active_model=advice["active_model"],
             target_input_budget=advice["target_input_budget"], reserved_output_tokens=advice["reserved_output_tokens"],
             breakdown=dict(advice["breakdown"]))
@@ -318,21 +310,14 @@ class ManagerSemanticInvoker:
                       timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> int:
         receipt = self._auxiliary(endpoint, request, "input_tokens", compact_source=compact_source,
                                   timeout_seconds=timeout_seconds, stream_control=stream_control)
-        count = receipt.get("input_tokens")
-        if receipt.get("event") != "semantic_count" or type(count) is not int or count < 0:
-            raise LLMTransportError("invalid semantic count receipt")
-        return count
+        return receipt["input_tokens"]
+
 
     def compact_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, target: int,
                         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> SemanticCompactResult:
         receipt = self._auxiliary(endpoint, request, "compact", compact_target=target,
                                   timeout_seconds=timeout_seconds, stream_control=stream_control)
-        output, usage, diagnostics = receipt.get("output"), receipt.get("usage"), receipt.get("diagnostics")
-        if (receipt.get("event") != "semantic_compact" or not isinstance(output, list)
-                or not all(isinstance(item, Mapping) for item in output)
-                or not isinstance(usage, Mapping) or not isinstance(diagnostics, Mapping)):
-            raise LLMTransportError("invalid semantic compact receipt")
-        return SemanticCompactResult(tuple(output), usage, diagnostics)
+        return SemanticCompactResult(tuple(receipt["output"]), receipt["usage"], receipt["diagnostics"])
 
 
     def compact_transaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
@@ -341,14 +326,9 @@ class ManagerSemanticInvoker:
         receipt = self._auxiliary(endpoint, request, "compact_transaction",
             successor=request_to_payload(next_request) if next_request is not None else None,
             timeout_seconds=timeout_seconds, stream_control=stream_control)
-        replay, count, usage = receipt.get("replay"), receipt.get("input_tokens"), receipt.get("usage")
-        if (receipt.get("event") != "semantic_compact_transaction" or not isinstance(replay, Mapping)
-                or type(count) is not int or count < 0 or not isinstance(usage, Mapping)):
-            raise LLMTransportError("invalid semantic compact transaction receipt")
+        replay, count, usage = receipt["replay"], receipt["input_tokens"], receipt["usage"]
         value = ReplayEnvelope(WireShape(replay["wire_shape"]), replay["endpoint_id"], replay["model_id"],
                                replay["payload"], source_payload=replay.get("source_payload"))
         from pal.llm.compaction import validate_native_window
-        if not value.matches(wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id):
-            raise LLMTransportError("semantic compact transaction changed endpoint")
         validate_native_window(value)
         return value, count, dict(usage)

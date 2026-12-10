@@ -147,3 +147,127 @@ def bind_native_semantic_receipt_factory(module: object) -> Callable[[str], Sema
     factory = bind_native_factory(lambda: ((native.ROLE_SEMANTIC_RECEIPT_ENABLED,), native.RoleSemanticReceipt),
                                   (1,), "native semantic model receipt contract unavailable")
     return lambda request: NativeSemanticReceiptGuard(factory(1, request))
+
+
+class SemanticAuxiliaryGuard(Protocol):
+    def observe(self, event: Mapping[str, Any]) -> bool: ...
+    def finish(self) -> None: ...
+
+
+class PortableSemanticAuxiliaryGuard:
+    """The explicit portable counterpart to the fixed auxiliary protocol."""
+
+    def __init__(self, operation: str, endpoint: str, model: str, shape: str) -> None:
+        self.operation, self.endpoint, self.model, self.shape = operation, endpoint, model, shape
+        self.started = self.received = self.joined = False
+
+    def observe(self, event: Mapping[str, Any]) -> bool:
+        if self.joined or self.received:
+            raise LLMTransportError("duplicate semantic auxiliary receipt")
+        if event.get("event") == "provider_started":
+            if self.started:
+                raise LLMTransportError("duplicate semantic auxiliary receipt")
+            self.started = True
+            return False
+        if self.operation == "preflight":
+            advice = event.get("advice")
+            if (set(event) != {"event", "advice"} or event["event"] != "semantic_preflight_advice"
+                    or not isinstance(advice, Mapping)
+                    or set(advice) != {"status", "active_model", "fallback_chain", "target_input_budget", "reserved_output_tokens", "breakdown"}
+                    or advice["status"] not in {"ready", "compact_required"} or advice["active_model"] != self.model
+                    or advice["fallback_chain"] != [] or type(advice["target_input_budget"]) is not int or advice["target_input_budget"] < 0
+                    or type(advice["reserved_output_tokens"]) is not int or advice["reserved_output_tokens"] <= 0
+                    or not isinstance(advice["breakdown"], Mapping)
+                    or any(type(value) not in {str, int, bool, type(None)} for value in advice["breakdown"].values())):
+                raise LLMTransportError("invalid semantic preflight receipt")
+        elif self.operation == "input_tokens":
+            count = event.get("input_tokens")
+            if event.get("event") != "semantic_count" or type(count) is not int or count < 0:
+                raise LLMTransportError("invalid semantic count receipt")
+        elif self.operation == "compact":
+            output, usage, diagnostics = event.get("output"), event.get("usage"), event.get("diagnostics")
+            if (event.get("event") != "semantic_compact" or not isinstance(output, list)
+                    or not all(isinstance(item, Mapping) for item in output)
+                    or not isinstance(usage, Mapping) or not isinstance(diagnostics, Mapping)):
+                raise LLMTransportError("invalid semantic compact receipt")
+        elif self.operation == "compact_transaction":
+            replay, count, usage = event.get("replay"), event.get("input_tokens"), event.get("usage")
+            if (event.get("event") != "semantic_compact_transaction" or not isinstance(replay, Mapping)
+                    or type(count) is not int or count < 0 or not isinstance(usage, Mapping)
+                    or any(not isinstance(replay.get(key), str) for key in ("endpoint_id", "model_id", "wire_shape"))
+                    or not isinstance(replay.get("payload"), Mapping)
+                    or (replay.get("source_payload") is not None and not isinstance(replay["source_payload"], Mapping))):
+                raise LLMTransportError("invalid semantic compact transaction receipt")
+            if (replay["endpoint_id"], replay["model_id"], replay["wire_shape"]) != (self.endpoint, self.model, self.shape):
+                raise LLMTransportError("semantic compact transaction changed endpoint")
+        else:
+            raise LLMTransportError("unknown semantic auxiliary operation")
+        self.received = True
+        return True
+
+    def finish(self) -> None:
+        if self.joined or not self.received:
+            raise LLMTransportError("semantic auxiliary omitted receipt")
+        self.joined = True
+
+
+_AuxReceipt = tuple[int, bool]
+AuxiliaryGuardFactory = Callable[[str, str, str, str], SemanticAuxiliaryGuard]
+
+
+class _AuxOwner(Protocol):
+    def observe(self, event: dict[str, Any]) -> _AuxReceipt: ...
+    def finish(self) -> _AuxReceipt: ...
+
+
+class _AuxModule(Protocol):
+    ROLE_SEMANTIC_AUX_ENABLED: int
+    def RoleSemanticAuxiliary(self, version: int, operation: int, endpoint: str, model: str, shape: str) -> _AuxOwner: ...
+
+
+_AUX_OPERATIONS = {"preflight": 2, "input_tokens": 3, "compact": 4, "compact_transaction": 5}
+_AUX_DIAGNOSTICS = {
+    1: "native semantic auxiliary contract unavailable",
+    2: "semantic auxiliary receipt used on a different owner thread",
+    3: "duplicate semantic auxiliary receipt",
+    4: "semantic auxiliary omitted receipt",
+    5: "invalid semantic preflight receipt",
+    6: "invalid semantic count receipt",
+    7: "invalid semantic compact receipt",
+    8: "invalid semantic compact transaction receipt",
+    9: "semantic compact transaction changed endpoint",
+}
+
+
+class NativeSemanticAuxiliaryGuard:
+    def __init__(self, owner: _AuxOwner) -> None:
+        self._owner = owner
+
+    @staticmethod
+    def _check(receipt: _AuxReceipt) -> bool:
+        code, received = receipt
+        if code:
+            raise LLMTransportError(_AUX_DIAGNOSTICS.get(code, "unknown native semantic auxiliary failure"))
+        return received
+
+    def observe(self, event: Mapping[str, Any]) -> bool:
+        raw = event if isinstance(event, dict) else dict(event)
+        return self._check(self._owner.observe(raw))
+
+    def finish(self) -> None:
+        if not self._check(self._owner.finish()):
+            raise LLMTransportError("semantic auxiliary omitted receipt")
+
+
+def bind_native_semantic_auxiliary_factory(module: object) -> AuxiliaryGuardFactory:
+    native = cast(_AuxModule, module)
+    factory = bind_native_factory(lambda: ((native.ROLE_SEMANTIC_AUX_ENABLED,), native.RoleSemanticAuxiliary),
+                                  (1,), "native semantic model auxiliary contract unavailable")
+
+    def create(operation: str, endpoint: str, model: str, shape: str) -> SemanticAuxiliaryGuard:
+        value = _AUX_OPERATIONS.get(operation)
+        if value is None:
+            raise LLMTransportError("unknown semantic auxiliary operation")
+        return NativeSemanticAuxiliaryGuard(factory(1, value, endpoint, model, shape))
+
+    return create

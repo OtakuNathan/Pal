@@ -70,6 +70,13 @@ never initiates a request, calls a tool or gains provider credentials. An
 explicit portable role uses its independent data guard, not a fallback after
 a Native refusal.
 
+The auxiliary semantic operations (preflight, count, compact, compact
+transaction) use their own versioned Native single-receipt guard on the
+selected role. It admits only the expected operation, checks model/replay
+identity and the actual receipt fields, and joins exactly one receipt
+following any provider admission. Replay window semantics remain with
+the existing typed model window validator, not the envelope guard.
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the

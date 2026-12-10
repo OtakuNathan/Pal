@@ -1,4 +1,5 @@
 #include "role_semantic_receipt.hpp"
+#include "role_semantic_auxiliary.hpp"
 #include <cassert>
 #include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -37,4 +38,21 @@ int main() {
   caller.join();
   assert(outcome == C::wrong_thread);
   assert(other.finish({{}}).code == C::missing_terminal);
+  namespace aux = pal::native_v1::model::role_semantic_aux;
+  using A = aux::Kind;
+  using AC = aux::Code;
+  aux::Owner count(1, static_cast<unsigned>(A::count), "endpoint", "model", "shape");
+  assert(count.finish().code == AC::missing);
+  assert(count.observe({A::preflight, true, "", "model", ""}).code == AC::count);
+  assert(!count.observe({A::started, true}).received);
+  assert(count.observe({A::started, true}).code == AC::duplicate);
+  assert(count.observe({A::count, false}).code == AC::count);
+  assert(count.observe({A::count, true}).received);
+  assert(count.observe({A::count, true}).code == AC::duplicate);
+  assert(count.finish().received);
+  assert(count.finish().code == AC::missing);
+  aux::Owner compact(1, static_cast<unsigned>(A::transaction), "endpoint", "model", "shape");
+  assert(compact.observe({A::transaction, true, "other", "model", "shape"}).code == AC::changed_endpoint);
+  assert(compact.observe({A::transaction, true, "endpoint", "model", "shape"}).received);
+  assert(compact.finish().received);
 }

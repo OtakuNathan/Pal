@@ -157,7 +157,80 @@ def test_actual_selected_role_model_invoker_uses_native_receipt_owner(native_mod
             next(updates)
         assert [item.attempt_id for item in received] == ["origin", "origin-retry-1"]
         assert [item.request_id for item in submitted] == ["origin-retry-1"]
+        from pal.bunshin.semantic_receipts import PortableSemanticAuxiliaryGuard
+        monkeypatch.setattr(PortableSemanticAuxiliaryGuard, "observe", forbidden)
+        def local_count(*args, **kwargs):
+            assert kwargs["operation"] == "input_tokens"
+            try:
+                yield {"event": "semantic_count", "input_tokens": 17}
+            finally:
+                joined.append(True)
+        monkeypatch.setattr(invoker, "_events", local_count)
+        assert invoker.count_request(capture.endpoints[0], request) == 17
+        assert len(joined) == 2
+
     finally:
         if runtime is not None:
             runtime.close()
         db.close()
+
+
+@pytest.fixture(params=["portable", "native"])
+def auxiliary_factory(request, native_module):
+    from pal.bunshin.semantic_receipts import PortableSemanticAuxiliaryGuard, bind_native_semantic_auxiliary_factory
+    return (PortableSemanticAuxiliaryGuard if request.param == "portable"
+            else bind_native_semantic_auxiliary_factory(native_module))
+
+
+def test_auxiliary_count_requires_one_joined_receipt(auxiliary_factory):
+    guard = auxiliary_factory("input_tokens", "endpoint", "model", "openai_response")
+    with pytest.raises(LLMTransportError, match="omitted receipt"):
+        guard.finish()
+    assert not guard.observe({"event": "provider_started"})
+    for value in (True, -1, 1.2):
+        with pytest.raises(LLMTransportError, match="invalid semantic count receipt"):
+            guard.observe({"event": "semantic_count", "input_tokens": value})
+    assert guard.observe({"event": "semantic_count", "input_tokens": 2**90})
+    with pytest.raises(LLMTransportError, match="duplicate"):
+        guard.observe({"event": "semantic_count", "input_tokens": 1})
+    guard.finish()
+    with pytest.raises(LLMTransportError, match="omitted receipt"):
+        guard.finish()
+
+
+def test_auxiliary_preflight_advice_matches_model_and_scalar_breakdown(auxiliary_factory):
+    guard = auxiliary_factory("preflight", "endpoint", "model", "openai_response")
+    value = {"event": "semantic_preflight_advice", "advice": {
+        "status": "ready", "active_model": "model", "fallback_chain": [],
+        "target_input_budget": 0, "reserved_output_tokens": 10,
+        "breakdown": {"count": 1, "flag": True, "source": "local", "none": None},
+    }}
+    for key, invalid in (("active_model", "other"), ("fallback_chain", ["other"]),
+                         ("breakdown", {"bad": {}}), ("target_input_budget", True)):
+        bad = deepcopy(value)
+        bad["advice"][key] = invalid
+        with pytest.raises(LLMTransportError, match="invalid semantic preflight receipt"):
+            guard.observe(bad)
+    assert guard.observe(value)
+    with pytest.raises(LLMTransportError, match="duplicate"):
+        guard.observe({"event": "provider_started"})
+    guard.finish()
+
+
+def test_auxiliary_compact_and_transaction_receipt_contract(auxiliary_factory):
+    compact = auxiliary_factory("compact", "endpoint", "model", "openai_response")
+    with pytest.raises(LLMTransportError, match="invalid semantic compact receipt"):
+        compact.observe({"event": "semantic_compact", "output": [1], "usage": {}, "diagnostics": {}})
+    assert compact.observe({"event": "semantic_compact", "output": [{"fixture": "opaque"}], "usage": {}, "diagnostics": {}})
+    compact.finish()
+    transaction = auxiliary_factory("compact_transaction", "endpoint", "model", "openai_response")
+    value = {"event": "semantic_compact_transaction", "input_tokens": 12, "usage": {},
+             "replay": {"endpoint_id": "endpoint", "model_id": "model", "wire_shape": "openai_response",
+                        "payload": {"fixture": "opaque"}, "source_payload": None}}
+    for key, invalid in (("endpoint_id", "wrong"), ("model_id", "wrong"), ("wire_shape", "gemini_interactions")):
+        bad = deepcopy(value)
+        bad["replay"][key] = invalid
+        with pytest.raises(LLMTransportError, match="changed endpoint"):
+            transaction.observe(bad)
+    assert transaction.observe(value)
+    transaction.finish()

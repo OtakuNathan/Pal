@@ -344,8 +344,9 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question"),)),),
         (ToolDefinitionIR("echo", "fixture", {"type": "object"}),), GenerationPolicyIR(128))
-    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory
-    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module))
+    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
+    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module),
+        auxiliary_guard_factory=bind_native_semantic_auxiliary_factory(native_module))
     submissions = []
     attempts = []
 
@@ -482,8 +483,9 @@ def test_semantic_worker_complete_compact_transaction_and_successor(native_modul
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
     native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
         endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
-    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory
-    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module))
+    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
+    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module),
+        auxiliary_guard_factory=bind_native_semantic_auxiliary_factory(native_module))
     worker_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
         endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
     stable = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="system", prompt_region=PromptRegionIR.STABLE_SYSTEM)
@@ -593,8 +595,9 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
     native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
         endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
-    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory
-    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module))
+    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
+    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module),
+        auxiliary_guard_factory=bind_native_semantic_auxiliary_factory(native_module))
     worker_runtime = LLMRuntime(BunshinEndpointResolver(repository=LLMEndpointRepository(), max_output_tokens_override=256),
         RuntimeSettingRepository(), endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
     monkeypatch.setattr(worker_runtime, "_compile_generation_policy", forbidden)

@@ -1991,6 +1991,16 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CLASS(pal_live, RoleSemanticAuxiliary)
+    DECL_CONSTRUCTOR(unsigned, unsigned, std::string, std::string, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic_aux::Receipt, ::pal::native_v1::model::role_semantic_aux::Frame)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic_aux::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleSemanticReceipt)
     DECL_CONSTRUCTOR(unsigned, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)

@@ -205,3 +205,20 @@ def test_selected_role_missing_semantic_receipt_contract_refuses_before_database
             fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
             memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
             cleanup=cleanup)
+
+
+def test_selected_role_missing_semantic_aux_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
+    from contextlib import ExitStack
+    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
+    from pal.bunshin.runner_components import runtime_build
+
+    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
+    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr(native_module, "ROLE_SEMANTIC_AUX_ENABLED", 0)
+    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
+    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native semantic model auxiliary contract unavailable"):
+        runtime_build._build_role_runtime(
+            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
+            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
+            cleanup=cleanup)

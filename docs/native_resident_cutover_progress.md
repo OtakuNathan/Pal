@@ -17315,3 +17315,36 @@ Evidence: build/native-resident-cutover-direct/role-semantic-receipt-evidence/.
 
 The remaining Python LLMRuntime and complete Resident composition are
 not retired by this guard. No production activation or push.
+
+### Selected role auxiliary Model receipt contract joins exact native data
+
+The selected role now also cold-binds version 1 of the auxiliary model
+receipt guard, completing the envelope ownership for its four remaining
+semantic RPC operations (preflight, token count, compact proposal and
+compact transaction). The generated RoleSemanticAuxPhase relation admits
+optional provider admission followed by exactly one correctly typed
+receipt and a joined terminal. The typed Portal converter checks the
+existing operation-specific data fields, including the preflight scalar
+breakdown and selected model, and exact endpoint/model/shape identity
+on a compact transaction. The existing model replay window validator
+still owns provider-specific content semantics. The Python facade
+constructs the existing detached DTOs without duplicating receipt
+admission. Explicit portable roles retain their independent oracle.
+No provider invocation, tool execution or channel authority is added.
+
+37 focused cases passed against the actual coherent Model images,
+including actual local semantic Broker generation/count/compact
+fixtures, portable/native malformed-envelope parity, exact replay
+identity refusal, duplicate/missing receipt and the actual selected role
+without portable receipt admission. The direct exception-disabled
+receipt driver and standalone Memcheck passed (all heap blocks freed,
+zero errors and three standard FDs). Pinned Jacquard/TLC generated
+relation conformance, both positive models and expected wrong-operation
+and duplicate-receipt counterexamples passed. Architecture checks,
+domain mypy and formal inventory also passed.
+Evidence: build/native-resident-cutover-direct/role-semantic-aux-evidence/.
+
+This completes the selected role's semantic receipt envelope owners,
+not the Python LLMRuntime retirement or the independent complete Resident
+execution composition. No production activation, real provider traffic
+or push.
