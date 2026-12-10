@@ -2066,7 +2066,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RANGE_COMPOSITION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_WARM_SUFFIX_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_WARM_SUFFIX_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED", model_enabled && payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||

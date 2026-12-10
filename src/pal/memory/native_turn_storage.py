@@ -150,7 +150,7 @@ PinnedHistoryWire = tuple[str, str, MessageBodyPins]
 HistoryRangeWire = tuple[object, object, int, int, str | None] | tuple[str, str] | PinnedHistoryWire
 HistoryRangesWire = tuple[HistoryRangeWire, ...]
 ComposeHistoryRanges = Callable[[HistoryRangesWire], CompactInputWire]
-WarmSuffixCommand = tuple[tuple[object, ...], tuple[str, ...] | None, tuple[str, ...] | None, str]
+WarmSuffixCommand = tuple[tuple[object, ...], tuple[str, ...] | None, tuple[str, ...] | None, str, str]
 WarmSuffixReceipt = tuple[int, tuple[tuple[int, int, int], ...]]
 WarmSuffixPlanner = Callable[[WarmSuffixCommand], WarmSuffixReceipt]
 
@@ -551,10 +551,11 @@ class _NativeRangeComposer:
         return callable(self._warm_suffix)
 
     def plan_warm_suffix(self, batches: tuple[NativeHistoryBatch, ...], left: tuple[str, ...] | None,
-                         expected: tuple[str, ...] | None, anchor: str) -> tuple[tuple[int, int, int], ...] | None:
+                         prefix: tuple[str, ...] | None, anchor: str,
+                         continuity_source: str) -> tuple[tuple[int, int, int], ...] | None:
         if self._warm_suffix is None:
             raise L1TurnProtocolError("native warm suffix planner unavailable")
-        receipt = self._warm_suffix((tuple(batch.handle for batch in batches), left, expected, anchor))
+        receipt = self._warm_suffix((tuple(batch.handle for batch in batches), left, prefix, anchor, continuity_source))
         if not isinstance(receipt, tuple) or len(receipt) != 2:
             raise L1TurnProtocolError("invalid native warm suffix receipt")
         code, ranges = receipt
@@ -2263,7 +2264,7 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
     except AttributeError:
         pinned_ranges = False
     try:
-        warm_suffix = binding.plan_warm_suffix if binding.HISTORY_WARM_SUFFIX_ENABLED == 1 else None
+        warm_suffix = binding.plan_warm_suffix if binding.HISTORY_WARM_SUFFIX_ENABLED == 2 else None
     except AttributeError:
         warm_suffix = None
     try:

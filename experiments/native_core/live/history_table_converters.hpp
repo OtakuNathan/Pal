@@ -1086,7 +1086,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix:
       bad.valid = false;
       return bad;
     };
-    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4) return invalid();
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5) return invalid();
     auto* batches = PyTuple_GET_ITEM(value, 0);
     if(!PyTuple_CheckExact(batches)) return invalid();
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(batches); ++i) {
@@ -1095,20 +1095,22 @@ template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix:
       input.batches.push_back(std::move(*batch));
     }
     auto* left = PyTuple_GET_ITEM(value, 1);
-    auto* expected = PyTuple_GET_ITEM(value, 2);
+    auto* prefix = PyTuple_GET_ITEM(value, 2);
     if(left != Py_None) {
       auto parsed = table_py_detail::route_strings(ctx, left);
       if(!parsed) return invalid();
       input.left = std::move(*parsed);
     }
-    if(expected != Py_None) {
-      auto parsed = table_py_detail::route_strings(ctx, expected);
+    if(prefix != Py_None) {
+      auto parsed = table_py_detail::route_strings(ctx, prefix);
       if(!parsed) return invalid();
-      input.expected = std::move(*parsed);
+      input.prefix = std::move(*parsed);
     }
     auto anchor = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
-    if(!anchor) return invalid();
+    auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
+    if(!anchor || !source) return invalid();
     input.anchor = std::move(*anchor);
+    input.continuity_source = std::move(*source);
     return input;
   }
 };

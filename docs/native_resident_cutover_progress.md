@@ -18375,3 +18375,27 @@ stateless range calculation, not a new state machine. The 17 remaining
 independent production owner sites are not retired by this change.
 Evidence: build/native-resident-cutover-direct/warm-suffix-native-evidence/.
 No external provider traffic, runtime activation or push.
+
+### Unified native Warm Compact prefix and suffix proof
+
+The pinned history operation now proves the cached model-view prefix
+against raw cut coordinates in the same Portal call as suffix planning
+(contract version 2). Only the cut-owned summary source may be mapped to
+its standalone continuity identity. No Python model-L identity-list
+construction, expected-suffix-list slicing, full membership-set build
+or selected body read remains on this pinned path. Exact order, anchor
+and duplicate rules are unchanged; the portable path remains the
+comparison oracle. Strict cold binding requires the new contract before
+storage mutation.
+
+300 focused history/checkpoint and v3 warm-handoff regressions passed,
+including exhaustive raw/mapped cuts, exact/mismatched prefix, real
+cut-owned summary stitching and active input, with the Python mapping
+and body readers forbidden. 22 architecture gates, 144-file domain mypy
+and formal inventory passed. Unsuppressed
+Memcheck of 500 Portal calls: zero errors and zero definite, indirect or
+possible losses; 733,437 reachable bytes. No state topology changes,
+provider traffic, activation or push. Evidence:
+build/native-resident-cutover-direct/warm-prefix-native-evidence/.
+This retires the pinned warm coverage computation, not any of the 17
+remaining full-production owner sites.

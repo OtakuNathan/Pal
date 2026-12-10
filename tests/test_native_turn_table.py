@@ -2814,7 +2814,7 @@ def test_native_history_range_keeps_owner_pins_across_anchor_cut(native_module, 
 def test_native_warm_suffix_coverage(native_module, table_factory):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnState
-    if not getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+    if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) != 2:
         pytest.skip("native warm suffix planner required")
     store = L1TurnStore(table_factory=table_factory)
     def m(ident):
@@ -2825,30 +2825,36 @@ def test_native_warm_suffix_coverage(native_module, table_factory):
     assert selection is not None
     handles = tuple(batch.handle for batch in selection.batches)
     plan = native_module.plan_warm_suffix
-    assert plan((handles, ("a", "b", "d", "e"), ("d", "e"), "b")) == (0, ((0, 3, 1), (1, 0, 1)))
-    assert plan((handles, None, None, "b")) == (0, ((0, 2, 2), (1, 0, 2)))
-    assert plan((handles, None, None, "f")) == (0, ())
-    assert plan((handles, None, None, "missing")) == (1, ())
-    assert plan((handles * 2, None, None, "b")) == (1, ())
-    assert plan((handles, ("a", "b", "d", "e"), ("e", "d"), "b")) == (1, ())
-    assert plan((handles, ("a", "b", "d", "e"), ("d",), "b")) == (1, ())
-    assert plan((handles, ("b", "d"), ("d", "e"), "b")) == (1, ())
-    assert plan((handles, None, (), "b")) == (2, ())
-    assert plan(((None,), None, None, "b")) == (2, ())
-    # Exhaustive parity for these six message coordinates; gaps and empty
-    # suffixes are ordinary coverage cases, not parse or decoding errors.
+    assert plan((handles, ("a", "b", "d", "e"), ("a", "b"), "b", "")) == (0, ((0, 3, 1), (1, 0, 1)))
+    assert plan((handles, None, None, "b", "")) == (0, ((0, 2, 2), (1, 0, 2)))
+    assert plan((handles, None, None, "f", "")) == (0, ())
+    assert plan((handles, None, None, "missing", "")) == (1, ())
+    assert plan((handles * 2, None, None, "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "e", "d"), ("a", "b"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d", "e", "g"), ("a", "b"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("b",), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("a", "b", "d"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("continuity:a", "b"), "b", "a")) == (0, ((0, 3, 1),))
+    assert plan((handles, ("a", "b", "d"), ("a", "b"), "b", "a")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("continuity:a",), "continuity:a", "a")) == (1, ())
+    assert plan((handles, None, (), "b", "")) == (2, ())
+    assert plan((handles, None, None, "b", "a")) == (2, ())
+    assert plan(((None,), None, None, "b", "")) == (2, ())
+    # Exhaustive cut/anchor parity with both raw and model-view coordinates.
     for mask in range(64):
         left = tuple(c for i, c in enumerate("abcdef") if mask & (1 << i))
-        for anchor in "abcdef":
-            if anchor not in left:
-                assert plan((handles, left, (), anchor)) == (1, ())
-                continue
-            expected = left[left.index(anchor) + 1:]
-            code, ranges = plan((handles, left, expected, anchor))
-            assert code == 0
-            flattened = tuple(c for batch, first, count in ranges
-                              for c in selection.batches[batch].message_ids[first:first + count])
-            assert flattened == expected
+        for source in ("", "a"):
+            model = tuple("continuity:" + c if c == source else c for c in left)
+            for anchor in "abcdef":
+                if anchor not in model:
+                    assert plan((handles, left, (), anchor, source)) == (1, ())
+                    continue
+                position = model.index(anchor) + 1
+                code, ranges = plan((handles, left, model[:position], anchor, source))
+                assert code == 0
+                flattened = tuple(c for batch, first, count in ranges
+                                  for c in selection.batches[batch].message_ids[first:first + count])
+                assert flattened == left[position:]
 
 
 def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_reads(native_module, table_factory, monkeypatch):
@@ -2890,13 +2896,15 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
         patch.setattr(memory, "build_pack", observe_pack)
         planned_ranges = []
         composer_type = type(selection.batches[0].compose_ranges)
-        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) == 2:
             original_plan = composer_type.plan_warm_suffix
-            def observe_plan(self, batches, left, expected, anchor_id):
-                result = original_plan(self, batches, left, expected, anchor_id)
+            def observe_plan(self, batches, left, prefix, anchor_id, continuity_source):
+                assert prefix == ("a", "b") and continuity_source == ""
+                result = original_plan(self, batches, left, prefix, anchor_id, continuity_source)
                 planned_ranges.append(result)
                 return result
             patch.setattr(composer_type, "plan_warm_suffix", observe_plan)
+            patch.setattr(projection, "left_model_ids", forbidden)
         patch.setattr(store._records, "summary_presentation", forbidden)
         patch.setattr(store._records, "summary_identity", forbidden)
         patch.setattr(NativeSelectedTurn, "message_at", forbidden)
@@ -2909,7 +2917,7 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
             active_turn_id="active", left_message_ids=("a", "b", "c", "d", "e"))
         assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
         assert replay.message_ids() == ("system", "a", "b", "c", "d", "e")
-        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) == 2:
             assert planned_ranges == [((1, 1, 1), (2, 0, 2))]
         assert replay.native_history_projection.batches[0] is selection.batches[0]
         assert isinstance(replay.messages.right, NativeRightMessages)
@@ -2924,6 +2932,52 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
     store.clear()  # detached owner pins survive table replacement
     assert tuple(replay.messages) == (pre, a_settled, b_authored,
         *(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for m in (c, d, e)))
+
+
+def test_native_warm_prefix_maps_cut_owned_summary_without_python_identity_mapping(native_module, table_factory, monkeypatch):
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) != 2:
+        pytest.skip("native combined prefix coverage required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    b, c = (LLMMessageIR(MessageRole.USER, (TextPartIR(x),), message_id=x) for x in ("b", "c"))
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("old", (b, c), L1TurnState.SETTLED))
+    memory.history_root.promote()
+    assert memory.history_root.left_contains_turn("summary")
+    continuity = LLMMessageIR(MessageRole.USER, (TextPartIR("summary reference"),),
+                              message_id="continuity:seed", prompt_region=PromptRegionIR.SETTLED_HISTORY,
+                              semantic_kind="conversation_continuity", metadata={"continuity_id": "seed"})
+    anchor = LLMRequestIR((continuity, b), (), GenerationPolicyIR(100), logical_scope_id="scope",
+                          metadata={"continuity_id": "seed"})
+    def forbidden(*_, **kw):
+        pytest.fail("native prefix coverage used Python body or identity mapping")
+    projection = HistoryProjection(None, [], forbidden,
+        lambda _: {"capabilities": {"_pal_native_direct_projection": True}}, native_settled_projection=True)
+    runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
+        "request": anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"})
+    with monkeypatch.context() as patch:
+        patch.setattr(projection, "left_model_ids", forbidden)
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        patch.setattr(NativeSelectedTurn, "message_at", forbidden)
+        patch.setattr(NativeSelectedTurn, "materialize", forbidden)
+        replay, dialect, shape = projection.compaction_replay(memory, llm_runtime=runtime,
+            logical_scope_id="scope", preferred_endpoint_id="endpoint", left_message_ids=("seed", "b", "c"))
+        assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
+        assert replay.message_ids() == ("continuity:seed", "b", "c")
+        # A raw seed is not the cached model-view prefix.
+        invalid_anchor = replace(anchor, messages=(seed, b))
+        runtime.prompt_cache_eligible_anchor_request = lambda **_: {
+            "request": invalid_anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"}
+        assert projection.compaction_replay(memory, llm_runtime=runtime, logical_scope_id="scope",
+            preferred_endpoint_id="endpoint", left_message_ids=("seed", "b", "c")) == (None, "", "")
 
 
 def test_native_history_range_contract_rejects_mismatched_and_out_of_bounds_pins(native_module, table_factory):

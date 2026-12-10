@@ -102,6 +102,7 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
     ("HISTORY_CONTROL_PROJECTION_ENABLED", 0, "passive history contract unavailable: control_projection"),
     ("HISTORY_SELECTION_IDENTITY_ENABLED", 0, "passive history contract unavailable: selection_identity"),
     ("HISTORY_WARM_SUFFIX_ENABLED", 0, "passive history contract unavailable: warm_suffix"),
+    ("HISTORY_WARM_SUFFIX_ENABLED", 1, "passive history contract unavailable: warm_suffix"),
     ("plan_warm_suffix", None, "passive history contract unavailable: warm_suffix"),
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", 0, "conversation stamp owner contract unavailable"),
     ("PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0, "typed memory checkpoint metadata"),

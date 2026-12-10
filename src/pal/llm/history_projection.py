@@ -612,18 +612,23 @@ class HistoryProjection:
 
         from pal.memory.continuity import standalone_continuity_id
         ids = tuple(str(value) for value in left_ids)
-        turns = memory_service.history if memory_service is not None else None
-        if continuity_identity is None:
-            if turns is None:
-                return ids
-            continuity_identity = turns.continuity_identity
-        summary_turn_id, source_id, _ = continuity_identity
-        if not source_id or not summary_turn_id:
-            return ids
-        root = memory_service.history_root if memory_service is not None else None
-        if root is None or not root.left_contains_turn(summary_turn_id) or source_id not in ids:
+        source_id = self._cut_continuity_source(memory_service, continuity_identity)
+        if not source_id or source_id not in ids:
             return ids
         return tuple(standalone_continuity_id(source_id) if value == source_id else value for value in ids)
+
+    @staticmethod
+    def _cut_continuity_source(memory_service: Any, identity: tuple[str, str, int] | None) -> str:
+        turns = memory_service.history if memory_service is not None else None
+        if identity is None:
+            if turns is None:
+                return ""
+            identity = turns.continuity_identity
+        summary_turn_id, source_id, _ = identity
+        if not source_id or not summary_turn_id:
+            return ""
+        root = memory_service.history_root if memory_service is not None else None
+        return source_id if root is not None and root.left_contains_turn(summary_turn_id) else ""
 
     def prepare_compaction_source(
         self, memory_service: MemoryServicePort, llm_runtime: LLMService, left_snapshot: LeftSnapshot, *,
@@ -879,36 +884,30 @@ class HistoryProjection:
         from pal.memory.context_view import projected_messages
         from pal.memory.native_selection import NativeSettledHistory, NativeSelectedTurn, SelectedMessages
 
-        if left_ids is not None:
-            # R3 (review 95373ef): the anchor's ids are the MODEL view of L
-            # (the cut-owned seed appears as its standalone continuity
-            # reference), while left_ids are raw authority coordinates.
-            # Compare through the ONE canonical mapping — shared with the
-            # normal compiler injection and the rebase seed view — instead
-            # of raw-vs-model equality that refuses every two-segment warm.
-            selected_identity = (memory_pack.l1_turns.continuity_identity
-                                 if isinstance(memory_pack.l1_turns, NativeSettledHistory) else None)
+        settled = memory_pack.l1_turns
+        selected_identity = (settled.continuity_identity if isinstance(settled, NativeSettledHistory) else None)
+        anchor_prefix = anchor_request.conversation_message_ids() if left_ids is not None else None
+        def portable_prefix() -> bool:
+            nonlocal model_left_ids
+            if left_ids is None:
+                return True
+            # Portable/oracle projection uses the same raw-to-model
+            # coordinates as the native prefix proof.
             model_left_ids = self.left_model_ids(memory_service, left_ids, continuity_identity=selected_identity)
-            if anchor_message_id not in model_left_ids:
-                # The anchor is not LEFT content: its cached prefix either
-                # reaches past the cut into R or predates the segment.
-                return None, "", ""
-            anchor_conversation_ids = anchor_request.conversation_message_ids()
-            anchor_position = model_left_ids.index(anchor_message_id)
-            if anchor_conversation_ids != model_left_ids[: anchor_position + 1]:
-                # W02/W03 prefix equality: the cached prefix must be L
-                # exactly up to the anchor — no gap, no R, no extras.
-                return None, "", ""
+            return (anchor_message_id in model_left_ids
+                    and anchor_prefix == model_left_ids[:model_left_ids.index(anchor_message_id) + 1])
 
         suffix: list[LLMMessageIR] = []
         ranges: list[tuple[NativeHistoryRange, Callable[[], tuple[LLMMessageIR, ...]]]] = []
         suffix_ids: list[str] = []
         anchor_found = False
         live_ids: list[str] = []
-        left_id_set = set(left_ids) if left_ids is not None else None
+        left_id_set: set[str] | None = None
 
         def follows_anchor(message_id: str) -> bool:
-            nonlocal anchor_found
+            nonlocal anchor_found, left_id_set
+            if left_ids is not None and left_id_set is None:
+                left_id_set = set(left_ids)
             if left_id_set is not None and message_id not in left_id_set:
                 return False
             live_ids.append(message_id)
@@ -945,23 +944,20 @@ class HistoryProjection:
                 previous = position
             emit(first, previous)
 
-        settled = memory_pack.l1_turns
         pins: list[tuple[NativeHistoryBatch, Callable[[int, int], tuple[LLMMessageIR, ...]]]] = []
-        if use_batches and isinstance(settled, NativeSettledHistory):
+        native_settled = use_batches and isinstance(settled, NativeSettledHistory)
+        if native_settled and isinstance(settled, NativeSettledHistory):
             for record in settled.records:
                 def read(first: int, count: int, record: NativeSelectedTurn = record) -> tuple[LLMMessageIR, ...]:
                     visible = SelectedMessages(record)
                     return tuple(visible[identity] for identity in record.batch.message_ids[first:first + count])
                 pins.append((record.batch, read))
-        else:
-            for turn in settled:
-                append_projected(self.project_messages(list(projected_messages(turn, settled=True)),
-                    turn_id=turn.turn_id, artifact_scope_key=logical_scope_id, capabilities=capabilities))
+        active_turn = None
         if include_active and active_turn_id:
             # An active selection is independently owner-issued; a provider
             # requiring artifact exposure still takes the portable facade.
             active_pin = None
-            if use_batches and isinstance(settled, NativeSettledHistory):
+            if native_settled:
                 record = memory_service.active_l1_record(str(active_turn_id))
                 if record is not None:
                     active_pin = memory_service.history.native_active_projection(record,
@@ -971,21 +967,13 @@ class HistoryProjection:
             else:
                 active_turn_reader = (memory_service.active_l1_turn if memory_service is not None else None)
                 active_turn = active_turn_reader(str(active_turn_id)) if active_turn_reader is not None else None
-                if active_turn is not None:
-                    for batch, read in pins:
-                        append_pin(batch, read)
-                    pins.clear()
-                    projected_active = self.project_messages(
-                        list(projected_messages(active_turn, settled=False)),
-                        turn_id=str(active_turn_id), artifact_scope_key=logical_scope_id, capabilities=capabilities,
-                    )
-                    append_projected(projected_active)
-        if pins:
+        if native_settled and active_turn is None and pins:
             composer = pins[0][0].compose_ranges
             if composer is not None and composer.supports_warm_suffix:
-                expected = (left_ids[model_left_ids.index(anchor_message_id) + 1:]
-                            if left_ids is not None and model_left_ids is not None else None)
-                planned = composer.plan_warm_suffix(tuple(batch for batch, _ in pins), left_ids, expected, anchor_message_id)
+                continuity_source = (self._cut_continuity_source(memory_service, selected_identity)
+                                     if left_ids is not None else "")
+                planned = composer.plan_warm_suffix(tuple(batch for batch, _ in pins), left_ids,
+                                                    anchor_prefix, anchor_message_id, continuity_source)
                 if planned is None:
                     return None, "", ""
                 for ordinal, first, count in planned:
@@ -997,8 +985,21 @@ class HistoryProjection:
                     if composed is not None:
                         return composed, dialect, wire_shape
                 return anchor_request.with_message_suffix(tuple(m for _, read in ranges for m in read())), dialect, wire_shape
+
+        if not portable_prefix():
+            return None, "", ""
+        if native_settled:
             for batch, read in pins:
                 append_pin(batch, read)
+        else:
+            for turn in settled:
+                append_projected(self.project_messages(list(projected_messages(turn, settled=True)),
+                    turn_id=turn.turn_id, artifact_scope_key=logical_scope_id, capabilities=capabilities))
+        if active_turn is not None:
+            append_projected(self.project_messages(
+                list(projected_messages(active_turn, settled=False)),
+                turn_id=str(active_turn_id), artifact_scope_key=logical_scope_id, capabilities=capabilities,
+            ))
         if not anchor_found:
             return None, "", ""
         if left_ids is not None and model_left_ids is not None:
