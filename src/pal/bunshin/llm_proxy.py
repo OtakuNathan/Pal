@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -27,6 +28,7 @@ from pal.foundation.workers import join_owned_task
 from pal.foundation.sidecar import pack_sidecar_message
 from pal.llm.chatgpt import exception_error
 from pal.llm.usage import LLMUsageLedger
+from pal.llm.native_usage import NativeUsageLedger
 from pal.shared.json_values import thaw_json
 
 
@@ -200,7 +202,8 @@ class LLMProxy:
     transport: DirectEndpointTransport | None = field(default=None, repr=False)
     requests: OrderedDict[str, _LLMTransportRequestState] = field(default_factory=OrderedDict, init=False, repr=False)
     workers: set[asyncio.Task[_TransportWorkerResult]] = field(default_factory=set, init=False, repr=False)
-    usage: LLMUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_transport"), init=False)
+    usage: LLMUsageLedger | NativeUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_transport"))
+    _terminal_usage: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _retire_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _retiring: deque[tuple[DirectEndpointTransport, tuple[asyncio.Task[_TransportWorkerResult], ...]]] = field(
         default_factory=deque, init=False, repr=False,
@@ -477,6 +480,12 @@ class LLMProxy:
             await asyncio.to_thread(transport.close)
             self._retiring.popleft()
 
+    def retain_terminal_usage(self, snapshot: dict[str, Any]) -> None:
+        if not isinstance(self.usage, NativeUsageLedger):
+            raise RuntimeError("portable transport usage has no native terminal receipt")
+        # The Broker supplies a detached value after its exact join and close.
+        self._terminal_usage = deepcopy(snapshot)
+
     def health(self) -> dict[str, Any]:
         self._prune_requests()
         return {
@@ -486,7 +495,7 @@ class LLMProxy:
                 item.transport_terminal and not item.usage_received and item.operation != "input_tokens"
                 for item in self.requests.values()
             ),
-            "llm_usage": self.usage.snapshot(),
+            "llm_usage": deepcopy(self._terminal_usage) if self._terminal_usage is not None else self.usage.snapshot(),
         }
 
 

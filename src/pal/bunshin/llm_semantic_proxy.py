@@ -12,6 +12,7 @@ import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterable
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from pal.llm.compaction import NATIVE_WINDOW_KEY, validate_native_window
 from pal.llm.serde import message_to_payload, part_to_payload, response_to_payload
 from pal.llm.transport_contracts import LLMStreamControl
 from pal.llm.usage import LLMUsageLedger
+from pal.llm.native_usage import NativeUsageLedger
 from pal.shared.json_values import thaw_json
 
 
@@ -106,7 +108,7 @@ class _NativeCredentialFence:
 @dataclass
 class NativeSemanticBroker:
     invoker: ShapeEndpointInvoker
-    usage: LLMUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_semantic"))
+    usage: LLMUsageLedger | NativeUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_semantic"))
     runtime: LLMRuntime | None = None
     _replay: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
     _requests: dict[str, str] = field(default_factory=dict, init=False, repr=False)
@@ -115,12 +117,14 @@ class NativeSemanticBroker:
     _active: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _idle: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
+    _closing_usage: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _terminal_usage: dict[str, Any] | None = field(default=None, init=False, repr=False)
     # Scope books are seeded only from the exact Manager-selected restart
     # snapshot. No worker-supplied replay metadata can authorize itself.
     _receipt_limit: int = 32768
 
     @classmethod
-    def from_runtime_root(cls, runtime_root: Path, *, usage: LLMUsageLedger) -> NativeSemanticBroker:
+    def from_runtime_root(cls, runtime_root: Path) -> NativeSemanticBroker:
         from pal.core.native_backend import load_native_extension
         from pal.core.runtime_config import RuntimeConfig
         from pal.llm.native_model_invocation import NativeProjectionBridge
@@ -132,6 +136,7 @@ class NativeSemanticBroker:
         host = NativeModelHost(load_native_extension())
         try:
             host.configure_secrets(runtime_root)
+            usage = NativeUsageLedger(host, scope="bunshin_manager_transport")
             from pal.llm.response_hooks import ProviderResponseHookRegistry
             hooks = ProviderResponseHookRegistry.native_builtin()
             invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve, response_hooks=hooks),
@@ -166,6 +171,8 @@ class NativeSemanticBroker:
         if self.runtime is not None and (self.runtime.endpoint_invoker is not self.invoker
                 or self.runtime.usage_ledger is not self.usage or not self.invoker.native_model_required or not host.owns_logical_retry):
             raise RuntimeError("semantic compact runtime must own the same native invoker and usage")
+        if isinstance(self.usage, NativeUsageLedger) and not self.usage.belongs_to(host):
+            raise RuntimeError("semantic Broker usage ledger belongs to another Model Host")
         self.invoker.configure_attempt_sink(self._record_attempt)
         self._idle.set()
 
@@ -470,11 +477,24 @@ class NativeSemanticBroker:
             for control in self._active.values():
                 control.cancel("semantic_broker_close")
             raise RuntimeError("semantic broker must join its active operations before close")
+        if self._terminal_usage is not None:
+            return
+        # The physical operations have joined. Preserve only their final
+        # detached observation for status while the IPC endpoints drain.
+        if isinstance(self.usage, NativeUsageLedger) and self._closing_usage is None:
+            self._closing_usage = self.usage.snapshot()
         if self.runtime is not None:
             self.runtime.close()
         else:
             self.invoker.close()
+        self._terminal_usage = self._closing_usage
+        self._closing_usage = None
         self._replay.clear()
         self._requests.clear()
         self._seeded.clear()
         self._proof_count = 0
+
+    def terminal_usage_snapshot(self) -> dict[str, Any]:
+        if self._terminal_usage is None:
+            raise RuntimeError("native semantic Broker has no joined usage snapshot")
+        return deepcopy(self._terminal_usage)

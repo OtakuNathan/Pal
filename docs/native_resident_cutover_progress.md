@@ -17400,3 +17400,33 @@ Evidence: build/native-resident-cutover-direct/role-usage-evidence/.
 
 The selected role still has a Python LLMRuntime facade and the complete
 Resident source gate is not cleared. No activation or push.
+
+### Selected Manager shares the Native Model usage owner
+
+The actual selected Manager's cold semantic Broker construction now
+creates the typed NativeUsageLedger on its already-required Model Host.
+The Broker, existing LLM facade and Manager health consume that exact
+ledger. Neither the Manager's portable transport/status facade nor the
+Broker constructs a second Python aggregate. The original usage scope
+and health schema remain unchanged. Existing transport selection,
+assignment authorization and provider admission are unchanged.
+
+After the Broker joins its physical operations, closing captures a
+detached usage observation before retiring the Host. A failed cleanup
+retains that observation for the retry without publishing a falsely joined
+terminal receipt (including failure after the Host has already closed).
+Only successful close publishes the final status snapshot during the
+Manager's IPC drain; observers cannot mutate the retained snapshot.
+
+144 focused cases passed across local semantic broker generation,
+count/compact and recovery, native usage parity, prior role data and
+checkpoint/source guards, and independent portable wire transport.
+The final focused close/cleanup subset passed 3/3 including a failure
+after actual native Host close; the five existing installed Native
+human review tests and 22 architecture tests passed. Domain mypy
+(144 files) passed. No native implementation or transition topology
+changed; actual Model Host and role usage owner images were reused.
+No real provider traffic, production activation or push.
+
+The independent complete Resident and the role and Manager Python
+LLMRuntime facades remain unfinished; the full source gate remains closed.

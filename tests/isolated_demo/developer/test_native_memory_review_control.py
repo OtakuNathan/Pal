@@ -771,7 +771,11 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
     # role. Only its existing local IPC handler and selected read owner.
     native = request.getfixturevalue("native_module")
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native)
-    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root", classmethod(lambda cls, *args, **kwargs: object()))
+    from types import SimpleNamespace
+    from pal.llm.usage import LLMUsageLedger
+    # This fixture isolates the checkpoint/review owner from model construction.
+    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root",
+        classmethod(lambda cls, *args, **kwargs: SimpleNamespace(usage=LLMUsageLedger())))
     root = tmp_path / "r"
     url, seen = provider
     db = _seed(root, url)

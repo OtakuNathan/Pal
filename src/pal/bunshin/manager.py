@@ -26,6 +26,7 @@ from pal.bunshin.catalog import BunshinCatalogService
 from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request, semantic_role_scope
 from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
+from pal.llm.native_usage import NativeUsageLedger
 from pal.bunshin.llm_proxy import LLMProxy, serve_llm_stream
 from pal.bunshin.run_ledger import BunshinRunState, ProcessStatusView, RunLedger
 from pal.bunshin.config import effective_bunshin_runtime_config
@@ -119,7 +120,6 @@ class BunshinManager:
             checkpoint_opener = NativeRoleCheckpointOpener(extension)
             native_source_guard = NativeMemoryProposalSourceGuard(extension, self.runtime_root, self.logger)
         self.run_ledger = RunLedger(self.runs)
-        self.llm_proxy = LLMProxy(self.runtime_root)
         self.catalog = BunshinCatalogService(Path(self.runtime_root))
         self.catalog_bootstrap = self.catalog.bootstrap()
         config = effective_bunshin_runtime_config(Path(self.runtime_root))
@@ -166,7 +166,11 @@ class BunshinManager:
         self.workflow_outbox = WorkflowEffectDispatcher(handlers)
 
         if self.native_model_service:
-            self.native_semantic_broker = NativeSemanticBroker.from_runtime_root(self.runtime_root, usage=self.llm_proxy.usage)
+            broker = NativeSemanticBroker.from_runtime_root(self.runtime_root)
+            self.native_semantic_broker = broker
+            self.llm_proxy = LLMProxy(self.runtime_root, usage=broker.usage)
+        else:
+            self.llm_proxy = LLMProxy(self.runtime_root)
 
     @property
     def event_queue(self) -> list[dict[str, Any]]:
@@ -1475,6 +1479,8 @@ class BunshinManager:
                     self._host_tool_bundle = None
         if self.native_semantic_broker is not None:
             await self.native_semantic_broker.aclose()
+            if isinstance(self.native_semantic_broker.usage, NativeUsageLedger):
+                self.llm_proxy.retain_terminal_usage(self.native_semantic_broker.terminal_usage_snapshot())
             self.native_semantic_broker = None
         await self.llm_proxy.retire_transport()
 

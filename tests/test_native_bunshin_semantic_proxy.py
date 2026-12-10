@@ -51,7 +51,8 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
 
     try:
         host.configure_secrets(tmp_path)
-        broker = NativeSemanticBroker(invoker)
+        from pal.llm.native_usage import NativeUsageLedger
+        broker = NativeSemanticBroker(invoker, usage=NativeUsageLedger(host, scope="bunshin_manager_transport"))
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
 
@@ -600,6 +601,8 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    from pal.llm.native_usage import NativeUsageLedger
+    manager.llm_proxy.usage = NativeUsageLedger(host, scope="bunshin_manager_transport")
     native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
         endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
     from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
@@ -660,3 +663,76 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
         provider.shutdown()
         provider.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("fail_after_close", [False, True])
+def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(native_module, monkeypatch, tmp_path, fail_after_close):
+    """The actual cold composition does not build the portable accounting owner."""
+    from pal.bunshin.manager import BunshinManager
+    from pal.foundation import PalV2Database
+    from pal.llm.attempts import LLMAttemptResult
+    from pal.llm.ir import LLMUsageIR
+    from pal.llm.native_usage import NativeUsageLedger
+    from pal.llm.usage import LLMUsageLedger
+    from tests.test_bunshin_llm_transport import ALL_MODELS
+
+    db = PalV2Database(tmp_path / "pal.sqlite3")
+    db.initialize(ALL_MODELS)
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("selected Manager constructed the portable usage owner")
+
+    monkeypatch.setattr(LLMUsageLedger, "__init__", forbidden)
+    manager = None
+    try:
+        manager = BunshinManager(tmp_path, native_model_service=True)
+        broker = manager.native_semantic_broker
+        assert broker is not None and broker.runtime is not None
+        ledger = broker.usage
+        assert isinstance(ledger, NativeUsageLedger)
+        assert ledger is manager.llm_proxy.usage is broker.runtime.usage_ledger
+        assert ledger.belongs_to(broker.invoker.native_model_host)
+        # Feed an already observed detached usage fact, not a provider request.
+        identity = dict(endpoint_id="e", model_id="m", provider="fixture")
+        usage = LLMUsageIR(input_tokens=8, output_tokens=2, reported=True)
+        attempt = LLMAttemptResult("physical", **identity, status="success", usage=usage)
+        assert broker._record_attempt(attempt)
+        assert not broker._record_attempt(attempt)
+        ledger.record_success(**identity, usage=usage, provider_response_count=1, usage_accounted=True)
+        before = manager.health()["llm_usage"]
+        assert before["provider_response_count"] == 1
+        assert before["successful_request_count"] == 1
+        assert before["scope"] == "bunshin_manager_transport"
+        if fail_after_close:
+            original_close = broker.runtime.close
+
+            def close_with_one_failure():
+                original_close()
+                monkeypatch.setattr(broker.runtime, "close", original_close)
+                raise RuntimeError("fixture transport cleanup refused")
+
+            monkeypatch.setattr(broker.runtime, "close", close_with_one_failure)
+
+        async def drain():
+            if fail_after_close:
+                with pytest.raises(RuntimeError, match="fixture transport cleanup refused"):
+                    await manager.close_all()
+                assert manager.native_semantic_broker is broker
+                with pytest.raises(RuntimeError, match="no joined usage snapshot"):
+                    broker.terminal_usage_snapshot()
+            await manager.close_all()
+
+        asyncio.run(drain())
+        assert manager.native_semantic_broker is None
+        # Status remains available during IPC drain, with no second live ledger.
+        assert manager.health()["llm_usage"] == before
+        manager.health()["llm_usage"]["by_endpoint"].clear()
+        assert manager.health()["llm_usage"] == before
+        assert broker.terminal_usage_snapshot() == before
+        broker.close()
+    finally:
+        if manager is not None and manager.native_semantic_broker is not None:
+            asyncio.run(manager.close_all())
+        db.close()

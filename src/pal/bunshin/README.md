@@ -68,6 +68,14 @@ process-lifetime counters, attempt deduplication and typed snapshots.
 Settings transactions do not roll back independently observed usage.
 Neither owner initiates model requests or reads credentials.
 
+The selected Manager constructs its usage aggregate on its already-admitted
+Native Model Host. The semantic Broker, model facade and Manager health
+view receive that exact ledger, not a second portable usage aggregate.
+The status facade retains a detached terminal snapshot only after the
+Broker joins its operations and closes successfully; failed cleanup remains
+retryable and does not publish terminal evidence. Legacy accounting remains
+an independent portable profile.
+
 The selected role's semantic generation stream also binds a versioned Native
 receipt guard before constructing its LLM facade. The guard owns only stream
 admission, retry/physical-attempt identity, update sequence, terminal and
