@@ -299,6 +299,11 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
 
     if not _local_sidecar_bind_available():
         pytest.skip("local sidecar socket unavailable")
+    import importlib
+    import sys
+    stable_names = ("pal.bunshin", "pal.bunshin.native_role_settings", "pal.bunshin.native_role_endpoint_view",
+                    "pal.bunshin.native_role_model_data", "pal.bunshin.llm_proxy", "pal.bunshin.contracts")
+    stable = {name: importlib.import_module(name) for name in stable_names}
     wizard = WizardService()
     provisioned = wizard.provision_stub_runtime(tmp_path)
 
@@ -316,9 +321,22 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
             record = next(row for row in handle.plugin_host.list_plugins() if row["plugin_id"] == "bunshin")
             assert record["attached"], record.get("last_error")
             manager = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
-            assert manager._require_manager()["llm_model_service"] == "native_semantic_v3"
+            health = manager._require_manager()
+            assert health["llm_model_service"] == "native_semantic_v3"
+            assert all(sys.modules.get(name) is module for name, module in stable.items())
+            facade = sys.modules["pal.bunshin.capabilities"]
+            outcome = handle.plugin_host.reattach("bunshin")
+            assert outcome["status"] == "ok", outcome
+            replacement = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
+            assert replacement is not manager
+            replacement_health = replacement._require_manager()
+            assert replacement_health["llm_model_service"] == "native_semantic_v3"
+            assert replacement_health["manager_pid"] != health["manager_pid"]
+            assert sys.modules["pal.bunshin.capabilities"] is not facade
+            assert all(sys.modules.get(name) is module for name, module in stable.items())
         finally:
             await handle.stop_async()
+        assert all(sys.modules.get(name) is module for name, module in stable.items())
 
     try:
         asyncio.run(run())

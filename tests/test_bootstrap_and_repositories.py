@@ -976,7 +976,7 @@ class PalV2BootstrapTests(unittest.TestCase):
         expected = {
             "lsp": "pal.lsp",
             "mcp": "pal.mcp",
-            "bunshin": "pal.bunshin",
+            "bunshin": "pal.bunshin.capabilities",
             "sqlite_vec_l3": "pal.plugins.l3",
             "dreaming": "pal.memory.dreaming",
             "web_fetch": "pal.web_fetch",
@@ -986,6 +986,12 @@ class PalV2BootstrapTests(unittest.TestCase):
         for plugin_id, prefix in expected.items():
             payload = tomllib.loads((builtin_root / plugin_id / "plugin.toml").read_text(encoding="utf-8"))
             self.assertIn(prefix, payload.get("reload_modules", []), plugin_id)
+        bunshin = tomllib.loads((builtin_root / "bunshin" / "plugin.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("pal.bunshin", bunshin["reload_modules"])
+        self.assertEqual(set(bunshin["reload_modules"]), {
+            "pal.bunshin.capabilities", "pal.bunshin.source", "pal.bunshin.interactions",
+            "pal.bunshin.workflow_capabilities", "pal.bunshin.service",
+        })
 
     def test_builtin_plugins_detach_attach_refreshes_owned_module_caches(self) -> None:
         self.wizard.seed_defaults(self.registration)
@@ -1033,7 +1039,8 @@ class PalV2BootstrapTests(unittest.TestCase):
                 if plugin_id == "web_fetch":
                     self.assertIsNone(skill_service.repository.get_skill("pal.web.browser"))
 
-                probe_name = f"{reload_prefix}.__pal_hot_reload_probe__"
+                probe_prefix = "pal.bunshin.capabilities" if plugin_id == "bunshin" else reload_prefix
+                probe_name = f"{probe_prefix}.__pal_hot_reload_probe__"
                 sys.modules[probe_name] = types.ModuleType(probe_name)
                 attached = runtime.execute(CapabilityCall(name='manage_plugin', args={'name': plugin_id, 'operation': 'attach'}))
 
@@ -1087,13 +1094,19 @@ class PalV2BootstrapTests(unittest.TestCase):
             record = next(item for item in handle.plugin_host.list_plugins() if item["plugin_id"] == "bunshin")
             self.assertFalse(record["attached"])
 
-            probe_name = "pal.bunshin.__pal_hot_reload_probe__"
+            # Contracts are resident/process-library identities, not a
+            # generation-owned implementation cache.
+            from pal.bunshin import native_role_settings, native_role_endpoint_view, llm_proxy
+            stable_modules = (native_role_settings, native_role_endpoint_view, llm_proxy)
+            probe_name = "pal.bunshin.capabilities.__pal_hot_reload_probe__"
             sys.modules[probe_name] = types.ModuleType(probe_name)
 
             reattached = handle.core.reattach_module("bunshin")
 
             self.assertEqual(reattached, "ok")
             self.assertNotIn(probe_name, sys.modules)
+            for module in stable_modules:
+                self.assertIs(sys.modules[module.__name__], module)
             self.assertIn("start_bunshin_workflow", handle.core.context.capability_registry.descriptors)
             new_handle = handle.core.context.module_registry.require("bunshin")
             new_manager = new_handle.ports["bunshin"]

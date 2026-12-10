@@ -317,3 +317,15 @@ native read-only plugin preference reader. Its persisted declaration
 receipt is distinct from live PluginHost generations: previous
 `attached` or load status is not proof of a current publication.
 See the [Native Bootstrap](../../../experiments/native_core/bootstrap/README.md).
+
+### Import-cache scope of a generation
+
+A first-party `reload_modules` declaration identifies implementation
+modules actually owned by the replaceable generation, not every module
+under a convenient top-level package. Shared DTO/contract modules may
+have live references outside that generation; evicting them creates
+multiple incompatible Python class identities. Keep them at their owning
+runtime's activation boundary. Independently restarted sidecars load
+updated process code in their replacement interpreter, not by evicting
+all of their package's imports from the resident. The Bunshin manifest
+is an example of a scoped resident-facade declaration.

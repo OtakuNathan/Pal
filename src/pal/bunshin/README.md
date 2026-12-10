@@ -779,3 +779,18 @@ its existing boolean; native storage and contract failures retain
 typed diagnostic evidence. This is an observation of one committed
 snapshot, not a new commit/approval authorization or a change to
 the common resident's unbound-source refusal.
+
+## Resident facade import custody
+
+The first-party Bunshin manifest declares the generation-owned resident
+facade modules (`capabilities`, `source`, `interactions`,
+`workflow_capabilities`, `service`) rather than the entire `pal.bunshin`
+package as reloadable import prefixes. The wrapper and those facade
+modules are refreshed by the existing PluginHost lifecycle, and the
+Manager remains an independently restarted process. Shared protocol,
+Role data contracts, native bindings and other package identities can be
+held by resident consumers and must not be erased from the interpreter's
+module cache on this attach/reattach. Code changes to such shared resident
+contracts require their owning runtime's activation boundary; Manager
+code is loaded by the replacement process. This neither changes a tool
+surface nor adds any RPC or execution authority.

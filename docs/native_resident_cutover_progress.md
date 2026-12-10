@@ -18017,3 +18017,29 @@ and zero definite/indirect/possible loss (528 still-reachable bytes each).
 No new state topology, external provider traffic, tool execution change,
 activation or push. Source gate still refuses 18 legacy construction/effect
 sites. Evidence: build/native-resident-cutover-direct/model-catalogue-facts-evidence/.
+
+### Bunshin resident import custody and combined regression
+
+The previously reproduced class-identity defect was caused by the
+first-party Bunshin manifest declaring the entire `pal.bunshin` package
+as a reload prefix. PluginHost's ordinary load dropped public contracts
+and Native Role/Manager data modules even when another consumer retained
+those Python class objects. The manifest now names the resident facade
+implementation modules only. Shared protocol/data and package identities
+remain at the owning interpreter's lifetime; Manager and generation-owned
+facade replacement still use the existing scoped lifecycle. No new state
+transition, provider or execution authority, or Sidecar protocol change.
+
+The actual Native staged startup/reattach test proves the old facade is
+replaced, Manager PID changes while retaining the selected Native model
+profile, and six preloaded shared module identities survive attach,
+reattach and shutdown. The old failing follow-on role composition also
+passes (2 tests with actual reload). The original combined order sequence
+passed 31 tests without isolation, and the complete prior combined Model,
+Role and Manager matrix passed all 586 tests in one interpreter. Four
+portable plugin declaration/reload tests passed, including actual facade
+cache eviction with stable data identities. 22 architecture gates,
+144-file domain mypy and formal inventory passed. Source-only manifest
+and regression change; no new native binary, no activation or push, and
+no claim that the full independent Resident is complete.
+Evidence: build/native-resident-cutover-direct/plugin-import-custody-evidence/.
