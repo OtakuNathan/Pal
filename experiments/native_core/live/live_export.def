@@ -939,6 +939,13 @@ BEGIN_CLASS(pal_live, RoleMemorySourceValidation)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, RoleCheckpointReplay)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_replay::Receipt, ::pal::native_v1::history::role_checkpoint_replay::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleCheckpointAuthentication)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(seal)

@@ -2,7 +2,6 @@ from __future__ import annotations
 from pal.bunshin.semantic_orchestration.callbacks import SkillInjector
 from pal.bunshin.semantic_orchestration.role_environment import _workflow_skill_injections
 from pal.bunshin.semantic_orchestration.review_results import _ref_from_mapping
-from pal.bunshin.semantic_orchestration.workspace_safety import _safe_component
 import contextlib
 import json
 from dataclasses import dataclass
@@ -15,7 +14,7 @@ from pal.bunshin.checkpoint import (
 from pal.bunshin.artifacts import ArtifactRef, ContentAddressedArtifactStore
 from pal.bunshin.harnesses import PAL_HARNESS_ID
 from pal.bunshin.contracts import SubmissionInvariantError
-from pal.bunshin.paths import invocation_root
+from pal.bunshin.paths import role_session_attempt_directory
 from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.role_contracts import role_session_stage_key
 from pal.bunshin.role_protocol import RoleSessionAction, RoleSessionState, stable_hash
@@ -188,12 +187,7 @@ class RoleCheckpoints:
             raise AgentSessionCheckpointError(
                 f"role session disappeared before process start: {session_id}"
             )
-        attempt_dir = (
-            invocation_root(self.runtime_root)
-            / session_id
-            / "session-attempts"
-            / _safe_component(attempt_id)
-        )
+        attempt_dir = role_session_attempt_directory(self.runtime_root, session_id, attempt_id)
         attempt_dir.mkdir(parents=True, exist_ok=True)
         restore_path = attempt_dir / "continuation-input.json"
         checkpoint_path = attempt_dir / "continuation-output.json"

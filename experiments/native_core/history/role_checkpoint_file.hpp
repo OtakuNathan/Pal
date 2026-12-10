@@ -56,11 +56,10 @@ inline Receipt admitted_record(std::string_view raw, std::string_view session) {
   if(envelope->identity[0] != session) return {Code::identity_mismatch};
   return {};
 }
-inline Receipt read(std::string root, std::string session) {
-  auto opened = session_directory(std::move(root), session, false);
-  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
-  auto directory = std::get<p::Descriptor>(std::move(opened));
-  p::Descriptor input(::openat(directory.get(), current_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+enum class RecordKind { current, continuation };
+inline Receipt read_record(p::Descriptor directory, RecordKind kind) {
+  const auto* name = kind == RecordKind::current ? current_name : "continuation-input.json";
+  p::Descriptor input(::openat(directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!input.valid()) return errno == ENOENT ? Receipt{Code::absent, Stage::open} : io(Stage::open);
   auto before = p::fingerprint(input.get(), 0);
   if(!before.failure.ok()) return before.failure.code == p::Code::invalid ? Receipt{Code::invalid_path, Stage::stat} : io(Stage::stat, before.failure.system);
@@ -70,16 +69,34 @@ inline Receipt read(std::string root, std::string session) {
   auto after = p::fingerprint(input.get(), 0);
   if(!after.failure.ok() || before.value != after.value) return {Code::changed, Stage::stat, after.failure.system};
   // Verify that the fixed name still denotes the same observed file.
-  p::Descriptor selected(::openat(directory.get(), current_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  p::Descriptor selected(::openat(directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!selected.valid()) return {Code::changed, Stage::open, errno};
   auto named = p::fingerprint(selected.get(), 1);
   if(!named.failure.ok() || before.value != named.value) return {Code::changed, Stage::stat, named.failure.system};
   if(auto error = selected.close()) return io(Stage::close, error);
   if(auto error = input.close()) return io(Stage::close, error);
   if(auto error = directory.close()) return io(Stage::close, error);
-  auto admitted = admitted_record(raw, session);
-  if(admitted.code != Code::ok) return admitted;
   return {Code::ok, Stage::read, 0, p::Extent::not_applied, 0, std::move(raw)};
+}
+inline Receipt read(std::string root, std::string session) {
+  auto opened = session_directory(std::move(root), session, false);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
+  auto read = read_record(std::get<p::Descriptor>(std::move(opened)), RecordKind::current);
+  if(read.code != Code::ok) return read;
+  auto admitted = admitted_record(read.raw, session);
+  return admitted.code == Code::ok ? std::move(read) : std::move(admitted);
+}
+inline Receipt read_selected_attempt(std::string root, std::string session, std::string attempt) {
+  if(root.empty() || root.find('\0') != root.npos || !component(session) || !component(attempt)) return {Code::invalid_path};
+  p::Descriptor opened(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!opened.valid()) return errno == ENOENT ? Receipt{Code::absent, Stage::root} : io(Stage::root);
+  for(auto name : {"data", "bunshin", "runtime", "invocations", session.c_str(), "session-attempts", attempt.c_str()}) {
+    auto child = p::open_child(opened.get(), name, false);
+    if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
+    if(!child.value.valid()) return {Code::absent, Stage::directory};
+    opened = std::move(child.value);
+  }
+  return read_record(std::move(opened), RecordKind::continuation);
 }
 inline Receipt publish(std::string root, std::string session, std::string raw) {
   if(!component(session)) return {Code::invalid_path};

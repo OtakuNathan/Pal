@@ -99,6 +99,17 @@ receipt failure after physical submission preserves that submission fact.
 The independent portable reference is explicitly constructed in tests,
 never a fallback after Native refusal.
 
+The selected Manager also binds its restart replay source to the Native
+checkpoint observer before bootstrap. It uses the same managed attempt
+directory convention as checkpoint publication. The observer opens only
+the fixed continuation-input record, without symlink traversal, verifies
+its exact selected digest and logical role identity, and authenticates it
+with the existing read-only checkpoint codec. It projects only inline L1
+out of the authenticated private record, preserving exact raw numeric
+values for the existing message converter. No coroutine state or unrelated
+snapshot module crosses the Portal receipt. The existing synchronous
+checkpoint observation scheduling and portable oracle are unchanged.
+
 The selected role's semantic generation stream also binds a versioned Native
 receipt guard before constructing its LLM facade. The guard owns only stream
 admission, retry/physical-attempt identity, update sequence, terminal and

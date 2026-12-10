@@ -25,7 +25,7 @@ from pal.bunshin.producer_tool_diagnostics import (
 from pal.bunshin.catalog import BunshinCatalogService
 from pal.bunshin.llm_admission import authorize_role_request, semantic_role_scope
 from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
-from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
+from pal.bunshin.llm_replay_authority import CheckpointReplaySource, NativeCheckpointReplayObserver, portable_checkpoint_replays
 from pal.llm.native_usage import NativeUsageLedger
 from pal.bunshin.llm_proxy import LLMProxy, serve_llm_stream
 from pal.bunshin.run_ledger import BunshinRunState, ProcessStatusView, RunLedger
@@ -95,6 +95,7 @@ class BunshinManager:
     run_ledger: RunLedger = field(init=False, repr=False)
     llm_proxy: LLMProxy = field(init=False, repr=False)
     native_semantic_broker: NativeSemanticBroker | None = field(default=None, init=False, repr=False)
+    checkpoint_replays: CheckpointReplaySource = field(init=False, repr=False)
     _shutdown_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _drain_requested: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
@@ -113,12 +114,14 @@ class BunshinManager:
         from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
         checkpoint_opener: RoleCheckpointOpener = PortableRoleCheckpointOpener()
         native_source_guard: NativeMemoryProposalSourceGuard | None = None
+        self.checkpoint_replays = portable_checkpoint_replays
         if self.native_model_service:
             from pal.core.native_backend import load_native_extension
             from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
             extension = load_native_extension()
             checkpoint_opener = NativeRoleCheckpointOpener(extension)
             native_source_guard = NativeMemoryProposalSourceGuard(extension, self.runtime_root, self.logger)
+            self.checkpoint_replays = NativeCheckpointReplayObserver(extension)
         self.run_ledger = RunLedger(self.runs)
         self.catalog = BunshinCatalogService(Path(self.runtime_root))
         self.catalog_bootstrap = self.catalog.bootstrap()
@@ -1194,7 +1197,7 @@ class BunshinManager:
                              for row in self.runs.values() if row.active and row.attempt_id})
         scope = accepted.request.logical_scope_id
         if not broker.has_seeded_scope(scope):
-            messages = selected_checkpoint_replays(self.runtime_root, state.bunshin_id, state.pack.metadata)
+            messages = self.checkpoint_replays(self.runtime_root, state.bunshin_id, state.pack.metadata, attempt_id=state.attempt_id)
             broker.seed_scope(scope, messages)
         async with contextlib.aclosing(broker.stream(accepted)) as stream:
             async for update in stream:

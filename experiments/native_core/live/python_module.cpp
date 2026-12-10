@@ -76,6 +76,7 @@
 #include "review_state_binding.hpp"
 #include "memory_recall_binding.hpp"
 #include "role_checkpoint_auth_binding.hpp"
+#include "role_checkpoint_replay_binding.hpp"
 #include "role_memory_source_binding.hpp"
 #include "role_recall_ledger_binding.hpp"
 #include "artifact_read_binding.hpp"
@@ -1107,6 +1108,7 @@ namespace portal::pal_live {
 #include "review_coordinator_binding.inc"
 #include "memory_recall_converters.hpp"
 #include "role_checkpoint_auth_converters.hpp"
+#include "role_checkpoint_replay_converters.hpp"
 #include "role_memory_source_converters.hpp"
 #include "role_recall_ledger_converters.hpp"
 #include "artifact_read_converters.hpp"
@@ -1761,6 +1763,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::MemoryCandidateNormalizer::register_all(*state->context, module);
     portal::exports::MemoryRecall::register_all(*state->context, module);
     portal::exports::RoleCheckpointAuthentication::register_all(*state->context, module);
+    portal::exports::RoleCheckpointReplay::register_all(*state->context, module);
     portal::exports::RoleMemorySourceValidation::register_all(*state->context, module);
     portal::exports::RoleRecallLedger::register_all(*state->context, module);
     portal::exports::ArtifactReadRepository::register_all(*state->context, module);
@@ -1793,6 +1796,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_control_seed(*state->context, module, portal::pal_live::read_control_seed);
     constexpr int payload_enabled = 1;
     constexpr int role_checkpoint_auth_version = ::pal::native_v1::history::role_checkpoint_auth::contract_version;
+    constexpr int role_checkpoint_replay_version = ::pal::native_v1::history::role_checkpoint_replay::contract_version;
     constexpr int role_memory_source_version = ::pal::native_v1::history::role_memory_source::contract_version;
     constexpr int role_recall_ledger_version = ::pal::native_v1::history::role_recall::contract_version;
     constexpr int artifact_read_version = ::pal::native_v1::artifact::read_repository::contract_version;
@@ -1800,6 +1804,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #else
     constexpr int payload_enabled = 0;
     constexpr int role_checkpoint_auth_version = 0;
+    constexpr int role_checkpoint_replay_version = 0;
     constexpr int role_memory_source_version = 0;
     constexpr int role_recall_ledger_version = 0;
     constexpr int artifact_read_version = 0;
@@ -2015,6 +2020,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_AUTH_ENABLED", role_checkpoint_auth_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_REPLAY_ENABLED", role_checkpoint_replay_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MEMORY_SOURCE_ENABLED", role_memory_source_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_RECALL_LEDGER_ENABLED", role_recall_ledger_version) != 0 ||
        PyModule_AddIntConstant(object, "ARTIFACT_READ_REPOSITORY_ENABLED", artifact_read_version) != 0 ||

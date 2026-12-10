@@ -1,5 +1,6 @@
 #include "role_checkpoint_auth.hpp"
 #include "role_checkpoint_file.hpp"
+#include "role_checkpoint_replay.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -9,6 +10,26 @@ int main(int argc, char** argv) {
   if(argc == 1) {
     auto refused = auth::authenticate("", "{}");
     assert(refused.code == auth::Code::invalid_envelope && refused.plaintext.empty());
+    namespace replay = pal::native_v1::history::role_checkpoint_replay;
+    auto projected = replay::project_l1(
+        R"json({"private_unrelated":"not released","runtime_snapshot":{"modules":{"memory":{"payload":{"l1_turns":[{"messages":[{"wide":123456789012345678901234567890}]}]}}}}})json");
+    assert(projected.code == replay::Code::ok && projected.turns == R"json([{"messages":[{"wide":123456789012345678901234567890}]}])json");
+    assert(replay::project_l1(R"json({"runtime_snapshot":{"modules":{"memory":{"payload":{"l1_turns":{}}}}}})json").code == replay::Code::history);
+    assert(replay::observe("", ".", "attempt", std::string(64, '0'), "workflow", "stage", 1).code == replay::Code::invalid_binding);
+    return 0;
+  }
+  if(argc == 9 && std::string_view(argv[1]) == "replay") {
+    namespace replay = pal::native_v1::history::role_checkpoint_replay;
+    std::uint64_t fence{};
+    auto raw = std::string_view(argv[8]);
+    auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), fence);
+    if(parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size()) return 2;
+    auto result = replay::observe(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], fence);
+    std::cout << Json{{"code", static_cast<unsigned>(result.code)},           {"file_code", static_cast<unsigned>(result.file_code)},
+                      {"stage", static_cast<unsigned>(result.stage)},         {"system", result.system},
+                      {"auth_code", static_cast<unsigned>(result.auth_code)}, {"turns", std::move(result.turns)}}
+                     .dump()
+              << '\n';
     return 0;
   }
   if(argc == 3 && std::string_view(argv[1]) == "seal") {

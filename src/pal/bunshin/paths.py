@@ -61,6 +61,11 @@ def invocation_root(runtime_root: Path) -> Path:
     return runtime_spool_root(runtime_root) / "invocations"
 
 
+def role_session_attempt_directory(runtime_root: Path, session_id: str, attempt_id: str) -> Path:
+    attempt = "".join(character if character.isalnum() or character in {"-", "_"} else "_" for character in attempt_id)
+    return invocation_root(runtime_root) / session_id / "session-attempts" / attempt
+
+
 def role_workspace_root(runtime_root: Path) -> Path:
     return runtime_spool_root(runtime_root) / "role-workspaces"
 

@@ -17517,3 +17517,44 @@ No real provider traffic, production activation or push.
 This retires the selected Manager's replay receipt data owner, not the
 remaining Python LLMRuntime, provider-independent turn effects or
 complete Resident composition.
+
+### Selected Manager restart replay uses native checkpoint physical and authentication owner
+
+The selected Manager now cold-binds version 1 of the Native checkpoint
+replay observer. The previous `selected_checkpoint_replays` Python path
+is retained only as an explicit portable oracle. Native binds the exact
+managed session-attempt directory and fixed continuation-input filename,
+checks read-only regular-file custody and before/after/named fingerprints,
+verifies the selected SHA-256, validates the old producer checkpoint using
+the same native public/private authentication contract, and checks the
+selected session/workflow/stage. The current assignment fence must be
+positive but is not compared with the distinct old producer fence.
+The file-read implementation is shared with the existing current checkpoint
+owner; the existing attempt-directory generation convention is unchanged.
+
+The native observer projects only the inline L1 array from the
+authenticated private record, preserving its exact lexical JSON values
+(including wide integers). Other private checkpoint contents never cross
+this Portal receipt. Native intermediate plaintext buffers are cleansed.
+The existing detached message converter still validates every L1 message
+and selects assistant replay messages, including refusal of malformed
+non-replay rows. This is a cold synchronous read owner, not a change to
+role scheduling or any model/tool execution authority. Read/auth/identity
+refusals remain typed and explicit; no fallback, and no plaintext is
+returned on refusal.
+
+Coherent final Portal rebuild and exception-disabled direct driver passed.
+Standalone Memcheck reports all heap blocks freed, three standard FDs
+and zero errors; the additional actual encrypted-checkpoint direct read
+ran under Memcheck and passed. 158 focused tests passed on the final
+image, including legacy/native replay parity, exact selected file digest,
+wrong attempt and identity, symlink refusal, ciphertext authentication,
+wide numeric values, invalid L1 and actual native Manager seeding its
+native replay ledger. 75 existing checkpoint/lifecycle and architecture
+tests passed, as did domain mypy (144 files), strict replay facade typing
+and formal inventory. No new transition topology.
+Evidence: build/native-resident-cutover-direct/manager-checkpoint-replay-evidence/.
+No production activation, real provider traffic or push.
+
+The Python model business facade and complete independent Resident remain
+outstanding.
