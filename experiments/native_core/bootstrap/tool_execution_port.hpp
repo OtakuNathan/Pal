@@ -49,6 +49,11 @@ public:
   virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }
   virtual void interrupt_turn(std::string const& turn_id) noexcept { (void)turn_id; }
   virtual void end_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  // Owner-loop shutdown barrier. Completion follows every admitted physical
+  // worker and callback handle; the port remains alive through completion.
+  virtual void quiesce(std::function<void()> joined) noexcept {
+    if(joined) joined();
+  }
   virtual ~ToolExecutionPort() = default;
 };
 }

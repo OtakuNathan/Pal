@@ -1024,6 +1024,10 @@ public:
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
     sink_->quiesce();
+    joined = [this, done = std::move(joined)]() mutable {
+      if(tool_port_) tool_port_->quiesce(std::move(done));
+      else done();
+    };
     if(side_ && side_wait_) {
       catalogue_join_ = std::move(joined);
       if(auto error = owner_->stop(side_wait_->ticket)) side_->stop_failure = failure(*error, Extent::uncertain);

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <uv.h>
+#include <utility/close_gate.h>
 
 namespace pal::native_v1::bootstrap {
 namespace {
@@ -207,6 +208,18 @@ std::string clamp_inline_text(std::string text, std::size_t max_chars) {
 struct SharedFacetState {
   std::unique_ptr<ToolFacet> facet;
   std::atomic<bool> alive{true};
+  flux_foundry::detail::close_gate calls;
+  std::vector<std::function<void()>> waiters;
+  void notify_drained() noexcept {
+    if(!calls.drained()) return;
+    auto done = std::move(waiters);
+    for(auto& callback : done)
+      if(callback) callback();
+  }
+  void complete() noexcept {
+    calls.release();
+    notify_drained();
+  }
 };
 
 } // namespace
@@ -250,9 +263,14 @@ struct NativeToolExecutionHost::Impl {
     auto* job = new(std::nothrow) DeferredResult{};
     if(!job) return Enqueue::full;
     job->guard = shared_facet_;
+    if(!job->guard->calls.try_acquire()) {
+      delete job;
+      return Enqueue::closed;
+    }
     job->finish = std::move(finish);
     job->outcome = std::move(outcome);
     if(uv_timer_init(loop_, &job->handle) != 0) {
+      job->guard->complete();
       delete job;
       return Enqueue::full;
     }
@@ -264,11 +282,21 @@ struct NativeToolExecutionHost::Impl {
              auto cb = std::move(self->finish);
              auto res = std::move(self->outcome);
              bool alive = !self->guard || self->guard->alive.load(std::memory_order_acquire);
-             uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<DeferredResult*>(h->data); });
+             uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) {
+               auto* job = static_cast<DeferredResult*>(h->data);
+               auto guard = std::move(job->guard);
+               delete job;
+               guard->complete();
+             });
              if(alive && cb) cb(std::move(res));
            },
            0, 0) != 0) {
-      uv_close(reinterpret_cast<uv_handle_t*>(&job->handle), [](uv_handle_t* h) { delete static_cast<DeferredResult*>(h->data); });
+      uv_close(reinterpret_cast<uv_handle_t*>(&job->handle), [](uv_handle_t* h) {
+        auto* job = static_cast<DeferredResult*>(h->data);
+        auto guard = std::move(job->guard);
+        delete job;
+        guard->complete();
+      });
       return Enqueue::full;
     }
     return Enqueue::queued;
@@ -413,6 +441,10 @@ struct NativeToolExecutionHost::Impl {
     auto* job = new(std::nothrow) FacetWorkJob{};
     if(!job) return Enqueue::full;
     job->shared = shared_facet_;
+    if(!job->shared->calls.try_acquire()) {
+      delete job;
+      return Enqueue::closed;
+    }
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
                        std::move(mode), req.round_index, req.position.index, req.position.count};
     job->original = std::move(req);
@@ -433,7 +465,12 @@ struct NativeToolExecutionHost::Impl {
          auto reply = std::move(self->reply);
          auto max_chars = self->max_inline_chars;
          auto snap_root = std::move(self->snapshot_root);
-         uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
+         uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) {
+           auto* job = static_cast<FacetWorkJob*>(h->data);
+           auto guard = std::move(job->shared);
+           delete job;
+           guard->complete();
+         });
          // A physical invocation may have reserved a delivery even when
          // its consumer retired or its transport receipt failed. No L1
          // publication happened, so release that reservation on the owner.
@@ -480,6 +517,7 @@ struct NativeToolExecutionHost::Impl {
          attach_spill_rollback(out, std::move(spilled.spilled_path));
          cb(std::move(out));
        }) != 0) {
+      job->shared->complete();
       delete job;
       return Enqueue::full;
     }
@@ -496,7 +534,12 @@ struct NativeToolExecutionHost::Impl {
         },
         job);
     if(started != 0) {
-      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
+      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) {
+        auto* job = static_cast<FacetWorkJob*>(h->data);
+        auto guard = std::move(job->shared);
+        delete job;
+        guard->complete();
+      });
       return Enqueue::full;
     }
     job->worker_started = true;
@@ -504,7 +547,7 @@ struct NativeToolExecutionHost::Impl {
   }
 
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish) noexcept {
-    if(!loop_) return Enqueue::closed;
+    if(!loop_ || shared_facet_->calls.closing()) return Enqueue::closed;
     if(snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot") { return schedule_deferred(std::move(finish), handle_read_snapshot(req)); }
     if(discovery_builtins_) {
       if(req.tool_name == "search_tools") return schedule_deferred(std::move(finish), handle_search_tools(req));
@@ -563,6 +606,13 @@ struct NativeToolExecutionHost::Impl {
 };
 
 NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
+  auto guard = impl_->shared_facet_;
+  if(joined) guard->waiters.push_back(std::move(joined));
+  (void)guard->calls.request_close();
+  guard->notify_drained();
+}
 
 NativeToolExecutionHost::~NativeToolExecutionHost() {
   if(impl_ && impl_->shared_facet_) impl_->shared_facet_->alive.store(false, std::memory_order_release);

@@ -50,6 +50,7 @@ public:
   void seal_batch(std::string const& turn_id) noexcept override;
   void interrupt_turn(std::string const& turn_id) noexcept override;
   void end_turn(std::string const& turn_id) noexcept override;
+  void quiesce(std::function<void()> joined) noexcept override;
   [[nodiscard]] Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept override;
 };
 

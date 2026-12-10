@@ -475,7 +475,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   check(out.outbox.size() == 1 && out.outbox[0].text == "Handled facet and unknown tool.");
   // Exercise physical completion independently of a live dialogue owner:
   // destruction before callback, missing consumer, and failed transport.
-  for(int mode = 0; mode < 4; ++mode) {
+  for(int mode = 0; mode < 5; ++mode) {
     Stats retired;
     retired.transport_ok = mode < 2;
     retired.abort_ok = mode != 3;
@@ -494,8 +494,19 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         if(mode == 3) check(failure.diagnostic.find("delivery abort failed") != std::string::npos);
       };
     check(host->submit_call({"retirement", "retired-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true}, std::move(done)) == n::Enqueue::queued);
+    bool joined = false;
     if(mode == 0) host.reset();
+    if(mode == 4) {
+      host->quiesce([&] {
+        check(callbacks == 1 && retired.destroyed.load() == 0);
+        joined = true;
+        host.reset();
+      });
+      check(!joined);
+      check(host->submit_call({"late", "late-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true}, {}) == n::Enqueue::closed);
+    }
     uv_run(&loop, UV_RUN_DEFAULT);
+    check(joined == (mode == 4));
     check(callbacks == (mode >= 2 ? 1u : 0u));
     check(retired.aborted.load() == 1 && retired.committed.load() == 0 && retired.acked.load() == 0);
     host.reset();

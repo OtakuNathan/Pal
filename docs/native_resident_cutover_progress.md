@@ -18837,3 +18837,28 @@ reported zero errors, zero definite/indirect/possible loss and
 complete language-image retirement protocol remain migration work.
 No generated state topology changed.
 Evidence: build/native-resident-cutover-direct/tool-retirement-evidence/.
+
+### Join tool callback handles before resident language retirement
+
+ToolExecutionPort now exposes an owner-loop quiesce callback. The native
+host uses FF's existing close_gate to stop admissions and retain one
+ticket per initialized deferred/worker callback handle. A ticket is
+released only in the libuv close callback, after the job and its owning
+payloads are destroyed; worker completion joins its dedicated thread
+before scheduling that close. Failed initialization returns the ticket,
+and failed timer/thread startup closes the initialized handle before
+returning its ticket. DialogueTextEffects joins this barrier as part of
+its existing quiesce chain before detach_sink destroys the tool host
+and the common resident retires its language facet/image.
+
+The real worker fixture verifies quiesce remains pending until close,
+late admission returns closed, physical delivery abort precedes drain,
+and destruction from the drain continuation is safe. Two focused native
+CTests and all three actual Portal active-tool end-to-end tests passed.
+Unsuppressed execution-host Memcheck: zero errors, zero definite,
+indirect or possible loss; 896 bytes still reachable. Inventory check
+passed; no generated business transition topology changed and no fresh
+TLC claim is made for this transport-accounting use of FF close_gate.
+The shared facet allocation remains: this establishes its normal
+shutdown join boundary, not the final unique-owner/Lease conversion.
+Evidence: build/native-resident-cutover-direct/tool-drain-evidence/.
