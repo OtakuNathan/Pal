@@ -273,3 +273,18 @@ adjustment cannot address a different physical record. The current
 summary identity is revalidated before a cached adjustment is reused.
 Active-only publication keeps the borrowed series intact. Neither
 scope persists an anchor or alters the main conversation.
+
+### Ordinary standalone continuity placement
+
+The independent ordinary model projection now treats its existing
+standalone continuity seal as a value to be placed, not an unconditional
+append to the fixed preamble. The selected History owner records the
+first non-header position on cold L selection. A seed goes after leading
+historical system/developer messages and before the first ordinary
+history message. If the boundary lies in an active header-only prefix,
+only the detached R ranges change. Otherwise, a single adjusted L
+series is retained across active-only publications, with fixed preamble
+and other batch pins unchanged. Duplicate continuity or a changed
+summary/selection is a typed refusal. This operation does not bind or
+persist a legacy unowned text-summary anchor; that migration remains
+separate.

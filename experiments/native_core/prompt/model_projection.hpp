@@ -37,7 +37,10 @@ public:
     if(!projected.outcome) return projected.outcome;
     auto continuity = project_continuity(table);
     if(!continuity.wire.outcome) return continuity.wire.outcome;
-    if(continuity.wire.messages) projected.stable.append_leading(std::move(continuity.wire.messages));
+    if(continuity.wire.messages) {
+      projected = table.place_model_standalone_seed(std::move(projected), selection.scope, std::move(continuity.wire.messages));
+      if(!projected.outcome) return projected.outcome;
+    }
     auto const& policy = input.policy;
     model::budget::Input budget{
         {policy.endpoint, input.surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", projected.stable, ""};

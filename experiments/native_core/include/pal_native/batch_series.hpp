@@ -63,6 +63,14 @@ public:
     return Identity(*this);
   }
   bool has_series() const noexcept { return bool(series_); }
+  bool matches_series(BatchSeries expected) const noexcept { return series_ == expected; }
+  // Replace only the exact observed settled component. The fixed leading
+  // pins retain their original ownership and identity.
+  bool replace_series(BatchSeries expected, BatchSeries replacement) noexcept {
+    if(!replacement || !matches_series(std::move(expected))) return false;
+    series_ = std::move(replacement);
+    return true;
+  }
   StableBatchList(std::initializer_list<MessageBatch> leading) : leading_(leading) {}
   StableBatchList(std::vector<MessageBatch> leading, BatchSeries series = {}) : leading_(std::move(leading)), series_(std::move(series)) {}
   std::size_t size() const noexcept { return leading_.size() + series_.size(); }

@@ -2027,6 +2027,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_prompt_epoch_test COMMAND native_prompt_model_driver --epoch-only)
         add_test(NAME native_switch_continuity_test COMMAND native_prompt_model_driver --switch-continuity)
         add_test(NAME native_borrowed_continuity_test COMMAND native_prompt_model_driver --borrowed-continuity)
+        add_test(NAME native_ordinary_continuity_test COMMAND native_prompt_model_driver --ordinary-continuity)
     endif()
     if(TARGET pal_native_dialogue)
         add_executable(native_dialogue_driver

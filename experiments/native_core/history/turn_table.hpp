@@ -1170,6 +1170,9 @@ class TurnTable final {
     ir::BatchSeries series;
     std::vector<TableSelectionPin> checklist_evidence;
     ir::MessageBatch seed_head{};
+    std::optional<std::pair<std::size_t, std::size_t>> first_model_history{};
+    ir::MessageBatch placed_model_seed{};
+    ir::BatchSeries placed_model_series{};
     SummaryIdentity seed_identity{};
     bool seed_selected = false;
     ProjectionFacts control_facts;
@@ -2432,6 +2435,7 @@ public:
     std::string seed_id = identity.source_id.empty() ? std::string{} : "continuity:" + identity.source_id;
     bool seed_duplicate = false, seed_selected = false;
     ir::MessageBatch seed_head;
+    std::optional<std::pair<std::size_t, std::size_t>> first_model_history;
     for(auto& record : current_.records) {
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
@@ -2448,6 +2452,14 @@ public:
       if(batch.ids.size() > std::numeric_limits<std::size_t>::max() - result.message_count) return {{TableCode::limit, "selected series extent overflow"}};
       result.message_count += batch.ids.size();
       if(!seed_head && !batch.ids.empty()) seed_head = batch.messages;
+      if(!seed_id.empty() && !first_model_history)
+        for(std::size_t i = 0; i < batch.messages->size(); ++i) {
+          auto role = (*batch.messages)[i].role;
+          if(role != ir::Role::system && role != ir::Role::developer) {
+            first_model_history = std::pair{selected_batches.size(), i};
+            break;
+          }
+        }
       seed_selected |= record.turn.id == identity.turn_id && record.token == identity.token;
       if(!seed_id.empty() && !seed_duplicate) seed_duplicate = std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
       selected_batches.push_back(batch.messages);
@@ -2481,6 +2493,9 @@ public:
     cache.control_unbound = result.summary.control_unbound_opaque;
     cache.seed_duplicate = seed_duplicate;
     cache.seed_head = std::move(seed_head);
+    cache.first_model_history = first_model_history;
+    cache.placed_model_seed = {};
+    cache.placed_model_series = {};
     cache.seed_identity = std::move(identity);
     cache.seed_selected = seed_selected;
     cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
@@ -2521,6 +2536,81 @@ public:
     }
     if(!cache.series) return {{TableCode::schema, "missing settled projection"}};
     return {{}, table_id_, {cache.token}, token, reused, ir::StableBatchList(std::move(leading), cache.series), std::move(projected.active)};
+  }
+  // Place the existing standalone continuity seal in the exact detached
+  // model view. Only the cold settled selection may re-seal one affected
+  // L batch; every warm R-only capture keeps that series identity.
+  [[nodiscard]] TableModelProjection place_model_standalone_seed(TableModelProjection projected, ProjectionScope scope, ir::MessageBatch seed) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!projected.outcome) return projected;
+    auto& cache = selections_[projection_index(scope)];
+    if(projected.table != table_id_ || !projected.selection.value || projected.selection.value != cache.token || cache.epoch != settled_epoch_ ||
+       !cache.series || !projected.stable.matches_series(cache.series) || !projected.right)
+      return {{TableCode::stale, "model continuity selection changed"}};
+    auto summary = summary_identity();
+    if(!summary.outcome) return {summary.outcome};
+    auto const& identity = summary.value;
+    if(!seed || seed->size() != 1 || identity.source_id.empty() || seed->front().message_id != "continuity:" + identity.source_id)
+      return {{TableCode::invalid, "invalid model continuity seal"}};
+    if(!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id || cache.seed_identity.source_id != identity.source_id ||
+       cache.seed_identity.token != identity.token)
+      return {{TableCode::stale, "model continuity source changed"}};
+    if(cache.seed_duplicate) return {{TableCode::unsupported, "duplicate settled model continuity"}};
+    auto header = [](auto role) { return role == ir::Role::system || role == ir::Role::developer; };
+    std::size_t active_headers = 0;
+    bool active_history = false;
+    // R is independently sealed and may change every round. No settled
+    // range is inspected here; the first L history coordinate is cached.
+    for(auto const& slice : projected.right->slices())
+      for(auto const& message : slice.messages()) {
+        if(message.message_id == seed->front().message_id) return {{TableCode::unsupported, "duplicate active model continuity"}};
+        if(!active_history && header(message.role)) ++active_headers;
+        else active_history = true;
+      }
+    if(!cache.first_model_history && active_headers) {
+      auto placed = ir::NativeValues::splice_input(projected.right.pin(), active_headers, std::move(seed));
+      if(auto* error = std::get_if<ir::Error>(&placed)) return {table_error(*error)};
+      auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(placed)));
+      if(auto* error = std::get_if<ir::Error>(&active)) return {table_error(*error)};
+      projected.right = std::get<ir::ActiveInput>(std::move(active));
+      return projected;
+    }
+    if(!cache.seed_head || !header(cache.seed_head->front().role)) {
+      projected.stable.append_leading(std::move(seed));
+      return projected;
+    }
+    if(!cache.placed_model_series || cache.placed_model_seed != seed) {
+      if(cache.series.size() == std::numeric_limits<std::size_t>::max()) return {{TableCode::limit, "model continuity series extent overflow"}};
+      auto location = cache.first_model_history.value_or(std::pair{cache.series.size(), std::size_t{0}});
+      std::vector<ir::MessageBatch> batches;
+      batches.reserve(cache.series.size() + 1);
+      for(std::size_t i = 0; i < cache.series.size(); ++i) {
+        auto batch = cache.series.local(i);
+        if(i == location.first) {
+          if(!location.second) batches.push_back(seed);
+          else {
+            if(location.second >= batch->size()) return {{TableCode::schema, "invalid model continuity location"}};
+            std::vector<ir::Message> messages;
+            messages.reserve(batch->size() + 1);
+            for(std::size_t j = 0; j < batch->size(); ++j) {
+              if(j == location.second) messages.push_back(seed->front());
+              messages.push_back((*batch)[j]);
+            }
+            auto merged = ir::NativeValues::seal_messages(std::move(messages));
+            if(auto* error = std::get_if<ir::Error>(&merged)) return {table_error(*error)};
+            batch = std::get<ir::MessageBatch>(std::move(merged));
+          }
+        }
+        batches.push_back(std::move(batch));
+      }
+      if(location.first == cache.series.size()) batches.push_back(seed);
+      auto sealed = ir::BatchSeries::seal(std::move(batches));
+      if(!sealed) return {{TableCode::schema, "missing placed model continuity batch"}};
+      cache.placed_model_seed = std::move(seed);
+      cache.placed_model_series = std::move(*sealed);
+    }
+    if(!projected.stable.replace_series(cache.series, cache.placed_model_series)) return {{TableCode::stale, "model continuity series changed"}};
+    return projected;
   }
   [[nodiscard]] TableOutcome validate_model_projection(std::uint64_t table, TableNumber selection, std::string const& input, std::string const& id,
                                                        TableNumber active, ProjectionScope scope) const {
@@ -4834,6 +4924,9 @@ public:
         selection.series = {};
         selection.checklist_evidence.clear();
         selection.seed_head = {};
+        selection.first_model_history.reset();
+        selection.placed_model_seed = {};
+        selection.placed_model_series = {};
         selection.seed_identity = {};
         selection.seed_selected = false;
         selection.control_facts = {};

@@ -481,7 +481,81 @@ void switch_continuity_only(bool borrowed = false) {
       check(table.read("summary-turn", {before.value.token}).payload == before_payload);
     }
 }
+// Exact ordinary semantic data projection only. No provider/model host,
+// callback or tool invocation is involved.
+void ordinary_continuity_only() {
+  for(int shape = 0; shape < 4; ++shape) {
+    h::TurnTable table;
+    auto text = [](std::string id, ir::Role role, std::string body, std::string kind = {}) {
+      ir::Message value;
+      value.message_id = std::move(id);
+      value.role = role;
+      value.semantic_kind = std::move(kind);
+      value.parts.emplace_back(ir::Text{std::move(body)});
+      return value;
+    };
+    auto row = [](std::string id, std::string state, std::vector<ir::Message> messages, std::uint64_t revision = 0) {
+      ir::Json values = ir::Json::array();
+      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(m)));
+      return ir::Json{
+          {"turn_id", std::move(id)}, {"state", std::move(state)}, {"revision", revision}, {"metadata", ir::Json::object()}, {"messages", std::move(values)}}
+          .dump();
+    };
+    auto append = [&](std::string value) {
+      auto prepared = table.prepare(h::TableChange::append, {{std::move(value)}});
+      check(bool(prepared.outcome) && bool(table.publish(prepared.ticket)));
+      return prepared.tokens.front();
+    };
+    append(row("summary-turn", "settled", {text("seed", ir::Role::assistant, "compact summary", "runtime_context_summary")}));
+    if(shape == 0) append(row("closed", "settled", {text("header", ir::Role::developer, "old instruction"), text("old", ir::Role::user, "old text")}));
+    else if(shape == 1 || shape == 2) append(row("closed", "settled", {text("header", ir::Role::developer, "old instruction")}));
+    std::vector<ir::Message> active;
+    if(shape == 1 || shape == 2) active.push_back(text("active-header", ir::Role::developer, "current instruction"));
+    if(shape == 2) active.push_back(text("another-header", ir::Role::developer, "another instruction"));
+    if(shape != 2) active.push_back(text("active", ir::Role::user, "current question"));
+    auto token = h::TableNumber{append(row("active-turn", "active", active))};
+    auto capture = [&](h::TableNumber revision) { return take<pr::ModelProjection>(pr::ModelProjection::capture(table, request("active-turn", revision, 1))); };
+    auto before = capture(token).preparation().budget.request;
+    auto again = capture(token).preparation().budget.request;
+    check(before.stable.same_seals(again.stable));
+    auto stable_ids = [](ir::StableBatchList value) {
+      std::vector<std::string> ids;
+      for(std::size_t i = 0; i < value.size(); ++i)
+        for(auto const& m : *value[i]) ids.push_back(m.message_id);
+      return ids;
+    };
+    auto active_ids = [](ir::ActiveInput value) {
+      std::vector<std::string> ids;
+      for(auto const& slice : value->slices())
+        for(auto const& m : slice.messages()) ids.emplace_back(m.message_id);
+      return ids;
+    };
+    const std::vector<std::vector<std::string>> stable_expected{{"header", "continuity:seed", "old"}, {"header"}, {"header"}, {"continuity:seed"}};
+    const std::vector<std::vector<std::string>> active_expected{
+        {"active"}, {"active-header", "continuity:seed", "active"}, {"active-header", "another-header", "continuity:seed"}, {"active"}};
+    check(stable_ids(before.stable) == stable_expected[shape]);
+    check(active_ids(before.active_input) == active_expected[shape]);
+    // R grows, while a selected adjusted L remains identical by ownership.
+    active.push_back(text("followup", ir::Role::user, "new input"));
+    auto changed = table.prepare(h::TableChange::replace, {{row("active-turn", "active", active, 1)}});
+    check(bool(changed.outcome) && bool(table.publish(changed.ticket)));
+    auto fresh = capture({changed.tokens.front()}).preparation().budget.request;
+    auto expected = active_expected[shape];
+    expected.push_back("followup");
+    check(before.stable.same_seals(fresh.stable) && active_ids(fresh.active_input) == expected);
+    // Rejected duplicate is a typed data refusal, not a second summary.
+    active.push_back(text("continuity:seed", ir::Role::user, "duplicate"));
+    changed = table.prepare(h::TableChange::replace, {{row("active-turn", "active", active, 2)}});
+    check(bool(changed.outcome) && bool(table.publish(changed.ticket)));
+    auto invalid = pr::ModelProjection::capture(table, request("active-turn", {changed.tokens.front()}, 1));
+    check(std::holds_alternative<h::TableOutcome>(invalid) && std::get<h::TableOutcome>(invalid).code == h::TableCode::unsupported);
+  }
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--ordinary-continuity") {
+    ordinary_continuity_only();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--borrowed-continuity") {
     switch_continuity_only(true);
     return 0;

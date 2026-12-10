@@ -14,9 +14,9 @@ namespace pal::native_v1::prompt {
   auto& seed = observed.value;
   if(seed.source_id.empty()) return {};
   if(seed.position != 0) return {{{history::TableCode::schema, "compact continuity is not a standalone seed"}}};
-  // The fixed preamble is already separately pinned; continuity goes
-  // immediately after it even when the dynamic R starts with developer
-  // context. The legacy head guard is satisfied by an empty fixed suffix.
+  // Obtain the exact standalone seal without pretending that an empty
+  // fixed suffix is its final position. The model projection places
+  // this seal in its selected L/R view separately.
   auto empty = ir::NativeValues::seal_messages({});
   auto* head = std::get_if<ir::MessageBatch>(&empty);
   if(!head) return {{{history::TableCode::schema, "cannot seal continuity boundary"}}};

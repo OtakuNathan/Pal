@@ -18516,3 +18516,30 @@ passed; no new state topology. Actual source/binary audit remains
 refused with 17 production owner sites. No external provider traffic,
 deployment or push.
 Evidence: build/native-resident-cutover-direct/borrowed-continuity-evidence/.
+
+### Independent ordinary standalone seed L/R placement
+
+The ordinary Native model projection now places its existing standalone
+continuity seal according to the actual selected immutable L and active
+R leading-header order. The History owner derives the first non-header
+coordinate once on cold selection; it retains the exact adjusted L
+series (only one touched batch may be resealed) across active-only
+publications. If the placement lies after active leading headers,
+only the detached R range composition changes. The fixed epoch and
+unaffected pins remain intact. A stale summary/selection or duplicate
+continuity returns typed data refusal rather than injecting twice.
+This change does not implement the separate legacy durable anchor
+binding, and does not modify execution or authorization.
+
+Rebuilt independent artifact, prompt/dialogue drivers and matching
+Portal extension. Nine focused CTest cases, 321 native/portable
+history/model/prompt regressions, and six actual private local text
+dialogue/Compact/profile/switch scenarios passed. The new standalone
+fixture exercises settled and active leading headers, header-only
+active input, common leading seed, exact order and warm seal reuse,
+and duplicate refusal. Unsuppressed Memcheck: 0 errors and 0 definite,
+indirect or possible losses, 200 bytes still reachable. Formal inventory
+passed; no new state topology. Actual source/binary audit still reports
+17 production owner sites and refuses release. No deployment, push or
+external provider traffic.
+Evidence: build/native-resident-cutover-direct/ordinary-continuity-evidence/.
