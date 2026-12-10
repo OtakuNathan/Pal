@@ -17,6 +17,11 @@ int main(int argc, char** argv) {
     std::printf("%d %d %d %d %d %s\n", int(r.stage), r.system, r.sqlite, r.cleanup, int(r.extent), r.generation.c_str());
     return r.stage == Stage::complete ? 0 : 1;
   };
+  if(action == "role-binding" && argc == 4) {
+    auto r = read_role_binding(argv[2], argv[3]);
+    std::printf("%d %d %d %d %d %s %s\n", int(r.stage), r.system, r.sqlite, r.cleanup, int(r.extent), r.generation.c_str(), r.provider.c_str());
+    return r.stage == Stage::complete ? 0 : 1;
+  }
   if(action == "pin" && argc == 7)
     return report(pin_operation(argv[2], std::strtoul(argv[3], nullptr, 10), argv[4], std::string_view(argv[5]) == "1", argv[6]));
   if(action == "lease" && argc == 4) {

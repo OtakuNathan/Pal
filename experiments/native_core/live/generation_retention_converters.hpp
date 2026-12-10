@@ -19,6 +19,14 @@ template <> struct py_backend::converter<::pal::native_v1::memory::retention::Pi
                                                     static_cast<int>(value.extent), converter<std::string>::to(ctx, std::move(value.generation))));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::memory::retention::RoleBindingReceipt> {
+  using Value = ::pal::native_v1::memory::retention::RoleBindingReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(Py_BuildValue("(iiiiiNN)", static_cast<int>(value.stage), value.system, value.sqlite, value.cleanup,
+                                                    static_cast<int>(value.extent), converter<std::string>::to(ctx, std::move(value.generation)),
+                                                    converter<std::string>::to(ctx, std::move(value.provider))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::memory::retention::CollectReceipt> {
   using Value = ::pal::native_v1::memory::retention::CollectReceipt;
   static PyObject* to(context_t& ctx, Value value) {

@@ -10,6 +10,17 @@ interrupted registrations at startup and during its existing outbox lifecycle;
 cleanup does not depend on Dreaming. Workflow creation runs in an owned worker
 whose completion is joined through cancellation.
 
+A role using the explicitly selected Native Manager model profile binds
+the passive Memory generation/provider observation before constructing
+its runtime owners. The Native read transaction requires one live
+workflow pin and a retained, published generation with an explicit
+provider binding. The existing read-only repository and reader lease
+remain the plugin facade; a second observation before publishing the
+facade refuses a released or changed binding and closes the reader.
+Provider queries for that generation reuse the admitted receipt rather
+than reselecting a provider. A missing Native contract does not fall
+back to the portable selector.
+
 A role with a memory generation records the identities of recalled facts and
 cases for its terminal `memory_refs`. Its checkpoint saves this mapping.
 Older checkpoints recover the identities from saved L2 entries. Lookup at

@@ -42,6 +42,17 @@ class PinReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class RoleBindingReceipt:
+    stage: Stage
+    system: int
+    sqlite: int
+    cleanup: int
+    extent: Extent
+    generation: str
+    provider: str
+
+
+@dataclass(frozen=True, slots=True)
 class CollectReceipt:
     stage: Stage
     system: int
@@ -54,7 +65,7 @@ class CollectReceipt:
 
 
 class NativeGenerationRetentionError(RuntimeError):
-    def __init__(self, receipt: PinReceipt | CollectReceipt) -> None:
+    def __init__(self, receipt: PinReceipt | CollectReceipt | RoleBindingReceipt) -> None:
         self.receipt = receipt
         super().__init__(f"native memory generation retention refused at {receipt.stage.name.lower()} "
                          f"(system={receipt.system}, sqlite={receipt.sqlite}, cleanup={receipt.cleanup}, "
@@ -74,12 +85,36 @@ class MissingGenerationPin(NativeGenerationRetentionError):
 
 
 _PinWire = tuple[int, int, int, int, int, str]
+_RoleBindingWire = tuple[int, int, int, int, int, str, str]
 _CollectWire = tuple[int, int, int, int, int, tuple[str, ...], tuple[str, ...], str]
 
 
 class _Owner(Protocol):
     def acquire(self, root: str, workflow: str) -> _PinWire: ...
     def release(self) -> _PinWire: ...
+
+
+class _RoleBindingModule(Protocol):
+    ROLE_MEMORY_BINDING_ENABLED: int
+    def read_role_memory_binding(self, root: str, workflow: str) -> _RoleBindingWire: ...
+
+
+class NativeRoleMemoryBinding:
+    """One read-only snapshot of the live pin and retained provider."""
+
+    def __init__(self, module: object) -> None:
+        declared = cast(_RoleBindingModule, module)
+        self._read = bind_native_factory(
+            lambda: ((declared.ROLE_MEMORY_BINDING_ENABLED,), declared.read_role_memory_binding),
+            (1,), "native role memory binding contract unavailable")
+
+    def observe(self, root: Path, workflow: str) -> RoleBindingReceipt:
+        stage, system, code, cleanup, extent, generation, provider = self._read(str(root.resolve()), workflow)
+        receipt = RoleBindingReceipt(Stage(stage), system, code, cleanup, Extent(extent), generation, provider)
+        if (receipt.stage is not Stage.COMPLETE or system or code or cleanup
+                or receipt.extent is not Extent.NOT_APPLIED or not generation or not provider):
+            raise NativeGenerationRetentionError(receipt)
+        return receipt
 
 
 class _Module(Protocol):

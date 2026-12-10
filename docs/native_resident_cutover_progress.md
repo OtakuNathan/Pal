@@ -16914,3 +16914,44 @@ files) and formal inventory passed; no state topology changed.
 Evidence: build/native-resident-cutover-direct/role-current-retire-evidence/.
 The full production gate still refuses 18 legacy construction/effect
 sites. No activation, external traffic or push.
+
+### Selected role Memory data facade uses one native generation/provider binding
+
+The explicitly selected Native Manager-proxy role profile now binds
+the read-only role Memory binding contract before constructing other
+runtime owners. This separate typed Portal operation reuses the existing
+catalogue and generation-pin owner and observes the live pin, retained
+published generation and exact provider in one read-only SQLite
+transaction. A retained retired generation remains valid; absent or
+released pins, collected/unpublished generations, missing or invalid
+provider binding and query/cleanup failures return no partial identity.
+Neither pin mutation nor a new lease or execution operation is exposed
+by this facet.
+
+The actual role Memory builder consumes the returned binding, acquires
+its existing read-only repository and reader lease, and reobserves the
+same pair before publishing its facade. The scoped read-only storage
+view returns the already admitted generation's provider to the existing
+SQLiteVec plugin rather than querying a second provider authority.
+A changed/released pin closes the repository and its lease. No worker
+permissions, tool registration, workflow scheduling, or provider/network
+execution was changed. The explicitly portable role keeps its prior
+selector; a Native-profile missing image fails before runtime
+construction rather than selecting that compatibility path.
+
+The actual native data facade fixture exercises read-only repository
+construction with and without a persisted embedding space, forbidding
+both portable pin/provider selectors. Additional tests cover retained
+old head, missing and retired records, malformed fields, concurrent
+committed pair updates, release during lease admission, missing store
+without creation, and actual missing-contract cold refusal before
+database construction. The direct no-exceptions driver and full Portal
+image rebuilt. 28 dedicated/retention cases, 14 legacy storage/reference
+cases, 22 import/ownership/port checks and domain mypy (138 files) passed.
+Four standalone Memcheck processes (valid, missing, released and
+malformed binding) freed all heap blocks, with zero errors and only
+three standard FDs. Formal inventory passed; no new state topology.
+Evidence: build/native-resident-cutover-direct/role-pinned-binding-evidence/.
+This is the selected data-builder seam, not complete independent
+Bunshin worker acceptance. The original source gate still refuses 18
+legacy construction/effect sites; no deployment, push or provider calls.

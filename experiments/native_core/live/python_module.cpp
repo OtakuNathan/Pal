@@ -602,6 +602,10 @@ public:
   WithoutGil unlock;
   return ::pal::native_v1::memory::retention::pin_operation(std::move(root), op, std::move(workflow), managed, std::move(stamp));
 }
+::pal::native_v1::memory::retention::RoleBindingReceipt read_role_memory_binding(std::string root, std::string workflow) {
+  WithoutGil unlock;
+  return ::pal::native_v1::memory::retention::read_role_binding(std::move(root), std::move(workflow));
+}
 ::pal::native_v1::memory::retention::CollectReceipt collect_memory_generations(std::string root, ::pal::native_v1::memory::retention::Cutoff cutoff) {
   WithoutGil unlock;
   return ::pal::native_v1::memory::retention::collect(std::move(root), cutoff);
@@ -1633,6 +1637,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::EmbeddingMigration::register_all(*state->context, module);
     portal::export_memory_revision_archive(*state->context, module, portal::pal_live::memory_revision_archive);
     portal::export_memory_generation_pin(*state->context, module, portal::pal_live::memory_generation_pin);
+    portal::export_read_role_memory_binding(*state->context, module, portal::pal_live::read_role_memory_binding);
     portal::export_collect_memory_generations(*state->context, module, portal::pal_live::collect_memory_generations);
     portal::exports::GenerationReadLease::register_all(*state->context, module);
     portal::export_seal_memory_generation(*state->context, module, portal::pal_live::seal_memory_generation);
@@ -1799,6 +1804,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_EMBEDDING_RESUME_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVISION_ARCHIVE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_RETENTION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_MEMORY_BINDING_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_LIFECYCLE_ENABLED", 3) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||

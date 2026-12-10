@@ -1,5 +1,6 @@
 #pragma once
 #include "generation_data.hpp"
+#include "l3_provider_id.hpp"
 #include <chrono>
 #define SM_DEF "generation_pin_phase.inc"
 #include <jacquard/machine.hpp>
@@ -16,6 +17,14 @@ struct PinReceipt {
   int system = 0, sqlite = 0, cleanup = 0;
   Extent extent = Extent::not_applied;
   std::string generation;
+};
+// Passive role Memory binding only. No acquisition, release or workflow
+// scheduling is performed by this read transaction.
+struct RoleBindingReceipt {
+  Stage stage = Stage::complete;
+  int system = 0, sqlite = 0, cleanup = 0;
+  Extent extent = Extent::not_applied;
+  std::string generation, provider;
 };
 struct Cutoff {
   std::int64_t micros;
@@ -104,6 +113,57 @@ inline std::variant<bool, int> exists(sqlite3* db, char const* sql, std::string 
   if((code = done(stmt.get())) != SQLITE_OK) return code;
   return true;
 }
+}
+inline RoleBindingReceipt read_role_binding(std::string root, std::string workflow) {
+  using namespace detail;
+  metadata::detail::Connection connection;
+  RoleBindingReceipt result;
+  auto finish = [&](Stage stage, int system = 0, int code = 0) -> RoleBindingReceipt {
+    result.stage = stage;
+    result.system = system;
+    result.sqlite = code;
+    close_catalog(connection, result, false, false);
+    if(result.stage != Stage::complete) {
+      result.generation.clear();
+      result.provider.clear();
+    }
+    return std::move(result);
+  };
+  if(root.empty() || root.find('\0') != root.npos || workflow.empty() || workflow.find('\0') != workflow.npos) return finish(Stage::input, EINVAL);
+  if(!connection.open(std::move(root), false)) return finish(Stage::open, connection.system, connection.code);
+  auto db = connection.db.get();
+  auto code = begin(db, false);
+  if(code != SQLITE_OK) return finish(Stage::begin, 0, code);
+  auto observed = read_pin(db, std::move(workflow));
+  if(auto* error = std::get_if<int>(&observed)) return finish(Stage::read, 0, *error);
+  auto pin = std::get<Pin>(std::move(observed));
+  if(pin.state != State::Live) return finish(Stage::read, 0, SQLITE_NOTFOUND);
+  {
+    auto query = statement(db,
+                           "SELECT g.published_at,g.collected,b.provider_id FROM generations g "
+                           "JOIN generation_bindings b ON b.generation_id=g.generation_id WHERE g.generation_id=?1",
+                           pin.generation);
+    if(auto* error = std::get_if<int>(&query)) return finish(Stage::read, 0, *error);
+    auto stmt = std::get<sqlite::Statement>(std::move(query));
+    code = sqlite3_step(stmt.get());
+    if(code == SQLITE_ROW) {
+      auto published = sqlite::column_text(stmt.get(), 0), provider = sqlite::column_text(stmt.get(), 2);
+      if(!published.valid || !published.value || published.value->empty() || sqlite3_column_type(stmt.get(), 1) != SQLITE_INTEGER ||
+         sqlite3_column_int64(stmt.get(), 1) != 0 || !provider.valid || !provider.value || !memory::valid_provider_id(*provider.value))
+        code = SQLITE_CORRUPT;
+      else {
+        result.provider = std::move(*provider.value);
+        code = done(stmt.get());
+      }
+    } else if(code == SQLITE_DONE) code = SQLITE_NOTFOUND;
+    if(code != SQLITE_OK) {
+      // Finalize the statement before closing its connection below.
+      stmt.reset();
+      return finish(Stage::read, 0, code);
+    }
+  }
+  result.generation = std::move(pin.generation);
+  return finish(Stage::complete);
 }
 inline PinReceipt pin_operation(std::string root, unsigned op, std::string workflow, bool managed, std::string stamp) {
   using namespace detail;
