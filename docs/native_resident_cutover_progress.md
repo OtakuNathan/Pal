@@ -18116,3 +18116,29 @@ HEAD when the two modified Python sources are substituted from that commit.
 The source/binary admission audit still refuses 18 legacy sites. No full
 CI, production activation or push. Evidence:
 build/native-resident-cutover-direct/model-mount-options-evidence/.
+
+### Selected SO mount matrix and lifecycle revalidation
+
+Eight cold binding cases now exercise all four wire shapes and actual
+default, DeepSeek, Gemini and ChatGPT model assemblies through the selected
+strict facade and native immutable mount pin. The tests forbid portable
+affinity/marker reconstruction and live credential resolution. They check
+exact declared options, replay overlay, unchanged plan reuse, cache
+selection changes and restoration of the original option bytes; the
+unsupported DeepSeek explicit cache mode refuses without replacing the
+last accepted plan. No generation is submitted.
+
+366 focused binding, typed descriptor, command cache and model data
+contract tests passed; the eight matrix cases also passed after adding
+the unsupported-mode preservation assertion. With the pinned TLC 1.7.4
+jar, regenerated relations were checked for ModelRegistryPhase,
+ModelGenerationPhase, ModelSelectionCommitPhase and DialoguePhase. All
+four generated topology specifications and ModelRegistrySafety,
+ModelColdAccessSafety, ModelSelectionCommitSafety and
+DialogueCatalogueRefreshSafety passed actual TLC. This is a bounded
+lifecycle revalidation, not verification of arbitrary provider payloads
+or a new state machine. The first selection relation invocation used
+the wrong terminal-set spacing; rerunning the exact existing terminal
+declaration succeeded without modifying the model. Evidence:
+build/native-resident-cutover-direct/model-mount-matrix-evidence/.
+No production activation, provider traffic, or push.

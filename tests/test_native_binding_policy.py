@@ -606,3 +606,100 @@ def test_native_mount_overlay_rejects_conflicting_replay_and_preserves_cold_flag
     conflict = json.dumps({"replay_bindings": [["shape", "foreign", "model"]]})
     assert native_module.compile_model_mount_options((conflict, *command[1:])) == (2, "")
     assert native_module.compile_model_mount_options(("bad",)) == (1, "")
+
+
+@pytest.mark.parametrize("provider,model,shape,url,assembly,levels,cache", [
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly", ("low", "high"), {"mode": "explicit"}),
+    ("openrouter", "openai/gpt-6.2-astra", "openai_response", "https://openrouter.ai/api/v1", "default_assembly", ("low", "high"), {"mode": "implicit"}),
+    ("openai", "gpt-6.1-terra", "openai_completion", "https://api.openai.com/v1", "default_assembly", ("low", "high"), {"enabled": False}),
+    ("zai", "glm-5.4", "openai_completion", "https://api.z.ai/api/paas/v4", "default_assembly", _GLM, {"mode": "implicit"}),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", "default_assembly", ("low", "high"), {"mode": "explicit"}),
+    ("deepseek", "deepseek-flash", "anthropic_messages", "https://api.deepseek.com/anthropic", "deepseek_assembly", _GLM, {"enabled": False}),
+    ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly", ("low", "medium", "high"), {"enabled": False}),
+    ("chatgpt", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "chatgpt_assembly", ("low", "high"), {"enabled": False}),
+])
+def test_selected_cold_mount_matrix_no_submission(native_module, monkeypatch, tmp_path,
+        provider, model, shape, url, assembly, levels, cache):
+    """All shape bindings consume their selected declarations, not a Python reconstruction."""
+    import json
+    from dataclasses import replace
+    from pal.llm.chatgpt import PROFILE
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMRequestIR, GenerationPolicyIR
+    from pal.llm.native_model_invocation import NativeProjectionBridge, _native_config, native_binding_policy
+    from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("cold mount preparation tried portable policy or live credential resolution")
+
+    subscription = provider == "chatgpt"
+    caps = {"prompt_cache": cache, "native_model": {"assembly": assembly, "replay_contract": "fixture.v1"}}
+    if subscription:
+        caps["access_profile"] = PROFILE
+    spec = endpoint("mount", model, provider=provider, wire_shape=shape, base_url=url,
+        auth_kind="oauth" if subscription else "api_key_ref",
+        credential_ref="pal.chatgpt:fixture" if subscription else "MOUNT_FIXTURE_KEY",
+        transport="websocket" if subscription else "http",
+        thinking_levels_blob=levels, default_thinking_level=levels[0], capabilities_blob=caps)
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    try:
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+            native_model_host=host, native_model_auto=True, native_model_required=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        binding = invoker._binding(spec)
+        cold = native_binding_policy(host, binding, {}, observe_cold=True).cold
+        assert cold is not None
+        actual = []
+        prepare = host.prepare_endpoint_plan
+        def capture(config):
+            actual.append(config)
+            return prepare(config)
+        monkeypatch.setattr(host, "prepare_endpoint_plan", capture)
+        for name in ("binding_marker", "binding_affinity"):
+            monkeypatch.setattr(f"pal.llm.cache_policy.{name}", forbidden)
+        request = LLMRequestIR((), (), GenerationPolicyIR(128), logical_scope_id="resident")
+        first = _native_config(host, binding, request)
+        options = json.loads(actual[-1].options_wire)
+        assert options == json.loads(cold.mount_options)
+        assert actual[-1].model_assembly == assembly
+        assert _native_config(host, binding, request) is first
+        assert len(actual) == 1
+
+        # The scope and replay values form a different immutable plan.
+        peer = (shape, "peer", model)
+        with_replay = replace(request, metadata={REPLAY_BINDINGS_KEY: [peer]})
+        replay_plan = _native_config(host, binding, with_replay)
+        assert replay_plan is not first
+        replay_options = json.loads(actual[-1].options_wire)
+        assert replay_options == {**options, "replay_bindings": [list(peer)]}
+        assert _native_config(host, binding, with_replay) is replay_plan
+        assert len(actual) == 2
+
+        if provider == "deepseek":
+            # This image does not declare an explicit marker mode. A
+            # refused selected policy cannot replace its last valid plan.
+            invalid = replace(request, metadata={
+                "cache_policy_selection": {"mode": "explicit"},
+            })
+            with pytest.raises(CacheProfileError, match="cache mode unavailable"):
+                _native_config(host, binding, invalid)
+            assert _native_config(host, binding, with_replay) is replay_plan
+            assert len(actual) == 2
+
+        if cache.get("enabled") is not False:
+            selection = {"cache_policy_selection": {"enabled": False}}
+            selected = native_binding_policy(host, binding, selection, observe_cold=True).cold
+            assert selected is not None
+            changed = _native_config(host, binding, replace(request, metadata=selection))
+            assert changed is not first
+            assert json.loads(actual[-1].options_wire) == json.loads(selected.mount_options)
+            # Per-endpoint pins retain only the current configuration.
+            # Switching back must restore exact options, not the old pin.
+            restored = _native_config(host, binding, request)
+            assert json.loads(actual[-1].options_wire) == options
+            assert _native_config(host, binding, request) is restored
+    finally:
+        host.close()
