@@ -16,6 +16,7 @@ from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
 from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
+from pal.llm.native_route_identity import NativeRouteIdentity
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, NativeEndpointCatalogError, NativeLLMEndpointRepository, _JSON_COLUMNS
 from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsReceipt
 from pal.llm.repository import (
@@ -126,6 +127,7 @@ class _NativeModelData:
         self.endpoint_view_factory = bind_role_endpoint_view(module)
         self.project_output = NativeRoleOutputProjection(module)
         self.identity_policy = NativeSemanticIdentityPolicy(module)
+        self.route_identity = NativeRouteIdentity(module)
 
     def _admit_reader(self, database_path: Path) -> None:
         self._database_path = database_path

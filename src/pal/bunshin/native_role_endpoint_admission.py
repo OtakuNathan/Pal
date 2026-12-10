@@ -10,6 +10,7 @@ from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection
 from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.native_route_identity import route_origin_fields
 
 
 class RoleEndpointObserver(Protocol):
@@ -48,11 +49,7 @@ def _alias_row(spec: LLMEndpointSpec, former: str) -> _AliasRow:
     binding = capabilities.get("replay_endpoint_aliases", {}).get(former)
     if binding is None:
         return spec.endpoint_id, "", ()
-    origin: _Origin = (spec.model_id, spec.wire_shape, spec.base_url, spec.auth_kind, spec.credential_ref,
-                       capabilities.get("access_profile", ""))
-    image = capabilities.get("native_model")
-    if isinstance(image, Mapping):
-        origin += (image.get("replay_contract", ""),)
+    origin = route_origin_fields(spec)
     return spec.endpoint_id, binding, origin
 
 

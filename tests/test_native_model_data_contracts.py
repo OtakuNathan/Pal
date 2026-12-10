@@ -18,6 +18,7 @@ from tests.test_native_model_settings import prepare_database, rows
     ("MODEL_SELECTION_TRANSACTION_ENABLED", 0, "model data contract unavailable: selection_transaction"),
     ("MODEL_CATALOGUE_VIEW_ENABLED", 1, "model data contract unavailable: catalogue_view"),
     ("MODEL_CATALOGUE_METADATA_ENABLED", 2, "model data contract unavailable: catalogue_metadata"),
+    ("MODEL_ROUTE_ORIGIN_ENABLED", 0, "model data contract unavailable: route_origin"),
     ("MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0, "model data contract unavailable: endpoint_catalog_revision"),
     ("MODEL_USAGE_LEDGER_ENABLED", 0, "model data contract unavailable: usage_ledger"),
     ("ModelHost", None, "model-enabled extension"),

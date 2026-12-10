@@ -210,7 +210,7 @@ class ShapeEndpointInvoker:
                 raise RuntimeError("native-only model composition refuses Python model hooks")
             if not isinstance(self.transport, DirectEndpointTransport):
                 raise RuntimeError("native-only model composition requires cold endpoint bindings")
-            self.transport.require_native_only()
+            self.transport.require_native_only(host.route_identity)
         if isinstance(self.transport, DirectEndpointTransport):
             self.transport.configure_response_hooks(self.response_hooks)
             self.transport.configure_model_hooks(self.model_hooks)

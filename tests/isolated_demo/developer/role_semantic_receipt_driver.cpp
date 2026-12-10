@@ -127,8 +127,9 @@ int main() {
   namespace admission = pal::native_v1::model::role_endpoint_admission;
   using EC = admission::Code;
   std::vector<std::optional<std::u32string>> origin{U"模型", U"openai_response", U"https://example.invalid/v1///", U"api_key_ref", U"fixture", U""};
-  auto origin_digest = admission::origin(origin);
+  auto origin_digest = pal::native_v1::model::route_origin::compile({true, origin});
   assert(origin_digest.code == proof::Code::ok);
+  assert(origin_digest.digest == "355e021417f99ce4158e0babf9c24a69652e7dce9848a08616e7088eb93b33d8");
   assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}}}).code == EC::ok);
   assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}, {"old"}}}).code == EC::not_allowed);
   assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}, {"another", origin_digest.digest, origin}}}).code ==

@@ -129,7 +129,7 @@ class NativeSemanticBroker:
             from pal.llm.native_model_invocation import native_binding_policy
 
             def observe_route(spec: LLMEndpointSpec) -> NativeRoutePolicy:
-                binding = compile_endpoint_codec(spec, hooks, native_only=True)
+                binding = compile_endpoint_codec(spec, hooks, native_only=True, route_identity=host.route_identity)
                 return native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
                     threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False).route
 

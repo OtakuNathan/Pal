@@ -140,6 +140,14 @@ compact ASCII JSON for the run/attempt scope. The old digests remain
 independent portable oracles; no provider access, replay authorization
 or model selection is added by this codec.
 
+The route-origin value codec is shared with the Native Model Host's
+cold endpoint catalogue, selected endpoint descriptors and Manager's
+historical alias verification. Selected role metadata binds that same
+codec without opening any provider transport. The native receipt
+preserves the legacy ASCII JSON origin bytes; role and Manager no
+longer compute a separate Python digest for their selected model
+runtime route facts.
+
 The selected Manager cold-binds a Native endpoint assignment policy
 instead of calling the portable endpoint admission function. The existing
 read-only transaction supplies the exact configured endpoint, current

@@ -266,6 +266,9 @@ def test_selected_role_effective_effort_uses_native_policy_with_legacy_parity(na
             pytest.fail("native role entered portable effort resolution")
 
         spec = selected.endpoint_resolver.endpoints[0]
+        from pal.llm.compaction import native_origin
+        assert selected.route_identity is data.route_identity
+        assert selected.metadata().route_origin == native_origin(spec)
         for persisted in (" off ", "OFF", "\u00a0OFF\u3000", "unknown", ""):
             for persist in (False, True):
                 for runtime in (portable, selected):

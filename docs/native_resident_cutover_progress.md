@@ -17840,3 +17840,41 @@ Evidence: build/native-resident-cutover-direct/role-local-effort-evidence/.
 
 The selected Python Model service facade and independent Resident source
 gate still require further ownership migration.
+
+### Shared model route-origin identity
+
+The Model route-origin digest is now one Native value codec shared by
+the actual C++ Host endpoint policy inventory, selected semantic alias
+verification and the Portal model data contract. It consumes the exact
+six/seven historical identity fields, trims only URL trailing slashes
+and streams the legacy ASCII JSON bytes, preserving null access
+profiles and optional image replay contract. The C++ catalogue converts
+validated UTF-8 into exact Unicode points without substitution. The
+Portal conversion also handles the historical surrogate escaping.
+The selected Role binds the pure codec without opening a provider
+host; the selected Manager/strict model host binds and retains it
+before mutable construction. Actual model runtime metadata, replay
+guard, request-bound descriptor and native model option assembly reuse
+the bound digest. Portable historical implementations remain
+independent and no replay compatibility rule, provider access,
+HTTP behavior or tool/remote execution authority is changed.
+
+The complete Portal/Host and dependent image build passed. The
+exception-disabled direct receipt CTest and Memcheck passed (zero
+heap bytes at exit, zero errors). 103 focused identity, selected
+Role/Manager, model switch and cold data contract tests passed,
+including Unicode/control/surrogate exact origin, missing ABI and
+retained callable evidence. Another 391 model/selection/policy tests
+passed, including the actual standalone C++ endpoint inventory and
+catalogue publication against the pinned independent legacy checkout
+and all four loaded shapes. The first larger regression exposed a
+portable dataclass default binding the Python function as an instance
+method; it was corrected and both complete targeted suites rerun.
+22 architecture gates, domain mypy (144 files), strict three-file
+facade mypy and formal inventory passed. No new state machine or
+external provider traffic. Does not claim a latency improvement:
+native digest memoization/measurement remains separate.
+Evidence: build/native-resident-cutover-direct/model-route-origin-evidence/.
+
+The full independent Resident and Python Model service facade are
+not yet retired; no activation or push.

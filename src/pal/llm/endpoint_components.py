@@ -56,6 +56,7 @@ class NativeCodecFence:
 def compile_endpoint_codec(
     spec: LLMEndpointSpec, response_hooks: ProviderResponseHookRegistry | None = None,
     model_hooks: ModelHookRegistry | None = None, *, native_only: bool = False,
+    route_identity: Callable[[object], str] = native_origin,
 ) -> EndpointCodec:
     spec = LLMEndpointSpec.from_value(spec)
     if spec.native_model is not None and not native_only:
@@ -67,7 +68,7 @@ def compile_endpoint_codec(
     registry = response_hooks if response_hooks is not None else ProviderResponseHookRegistry.builtin()
     adapter = bind_model_adapter(spec, model_hooks, registry, native_only=native_only)
     return EndpointCodec(spec, codec, ShapeContext(
-        route_origin=native_origin(spec),
+        route_origin=route_identity(spec),
         wire_shape=shape, endpoint_id=spec.endpoint_id, model_id=spec.model_id,
         provider_id=spec.provider, base_url=spec.base_url, capabilities=spec.request_capabilities,
         # Strict endpoints carry identity only. The selected assembly supplies

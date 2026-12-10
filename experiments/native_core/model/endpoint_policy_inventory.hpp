@@ -1,6 +1,8 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
 #include "endpoint_declaration.hpp"
+#include "route_origin.hpp"
+#include "pal_native/utf8_validate.hpp"
 #include "pal_native/json_values.hpp"
 #include <openssl/evp.h>
 #include <array>
@@ -26,22 +28,23 @@ inline std::optional<std::string> sha256(std::string_view bytes) noexcept {
 // compatibility rule is inferred from this digest.
 inline std::optional<std::string> replay_origin(endpoints::Declaration const& value) {
   auto const& row = value.persisted;
-  auto url = row.base_url;
-  while(url.ends_with('/')) url.pop_back();
   auto profile = value.request_capabilities.find("access_profile");
-  auto identity = ir::Json::array(
-      {row.model_id, row.wire_shape, std::move(url), row.auth_kind, row.credential_ref, profile == value.request_capabilities.end() ? ir::Json("") : *profile});
-  if(value.image) identity.push_back(value.image->replay_contract);
-  // The existing validated contract permits only a string/null access
-  // profile. Do not synthesize a different digest from invalid values.
-  if(!identity[5].is_string() && !identity[5].is_null()) return {};
-  std::string material = "[";
-  for(auto const& item : identity) {
-    if(material.size() != 1) material += ", ";
-    material += item.dump(-1, ' ', true);
-  }
-  material += "]";
-  return sha256(material);
+  if(profile != value.request_capabilities.end() && !profile->is_string() && !profile->is_null()) return {};
+  route_origin::Input input;
+  input.fields.reserve(value.image ? 7 : 6);
+  auto append = [&](std::string_view bytes) {
+    auto decoded = utf8::points(bytes);
+    if(!decoded) return false;
+    input.fields.push_back(std::move(*decoded));
+    return true;
+  };
+  if(!append(row.model_id) || !append(row.wire_shape) || !append(row.base_url) || !append(row.auth_kind) || !append(row.credential_ref)) return {};
+  if(profile != value.request_capabilities.end() && profile->is_null()) input.fields.emplace_back();
+  else if(!append(profile == value.request_capabilities.end() ? std::string{} : profile->get<std::string>())) return {};
+  if(value.image && !append(value.image->replay_contract)) return {};
+  auto receipt = route_origin::compile(std::move(input));
+  if(receipt.code != canonical_json_digest::Code::ok) return {};
+  return std::move(receipt.digest);
 }
 inline ir::Json artifact(ColdImageArtifact const& value) { return ir::Json::array({value.identity, value.path, value.revision}); }
 inline std::optional<std::string> declaration_digest(endpoints::Row const& row) {

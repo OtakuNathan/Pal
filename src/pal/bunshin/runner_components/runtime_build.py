@@ -271,7 +271,7 @@ def build_role_llm(
             selected_settings = native_role_model.local_settings(role_model_capture)
             try:
                 llm_runtime = _NativeRoleLLMRuntime(
-                    role_effort_store=selected_settings,
+                    role_effort_store=selected_settings, route_identity=native_role_model.route_identity,
                     usage_ledger=NativeUsageLedger(selected_settings),
                     endpoint_resolver=endpoint_resolver,
                     settings_repository=selected_settings,

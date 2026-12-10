@@ -300,6 +300,7 @@ class LLMRuntime:
     endpoint_resolver: EndpointResolver
     settings_repository: ModelSelectionSettingsPort
     role_effort_store: EffortBatchPort | None = field(default=None, kw_only=True, repr=False)
+    route_identity: Callable[[object], str] = field(default=native_origin, kw_only=True, repr=False)
     endpoint_invoker: LLMEndpointInvokerPort | None = None
     config: Any = None
     safety_margin_tokens: int = 16_384
@@ -342,6 +343,12 @@ class LLMRuntime:
     def __post_init__(self) -> None:
         if self.role_effort_store is not None and self.role_effort_store is not self.settings_repository:
             raise ValueError("role effort store belongs to another model settings owner")
+        if self._native_model_required():
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise RuntimeError("native model route identity unavailable")
+            self.route_identity = host.route_identity
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
         native_only = self._native_policy_owner()
         self.model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
@@ -404,7 +411,7 @@ class LLMRuntime:
         rows = []
         for endpoint in endpoints:
             stub = _is_stub_endpoint(endpoint)
-            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
                                            threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
             if stub:
@@ -417,8 +424,8 @@ class LLMRuntime:
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
                 allowed = policy.effort_allowed_levels
-            bindings = compatible_replay_bindings(endpoint, endpoints)
-            origin = native_origin(endpoint)
+            bindings = compatible_replay_bindings(endpoint, endpoints, route_identity=self.route_identity)
+            origin = self.route_identity(endpoint)
             levels = tuple(endpoint.thinking_levels_blob or ())
             aliases = tuple(alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
                             if fingerprint == origin)
@@ -489,7 +496,7 @@ class LLMRuntime:
             raise LLMTransportError("native endpoint route policy owner unavailable")
         result = {}
         for endpoint in endpoints:
-            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
                                            threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
             if binding.adapter is None:
@@ -684,7 +691,7 @@ class LLMRuntime:
 
         preparation = NativeCompactPreparation(
             next_request is not None, bool(request.metadata.get("compact_includes_right_tail")), started,
-            (endpoint.model_id, native_origin(endpoint), adapter.identity) if owns_replay else None,
+            (endpoint.model_id, self.route_identity(endpoint), adapter.identity) if owns_replay else None,
         ) if owner is not None and owner.prepares_compact else None
 
         def finish_owner(possible: bool) -> bool:
@@ -913,7 +920,7 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Native compact proposal omitted its output pin")
                     assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
                     sealed_marker = host.seal_compact_marker(evidence, pending_evidence, endpoint=endpoint.endpoint_id,
-                        model=endpoint.model_id, origin=native_origin(endpoint), adapter=adapter.identity,
+                        model=endpoint.model_id, origin=self.route_identity(endpoint), adapter=adapter.identity,
                         base=base.value if base is not None else None)
                 else:
                     assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
@@ -956,11 +963,11 @@ class LLMRuntime:
                                         NativeCompactPayload(output, sealed_marker))
             else:
                 from pal.llm.effort_updates import EFFORT_PIN
-                window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
+                window = {"version": 1, "origin": self.route_identity(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
                           "adapter": adapter.identity}
                 if effective_effort is not None and base is not None:
                     window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                                         "route_origin": native_origin(endpoint),
+                                         "route_origin": self.route_identity(endpoint),
                         "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
                 def make_payload() -> Mapping[str, Any]:
                     marker = NativeCompactMarker(window, prefix) if isinstance(prefix, NativeCompactPrefix) else window
@@ -1260,7 +1267,7 @@ class LLMRuntime:
         )
         if isinstance(selection, Mapping):
             capabilities["prompt_cache"] = thaw_json(dict(selection))
-        capabilities[REPLAY_BINDINGS_KEY] = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        capabilities[REPLAY_BINDINGS_KEY] = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
         return capabilities
 
     def _endpoint_identity_fields(self, endpoint: LLMEndpointModel, *,
@@ -1283,7 +1290,7 @@ class LLMRuntime:
             "base_url": str(endpoint.base_url or ""),
             "auth_kind": str(endpoint.auth_kind),
             "credential_ref": str(endpoint.credential_ref or ""),
-            "replay_compatible_bindings": (compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+            "replay_compatible_bindings": (compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
                                            if replay_bindings is None else replay_bindings),
             "context_window": int(getattr(endpoint, "context_window", 0) or 0),
             "max_output_tokens": int(getattr(endpoint, "max_output_tokens", 0) or 0),
@@ -1330,7 +1337,7 @@ class LLMRuntime:
             return self._endpoint_config_digest(endpoint)
         adapter_identity = self.model_adapters[endpoint.endpoint_id].identity
         bindings = tuple((shape, ep, model) for shape, ep, model in
-                         compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints))
+                         compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity))
         exact_facts = type(adapter_identity) is str and all(type(field) is str for row in bindings for field in row)
         if not exact_facts:
             self._native_boundary_configs.pop(endpoint.endpoint_id, None)
@@ -1407,7 +1414,7 @@ class LLMRuntime:
             config_fingerprint=f"fingerprint-{fingerprint}",
             endpoint_config_digest=self._endpoint_config_digest(endpoint),
             base_url=str(endpoint.base_url), provider_id=str(endpoint.provider),
-            route_origin=native_origin(endpoint),
+            route_origin=self.route_identity(endpoint),
         )
 
     def _binding_is_current(
@@ -1591,7 +1598,7 @@ class LLMRuntime:
         previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
         def changed(source, target):
             if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
-                return (native_origin(source) != native_origin(target)
+                return (self.route_identity(source) != self.route_identity(target)
                         or self._effort_policy_facts(source) != self._effort_policy_facts(target)
                         or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
             return effort_route_changed(source, target)
@@ -1973,7 +1980,7 @@ class LLMRuntime:
         incompatible = any(
             has_opaque_continuation(message) and (
                 message.replay is None or (is_native_window(message) and
-                    message.replay.payload[NATIVE_WINDOW_KEY]["origin"] != native_origin(endpoint)) or not accepts_replay(
+                    message.replay.payload[NATIVE_WINDOW_KEY]["origin"] != self.route_identity(endpoint)) or not accepts_replay(
                     message.replay, wire_shape=WireShape(endpoint.wire_shape),
                     endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id,
                     capabilities=capabilities,
@@ -2272,7 +2279,7 @@ class LLMRuntime:
         else:
             policy_facts = {**self._effort_policy_facts(endpoint), **self._portable_instruction_facts(endpoint)}
         return {
-            "route_origin": native_origin(endpoint),
+            "route_origin": self.route_identity(endpoint),
             **policy_facts,
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
@@ -2290,7 +2297,7 @@ class LLMRuntime:
                 **({"_pal_native_direct_projection": True}
                    if self._native_direct_for(endpoint) else {}),
             },
-            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
+            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
         }
@@ -3715,7 +3722,7 @@ class LLMRuntime:
             host = switch_advice_host or invoker.native_model_host
             if host is None:
                 raise LLMRequestPreparationError("native catalogue request owner unavailable")
-            replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+            replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
             authored = replace(hooked, model_hint=endpoint.model_id, metadata={
                 **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
             })
@@ -3732,7 +3739,7 @@ class LLMRuntime:
                 generation_call=generation_call))
         policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
                                                  authorized_output_ceiling=authorized_output_ceiling)
-        replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
@@ -3783,7 +3790,7 @@ class LLMRuntime:
         from pal.llm.effort_updates import incompatible_effort_update
         from pal.llm.cache_capabilities import supports_effort_updates
         effort_facts = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                        "wire_shape": endpoint.wire_shape, "route_origin": native_origin(endpoint),
+                        "wire_shape": endpoint.wire_shape, "route_origin": self.route_identity(endpoint),
                         "capabilities": {**dict(endpoint.capabilities_blob or {}), REPLAY_BINDINGS_KEY: replay_bindings}, "thinking_levels": endpoint.thinking_levels_blob,
                         "supports_effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
         if check_replay and any(incompatible_effort_update(m, effort_facts) for m in (*request.messages, *prepared.messages)):
@@ -3795,7 +3802,7 @@ class LLMRuntime:
             replay = message.replay
             if check_replay and is_native_window(message):
                 validate_native_window(replay)
-                if replay.payload[NATIVE_WINDOW_KEY]["origin"] != native_origin(endpoint):
+                if replay.payload[NATIVE_WINDOW_KEY]["origin"] != self.route_identity(endpoint):
                     raise LLMRequestPreparationError("Native compact history belongs to another model or service; hand off on the previous endpoint first")
             if check_replay and replay is not None and has_opaque_continuation(message) and not accepts_replay(replay,
                 capabilities={REPLAY_BINDINGS_KEY: replay_bindings},
@@ -4043,7 +4050,7 @@ class LLMRuntime:
     def _native_route_request(self, endpoint, request: LLMRequestIR | None) -> LLMRequestIR | None:
         if request is None or REPLAY_BINDINGS_KEY in request.metadata:
             return request
-        bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints)
+        bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints, route_identity=self.route_identity)
         return replace(request, metadata={**request.metadata, REPLAY_BINDINGS_KEY: bindings})
 
     def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None, *, allow_marker_generation: bool = True) -> bool:
@@ -4097,7 +4104,7 @@ class LLMRuntime:
         if history_admission is not None or check_history:
             raise LLMRequestPreparationError("native history admission owner unavailable")
         from pal.llm.cache_capabilities import supports_effort_updates
-        origin = native_origin(endpoint)
+        origin = self.route_identity(endpoint)
         return {
             "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
             "wire_shape": endpoint.wire_shape, "route_origin": origin,
@@ -4142,7 +4149,7 @@ class LLMRuntime:
         if (selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != identity
                 or thaw_json(selection["policy"]) != thaw_json(compiled.metadata.get("cache_policy_selection"))):
             return None
-        bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
         if bindings != thaw_json(compiled.metadata.get(REPLAY_BINDINGS_KEY, ())):
             return None
         policy = original.policy

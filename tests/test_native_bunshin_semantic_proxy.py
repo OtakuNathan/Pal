@@ -842,6 +842,10 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
             assert isinstance(settings, NativeRoleSettingsSnapshot)
             assert settings is broker.runtime.settings_repository
             assert isinstance(broker.runtime.endpoint_resolver, NativeRoleEndpointResolver)
+            host = broker.invoker.native_model_host
+            assert broker.runtime.route_identity is host.route_identity
+            assert broker.runtime.metadata().route_origin == native_origin(first)
+            assert broker.invoker._binding(first).context.route_origin == native_origin(first)
             assert broker.runtime.resolve_max_output_tokens() == 256
             assert broker.runtime.resolve_output_budget(requested=1024) == 256
             assert broker.runtime.resolve_output_budget(preferred_endpoint_id="unknown") == RuntimeConfig.defaults().fallback_max_output_tokens

@@ -1,5 +1,5 @@
 #pragma once
-#include "canonical_json_digest.hpp"
+#include "route_origin.hpp"
 #include <optional>
 #include <vector>
 
@@ -42,24 +42,6 @@ inline bool digest_format(std::string_view value) noexcept {
   return true;
 }
 
-// The historic origin used by the portable alias resolver is a six- or
-// seven-member ASCII JSON list, with comma-space separators.
-inline canonical_json_digest::Digest origin(std::vector<std::optional<std::u32string>> fields) {
-  using D = canonical_json_digest::Code;
-  if(fields.size() != 6 && fields.size() != 7) return {D::invalid};
-  for(std::size_t i = 0; i < fields.size(); ++i)
-    if(i != 5 && !fields[i]) return {D::invalid};
-  while(fields[2]->ends_with(U'/')) fields[2]->pop_back();
-  canonical_json_digest::Writer writer;
-  if(!writer.append("[")) return {D::crypto};
-  for(std::size_t i = 0; i < fields.size(); ++i) {
-    if(i && !writer.append(", ")) return {D::crypto};
-    if(fields[i] ? !writer.ascii_string(*fields[i]) : !writer.append("null")) return {writer.valid() ? D::invalid : D::crypto};
-  }
-  if(!writer.append("]")) return {D::crypto};
-  return writer.finish();
-}
-
 inline Verdict select(Selection value) {
   if(!value.valid) return {Code::invalid_contract};
   if(value.requested.empty()) return {Code::missing_endpoint};
@@ -74,7 +56,7 @@ inline Verdict select(Selection value) {
       if(row.identity.empty()) return {Code::invalid_contract};
       if(row.binding.empty()) continue;
       if(!digest_format(row.binding)) return {Code::invalid_contract};
-      auto expected = origin(std::move(row.origin));
+      auto expected = route_origin::compile({true, std::move(row.origin)});
       if(expected.code != canonical_json_digest::Code::ok) return {Code::origin_failed};
       if(expected.digest != row.binding) continue;
       if(match) return {Code::ambiguous_alias};

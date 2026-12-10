@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewTy
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
-from pal.llm.compaction import native_origin
+from pal.llm.native_route_identity import NativeRouteIdentity
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
 from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, CacheConfigurationCommand, CacheConfigurationReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
@@ -1558,6 +1558,7 @@ class NativeModelModule(Protocol):
     def compact_conversation_ids(self, pin: object) -> tuple[int, str, int, tuple[str, ...]]: ...
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
+    MODEL_ROUTE_ORIGIN_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
@@ -1651,6 +1652,7 @@ class NativeModelDataContract:
     catalogue_cache_snapshot: bool
     catalogue_reminder: bool
     catalogue_metadata: bool
+    route_identity: NativeRouteIdentity | None
 
     @classmethod
     def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
@@ -1682,7 +1684,8 @@ class NativeModelDataContract:
                    catalogue_view=declared(lambda: native.MODEL_CATALOGUE_VIEW_ENABLED, 2, "catalogue_view"),
                    catalogue_cache_snapshot=declared(lambda: native.MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED, 1, "catalogue_cache_snapshot"),
                    catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
-                   catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"))
+                   catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
+                   route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -1733,6 +1736,9 @@ class NativeModelHost:
         contract = data_contract if data_contract is not None else NativeModelDataContract.bind(module)
         if contract.module is not binding_module:
             raise RuntimeError("native model data contract belongs to another extension")
+        if contract.route_identity is None:
+            raise RuntimeError("native model route origin unavailable")
+        self.route_identity = contract.route_identity
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -2219,7 +2225,7 @@ class NativeModelHost:
         if cached is not None and (cached.spec is spec or cached.spec == spec) and cached.bindings == bindings and cached.effort_updates==effort_updates:
             return NativeReplayGuard(cached.pin, check_route)
         from pal.llm.cache_capabilities import supports_effort_updates
-        origin = native_origin(spec)
+        origin = self.route_identity(spec)
         aliases = tuple(alias for alias, fingerprint in spec.capabilities_blob.get("replay_endpoint_aliases", {}).items()
                         if fingerprint == origin)
         value: ReplayPolicyValue = (

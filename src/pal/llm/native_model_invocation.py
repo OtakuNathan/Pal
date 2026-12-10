@@ -1114,7 +1114,6 @@ def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLM
                          anthropic_policy: NativeAnthropicPolicy | None) -> EndpointConfiguration:
     """Cold data-only mount; provider wire flags are declared by the model image."""
     from pal.llm.cache_policy import binding_affinity,binding_marker,binding_economic
-    from pal.llm.compaction import native_origin
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     spec=bound.spec
     policy=native_binding_policy(host,bound,request.metadata,
@@ -1147,7 +1146,7 @@ def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLM
             compact_scope=str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
             options["compact_cache_marker_policy"]={"lookup_limit":marker.lookup_limit,"profile":marker.affinity.profile,"empty_scope":compact_scope}
     if "effort_updates" in options:
-        options.update(native_origin=native_origin(spec),thinking_levels=spec.thinking_levels_blob)
+        options.update(native_origin=host.route_identity(spec),thinking_levels=spec.thinking_levels_blob)
     bindings=request.metadata.get(REPLAY_BINDINGS_KEY,())
     if not isinstance(bindings,(list,tuple)):
         raise _unsupported("replay binding policy")
@@ -1161,7 +1160,7 @@ def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLM
     if compatible:
         options["replay_bindings"]=compatible
         aliases=spec.capabilities_blob.get("replay_endpoint_aliases",{})
-        origin=native_origin(spec)
+        origin=host.route_identity(spec)
         accepted=sorted({identity[1] for identity in compatible if identity[2]==spec.model_id and aliases.get(identity[1])==origin})
         if accepted:
             options["replay_aliases"]=accepted
@@ -1283,7 +1282,6 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if compact_policy is not None:
         options["compact_cache_marker_policy"] = {"lookup_limit": compact_policy.lookup_limit,
             "profile": compact_policy.affinity.profile, "empty_scope": compact_scope}
-    from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
     # registry. Canonicalize its order and drop the implicit exact identity
@@ -1304,7 +1302,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if compatible:
         options["replay_bindings"] = compatible
         aliases = spec.capabilities_blob.get("replay_endpoint_aliases", {})
-        origin = native_origin(spec)
+        origin = host.route_identity(spec)
         accepted_aliases = sorted({
             identity[1] for identity in compatible
             if identity[2] == spec.model_id and aliases.get(identity[1]) == origin
@@ -1321,7 +1319,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         from pal.llm.shapes.base import request_parameter_declared, request_parameter_supported
         context = bound.context
         options.update(
-            native_origin=native_origin(spec),
+            native_origin=host.route_identity(spec),
             effort_updates=supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             thinking_levels=spec.thinking_levels_blob,
             instructions=supports_response_instructions(context.wire_shape, context.capabilities),
@@ -1353,7 +1351,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             turn_scoped_instructions=supports_turn_scoped_instructions(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             effort_updates=supports_effort_updates(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             thinking_levels=spec.thinking_levels_blob,
-            native_origin=native_origin(spec),
+            native_origin=host.route_identity(spec),
         )
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])

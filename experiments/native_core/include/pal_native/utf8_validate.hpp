@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <string>
+#include <optional>
 
 namespace pal::native_v1::utf8 {
 inline bool valid_utf8(std::string_view text) noexcept {
@@ -29,5 +31,24 @@ inline bool valid_utf8(std::string_view text) noexcept {
     if((count == 2 && value < 0x800) || (count == 3 && value < 0x10000) || (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) return false;
   }
   return true;
+}
+// The code-point projection uses the same validated UTF-8 contract. No
+// replacement character or ambiguous normalization is permitted.
+inline std::optional<std::u32string> points(std::string_view text) {
+  if(!valid_utf8(text)) return {};
+  std::u32string result;
+  result.reserve(text.size());
+  for(std::size_t i = 0; i < text.size();) {
+    auto first = static_cast<unsigned char>(text[i++]);
+    if(first < 0x80) {
+      result.push_back(first);
+      continue;
+    }
+    unsigned count = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+    std::uint32_t value = first & (count == 1 ? 0x1f : count == 2 ? 0x0f : 0x07);
+    for(unsigned n = 0; n < count; ++n) value = (value << 6) | (static_cast<unsigned char>(text[i++]) & 0x3f);
+    result.push_back(static_cast<char32_t>(value));
+  }
+  return result;
 }
 }

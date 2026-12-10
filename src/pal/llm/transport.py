@@ -11,6 +11,7 @@ from typing import Any
 from pal.foundation.http_contracts import HttpPort
 from pal.foundation.native_websocket import WebSocketPort
 from pal.llm.chatgpt import is_chatgpt
+from pal.llm.compaction import native_origin
 from pal.llm.endpoint_auth import ChatGPTEndpointAuth, EndpointAuth, NativeEndpointAuth
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, NativeCodecFence, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -60,17 +61,19 @@ class DirectEndpointTransport:
     native_http: HttpPort | None = field(default=None, kw_only=True)
     native_ws: WebSocketPort | None = field(default=None, kw_only=True)
     native_only: bool = field(default=False, kw_only=True)
+    _route_identity: Callable[[object], str] = field(default_factory=lambda: native_origin, init=False, repr=False)
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.builtin)
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     _endpoints: dict[str, LLMEndpoint] = field(default_factory=dict, init=False, repr=False)
     _fingerprints: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
 
-    def require_native_only(self) -> None:
+    def require_native_only(self, route_identity: Callable[[object], str]) -> None:
         with self._lock:
             if self._endpoints or self.sdk_transport is not None or self.websocket_transport is not None:
                 raise LLMTransportError("native-only binding refuses existing portable provider resources")
             self.native_only = True
+            self._route_identity = route_identity
             self.credential_resolver = _native_credential_fence
             self.native_http = None
             self.native_ws = None
@@ -84,7 +87,7 @@ class DirectEndpointTransport:
                 return self._endpoints[spec.endpoint_id]
             if self.native_only and compiled is not None and not isinstance(compiled.codec, NativeCodecFence):
                 raise LLMTransportError("native-only binding refuses a portable compiled endpoint")
-            compiled = compiled or compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only)
+            compiled = compiled or compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only, route_identity=self._route_identity)
             # Access profile selects credential/failure policy, never transport.
             http_count_frames = None
             port: AuthenticatedFrameTransport
@@ -123,7 +126,7 @@ class DirectEndpointTransport:
         with self._lock:
             if not self.native_only:
                 raise LLMTransportError("retained recovery requires a native endpoint descriptor")
-            compiled = compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=True)
+            compiled = compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=True, route_identity=self._route_identity)
             auth = NativeEndpointAuth(compiled.spec, _native_credential_fence, force_stream=is_chatgpt(spec))
             return LLMEndpoint(compiled.spec, compiled.codec, compiled.context, auth, _NATIVE_FRAME_FENCE,
                                response_hooks=compiled.response_hooks, adapter=compiled.adapter)
@@ -170,7 +173,7 @@ class DirectEndpointTransport:
     def prepare_endpoints(self, endpoints: Iterable[LLMEndpointModel | LLMEndpointSpec]) -> None:
         specs = tuple(LLMEndpointSpec.from_value(endpoint) for endpoint in endpoints)
         # Validate the whole replacement before publishing any new generation.
-        staged = tuple(compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only) for spec in specs)
+        staged = tuple(compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=self.native_only, route_identity=self._route_identity) for spec in specs)
         for compiled in staged:
             self.bind(compiled.spec, compiled=compiled)
         live = {spec.endpoint_id for spec in specs}
