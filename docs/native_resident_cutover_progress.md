@@ -17079,3 +17079,36 @@ No state-machine topology changed. Evidence:
 build/native-resident-cutover-direct/role-recall-ledger-evidence/.
 The full resident source gate still refuses 18 legacy construction/effect
 sites; no native production cutover, activation or push.
+
+### Selected role uses the Native read-only Artifact repository
+
+The selected Manager-proxy role cold-binds the version-1 native metadata
+repository to the exact configured read-only database. The existing Artifact
+facade receives that owner, not the legacy Peewee repository. C++ implements
+all ten existing read operations on records, representations, hot states,
+retirement/missing-hot observations and scoped counts. Count observation
+uses one SQLite statement. The Portal receipt contains detached typed
+scalar rows; the language facade reconstructs existing DTOs and retains
+scope/TTL semantics. No attachment paths are opened by the native owner,
+and no write, shell, network or tool-dispatch operation is exposed.
+Missing database/schema/contract refuses cold construction; no portable
+fallback in the selected route. Explicit portable roles remain unchanged.
+
+The checked direct no-exceptions target and full Portal image built; 51
+focused actual native repository/role Memory/checkpoint cases, 58 portable
+Artifact cases, 22 architecture checks, domain mypy (140 files) and formal
+inventory passed. Direct CTest and unsuppressed standalone Valgrind passed
+with zero errors, zero outstanding heap blocks and three standard FDs.
+The fixtures compare every read operation against the existing schema,
+preserve opaque Unicode/wide metadata, refuse mutation and missing schema,
+and verify the actual selected role cold factory and read-only Artifact
+facade with legacy ORM methods forbidden. The pre-existing sandbox and
+web-broker focused tests were separately rechecked (14 passed); no
+sandbox policy, network broker or execution capability was changed.
+Evidence: build/native-resident-cutover-direct/artifact-read-evidence/.
+
+This completes the selected role's passive metadata read owner, not
+live Native human attachment ingestion/protection, mutable Artifact
+storage or the final Resident execution composition. Production source
+acceptance still refuses the 18 legacy construction/effect sites; no
+activation, external provider request, remote CI or push.

@@ -71,16 +71,23 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
     checkpoint_codec: RoleCheckpointOpener = PortableRoleCheckpointOpener()
     native_memory = None
+    native_extension = None
     if llm_authority == "manager_proxy" and os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1":
         from pal.core.native_backend import load_native_extension
         from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
-        extension = load_native_extension()
-        native_memory = NativeRoleMemoryOwners.bind(extension, pinned=bool(memory_workflow_id))
-        checkpoint_codec = NativeRoleCheckpointOpener(extension)
+        native_extension = load_native_extension()
+        native_memory = NativeRoleMemoryOwners.bind(native_extension, pinned=bool(memory_workflow_id))
+        checkpoint_codec = NativeRoleCheckpointOpener(native_extension)
     read_only_database = llm_authority == "manager_proxy"
     configured_db_path = str(os.environ.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or "").strip()
+    database_path = Path(configured_db_path) if configured_db_path else Path(runtime_root) / "pal.sqlite3"
+    if native_extension is not None:
+        from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository
+        artifact_repository: ArtifactRepository = NativeReadOnlyArtifactRepository(native_extension, database_path)
+    else:
+        artifact_repository = ArtifactRepository()
     database = PalV2Database(
-        db_path=Path(configured_db_path) if configured_db_path else Path(runtime_root) / "pal.sqlite3",
+        db_path=database_path,
         read_only=read_only_database,
     )
     cleanup.callback(database.close)
@@ -117,7 +124,7 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     lifecycle = ModuleLifecycle(context, CoreRuntimeState())
     artifact_service = ArtifactManager(
         runtime_root=Path(runtime_root),
-        repository=ArtifactRepository(),
+        repository=artifact_repository,
         writable=not read_only_database,
     )
     llm_runtime = build_role_llm(llm_authority=llm_authority, runtime_root=runtime_root, run_id=run_id,

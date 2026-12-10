@@ -39,6 +39,14 @@ returns L3 tool results directly. The selected Native ledger accepts batches,
 provides filtered source identities, and prepares a detached replacement for
 checkpoint installation; the existing portable schema is unchanged.
 
+Selected Native Manager-proxy roles bind the read-only Native Artifact metadata
+repository to the same configured database file before constructing their
+runtime. Record, representation, hot-state and scoped count reads use fixed
+SQLite queries; the existing Artifact facade retains scope/TTL checks.
+The repository has no write commands and does not open attachment paths.
+A missing contract or invalid database schema refuses construction. This is
+not a migration of attachment ingestion, protection or processing.
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the
