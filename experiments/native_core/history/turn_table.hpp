@@ -2128,7 +2128,29 @@ public:
   template <class Project> TableSeedProjection project_request_seed(std::string const& id, TableNumber token, ProjectionHead const& head, Project project) {
     if(auto cached = cached_request_seed(id, token, head)) return std::move(*cached);
     auto& record = *current_.index.find(id)->second;
-    auto message = project(record.turn.messages->front());
+    return seal_request_seed(record, token, 0, std::move(project));
+  }
+  // Exact published summary source for the independent history owner.
+  // Unlike the compatibility fast path, this is a detached seal: its
+  // eventual placement is decided by the selected model projection.
+  template <class Project> TableSeedProjection project_summary_seed(Project project) {
+    auto summary = summary_identity();
+    if(!summary.outcome) return {{summary.outcome}};
+    auto const& identity = summary.value;
+    if(identity.source_id.empty()) return {};
+    auto& record = *current_.index.find(identity.turn_id)->second;
+    if(record.draft || record.turn.state == TurnState::active || identity.position >= record.turn.messages->size())
+      return {{{TableCode::unsupported, "continuity requires a closed summary source"}}};
+    auto const& source = (*record.turn.messages)[identity.position];
+    if(source.message_id != identity.source_id || source.semantic_kind != "runtime_context_summary")
+      return {{{TableCode::schema, "continuity source identity changed"}}};
+    if(record.seed_projection && record.seed_projection->wire.token.value == identity.token) return *record.seed_projection;
+    return seal_request_seed(record, {identity.token}, identity.position, std::move(project));
+  }
+
+private:
+  template <class Project> TableSeedProjection seal_request_seed(Record& record, TableNumber token, std::size_t position, Project project) {
+    auto message = project((*record.turn.messages)[position]);
     if(auto* error = std::get_if<TableOutcome>(&message)) return {{*error}};
     std::vector<ir::Message> single;
     single.push_back(std::get<ir::Message>(std::move(message)));
@@ -2146,6 +2168,8 @@ public:
     record.seed_projection = std::make_unique<TableSeedProjection>(result);
     return result;
   }
+
+public:
   template <class Project> [[nodiscard]] TableSeedProjection project_selected_request_seed(SelectedSeedRequest input, Project project) {
     if(!on_owner()) return {{{TableCode::wrong_owner, "foreign turn owner"}}};
     if(!input.valid || !input.facts.token || input.facts.table != table_id_ || input.source.empty())

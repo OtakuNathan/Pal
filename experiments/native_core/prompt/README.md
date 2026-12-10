@@ -300,3 +300,10 @@ message range. A missing persisted anchor target uses the standalone
 view without rewriting its stored identity. The retained preparation
 revalidates the exact cut stamp as well as table/selection/active token.
 This does not change tool or generation authority.
+
+The detached ordinary summary seal selects the exact published
+source message (including its position inside a legacy mixed record).
+The existing standalone fast path and the detached owner path share
+the same record-token-bound seal construction. Other messages in
+that closed record remain in the regular semantic projection; a
+raw summary is not projected twice.

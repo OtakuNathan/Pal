@@ -4,24 +4,10 @@
 #include "../model/replay_guard.hpp"
 
 namespace pal::native_v1::prompt {
-// The ordinary settled projection deliberately excludes summary records.
-// The native Prompt owner supplies their single L-owned continuity seal,
-// using the same existing projection/cache as the legacy handoff. No
-// Python summary context or synthetic right-side user edit is needed.
+// Ordinary settled projection excludes raw summary messages. Supply the
+// exact closed continuity seal; the selected model history places it.
 [[nodiscard]] inline history::TableSeedProjection project_continuity(history::TurnTable& table) {
-  auto observed = table.summary_identity();
-  if(!observed.outcome) return {{observed.outcome}};
-  auto& seed = observed.value;
-  if(seed.source_id.empty()) return {};
-  if(seed.position != 0) return {{{history::TableCode::schema, "compact continuity is not a standalone seed"}}};
-  // Obtain the exact standalone seal without pretending that an empty
-  // fixed suffix is its final position. The model projection places
-  // this seal in its selected L/R view separately.
-  auto empty = ir::NativeValues::seal_messages({});
-  auto* head = std::get_if<ir::MessageBatch>(&empty);
-  if(!head) return {{{history::TableCode::schema, "cannot seal continuity boundary"}}};
-  return table.project_request_seed(seed.turn_id, {seed.token}, std::move(*head),
-                                    [](auto const& message) { return history::compact_continuity(message, model::replay::window_schema); });
+  return table.project_summary_seed([](auto const& message) { return history::compact_continuity(message, model::replay::window_schema); });
 }
 // Common detached text-only history view for human advice and one-shot
 // side questions. Neither view publishes an anchor or consumes active R.

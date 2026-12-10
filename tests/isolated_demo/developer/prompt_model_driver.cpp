@@ -557,7 +557,9 @@ void ordinary_continuity_only() {
   }
 }
 void legacy_model_continuity_only() {
-  for(int mode = 0; mode < 5; ++mode) {
+  for(int scenario = 0; scenario < 10; ++scenario) {
+    auto mode = scenario % 5;
+    bool mixed = scenario >= 5;
     h::TurnTable table;
     h::CutAuthority cut(h::OwnerStamp{"legacy-private", "legacy-cut", 0, 0, 0, 0});
     auto message = [](std::string id, ir::Role role, std::string text, std::string kind = {}) {
@@ -584,7 +586,10 @@ void legacy_model_continuity_only() {
     bool closed_user = mode == 0 || mode == 2;
     const std::string expected_anchor = mode == 0 ? "closed-user" : mode == 3 ? "missing" : mode == 4 ? "continuity:seed" : "active-user";
     auto seed = message("seed", ir::Role::assistant, "legacy summary", "runtime_context_summary");
-    append(row("summary", "settled", {seed}, prebound ? ir::Json{{"continuity_anchor", expected_anchor}} : ir::Json::object()));
+    std::vector<ir::Message> summary;
+    if(mixed) summary.push_back(message("seed-header", ir::Role::developer, "retained header"));
+    summary.push_back(seed);
+    append(row("summary", "settled", std::move(summary), prebound ? ir::Json{{"continuity_anchor", expected_anchor}} : ir::Json::object()));
     std::vector<ir::Message> closed{message("header", ir::Role::developer, "old header")};
     if(closed_user) closed.push_back(message("closed-user", ir::Role::user, "old question"));
     append(row("closed", "settled", std::move(closed)));
@@ -596,7 +601,7 @@ void legacy_model_continuity_only() {
     auto first = capture(active_token);
     auto wire = first.preparation().budget.request;
     auto after = table.summary_identity().value;
-    check(after.source_id == "seed" && (prebound ? after.token == before.token : after.token != before.token));
+    check(after.position == (mixed ? 1u : 0u) && after.source_id == "seed" && (prebound ? after.token == before.token : after.token != before.token));
     auto stored = ir::Json::parse(table.read("summary", {after.token}).payload, nullptr, false);
     check(stored["metadata"]["continuity_anchor"] == expected_anchor && stored["revision"] == (prebound ? 0 : 1));
     auto observe = [&](m::budget::Input input) {
@@ -615,6 +620,10 @@ void legacy_model_continuity_only() {
     auto rows = observe(wire);
     std::vector<std::string> ids;
     for(auto const& r : rows) ids.push_back(r.first);
+    if(mixed) {
+      check(!ids.empty() && ids.front() == "seed-header" && rows.front().second == std::vector<std::string>{"retained header"});
+      ids.erase(ids.begin());
+    }
     if(mode == 0) check(ids == std::vector<std::string>{"header", "closed-user", "active-header", "active-user"});
     else if(mode == 1) check(ids == std::vector<std::string>{"header", "active-header", "active-user"});
     else if(mode == 2) check(ids == std::vector<std::string>{"header", "closed-user", "active-header", "active-user"});

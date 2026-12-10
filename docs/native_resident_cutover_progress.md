@@ -18609,3 +18609,31 @@ this fixture. Source/binary audit still refuses release with 17
 production Owner sites. No external provider traffic, deployment or
 push.
 Evidence: build/native-resident-cutover-direct/legacy-model-continuity-evidence/.
+
+### Exact legacy mixed-record continuity source
+
+The independent ordinary model projection now reads the exact
+published closed summary position rather than assuming that the
+source occupies a singleton record. The legacy Python continuity
+reader (pinned legacy branch) selects the first eligible summary
+inside the message sequence; normal compact still creates a
+singleton. Native detached sealing shares the existing record-token
+cache and wire validation without changing the compatibility fast
+path's leading-header or singleton requirements. Non-summary
+messages remain in the normal selected series. No new state machine,
+tool dispatch or authority change.
+
+The isolated ordinary continuity fixture now exercises ten cases:
+five canonical and five mixed-record cases with non-summary content
+before the selected summary. Existing anchor binding, missing
+anchor, standalone fallback, exact placement and warm reuse
+assertions pass in both layouts. Five native focused CTests passed.
+Unsuppressed isolated Memcheck: zero errors and zero definite,
+indirect or possible loss, 200 reachable bytes.
+Evidence: build/native-resident-cutover-direct/mixed-seed-evidence/.
+
+Independent pal-native, TurnTable and dialogue owner driver builds
+also succeeded; six additional history and passive restore CTests
+passed (eleven focused tests total). This fixes a data contract
+gap, not the outstanding full production Owner composition gate.
+No activation or push.
