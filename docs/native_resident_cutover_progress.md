@@ -18142,3 +18142,34 @@ the wrong terminal-set spacing; rerunning the exact existing terminal
 declaration succeeded without modifying the model. Evidence:
 build/native-resident-cutover-direct/model-mount-matrix-evidence/.
 No production activation, provider traffic, or push.
+
+### Native cold strategy declaration parity
+
+Fixed an actual independent owner admission gap: the selected built-in
+assembly used to accept malformed explicit continuation or instruction
+modes, and certain invalid sampling/context declarations, after its
+defaulting accessor erased their distinction from absent fields. The
+legacy endpoint factory rejected these inputs. Strict SO admission now
+validates them as exact enum declarations and checks explicit
+turn-scoped instruction support against the flags of the actual selected
+policy (not a second support table). Conversely, generic semantic
+Compact/continuation declarations and null reasoning context no longer
+fail solely because a different shape was selected. The existing
+actual strategy and transport restrictions are unchanged.
+
+Rebuilt all affected assembly images with the model no-exception
+configuration in the full and independent builds. The direct host
+driver was relinked to the current Host SO 166 before final verification
+(the earlier diagnostic driver still linked 165). 555 focused model
+policy, selection, mount, data, and private endpoint fixture tests
+passed. Seventeen direct cold-policy cases cover malformed and valid
+declarations; the independent persisted inventory additionally compares
+seven invalid and three valid rows against the pinned legacy process,
+without submitting a model request. Both independent inventory and
+catalogue publication tests passed on the relinked driver. Unsuppressed
+Memcheck on the valid and refused inventory reads reports zero errors
+and zero definite, indirect or possible loss (528 reachable bytes
+each). Formal inventory passed; the change is a static payload guard,
+not a new transition topology. No external provider traffic,
+production activation or push. Evidence:
+build/native-resident-cutover-direct/model-static-declaration-evidence/.

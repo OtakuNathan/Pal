@@ -703,3 +703,65 @@ def test_selected_cold_mount_matrix_no_submission(native_module, monkeypatch, tm
             assert _native_config(host, binding, request) is restored
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("provider,model,shape,url,assembly,capabilities,expected_error", [
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"continuation_mode": "unknown"}, "continuation mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"continuation_mode": None}, "continuation mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"request_instruction_mode": 1}, "instruction mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"request_instruction_mode": "unknown"}, "instruction mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"request_instruction_mode": "interaction"}, "instruction mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"request_instruction_mode": "turn_scoped"}, "instruction mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"sampling_policy": "unknown"}, "sampling policy"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"reasoning_context": "unknown"}, "reasoning context"),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", "default_assembly",
+     {"sampling_policy": "supported"}, "sampling policy"),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", "default_assembly",
+     {"request_instruction_mode": "turn_scoped"}, None),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://gateway.invalid", "default_assembly",
+     {"request_instruction_mode": "turn_scoped"}, "instruction mode"),
+    ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
+     {"request_instruction_mode": "interaction"}, None),
+    ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
+     {"request_instruction_mode": "turn_scoped"}, "instruction mode"),
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "default_assembly",
+     {"reasoning_context": None, "sampling_policy": None, "continuation_mode": "full"}, None),
+    ("openai", "gpt-6.1-terra", "openai_completion", "https://api.openai.com/v1", "default_assembly",
+     {"reasoning_context": None, "continuation_mode": "full", "compaction_strategy": "semantic_checkpoint"}, None),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", "default_assembly",
+     {"reasoning_context": None, "sampling_policy": None, "continuation_mode": "auto", "compaction_strategy": "semantic_checkpoint"}, None),
+    ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
+     {"reasoning_context": None, "continuation_mode": "auto", "compaction_strategy": "semantic_checkpoint"}, None),
+])
+def test_strict_image_refuses_invalid_cold_strategy_declarations(native_module,
+        provider, model, shape, url, assembly, capabilities, expected_error):
+    from pal.llm.endpoint_spec import LLMEndpointSpec, LLMEndpointSpecError
+    from tests.test_model_switch import endpoint
+
+    host = NativeModelHost(native_module)
+    caps = {"prompt_cache": {"enabled": False}, **capabilities}
+    spec = endpoint("declaration", model, provider=provider, wire_shape=shape, base_url=url, capabilities_blob=caps)
+    try:
+        def describe():
+            return host.binding_policy(assembly, provider=provider, model=model, shape=shape, url=url,
+                capabilities=caps, minimum=1024, threshold=1024, strict_endpoint=True,
+                credential_ref="DECLARATION_FIXTURE")
+        if expected_error is not None:
+            with pytest.raises(LLMEndpointSpecError):
+                LLMEndpointSpec.from_value(spec)
+            with pytest.raises(CacheProfileError, match=expected_error):
+                describe()
+            assert not host._binding_policies
+        else:
+            assert LLMEndpointSpec.from_value(spec)._validated
+            assert describe().mode == "disabled"
+    finally:
+        host.close()

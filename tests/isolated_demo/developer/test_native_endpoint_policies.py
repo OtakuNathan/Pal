@@ -165,6 +165,72 @@ database.close()
     assert "physical context" in oversized["diagnostic"]
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE llm_endpoints SET max_output_tokens=4096 WHERE endpoint_id='fixture-Unicode/模型'")
+    # Persisted malformed strategy declarations previously slipped through
+    # the independent native inventory even though the legacy endpoint
+    # factory refused them. Exercise the actual SO, not a facade check.
+    endpoint = "openai-gpt-6.2-sol"
+    invalid_strategies = [
+        ({"continuation_mode": "unknown"}, "continuation mode"),
+        ({"continuation_mode": None}, "continuation mode"),
+        ({"request_instruction_mode": "unknown"}, "instruction mode"),
+        ({"request_instruction_mode": "turn_scoped"}, "instruction mode"),
+        ({"request_instruction_mode": "interaction"}, "instruction mode"),
+        ({"sampling_policy": "unknown"}, "sampling policy"),
+        ({"reasoning_context": "unknown"}, "reasoning context"),
+    ]
+    oracle_payload = next(row["payload"] for row in expected if row["payload"]["endpoint_id"] == endpoint)
+    legacy_check = """
+import json, sys
+from pal.llm.endpoint_spec import LLMEndpointSpec, LLMEndpointSpecError
+payload = json.loads(sys.stdin.read())
+try:
+    LLMEndpointSpec.from_value(payload)
+except LLMEndpointSpecError:
+    print("refused")
+else:
+    print("accepted")
+"""
+    with sqlite3.connect(db) as connection:
+        original = connection.execute("SELECT capabilities_blob FROM llm_endpoints WHERE endpoint_id=?", (endpoint,)).fetchone()[0]
+    for fields, diagnostic in invalid_strategies:
+        portable_payload = {**oracle_payload, "capabilities_blob": fields}
+        oracle = subprocess.run([sys.executable, "-c", legacy_check], cwd=legacy_root,
+            input=json.dumps(portable_payload), capture_output=True, text=True, timeout=30, check=True,
+            env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"})
+        assert oracle.stdout.strip() == "refused"
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               (json.dumps(fields), endpoint))
+        rejected = read()
+        assert (rejected["code"], rejected["refused"], rejected["rows"]) == (6, endpoint, [])
+        assert diagnostic in rejected["diagnostic"]
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?", (original, endpoint))
+    assert read()["code"] == 0
+    # Valid generic control modes must not become a shape allowlist
+    # failure. Null reasoning context has no semantic wire effect.
+    for endpoint, mode in (("fixture-Unicode/模型", "full"),
+                           ("anthropic-claude-sonnet-5-5", "auto"),
+                           ("google-gemini-3.1-pro-preview", "auto")):
+        fields = {"continuation_mode": mode, "reasoning_context": None,
+                  "compaction_strategy": "semantic_checkpoint"}
+        portable_payload = next(row["payload"] for row in expected if row["payload"]["endpoint_id"] == endpoint)
+        portable_payload = {**portable_payload, "capabilities_blob": {**portable_payload["capabilities_blob"], **fields}}
+        oracle = subprocess.run([sys.executable, "-c", legacy_check], cwd=legacy_root,
+            input=json.dumps(portable_payload), capture_output=True, text=True, timeout=30, check=True,
+            env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"})
+        assert oracle.stdout.strip() == "accepted"
+        with sqlite3.connect(db) as connection:
+            original = connection.execute("SELECT capabilities_blob FROM llm_endpoints WHERE endpoint_id=?", (endpoint,)).fetchone()[0]
+            candidate = {**json.loads(original), **fields}
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               (json.dumps(candidate), endpoint))
+        accepted = read()
+        assert accepted["code"] == 0, accepted
+        row = next(row for row in accepted["rows"] if row["endpoint_id"] == endpoint)
+        assert row["route"]["compact"] == "semantic_checkpoint"
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?", (original, endpoint))
     # Strict policy was actually evaluated by the selected image rather than
     # a successful parse of an unknown provider capability.
     with sqlite3.connect(db) as connection:

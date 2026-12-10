@@ -250,6 +250,24 @@ inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const
   bool responses = query.shape == "openai_response", completion = query.shape == "openai_completion", messages = query.shape == "anthropic_messages",
        gemini = query.shape == "gemini_interactions";
   if(!responses && !completion && !messages && !gemini) return "unsupported native endpoint shape";
+  // These are explicit cold declarations, not optional hints. Do not turn
+  // a malformed value into a default strategy through string_field.
+  auto declared_enum = [&query](std::string_view key, std::initializer_list<std::string_view> values, bool nullable = false) {
+    auto item = query.capabilities.find(key);
+    if(item == query.capabilities.end() || (nullable && item->is_null())) return true;
+    if(!item->is_string()) return false;
+    return std::ranges::find(values, item->get_ref<std::string const&>()) != values.end();
+  };
+  if(!declared_enum("continuation_mode", {"auto", "full"})) return "invalid native continuation mode";
+  if(!declared_enum("request_instruction_mode", {"auto", "chronological", "turn_scoped", "interaction"}) ||
+     (string_field(query.capabilities, "request_instruction_mode") == "interaction" && !gemini))
+    return "invalid native request instruction mode";
+  if(!declared_enum("sampling_policy", {"supported", "unsupported", "requires_no_reasoning"}, true) ||
+     (!(responses || completion) && query.capabilities.contains("sampling_policy") && !query.capabilities.at("sampling_policy").is_null()))
+    return "invalid sampling policy";
+  if(!declared_enum("reasoning_context", {"auto", "current_turn", "all_turns"}, true) ||
+     (!responses && query.capabilities.contains("reasoning_context") && !query.capabilities.at("reasoning_context").is_null()))
+    return "invalid native reasoning context";
   auto url = std::string_view(query.url);
   while(url.ends_with('/')) url.remove_suffix(1);
   auto account = std::string_view(query.credential_ref);
@@ -270,17 +288,19 @@ inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const
                                         "allow_long_context_pricing",
                                         "physical_context_window",
                                         "request_instruction_mode",
+                                        "compaction_strategy",
+                                        "continuation_mode",
                                         "native_model"};
   constexpr std::string_view common[] = {"sampling_policy", "supports_temperature", "unsupported_request_parameters"};
-  constexpr std::string_view response[] = {"supports_store",    "supports_include",    "supports_reasoning.context",
-                                           "reasoning_context", "compaction_strategy", "continuation_mode"};
+  constexpr std::string_view response[] = {"supports_store", "supports_include", "supports_reasoning.context", "reasoning_context"};
   for(auto it = query.capabilities.begin(); it != query.capabilities.end(); ++it) {
     auto key = std::string_view(it.key());
     if(std::find(std::begin(local), std::end(local), key) != std::end(local) || std::find(std::begin(common), std::end(common), key) != std::end(common))
       continue;
     if(responses && std::find(std::begin(response), std::end(response), key) != std::end(response)) continue;
     if(subscription && key == "access_profile") continue;
-    if(gemini && key == "continuation_mode" && (continuation_mode == "full" || continuation_mode == "auto")) continue;
+    // A declared null reasoning context has no wire effect.
+    if(key == "reasoning_context" && it->is_null()) continue;
     return "unsupported native endpoint capability";
   }
   return {};
@@ -554,10 +574,17 @@ inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image =
   auto route = route_policy(query);
   if(!route) return refuse("invalid native compact route policy");
   result.route = std::move(*route);
-  if(query.cold) {
+  if(query.strict_endpoint || query.cold) {
     result.wire_options = shape_options(query);
-    result.cold = cold_plan(query, result, subscription_image, continuation_image, deepseek_image);
-    if(!result.cold) return refuse("native cold mount strategy refused");
+    // Reuse the flags produced by this exact shape/model policy; the
+    // admission rule must not carry a second list of supported models.
+    if(query.strict_endpoint && string_field(query.capabilities, "request_instruction_mode") == "turn_scoped" &&
+       !truth_field(result.wire_options, "turn_scoped_instructions"))
+      return refuse("native turn-scoped instruction mode unsupported");
+    if(query.cold) {
+      result.cold = cold_plan(query, result, subscription_image, continuation_image, deepseek_image);
+      if(!result.cold) return refuse("native cold mount strategy refused");
+    }
   } else result.wire_options = shape_options(std::move(query));
   result.valid = true;
   return result;

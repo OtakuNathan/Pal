@@ -2017,3 +2017,18 @@ unchanged plans reuse the existing mount pin without recompilation. This
 does not alter provider wire protocol, model image ABI, Host SO 166 or
 generated state topology. Portable legacy fixtures retain their separate
 configuration path. The selected outer Python composition remains unfinished.
+
+### Cold strategy declaration admission
+
+The built-in assembly validates explicit continuation, instruction, sampling
+and reasoning-context enums as part of strict binding. An absent value
+follows the assembly default; an invalid explicit declaration is a typed
+refusal, not a default selected by the string accessor. Explicit null
+sampling/reasoning context retains its established optional meaning.
+Turn-scoped instruction admission consumes the very flags compiled by the
+selected shape/model policy; it has no duplicate vocabulary of Claude
+models or gateway addresses. Generic semantic Compact and valid
+continuation settings remain admissible on other shapes where they do
+not request an unsupported strategy; the route policy still rejects
+unavailable native Compact operations. Non-strict portable comparison
+behavior is unchanged.
