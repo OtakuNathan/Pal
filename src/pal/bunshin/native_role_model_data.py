@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from pal.foundation.native_contracts import bind_native_factory
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
 from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -28,12 +28,14 @@ _SettingsSnapshot = tuple[SettingsReceipt, _Entries, _Entries]
 class _Reader(Protocol):
     def status(self) -> SettingsReceipt: ...
     def capture(self) -> tuple[EndpointCatalogReceipt, _SettingsSnapshot]: ...
+    def observe_endpoint(self, identity: str, aliases: bool, active: bool) -> tuple[EndpointCatalogReceipt, _SettingsSnapshot]: ...
     def catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
     def setting(self, key: str) -> SettingsReceipt: ...
 
 
 class _Module(Protocol):
     ROLE_MODEL_READ_ENABLED: int
+    ROLE_MODEL_OBSERVE_ENABLED: int
     MODEL_EFFORT_SETTINGS_OWNER_ENABLED: int
     def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def RoleModelRead(self, version: int, path: str) -> _Reader: ...
@@ -115,20 +117,20 @@ class RoleModelCapture:
     source: object = field(compare=False, repr=False)
 
 
-class NativeRoleModelData:
-    def __init__(self, module: object, database_path: Path) -> None:
+class _NativeModelData:
+    def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        factory = bind_native_factory(lambda: ((native.ROLE_MODEL_READ_ENABLED,), native.RoleModelRead),
+        self._reader_factory = bind_native_factory(lambda: ((native.ROLE_MODEL_READ_ENABLED,), native.RoleModelRead),
                                       (1,), "native role model configuration contract unavailable")
         self.resolve_effort_setting = bind_native_factory(
             lambda: ((native.MODEL_EFFORT_SETTINGS_OWNER_ENABLED,), native.resolve_effort_setting),
             (1,), "native role model effort contract unavailable",
         )
         self._settings_factory = bind_role_settings(module)
-        self.receipt_guard_factory = bind_native_semantic_receipt_factory(module)
-        self.auxiliary_guard_factory = bind_native_semantic_auxiliary_factory(module)
+
+    def _admit_reader(self, database_path: Path) -> None:
         self._database_path = database_path
-        self._reader = factory(1, str(database_path))
+        self._reader = self._reader_factory(1, str(database_path))
         _setting(self._reader.status())
         self.endpoint_repository = NativeRoleEndpointRepository(self._reader)
         self.settings_repository = NativeRoleSettingsRepository(self._reader)
@@ -146,3 +148,40 @@ class NativeRoleModelData:
         if capture.source is not self:
             raise ValueError("role settings capture belongs to a different owner")
         return NativeRoleSettingsSnapshot(self._settings_factory, self._database_path, capture.settings)
+
+
+
+class NativeRoleModelData(_NativeModelData):
+    def __init__(self, module: object, database_path: Path) -> None:
+        super().__init__(module)
+        self.receipt_guard_factory = bind_native_semantic_receipt_factory(module)
+        self.auxiliary_guard_factory = bind_native_semantic_auxiliary_factory(module)
+        self._admit_reader(database_path)
+
+
+class NativeManagerModelData(_NativeModelData):
+    """Read-only current facts and private local settings, never an admission decision."""
+
+    def __init__(self, module: object, database_path: Path) -> None:
+        native = cast(_Module, module)
+        require_native_version(lambda: native.ROLE_MODEL_OBSERVE_ENABLED, 1,
+                               "native manager model observation contract unavailable")
+        super().__init__(module)
+        self._admit_reader(database_path)
+        self._observe = bind_native_factory(
+            lambda: ((native.ROLE_MODEL_OBSERVE_ENABLED,), self._reader.observe_endpoint),
+            (1,), "native manager model observation contract unavailable",
+        )
+
+    def observe_endpoint(self, identity: str, *, include_aliases: bool, read_active: bool
+                        ) -> tuple[LLMEndpointSpec | None, str | None, tuple[LLMEndpointSpec, ...]]:
+        raw_catalogue, (status, previous, current) = self._observe(identity, include_aliases, read_active)
+        endpoints = tuple(_catalogue(raw_catalogue))
+        _setting(status)
+        expected = (ACTIVE_LLM_ENDPOINT_SETTING_KEY,) if read_active else ()
+        if previous or tuple(key for key, _ in current) != expected:
+            raise RuntimeError("native manager model observation receipt mismatch")
+        if not include_aliases and (len(endpoints) > 1 or any(item.endpoint_id != identity for item in endpoints)):
+            raise RuntimeError("native manager model observation endpoint mismatch")
+        configured = next((item for item in endpoints if item.endpoint_id == identity), None)
+        return configured, current[0][1] if read_active else None, endpoints if include_aliases else ()

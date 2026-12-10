@@ -10,14 +10,17 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from functools import partial
+from typing import Any, Protocol
 
-from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation
+from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation, authorize_role_semantic_request
+from pal.bunshin.native_role_model_data import NativeManagerModelData
+from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.attempts import LLMAttemptResult
@@ -105,11 +108,18 @@ class _NativeCredentialFence:
         pass
 
 
+class SemanticRequestAuthorizer(Protocol):
+    def __call__(self, pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *,
+                 run_id: str, attempt_id: str) -> RoleSemanticRequest: ...
+
+
 @dataclass
 class NativeSemanticBroker:
     invoker: ShapeEndpointInvoker
     usage: LLMUsageLedger | NativeUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_semantic"))
     runtime: LLMRuntime | None = None
+    authorize: SemanticRequestAuthorizer = field(default=authorize_role_semantic_request, repr=False)
+    local_settings: NativeRoleSettingsSnapshot | None = field(default=None, repr=False)
     _replay: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
     _requests: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _seeded: set[str] = field(default_factory=set, init=False, repr=False)
@@ -124,17 +134,22 @@ class NativeSemanticBroker:
     _receipt_limit: int = 32768
 
     @classmethod
-    def from_runtime_root(cls, runtime_root: Path) -> NativeSemanticBroker:
+    def from_runtime_root(cls, runtime_root: Path, *, database_path: Path) -> NativeSemanticBroker:
         from pal.core.native_backend import load_native_extension
         from pal.core.runtime_config import RuntimeConfig
         from pal.llm.native_model_invocation import NativeProjectionBridge
         from pal.llm.native_model_service import NativeModelHost
-        from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository, RuntimeSettingSnapshot
-        from pal.llm.runtime import EndpointResolver
+        from pal.bunshin.llm_output_budget import BunshinEndpointResolver
         from pal.llm.transport import DirectEndpointTransport
 
-        host = NativeModelHost(load_native_extension())
-        try:
+        extension = load_native_extension()
+        data = NativeManagerModelData(extension, database_path)
+        capture = data.capture()
+        with contextlib.ExitStack() as cleanup:
+            settings = data.local_settings(capture)
+            cleanup.callback(settings.close)
+            host = NativeModelHost(extension)
+            cleanup.callback(host.close)
             host.configure_secrets(runtime_root)
             usage = NativeUsageLedger(host, scope="bunshin_manager_transport")
             from pal.llm.response_hooks import ProviderResponseHookRegistry
@@ -142,15 +157,13 @@ class NativeSemanticBroker:
             invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve, response_hooks=hooks),
                 response_hooks=hooks, native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
                 native_model_auto=True, native_model_required=True)
-            endpoints = EndpointResolver(repository=LLMEndpointRepository())
-            settings = RuntimeSettingSnapshot(RuntimeSettingRepository(),
-                endpoint_ids=tuple(endpoint.endpoint_id for endpoint in endpoints.endpoints))
+            endpoints = BunshinEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints)
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
-            return cls(invoker, usage=usage, runtime=runtime)
-        except BaseException:
-            host.close()
-            raise
+            broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings,
+                authorize=partial(authorize_role_semantic_request, observe_endpoint=data.observe_endpoint))
+            cleanup.pop_all()
+            return broker
 
     def health(self) -> dict[str, Any]:
         return {"llm_semantic_request_count": len(self._requests),
@@ -173,6 +186,8 @@ class NativeSemanticBroker:
             raise RuntimeError("semantic compact runtime must own the same native invoker and usage")
         if isinstance(self.usage, NativeUsageLedger) and not self.usage.belongs_to(host):
             raise RuntimeError("semantic Broker usage ledger belongs to another Model Host")
+        if self.local_settings is not None and (self.runtime is None or self.runtime.settings_repository is not self.local_settings):
+            raise RuntimeError("semantic Broker local settings owner differs from runtime")
         self.invoker.configure_attempt_sink(self._record_attempt)
         self._idle.set()
 
@@ -487,6 +502,8 @@ class NativeSemanticBroker:
             self.runtime.close()
         else:
             self.invoker.close()
+        if self.local_settings is not None:
+            self.local_settings.close()
         self._terminal_usage = self._closing_usage
         self._closing_usage = None
         self._replay.clear()

@@ -23,7 +23,7 @@ from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
 )
 from pal.bunshin.catalog import BunshinCatalogService
-from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request, semantic_role_scope
+from pal.bunshin.llm_admission import authorize_role_request, semantic_role_scope
 from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
 from pal.llm.native_usage import NativeUsageLedger
@@ -33,7 +33,7 @@ from pal.bunshin.config import effective_bunshin_runtime_config
 from pal.bunshin.event_delivery import BunshinEventDelivery
 from pal.bunshin.event_contracts import channel_result_requested, terminal_has_user_actions
 from pal.bunshin.ipc import (
-    LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD,
+    LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD, BUNSHIN_RUNTIME_DB_PATH_ENV,
     cleanup_manager_endpoint,
     cleanup_role_gateway_endpoint,
     start_manager_server,
@@ -166,7 +166,9 @@ class BunshinManager:
         self.workflow_outbox = WorkflowEffectDispatcher(handlers)
 
         if self.native_model_service:
-            broker = NativeSemanticBroker.from_runtime_root(self.runtime_root)
+            configured_db = str(os.environ.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or "").strip()
+            database_path = self.runtime_db_path or (Path(configured_db) if configured_db else self.runtime_root / "pal.sqlite3")
+            broker = NativeSemanticBroker.from_runtime_root(self.runtime_root, database_path=database_path)
             self.native_semantic_broker = broker
             self.llm_proxy = LLMProxy(self.runtime_root, usage=broker.usage)
         else:
@@ -1186,7 +1188,7 @@ class BunshinManager:
         broker = self.native_semantic_broker
         if broker is None:
             raise ValueError("native semantic LLM broker is not configured")
-        accepted = authorize_role_semantic_request(state.pack.metadata, params,
+        accepted = broker.authorize(state.pack.metadata, params,
             run_id=state.run_id, attempt_id=state.attempt_id)
         broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
                              for row in self.runs.values() if row.active and row.attempt_id})

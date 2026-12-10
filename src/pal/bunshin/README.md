@@ -68,6 +68,18 @@ process-lifetime counters, attempt deduplication and typed snapshots.
 Settings transactions do not roll back independently observed usage.
 Neither owner initiates model requests or reads credentials.
 
+The selected Manager also uses the existing read-only Native Model data
+owner, from the configured runtime database path. Its model catalogue and
+private settings are initialized from one detached coherent capture; the
+local settings are joined with the Broker and never write resident settings.
+The Manager observes the requested endpoint and, when required, the active
+setting or historical alias inventory in one fresh read-only transaction.
+The same existing assignment, identity, shape, fingerprint and budget
+checks consume those typed values. The selected observation callback is
+bound at construction, not selected after failed reads. Ordinary exact
+lookups do not enumerate the unrelated catalogue. Portable requests retain
+their original independent observer.
+
 The selected Manager constructs its usage aggregate on its already-admitted
 Native Model Host. The semantic Broker, model facade and Manager health
 view receive that exact ledger, not a second portable usage aggregate.

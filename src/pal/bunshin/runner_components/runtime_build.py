@@ -283,7 +283,7 @@ def build_role_llm(
             )
             llm_runtime = LLMRuntime(
                 endpoint_resolver=endpoint_resolver,
-                settings_repository=local_settings,  # type: ignore[arg-type]
+                settings_repository=local_settings,
                 endpoint_invoker=(ManagerSemanticInvoker(Path(runtime_root), run_id)
                     if os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1" else
                     ShapeEndpointInvoker(transport=ManagerProxyTransport(runtime_root=Path(runtime_root), run_id=run_id))),
@@ -297,7 +297,7 @@ def build_role_llm(
                     effort_resolver=native_role_model.resolve_effort_setting,
                     usage_ledger=NativeUsageLedger(selected_settings),
                     endpoint_resolver=endpoint_resolver,
-                    settings_repository=selected_settings,  # type: ignore[arg-type]
+                    settings_repository=selected_settings,
                     endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id,
                         receipt_guard_factory=native_role_model.receipt_guard_factory,
                         auxiliary_guard_factory=native_role_model.auxiliary_guard_factory),

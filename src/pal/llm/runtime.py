@@ -101,7 +101,8 @@ from pal.llm.output_recovery import (
     stream_recovery_updates,
     with_recovery_stage,
 )
-from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.repository import LLMEndpointRepository
+from pal.llm.settings_contracts import ModelSelectionSettingsPort
 from pal.llm.response_hooks import (
     ProviderResponseHookError,
     ProviderResponseHookRegistry,
@@ -270,7 +271,7 @@ def _same_frozen_config_json(left: object, right: object) -> bool:
 @dataclass
 class LLMRuntime:
     endpoint_resolver: EndpointResolver
-    settings_repository: RuntimeSettingRepository | NativeRuntimeSettingsRepository
+    settings_repository: ModelSelectionSettingsPort
     endpoint_invoker: LLMEndpointInvokerPort | None = None
     config: Any = None
     safety_margin_tokens: int = 16_384

@@ -78,14 +78,23 @@ def control_conformance(plane: ControlPlane, runtime: CoreControlRuntime,
 
 from pal.shared.timers import TimerHandlePort, TimerScopePort
 from pal.core.timers import TimerHandle, TimerScope
-from pal.llm.settings_contracts import RuntimeSettingsPort
-from pal.llm.repository import RuntimeSettingRepository
+from pal.llm.settings_contracts import RuntimeSettingsPort, ModelSelectionSettingsPort
+from pal.llm.repository import RuntimeSettingRepository, RuntimeSettingSnapshot
+from pal.llm.native_settings import NativeRuntimeSettingsRepository
+from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
 
 
 def timer_conformance(handle: TimerHandle, scope: TimerScope, settings: RuntimeSettingRepository) -> None:
     timer: TimerHandlePort = handle
     owner: TimerScopePort = scope
     repository: RuntimeSettingsPort = settings
+
+
+def model_selection_settings_conformance(
+    persisted: RuntimeSettingRepository, native: NativeRuntimeSettingsRepository,
+    portable_local: RuntimeSettingSnapshot, native_local: NativeRoleSettingsSnapshot,
+) -> tuple[ModelSelectionSettingsPort, ...]:
+    return persisted, native, portable_local, native_local
 
 
 from pal.failure.contracts import FailureRecoveryPort

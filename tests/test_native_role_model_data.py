@@ -354,3 +354,64 @@ def test_selected_role_requires_usage_ledger_contract_at_cold_bind(native_module
     monkeypatch.setattr(native_module, "ROLE_USAGE_LEDGER_ENABLED", 0)
     with pytest.raises(RuntimeError, match="native role local settings contract unavailable"):
         NativeRoleModelData(native_module, role_db.db_path)
+
+
+def test_native_manager_model_observation_exact_and_coherent_with_live_settings(native_module, role_db):
+    from pal.bunshin.native_role_model_data import NativeManagerModelData
+    from threading import Event, Thread
+    import sqlite3
+
+    repository = LLMEndpointRepository()
+    settings = RuntimeSettingRepository()
+    first = fixture_endpoint(repository, "first")
+    second = fixture_endpoint(repository, "second", enabled=False)
+    settings.set_active_llm_endpoint_id(first.endpoint_id)
+    data = NativeManagerModelData(native_module, role_db.db_path)
+    observed, active, aliases = data.observe_endpoint(second.endpoint_id, include_aliases=False, read_active=True)
+    assert observed == LLMEndpointSpec.from_value(second)
+    assert active == first.endpoint_id and aliases == ()
+    observed, active, aliases = data.observe_endpoint(first.endpoint_id, include_aliases=True, read_active=False)
+    assert observed == LLMEndpointSpec.from_value(first)
+    assert active is None
+    assert aliases == tuple(LLMEndpointSpec.from_value(item) for item in repository.list_all())
+    assert data.observe_endpoint("absent'endpoint", include_aliases=False, read_active=False) == (None, None, ())
+
+    begun, stop = Event(), Event()
+    errors = []
+    ids = (first.endpoint_id, second.endpoint_id)
+
+    def update():
+        try:
+            with sqlite3.connect(role_db.db_path, timeout=10) as db:
+                begun.set()
+                while not stop.is_set():
+                    for identity in ids:
+                        with db:
+                            db.execute("UPDATE llm_endpoints SET enabled=(endpoint_id=?)", (identity,))
+                            db.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='active_llm_endpoint_id'", (identity,))
+                        if stop.is_set():
+                            break
+        except Exception as exc:
+            errors.append(exc)
+            begun.set()
+
+    thread = Thread(target=update)
+    thread.start()
+    try:
+        assert begun.wait(5)
+        for _ in range(40):
+            observed, active, aliases = data.observe_endpoint(first.endpoint_id, include_aliases=False, read_active=True)
+            assert observed is not None
+            assert observed.enabled == (active == first.endpoint_id)
+            assert active in ids and aliases == ()
+    finally:
+        stop.set()
+        thread.join(10)
+    assert not thread.is_alive() and not errors
+
+
+def test_native_manager_model_observation_version_required(native_module, role_db, monkeypatch):
+    from pal.bunshin.native_role_model_data import NativeManagerModelData
+    monkeypatch.setattr(native_module, "ROLE_MODEL_OBSERVE_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="native manager model observation contract unavailable"):
+        NativeManagerModelData(native_module, role_db.db_path)

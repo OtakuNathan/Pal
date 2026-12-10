@@ -1739,10 +1739,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_settings_version = ::pal::native_v1::model::role_settings::contract_version;
     constexpr int role_usage_version = ::pal::native_v1::model::role_data::usage_contract_version;
     constexpr int role_model_read_version = ::pal::native_v1::model::role_read::contract_version;
+    constexpr int role_model_observe_version = ::pal::native_v1::model::role_read::observation_contract_version;
     constexpr int model_enabled = 1;
 #else
     constexpr int model_enabled = 0;
     constexpr int role_model_read_version = 0;
+    constexpr int role_model_observe_version = 0;
     constexpr int role_settings_version = 0;
     constexpr int role_usage_version = 0;
     constexpr int role_semantic_version = 0;
@@ -1859,6 +1861,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_READ_ENABLED", role_model_read_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_MODEL_OBSERVE_ENABLED", role_model_observe_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SETTINGS_ENABLED", role_settings_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_USAGE_LEDGER_ENABLED", role_usage_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_RECEIPT_ENABLED", role_semantic_version) != 0 ||

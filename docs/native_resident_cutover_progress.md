@@ -17430,3 +17430,47 @@ No real provider traffic, production activation or push.
 
 The independent complete Resident and the role and Manager Python
 LLMRuntime facades remain unfinished; the full source gate remains closed.
+
+### Selected Manager model catalogue, settings and current endpoint observation
+
+The selected Manager now uses the same Native Model read contract as the
+selected role, bound to the explicit configured runtime database (including
+a non-default file). Runtime initialization uses one coherent enabled
+endpoint/active/effort capture with detached specs, not ORM endpoint objects
+and Python RuntimeSettingSnapshot. Its private settings use the existing
+role-local FF settings owner and preserve the no-host-write contract.
+The Manager's usage remains on its already-admitted Model Host; the
+settings owner joins with the Broker at successful close. The settings
+facades now conform to one typed ModelSelectionSettingsPort, retiring the
+old concrete-repository type overrides on the role/Manager construction.
+
+The independently versioned read-only Native endpoint observation returns
+the exact requested row and, only when called for, the persisted active
+setting or complete historical alias inventory in one SQLite read
+transaction. The ordinary exact endpoint query binds its value in SQL and
+does not enumerate unrelated rows. The selected semantic Broker cold-binds
+this observer to the existing admission operation. The portable profile's
+independent observer remains explicitly selected; Native errors never
+retry through it. The existing assignment, endpoint enablement, scope,
+fingerprint, shape and output ceiling decisions are retained. No new
+transport, provider authority or tool operation is introduced.
+
+A coherent Portal rebuild and exception-disabled storage driver passed;
+Memcheck reports zero errors, zero definite/indirect/possible loss,
+200 reachable bytes. 32 focused role/Manager data, semantic Broker and
+artifact cold-composition regressions passed, including the actual Manager
+with a non-default database and forbidden ORM reads, current model changes,
+historical aliases, disabled and stale endpoints, and coherent observation
+under a concurrent database writer. All four text-only local semantic
+preflight/recovery variants now use the actual selected Manager and role
+constructors with native settings, receipts and usage, and passed.
+Another 141 existing usage, semantic receipt, checkpoint/source,
+portable wire and catalogue regression cases passed; 22 architecture
+checks, domain mypy (144 files), the two changed data/admission files'
+strict type check, and formal inventory passed. No new transition
+topology. Evidence:
+build/native-resident-cutover-direct/manager-model-observe-evidence/.
+
+The Python LLMRuntime business facade and complete independent Resident
+composition remain outstanding. No real provider traffic, activation
+or push.

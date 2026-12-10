@@ -60,15 +60,17 @@ inline bool read_field(sqlite3_stmt* stmt, int column, bool& target) {
   return true;
 }
 }
-inline Inventory read_catalog(sqlite3* database, Query query) {
+inline Inventory read_catalog(sqlite3* database, Query query, std::optional<std::string> identity = std::nullopt) {
   if(!database) return {settings::Code::unavailable, 0, "native endpoint catalogue not configured"};
   auto sql = std::string(catalog_detail::select_all);
   if(query.enabled_only) sql += " WHERE enabled=1";
+  if(identity) sql += query.enabled_only ? " AND endpoint_id=?" : " WHERE endpoint_id=?";
   sql += " ORDER BY priority, endpoint_id";
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return catalog_detail::failure(sqlite3_extended_errcode(database));
+  if(identity && (code = sqlite::bind_text(statement.get(), 1, *identity)) != SQLITE_OK) return catalog_detail::failure(code);
 
   Inventory result;
   while((code = sqlite3_step(statement.get())) == SQLITE_ROW) {

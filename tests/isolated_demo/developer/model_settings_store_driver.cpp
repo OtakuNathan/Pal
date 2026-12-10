@@ -115,6 +115,17 @@ int main() {
     return 47;
   if(role_data.catalog(false).rows.size() != 2 || role_data.setting("think_level:openai-a").value != "off" || role_data.setting("missing-role-fixture").value)
     return 48;
+  auto exact = role_data.observe_endpoint("openai-b", false, true);
+  if(exact.catalogue.code != Code::ok || exact.catalogue.rows.size() != 1 || exact.catalogue.rows.front().endpoint_id != "openai-b" ||
+     exact.catalogue.rows.front().enabled || !exact.settings.storage || exact.settings.current.size() != 1 ||
+     exact.settings.current.front().key != "active_llm_endpoint_id" || exact.settings.current.front().value != captured.settings.current.front().value)
+    return 69;
+  auto alias_inventory = role_data.observe_endpoint("openai-a", true, false);
+  if(alias_inventory.catalogue.code != Code::ok || alias_inventory.catalogue.rows.size() != 2 || !alias_inventory.settings.storage ||
+     !alias_inventory.settings.current.empty())
+    return 70;
+  auto absent = role_data.observe_endpoint("missing'endpoint", false, false);
+  if(absent.catalogue.code != Code::ok || !absent.catalogue.rows.empty() || !absent.settings.storage || !absent.settings.current.empty()) return 71;
   namespace local = pal::native_v1::model::role_settings;
   using Op = local::Operation;
   local::Owner settings;

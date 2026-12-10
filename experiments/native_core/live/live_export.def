@@ -2041,6 +2041,9 @@ BEGIN_CLASS(pal_live, RoleModelRead)
     BEGIN_MEMBER_CALLABLE_GROUP(setting)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, std::string)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_endpoint)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_read::Capture, std::string, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CALLABLE_GROUP(compile_model_retry_policy)

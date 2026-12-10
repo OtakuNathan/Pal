@@ -4,6 +4,7 @@
 
 namespace pal::native_v1::model::role_read {
 inline constexpr unsigned contract_version = 1;
+inline constexpr unsigned observation_contract_version = 1;
 struct Capture {
   endpoints::Inventory catalogue;
   settings::SnapshotReceipt settings;
@@ -77,6 +78,26 @@ public:
     auto opened = open();
     if(auto* failure = std::get_if<settings::Reply>(&opened)) return refusal(*failure);
     return observe(std::get<sqlite::Database>(opened).get());
+  }
+  // Exact current endpoint facts, plus only the additional observations
+  // the caller explicitly requests. One read-only SQLite transaction.
+  Capture observe_endpoint(std::string identity, bool include_aliases, bool read_active) const {
+    if(!ready_) return refusal(ready_);
+    if(identity.empty() || identity.find('\0') != std::string::npos) return refusal({settings::Code::invalid});
+    auto opened = open();
+    if(auto* failure = std::get_if<settings::Reply>(&opened)) return refusal(*failure);
+    auto& db = std::get<sqlite::Database>(opened);
+    if(auto code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return refusal(settings::detail::sqlite_failure(code));
+    auto catalogue = endpoints::read_catalog(db.get(), {false}, include_aliases ? std::nullopt : std::optional<std::string>(std::move(identity)));
+    if(catalogue.code != settings::Code::ok) return {std::move(catalogue), {{settings::Code::unavailable}}};
+    settings::SnapshotReceipt values;
+    if(read_active) {
+      auto active = settings::read_persisted_key(db.get(), "active_llm_endpoint_id");
+      if(!active) return refusal(std::move(active));
+      values.current.push_back({"active_llm_endpoint_id", std::move(active.value)});
+    }
+    if(auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK) return refusal(settings::detail::sqlite_failure(code));
+    return {std::move(catalogue), std::move(values)};
   }
   endpoints::Inventory catalog(bool enabled_only) const {
     if(!ready_) return catalog_failure(ready_);

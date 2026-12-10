@@ -544,18 +544,17 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server, cleanup_role_gateway_endpoint
-    from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
-    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
-    from pal.bunshin.llm_output_budget import BunshinEndpointResolver
-    from pal.bunshin.manager import BunshinRunState
+    from pal.bunshin.native_role_model_data import NativeRoleModelData
+    from pal.bunshin.runner_components.runtime_build import build_role_llm
+    from pal.bunshin.manager import BunshinManager, BunshinRunState
+    from pal.foundation import PalV2Database
     from pal.core.runtime_config import RuntimeConfig
     from pal.llm.contracts import LLMPreflightRequest, collect_generation
     from pal.llm.endpoint_spec import LLMEndpointSpec
     from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
-    from pal.llm.runtime import EndpointResolver, LLMRuntime
     from pal.llm.ir import LLMFinishReason
     from pal.shared import BunshinInvocationPack
-    from tests.test_bunshin_llm_transport import _manager
+    from tests.test_bunshin_llm_transport import ALL_MODELS
     from tests.test_native_output_recovery import response_for
 
     seen = []
@@ -577,9 +576,9 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
-    database, manager = _manager(tmp_path)
-    host = NativeModelHost(native_module)
-    host.configure_secrets(tmp_path)
+    database = PalV2Database(tmp_path / "pal.sqlite3")
+    database.initialize(ALL_MODELS)
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
     monkeypatch.setenv("PAL_NATIVE_ROLE_RECOVERY_KEY", "synthetic")
     caps = {"prompt_cache": {"enabled": False}, "max_output_recovery": {
         "enabled": mode != "disabled", "upper_limit": 512, "max_continuations": 1,
@@ -589,6 +588,9 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
         credential_ref="PAL_NATIVE_ROLE_RECOVERY_KEY", supports_streaming=False, context_window=2048 if mode == "budget" else 100000,
         max_output_tokens=128, capabilities_blob=caps)).to_payload())
     RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    manager = BunshinManager(tmp_path, native_model_service=True)
+    broker = manager.native_semantic_broker
+    assert broker is not None and broker.runtime is not None
     manager.runs["run"] = BunshinRunState("session", "run", BunshinInvocationPack(invocation_id="session",
         metadata={"preferred_endpoint_id": configured.endpoint_id, "max_output_tokens": 256}),
         assignment_id="assignment", attempt_id="attempt")
@@ -598,18 +600,13 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
     def forbidden(*_, **__):
         pytest.fail("semantic worker cannot compile, count, recover, or invoke a portable provider")
 
-    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
-        native_model_host=host, native_model_auto=True, native_model_required=True,
-        native_projection_bridge=NativeProjectionBridge(host, direct=True))
-    from pal.llm.native_usage import NativeUsageLedger
-    manager.llm_proxy.usage = NativeUsageLedger(host, scope="bunshin_manager_transport")
-    native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
-        endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
-    from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
-    worker = ManagerSemanticInvoker(tmp_path, "run", receipt_guard_factory=bind_native_semantic_receipt_factory(native_module),
-        auxiliary_guard_factory=bind_native_semantic_auxiliary_factory(native_module))
-    worker_runtime = LLMRuntime(BunshinEndpointResolver(repository=LLMEndpointRepository(), max_output_tokens_override=256),
-        RuntimeSettingRepository(), endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
+    invoker = broker.invoker
+    data = NativeRoleModelData(native_module, database.db_path)
+    worker_runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=tmp_path,
+        run_id="run", llm_repository=data.endpoint_repository, settings=data.settings_repository,
+        config=RuntimeConfig(runtime_root=tmp_path), max_output_tokens_override=256,
+        role_model_capture=data.capture(), native_role_model=data)
+    assert worker_runtime is not None
     monkeypatch.setattr(worker_runtime, "_compile_generation_policy", forbidden)
     monkeypatch.setattr(worker_runtime, "_budget_program", forbidden)
     monkeypatch.setattr(worker_runtime, "_recover_length_program", forbidden)
@@ -620,7 +617,6 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
         metadata={"max_output_recovery_enabled": True} if mode != "disabled" else {})
 
     async def run():
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         try:
             advice = await worker_runtime.preflight(LLMPreflightRequest(request))
@@ -732,6 +728,94 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
         assert manager.health()["llm_usage"] == before
         assert broker.terminal_usage_snapshot() == before
         broker.close()
+    finally:
+        if manager is not None and manager.native_semantic_broker is not None:
+            asyncio.run(manager.close_all())
+        db.close()
+
+
+def test_selected_manager_uses_native_model_data_on_configured_database(native_module, monkeypatch, tmp_path):
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
+    from pal.bunshin.llm_proxy import LLMProxyError
+    from pal.foundation import PalV2Database
+    from pal.llm.compaction import native_origin
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository, RuntimeSettingSnapshot
+    from pal.llm.native_settings import NativeSettingsError
+    from tests.test_bunshin_llm_transport import ALL_MODELS
+    from tests.test_native_endpoint_catalog import fixture_endpoint
+    import sqlite3
+
+    db = PalV2Database(tmp_path / "configured.sqlite3")
+    db.initialize(ALL_MODELS)
+    repository = LLMEndpointRepository()
+    source = RuntimeSettingRepository()
+    first = fixture_endpoint(repository, "fixture-first", max_output_tokens=256)
+    first_payload = LLMEndpointSpec.from_value(first).to_payload()
+    first = repository.upsert(**{**first_payload, "capabilities_blob": {
+        **first_payload["capabilities_blob"], "replay_endpoint_aliases": {"historical": native_origin(first)},
+    }})
+    second = fixture_endpoint(repository, "fixture-second", max_output_tokens=256)
+    disabled = fixture_endpoint(repository, "fixture-disabled", enabled=False)
+    source.set_active_llm_endpoint_id(first.endpoint_id)
+    source.set_think_level(first.endpoint_id, "off")
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary fixture"),)),), (), GenerationPolicyIR(32))
+
+    def params(item, **changes):
+        return {"run_id": "fixture", "request_id": "observe", "endpoint_id": item.endpoint_id,
+                "wire_shape": str(item.wire_shape), "endpoint_spec_fingerprint": endpoint_spec_fingerprint(item),
+                "operation": "generate", "stream": False, "timeout_seconds": 4,
+                "request": request_to_payload(request), **changes}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("selected Manager used portable model data")
+
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    manager = None
+    try:
+        with monkeypatch.context() as patch:
+            for name in ("list_enabled", "list_all", "get"):
+                patch.setattr(LLMEndpointRepository, name, forbidden)
+            patch.setattr(RuntimeSettingRepository, "get", forbidden)
+            patch.setattr(RuntimeSettingSnapshot, "__post_init__", forbidden)
+            manager = BunshinManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
+            broker = manager.native_semantic_broker
+            assert broker is not None and broker.runtime is not None
+            settings = broker.local_settings
+            assert isinstance(settings, NativeRoleSettingsSnapshot)
+            assert settings is broker.runtime.settings_repository
+            assert {item.endpoint_id for item in broker.runtime.endpoint_resolver.endpoints} == {first.endpoint_id, second.endpoint_id}
+            assert settings.get_active_llm_endpoint_id() == first.endpoint_id
+
+            def observe(meta, item, **changes):
+                return broker.authorize(meta, params(item, **changes), run_id="fixture", attempt_id="attempt")
+
+            assert observe({}, first).configured_endpoint.endpoint_id == first.endpoint_id
+            assert observe({"preferred_endpoint_id": "historical"}, first).configured_endpoint.endpoint_id == first.endpoint_id
+            with pytest.raises(PermissionError, match="does not allow"):
+                observe({"preferred_endpoint_id": first.endpoint_id}, second)
+            with pytest.raises(LLMProxyError, match="unavailable"):
+                observe({"preferred_endpoint_id": disabled.endpoint_id}, disabled)
+            with pytest.raises(LLMProxyError, match="wire shape changed"):
+                observe({}, first, wire_shape="openai_completion")
+            with pytest.raises(LLMProxyError, match="specification changed"):
+                observe({}, first, endpoint_spec_fingerprint="stale")
+            # Update only the private fixture database to exercise a fresh
+            # model observation rather than reselecting from the local cache.
+            with sqlite3.connect(db.db_path) as writer:
+                writer.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='active_llm_endpoint_id'", (second.endpoint_id,))
+            with pytest.raises(LLMProxyError, match="active LLM endpoint changed"):
+                observe({}, first)
+            assert observe({}, second).configured_endpoint.endpoint_id == second.endpoint_id
+            settings.set_think_level(first.endpoint_id, "local-only")
+            assert settings.get_think_level(first.endpoint_id) == "local-only"
+            asyncio.run(manager.close_all())
+            with pytest.raises(NativeSettingsError):
+                settings.get_active_llm_endpoint_id()
+        assert source.get_think_level(first.endpoint_id) == "off"
+        assert source.get_active_llm_endpoint_id() == second.endpoint_id
     finally:
         if manager is not None and manager.native_semantic_broker is not None:
             asyncio.run(manager.close_all())
