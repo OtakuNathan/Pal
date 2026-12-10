@@ -552,9 +552,10 @@ validation reads an existing key only, checks the canonical v8
 public header and authenticated identity fields, and also validates
 the runtime-snapshot schema/header, exact matching coroutine identity
 and object-shaped module envelope before releasing plaintext. The
-version-5 native contract includes keyless public-header admission
-and fixed current-file custody (read, publication, inventory and terminal
-retirement), and refuses earlier ABI versions.
+version-6 native contract includes keyless public-header admission,
+fixed current-file custody (read, publication, inventory and terminal
+retirement), and sealing of the already validated role record. It refuses
+earlier ABI versions.
 The selected Manager passes the same owner to its checkpoint store,
 so raw SQLite heads and current-file records are admitted before Python
 JSON materialization. The Native current-file reader and atomic publisher
@@ -573,7 +574,12 @@ it no longer calls the legacy public or private domain validators.
 Opaque private/module values retain
 their original JSON numeric domain and are never normalized to a
 binary64 representation. Fencing, interaction authorization and
-durable checkpoint-selection rules are unchanged.
+durable checkpoint-selection rules are unchanged. The selected role
+runtime also retains this exact codec in its bundle. It encrypts and
+authenticates the existing v8 data using the already provisioned
+runtime key; it never creates a replacement key or changes worker
+file/acknowledgement custody. Invalid private identity, snapshot, or
+noncanonical counters return typed refusal before sealing.
 
 This is a Manager-side data authentication migration, not a change
 to role scheduling, execution, replay authorization or sandbox

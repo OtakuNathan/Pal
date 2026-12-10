@@ -890,6 +890,9 @@ END_CLASS
 
 BEGIN_CLASS(pal_live, RoleCheckpointAuthentication)
     DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(seal)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_auth::SealReceipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(inventory_current)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_file::InventoryReceipt, std::string)
     END_MEMBER_CALLABLE_GROUP

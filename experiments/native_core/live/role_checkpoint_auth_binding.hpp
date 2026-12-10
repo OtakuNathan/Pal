@@ -27,6 +27,14 @@ public:
     if(!valid_) return {f::Code::invalid_version};
     return f::publish(std::move(root), std::move(session), std::move(raw));
   }
+  ::pal::native_v1::history::role_checkpoint_auth::SealReceipt seal(std::string root, std::string raw) const {
+    namespace a = ::pal::native_v1::history::role_checkpoint_auth;
+    if(!valid_) {
+      ::pal::native_v1::security::fernet::Cleansed rejected(std::move(raw));
+      return {a::Code::invalid_version};
+    }
+    return a::seal(std::move(root), std::move(raw));
+  }
   ::pal::native_v1::history::role_checkpoint_auth::Receipt admit_public(std::string envelope) const {
     namespace a = ::pal::native_v1::history::role_checkpoint_auth;
     if(!valid_) return {a::Code::invalid_version};

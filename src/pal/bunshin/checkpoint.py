@@ -194,6 +194,7 @@ def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
 
 
 class RoleCheckpointOpener(Protocol):
+    def seal(self, runtime_root: Any, payload: Mapping[str, Any]) -> dict[str, Any]: ...
     def inventory_current(self, runtime_root: Path) -> tuple[str, ...]: ...
     def retire_current(self, runtime_root: Path, session: str) -> None: ...
     def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None: ...
@@ -204,6 +205,9 @@ class RoleCheckpointOpener(Protocol):
 
 
 class PortableRoleCheckpointOpener:
+    def seal(self, runtime_root: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return seal_agent_session_checkpoint(runtime_root, payload)
+
     def inventory_current(self, runtime_root: Path) -> tuple[str, ...]:
         root = bunshin_runtime_dir(runtime_root) / "checkpoints"
         try:

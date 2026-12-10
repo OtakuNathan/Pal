@@ -11,6 +11,18 @@ int main(int argc, char** argv) {
     assert(refused.code == auth::Code::invalid_envelope && refused.plaintext.empty());
     return 0;
   }
+  if(argc == 3 && std::string_view(argv[1]) == "seal") {
+    std::string record;
+    if(!std::getline(std::cin, record)) return 2;
+    auto result = auth::seal(argv[2], std::move(record));
+    std::cout << Json{{"code", static_cast<unsigned>(result.code)},
+                      {"system", result.system},
+                      {"envelope", std::move(result.envelope)},
+                      {"field", std::move(result.field)}}
+                     .dump()
+              << '\n';
+    return 0;
+  }
   if(argc == 3 && std::string_view(argv[1]) == "inventory") {
     namespace file = pal::native_v1::history::role_checkpoint_file;
     auto observed = file::inventory(argv[2]);

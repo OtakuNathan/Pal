@@ -64,7 +64,7 @@ def current(root):
 def test_native_current_file_direct_portal_parity_without_key(direct_driver, native_module, detached):
     root, envelope = detached
     raw = json.dumps(envelope, ensure_ascii=False, sort_keys=True)
-    owner = native_module.RoleCheckpointAuthentication(5)
+    owner = native_module.RoleCheckpointAuthentication(6)
     assert invoke(direct_driver, "read", root, "session-1")["code"] == FileCode.ABSENT
     assert owner.read_current(str(root), "session-1")[0] == FileCode.ABSENT
     assert list(root.iterdir()) == []

@@ -7,6 +7,7 @@ from pal.core.turns import PendingToolText
 from pal.llm.ir import NativeIndexedTerminalReceipt
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
+from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
 from pal.foundation import EventEnvelope
 from pal.memory import MemoryService
 from pal.plugins.l3 import MockL3Plugin
@@ -23,6 +24,7 @@ class BunshinRuntimeBundle:
     config: RuntimeConfig | None = None
     close_async: Callable[[], Awaitable[None]] | None = None
     memory_generation_id: str = ""
+    checkpoint_codec: RoleCheckpointOpener = field(default_factory=PortableRoleCheckpointOpener)
 
     async def close(self) -> None:
         if self.close_async is not None:

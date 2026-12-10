@@ -68,10 +68,15 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
         raise PermissionError("sandboxed bunshin roles cannot construct a host LLM runtime")
     if llm_authority == "manager_proxy" and not str(run_id or "").strip():
         raise ValueError("manager-proxy bunshin runtime requires run_id")
+    from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
+    checkpoint_codec: RoleCheckpointOpener = PortableRoleCheckpointOpener()
     native_memory = None
     if llm_authority == "manager_proxy" and os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1":
         from pal.core.native_backend import load_native_extension
-        native_memory = NativeRoleMemoryOwners.bind(load_native_extension(), pinned=bool(memory_workflow_id))
+        from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
+        extension = load_native_extension()
+        native_memory = NativeRoleMemoryOwners.bind(extension, pinned=bool(memory_workflow_id))
+        checkpoint_codec = NativeRoleCheckpointOpener(extension)
     read_only_database = llm_authority == "manager_proxy"
     configured_db_path = str(os.environ.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or "").strip()
     database = PalV2Database(
@@ -188,6 +193,7 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
         config=config,
         close_async=closer.close,
         memory_generation_id=role_memory.provider.repository.generation_id if role_memory is not None else "",
+        checkpoint_codec=checkpoint_codec,
     )
 
     cleanup.pop_all()

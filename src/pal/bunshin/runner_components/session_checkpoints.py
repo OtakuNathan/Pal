@@ -13,7 +13,7 @@ from pal.core.turns import TurnContinuation
 from pal.llm.ir import MessageState
 from pal.memory import MemoryService
 from pal.memory.turn_ir import L1TurnState
-from pal.bunshin.checkpoint import AgentSessionCheckpointError, open_agent_session_checkpoint, seal_agent_session_checkpoint
+from pal.bunshin.checkpoint import AgentSessionCheckpointError
 from pal.bunshin.role_contracts import role_session_stage_key
 from pal.bunshin.role_gateway_client import role_gateway_client_from_env
 from pal.plugins.l3 import MockL3Plugin
@@ -79,7 +79,7 @@ class SessionCheckpoints:
                 "manager-selected agent continuation is unavailable"
             )
         try:
-            value = json.loads(restore_path.read_text(encoding="utf-8"))
+            value = bundle.checkpoint_codec.decode(restore_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise AgentSessionCheckpointError(
                 "manager-selected agent continuation is unreadable"
@@ -88,7 +88,7 @@ class SessionCheckpoints:
             raise AgentSessionCheckpointError(
                 "manager-selected agent continuation has the wrong session identity"
             )
-        value = open_agent_session_checkpoint(self.runtime_root, value)
+        value = bundle.checkpoint_codec.open(self.runtime_root, value)
         expected = self.agent_session_static_identity(bundle)
         if str(value.get("workflow_id") or "") != expected["workflow_id"]:
             raise AgentSessionCheckpointError(
@@ -248,7 +248,7 @@ class SessionCheckpoints:
         }
         if parked_batch is not None:
             private_payload["coroutine_state"]["parked_batch"] = parked_batch
-        payload = seal_agent_session_checkpoint(self.runtime_root, private_payload)
+        payload = bundle.checkpoint_codec.seal(self.runtime_root, private_payload)
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         target = checkpoint_path
         temporary = target.parent / f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp"

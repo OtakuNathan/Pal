@@ -17003,3 +17003,48 @@ build/native-resident-cutover-direct/role-memory-owners-evidence/.
 The original 18 legacy construction/effect sites and full production
 acceptance remain open. No worker process was launched, no external
 provider request, activation or push.
+
+### Selected role seals and opens the existing v8 checkpoint through Native codec
+
+The version-6 role checkpoint contract adds a typed sealing operation
+to the already verified header/authentication/current-file owner.
+The C++ sealer admits exact canonical identity, object-shaped coroutine
+state and matching runtime-snapshot header before encryption. It
+extracts only the two nonnegative integer counters for public metrics;
+absent counters retain their zero default, and malformed/coerced
+counters refuse rather than manufacturing a receipt. Other opaque
+private/module JSON lexemes retain their numeric and string domain.
+The existing OpenSSL Fernet implementation uses the existing
+purpose-separated deployment key, with scoped plaintext cleansing.
+No key is created or replaced by this operation. Refusal releases no
+ciphertext record or private content.
+
+The actual selected role composition binds this exact codec before
+runtime construction and retains it in the runtime bundle. The
+existing SessionCheckpoints data facade uses it for sealing and for
+original public-record admission/authenticated opening. Explicit
+portable bundles retain the legacy codec. The host's existing key
+provisioning, worker attempt-file writes, acknowledgement, fencing,
+parked-interaction authorization and scheduling remain unchanged.
+This is storage encryption/data ownership, not worker execution.
+
+The final coherent direct no-exceptions and v6 full Portal builds
+passed. The selected private checkpoint data facade fixture calls
+actual file publication/opening with the portable codec forbidden.
+A native Memory snapshot passes both native and legacy v8 sealing
+and actual Native Manager opening. Independent pinned legacy content
+decryption matches the new ciphertext payload, including wide opaque
+integers and Unicode. Tests cover typed malformed private identity,
+snapshot mismatch, invalid counters, duplicates, absent keys without
+provisioning and actual cold selected refusal of the previous codec
+before database creation. 132 combined checkpoint/role Memory
+cases, 16 focused portable lifecycle, 23 stopped role history,
+22 architecture and three direct CTests passed. Domain mypy (138
+files) and formal inventory passed; no new state topology. Four
+actual standalone Memcheck processes (valid, missing key, invalid
+counter, mismatched snapshot) have zero definite/indirect/possible
+loss, zero errors and three standard FDs.
+Evidence: build/native-resident-cutover-direct/role-seal-codec-evidence/.
+No worker was launched; full production source acceptance remains
+refused at 18 old construction/effect sites. No activation, push or
+provider traffic.

@@ -166,7 +166,8 @@ def test_selected_role_proposal_data_uses_native_normalizer(native_module, monke
     assert owners.service.memory_candidate_normalizer(payload, limit=4) == expected
 
 
-def test_selected_role_native_memory_snapshot_roundtrips_existing_v8_envelope(native_module, tmp_path):
+@pytest.mark.parametrize("native_seal", [False, True])
+def test_selected_role_native_memory_snapshot_roundtrips_existing_v8_envelope(native_module, tmp_path, native_seal):
     from pal.bunshin.checkpoint import seal_agent_session_checkpoint
     from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
     from tests.test_bunshin_checkpoint import _private_checkpoint
@@ -177,8 +178,14 @@ def test_selected_role_native_memory_snapshot_roundtrips_existing_v8_envelope(na
     payload = port.snapshot_state()
     private = _private_checkpoint()
     private["runtime_snapshot"]["modules"]["memory"] = {"schema_version": port.schema_version, "payload": payload}
-    envelope = seal_agent_session_checkpoint(tmp_path, private)
-    opened = NativeRoleCheckpointOpener(native_module).open(tmp_path, envelope, read_only=True)
+    codec = NativeRoleCheckpointOpener(native_module)
+    if native_seal:
+        from pal.foundation.encryption import ensure_runtime_snapshot_key
+        ensure_runtime_snapshot_key(tmp_path)
+        envelope = codec.seal(tmp_path, private)
+    else:
+        envelope = seal_agent_session_checkpoint(tmp_path, private)
+    opened = codec.open(tmp_path, envelope, read_only=True)
     memory_payload = opened["runtime_snapshot"]["modules"]["memory"]["payload"]
     restored = NativeRoleMemoryOwners.bind(native_module, pinned=True)
     restored_port = MemoryRuntimeStatePort(restored.service, native_checkpoint_metadata=restored.checkpoint_metadata)
