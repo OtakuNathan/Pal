@@ -72,6 +72,7 @@
 #include "memory_recall_binding.hpp"
 #include "role_checkpoint_auth_binding.hpp"
 #include "role_memory_source_binding.hpp"
+#include "role_recall_ledger_binding.hpp"
 #endif
 #include <Python.h>
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1095,6 +1096,7 @@ namespace portal::pal_live {
 #include "memory_recall_converters.hpp"
 #include "role_checkpoint_auth_converters.hpp"
 #include "role_memory_source_converters.hpp"
+#include "role_recall_ledger_converters.hpp"
 #include "memory_recall_binding.inc"
 #endif
 
@@ -1727,6 +1729,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::MemoryRecall::register_all(*state->context, module);
     portal::exports::RoleCheckpointAuthentication::register_all(*state->context, module);
     portal::exports::RoleMemorySourceValidation::register_all(*state->context, module);
+    portal::exports::RoleRecallLedger::register_all(*state->context, module);
     portal::exports::MemoryReviewStore::register_all(*state->context, module);
     portal::exports::MemoryReviewState::register_all(*state->context, module);
     portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
@@ -1756,10 +1759,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int payload_enabled = 1;
     constexpr int role_checkpoint_auth_version = ::pal::native_v1::history::role_checkpoint_auth::contract_version;
     constexpr int role_memory_source_version = ::pal::native_v1::history::role_memory_source::contract_version;
+    constexpr int role_recall_ledger_version = ::pal::native_v1::history::role_recall::contract_version;
 #else
     constexpr int payload_enabled = 0;
     constexpr int role_checkpoint_auth_version = 0;
     constexpr int role_memory_source_version = 0;
+    constexpr int role_recall_ledger_version = 0;
 #endif
 #ifdef PAL_NATIVE_HTTP
     constexpr int http_enabled = 1;
@@ -1965,6 +1970,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_AUTH_ENABLED", role_checkpoint_auth_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MEMORY_SOURCE_ENABLED", role_memory_source_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_RECALL_LEDGER_ENABLED", role_recall_ledger_version) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_RECALL_ENABLED", payload_enabled ? 1 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_COORDINATOR_ENABLED", payload_enabled ? 1 : 0) != 0 ||

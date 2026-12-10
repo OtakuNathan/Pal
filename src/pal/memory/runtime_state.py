@@ -6,6 +6,7 @@ from pal.llm.compaction import is_native_window
 
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
+from collections.abc import MutableMapping
 from uuid import uuid4
 
 from pal.foundation import HeatLevel, HeatState
@@ -17,6 +18,7 @@ from pal.memory.history_contracts import CutPosition
 from pal.memory.history_root import HistoryRoot
 from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
 from pal.memory.metadata_state import MemoryMetadataState, NativeMemoryMetadataState
+from pal.memory.role_recall_ledger import RoleRecallLedger, PortableRoleRecallLedger
 from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataInput
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
@@ -139,8 +141,8 @@ def _portable_checkpoint_metadata(value: dict[str, Any]) -> tuple[int, dict[str,
     return context_epoch, receipts, frozenset(background_ids)
 
 
-def _portable_checkpoint_projection(value: dict[str, Any], *, keep_role_refs: bool) -> tuple[
-    dict[str, L2Entry], tuple[str, ...], dict[str, HeatState], dict[str, str],
+def _portable_checkpoint_projection(value: dict[str, Any], *, role_owner: RoleRecallLedger | None) -> tuple[
+    dict[str, L2Entry], tuple[str, ...], dict[str, HeatState], MutableMapping[str, str],
 ]:
     entries: dict[str, L2Entry] = {}
     for raw in list(value.get("l2_entries") or ()):
@@ -179,15 +181,16 @@ def _portable_checkpoint_projection(value: dict[str, Any], *, keep_role_refs: bo
             ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
             renewal_count=max(0, int(item.get("renewal_count") or 0)),
         )
-    role_refs: dict[str, str] = {}
+    role_refs: MutableMapping[str, str] = {}
     if "role_recall_refs" in value:
-        raw_refs = value["role_recall_refs"]
-        if not isinstance(raw_refs, dict) or any(not isinstance(key, str) or not key or
-                not isinstance(ref, str) or not ref.startswith(("fact:", "case:")) for key, ref in raw_refs.items()):
-            raise ValueError("invalid role recall references")
-        role_refs = dict(raw_refs)
-    elif keep_role_refs:
-        role_refs = {key: entry.source_ref for key, entry in entries.items() if entry.source_ref.startswith(("fact:", "case:"))}
+        if role_owner is not None:
+            role_refs = role_owner.with_snapshot(value["role_recall_refs"])
+        else:
+            role_refs = PortableRoleRecallLedger().with_snapshot(value["role_recall_refs"]).snapshot()
+    elif role_owner is not None:
+        # Explicit legacy migration from the old projected-entry ledger.
+        role_refs = role_owner.with_snapshot({key: entry.source_ref for key, entry in entries.items()
+                                              if entry.source_ref.startswith(("fact:", "case:"))})
     return entries, top_of_mind_refs, heat, role_refs
 
 
@@ -198,7 +201,7 @@ class _PreparedMemoryState:
     entries: dict[str, L2Entry]
     top_of_mind_refs: tuple[str, ...]
     heat: dict[str, HeatState]
-    role_refs: dict[str, str]
+    role_refs: MutableMapping[str, str]
     metadata_state: MemoryMetadataState
     # Fully prepared detached cut owner bound to the candidate table.
     history_root: HistoryRoot
@@ -328,10 +331,11 @@ class MemoryRuntimeStatePort:
                 },
                 "history_root": self.service.history_owner_state_if_attached(),
             }
+        ledger = self.service.role_recall_ledger
         return {
             "l1_turns": turns,
             **projection,
-            **({"role_recall_refs": dict(self.service.role_recall_refs)} if self.service.role_recall_refs is not None else {}),
+            **({"role_recall_refs": ledger.snapshot()} if ledger is not None else {}),
             **metadata,
         }
 
@@ -394,7 +398,7 @@ class MemoryRuntimeStatePort:
             entries, top_of_mind_refs, heat, role_refs = {}, (), {}, {}
         else:
             entries, top_of_mind_refs, heat, role_refs = _portable_checkpoint_projection(
-                value, keep_role_refs=self.service.role_recall_refs is not None)
+                value, role_owner=self.service.role_recall_ledger)
         if native_snapshot is None:
             stamp = _prepared_history_root(value.get("history_root"), turns, original_turns=original_turns)
         else:

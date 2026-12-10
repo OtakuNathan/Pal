@@ -14,6 +14,7 @@ from pal.memory.native_recall import NativeRecallPolicy
 from pal.memory.native_providers import NativeL3PluginRegistry
 from pal.memory.native_turn_storage import NativeTurnTable
 from pal.memory.runtime_state import MemoryRuntimeStatePort
+from pal.memory.role_recall_ledger import NativeRoleRecallLedger, PortableRoleRecallLedger
 from pal.memory.storage import MemoryStorage
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
@@ -48,6 +49,8 @@ def test_selected_role_history_and_metadata_owned_natively_across_checkpoint(nat
     assert service.history_owner_factory is not None
     assert service.l2_store is None and (service.role_recall_refs is not None) == pinned
     assert (selected.binding is not None) == pinned
+    if pinned:
+        assert isinstance(service.role_recall_ledger, NativeRoleRecallLedger)
     assert not selected.checkpoint_metadata.retires_legacy_projection
     port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=selected.checkpoint_metadata)
 
@@ -66,6 +69,13 @@ def test_selected_role_history_and_metadata_owned_natively_across_checkpoint(nat
     assert seen["context_epoch"] == legacy["context_epoch"]
     assert seen["background_handoff_ids"] == legacy["background_handoff_ids"]
     assert seen.get("role_recall_refs") == legacy.get("role_recall_refs")
+    if pinned:
+        ledger = service.role_recall_ledger
+        assert isinstance(ledger, NativeRoleRecallLedger)
+        with pytest.raises(ValueError, match="role recall references"):
+            port.prepare_restore_state({**seen, "role_recall_refs": {"bad": "invalid"}})
+        assert service.role_recall_ledger is ledger
+        assert ledger.snapshot() == legacy["role_recall_refs"]
     assert "l2_entries" not in seen
     assert service.history_root.owner_state()["incarnation"] == seen["history_root"]["incarnation"]
 
@@ -127,6 +137,7 @@ def test_selected_role_uses_native_recall_projection_on_exact_existing_read_only
         args = {"mem_ref": ref, "view": "origin"}
         with monkeypatch.context() as patch:
             patch.setattr(PortableRecallPolicy, "recall", lambda *a, **kw: pytest.fail("selected role used legacy recall policy"))
+            patch.setattr(PortableRoleRecallLedger, "record", lambda *a, **kw: pytest.fail("selected role used portable reference ledger"))
             native = MemoryIntrospectionProvider(owners.service, None).recall(IntrospectionCall("recall_memory", args))
         assert len(observed) == 1
         portable = PortableRecallPolicy().recall(args, role.provider.provider_id,
@@ -136,6 +147,13 @@ def test_selected_role_uses_native_recall_projection_on_exact_existing_read_only
         assert owners.service.role_recall_refs and ref in owners.service.role_recall_refs.values()
         port = MemoryRuntimeStatePort(owners.service, native_checkpoint_metadata=owners.checkpoint_metadata)
         assert ref in port.snapshot_state()["role_recall_refs"].values()
+        assert isinstance(owners.service.role_recall_ledger, NativeRoleRecallLedger)
+        with monkeypatch.context() as patch:
+            patch.setattr(PortableRoleRecallLedger, "sources", lambda *a, **kw: pytest.fail("portable sources"))
+            patch.setattr(PortableRoleRecallLedger, "remove_refs", lambda *a, **kw: pytest.fail("portable removal"))
+            assert owners.service.result_memory_refs() == [ref]
+            owners.service.remove_projected_entries([ref])
+            assert owners.service.result_memory_refs() == []
     finally:
         role.close()
 
@@ -192,3 +210,26 @@ def test_selected_role_native_memory_snapshot_roundtrips_existing_v8_envelope(na
     restored_port.install_prepared_state(restored_port.prepare_restore_state(memory_payload))
     assert restored_port.snapshot_state()["l1_turns"] == payload["l1_turns"]
     assert restored_port.snapshot_state()["role_recall_refs"] == payload["role_recall_refs"]
+
+
+def test_selected_role_migrates_legacy_projected_references_to_native_ledger(native_module):
+    from pal.memory.contracts import L2Entry
+
+    legacy = MemoryService()
+    role_state(legacy)
+    legacy.project_l3_entries([
+        L2Entry("old-row", "case", "project", "old title", "old body", source_ref="case:7"),
+    ], touch=True)
+    snapshot = MemoryRuntimeStatePort(legacy).snapshot_state()
+    assert snapshot["l2_entries"]
+    selected = NativeRoleMemoryOwners.bind(native_module, pinned=True)
+    port = MemoryRuntimeStatePort(selected.service, native_checkpoint_metadata=selected.checkpoint_metadata)
+    old = selected.service.role_recall_ledger
+    prepared = port.prepare_restore_state(snapshot)
+    assert selected.service.role_recall_ledger is old and not old
+    port.install_prepared_state(prepared)
+    assert isinstance(selected.service.role_recall_ledger, NativeRoleRecallLedger)
+    assert selected.service.role_recall_ledger is not old
+    assert selected.service.result_memory_refs() == ["case:7"]
+    assert port.snapshot_state()["role_recall_refs"] == {"old-row": "case:7"}
+    assert "l2_entries" not in port.snapshot_state()

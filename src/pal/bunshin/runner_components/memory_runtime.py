@@ -14,6 +14,7 @@ from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
 from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
 from pal.memory.native_providers import NativeL3PluginRegistry
 from pal.memory.native_recall import NativeRecallPolicy
+from pal.memory.role_recall_ledger import NativeRoleRecallLedger
 from pal.memory.native_turn_storage import NativeTableModule, native_turn_table_factory
 from pal.memory.service import InMemoryL1Store
 from pal.memory.turn_ir import L1TurnStore
@@ -46,13 +47,14 @@ class NativeRoleMemoryOwners:
         recall = NativeRecallPolicy(module)
         candidates = NativeMemoryCandidateNormalizer(module)
         providers = NativeL3PluginRegistry(module)
+        role_refs = NativeRoleRecallLedger(module) if pinned else None
         service = MemoryService(
             l1_store=InMemoryL1Store(L1TurnStore(table_factory=table)),
             l2_store=None,
             providers=providers,
             history_owner_factory=root,
             metadata_state=metadata,
-            role_recall_refs={} if pinned else None,
+            role_recall_refs=role_refs,
             recall_policy=recall,
             memory_candidate_normalizer=candidates,
         )

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from collections.abc import Iterable, MutableMapping
 from pal.memory.metadata_state import MemoryMetadataState, PortableMemoryMetadataState
+from pal.memory.role_recall_ledger import RoleRecallLedger, PortableRoleRecallLedger
 from pal.memory.contracts import HandoffIds
 
 if TYPE_CHECKING:
@@ -369,7 +370,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     history_owner_factory: HistoryOwnerFactory | None = field(default=None, repr=False)
 
     # A role's result cites L3 identities. The resident needs no recall ledger.
-    role_recall_refs: dict[str, str] | None = field(default=None, repr=False)
+    role_recall_refs: MutableMapping[str, str] | None = field(default=None, repr=False)
     memory_candidate_normalizer: MemoryCandidateNormalizer = field(default=normalize_memory_candidates, repr=False)
     review_store_factory: ReviewStoreFactory = field(default=PortableReviewStore, repr=False)
     review_state_policy: ReviewStatePolicy = field(default_factory=PortableReviewStatePolicy, repr=False)
@@ -417,6 +418,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return self.reviews.delivery(state, route, opening=True)
 
     def __post_init__(self) -> None:
+        if self.role_recall_refs is not None and not isinstance(self.role_recall_refs, RoleRecallLedger):
+            self.role_recall_refs = PortableRoleRecallLedger(self.role_recall_refs)
         if isinstance(self.providers, NativeL3PluginRegistry):
             if self.l3_selector is not None and not self.providers.owns_selector(self.l3_selector):
                 raise RuntimeError("native L3 selection owner does not match its directory")
@@ -427,6 +430,13 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             self.l3_selector = (self.providers.selector() if isinstance(self.providers, NativeL3PluginRegistry)
                                 else L3ProviderSelector(resolver=self.providers.require))
         self._history_root: Any = None
+
+    @property
+    def role_recall_ledger(self) -> RoleRecallLedger | None:
+        selected = self.role_recall_refs
+        if selected is not None and not isinstance(selected, RoleRecallLedger):
+            raise RuntimeError("role recall ledger owner is not bound")
+        return selected
 
     @property
     def history(self) -> HistoryReadPort:
@@ -541,14 +551,14 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return tuple(self.l2_store.items.values()) if self.l2_store is not None else ()
 
     def result_memory_refs(self) -> list[str]:
-        if self.role_recall_refs is not None:
-            refs = set(self.role_recall_refs.values())
-            if refs:
-                provider = self._resolve_l3_provider()
-                port = provider.generation_port if provider is not None else None
-                if port is not None:
-                    refs.difference_update(port.repository.catalog.deleted_refs())
-            return sorted(refs)
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            if not ledger:
+                return []
+            provider = self._resolve_l3_provider()
+            port = provider.generation_port if provider is not None else None
+            excluded = port.repository.catalog.deleted_refs() if port is not None else ()
+            return list(ledger.sources(excluded))
         return sorted({entry.source_ref for entry in self.l2_entries() if entry.source_ref.startswith(("fact:", "case:"))})
 
     def upsert_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = False) -> list[L2Entry]:
@@ -1554,10 +1564,9 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             self.project_l3_entries(cool, touch=True, top_of_mind=False)
 
     def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
-        if self.role_recall_refs is not None:
-            for entry in entries:
-                if _is_memory_projection_entry(entry) and entry.source_ref.startswith(("fact:", "case:")):
-                    self.role_recall_refs[entry.entry_id] = entry.source_ref
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            ledger.record(entries)
         if self.l2_store is not None:
             self.project_l2_entries(entries, touch=touch, top_of_mind=top_of_mind)
 
@@ -1582,10 +1591,9 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         removed = set(entry_ids)
         self.failed_retirements[:] = [entry for entry in self.failed_retirements
                                       if entry.entry_id not in removed and entry.source_ref not in removed]
-        if self.role_recall_refs is not None:
-            for key in tuple(self.role_recall_refs):
-                if key in removed or self.role_recall_refs[key] in removed:
-                    del self.role_recall_refs[key]
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            ledger.remove_refs(removed)
         if self.l2_store is None:
             return
         for entry_id in entry_ids:

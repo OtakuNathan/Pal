@@ -22,8 +22,9 @@ than reselecting a provider. A missing Native contract does not fall
 back to the portable selector.
 
 The selected role also binds its actual private Native L1 table, frozen
-History root, metadata ledger, L3 directory, Recall policy and candidate
-normalizer before runtime composition. The Memory snapshot port uses
+History root, metadata ledger, L3 directory, Recall policy, candidate
+normalizer and (for pinned roles) versioned recall reference ledger before
+runtime composition. The Memory snapshot port uses
 the existing Native checkpoint codec without retiring role recall
 references. The role's local History continues to use its own table,
 not the common resident's table, and its pinned L3 repository remains
@@ -34,7 +35,9 @@ A role with a memory generation records the identities of recalled facts and
 cases for its terminal `memory_refs`. Its checkpoint saves this mapping.
 Older checkpoints recover the identities from saved L2 entries. Lookup at
 delivery excludes forgotten references. Each role keeps its own ledger and
-returns L3 tool results directly.
+returns L3 tool results directly. The selected Native ledger accepts batches,
+provides filtered source identities, and prepares a detached replacement for
+checkpoint installation; the existing portable schema is unchanged.
 
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher

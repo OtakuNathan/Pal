@@ -17048,3 +17048,34 @@ Evidence: build/native-resident-cutover-direct/role-seal-codec-evidence/.
 No worker was launched; full production source acceptance remains
 refused at 18 old construction/effect sites. No activation, push or
 provider traffic.
+
+### Selected pinned role owns its recall reference ledger natively
+
+The selected pinned role now cold-binds version 1 of an actual thread-affine
+C++ recall-reference data owner. The Portal contract records eligible
+fact/case references in a batch, refuses malformed eligible rows before
+publication, removes by row or source identity, and returns distinct sorted
+source identifiers with catalog deletion exclusions. The owner stores no
+history text or provider/worker authority. The Python Memory facade uses
+these operations rather than maintaining its own dictionary; explicit
+portable roles keep the portable ledger.
+
+The checkpoint uses the existing reference mapping schema. Restore prepares
+a detached owner first and publishes it with the prepared Memory state.
+Tests verify malformed/duplicate input refusal without changing live
+references, wrong-thread refusal, behavior exclusion, distinct sources,
+native/portable projection parity, existing private read-only recall source
+composition with the portable ledger forbidden, and migration from an old
+L2 projection to the native reference ledger. No worker launch or provider
+network access was needed.
+
+Direct no-exception build and full Portal image build succeeded. 105 focused
+tests passed; an additional 26 checkpoint/role tests passed (overlap not
+summed), the portable L2 migration test passed, 22 architecture checks
+passed, mypy checked 139 files and formal inventory passed. Three direct
+CTests passed. Standalone ledger Memcheck reported zero errors and zero
+definite/indirect/possible loss (200 reachable bytes in two blocks).
+No state-machine topology changed. Evidence:
+build/native-resident-cutover-direct/role-recall-ledger-evidence/.
+The full resident source gate still refuses 18 legacy construction/effect
+sites; no native production cutover, activation or push.

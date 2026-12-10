@@ -881,6 +881,37 @@ BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, RoleRecallLedger)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(record)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::history::role_recall::Batch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(assign)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(erase)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::history::role_recall::Identities)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(count)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::CountReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::RowsReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(sources)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::SourcesReceipt, ::pal::native_v1::history::role_recall::Identities)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleMemorySourceValidation)
     DECL_CONSTRUCTOR(unsigned, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)
