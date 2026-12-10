@@ -58,8 +58,12 @@ owner. The selected role also owns its local settings in a separate FF
 storage lane. Initialization uses the exact immutable capture; subsequent
 reads, changes, nested transaction tickets and coherent refresh are
 Native operations. No transaction writes the host database. The role's
-existing LLM facade joins this owner at close. Neither owner initiates
-model requests or reads credentials.
+existing LLM facade joins this owner at close. Effective effort resolution
+uses the same Native declared-level policy as the Model host, with any
+correction committed through the role-local settings transaction. The
+role only evaluates its captured declaration; the host retains the actual
+provider/image capability policy. Neither owner initiates model requests
+or reads credentials.
 
 The selected role's semantic generation stream also binds a versioned Native
 receipt guard before constructing its LLM facade. The guard owns only stream

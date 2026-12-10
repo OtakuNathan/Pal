@@ -243,3 +243,46 @@ def test_native_role_settings_rejects_stale_raw_transaction_ticket(native_module
         assert owner.apply((6, inner, "", None, ()))[0] == 4
     finally:
         owner.close()
+
+
+def test_selected_role_effective_effort_uses_native_policy_with_legacy_parity(native_module, role_db, monkeypatch):
+    from pal.llm import LLMRuntime
+    source = RuntimeSettingRepository()
+    endpoint = fixture_endpoint(LLMEndpointRepository(), "effort")
+    source.set_active_llm_endpoint_id(endpoint.endpoint_id)
+    source.set_think_level(endpoint.endpoint_id, "off")
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    monkeypatch.setenv("PAL_BUNSHIN_NATIVE_MODEL_RPC", "1")
+    portable = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,
+        run_id="portable-fixture", llm_repository=LLMEndpointRepository(), settings=source,
+        config=RuntimeConfig.defaults())
+    selected = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,
+        run_id="native-fixture", llm_repository=data.endpoint_repository, settings=data.settings_repository,
+        config=RuntimeConfig.defaults(), role_model_capture=data.capture(), native_role_model=data)
+    try:
+        legacy = LLMRuntime._effective_thinking_level
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("native role entered portable effort resolution")
+
+        monkeypatch.setattr(LLMRuntime, "_effective_thinking_level", forbidden)
+        spec = selected.endpoint_resolver.endpoints[0]
+        for persisted in (" off ", "OFF", "unknown", ""):
+            for persist in (False, True):
+                for runtime in (portable, selected):
+                    if persisted:
+                        runtime.settings_repository.set(f"think_level:{endpoint.endpoint_id}", persisted)
+                    else:
+                        runtime.settings_repository.delete(f"think_level:{endpoint.endpoint_id}")
+                assert selected._effective_thinking_level(spec, persist=persist) == legacy(portable, spec, persist=persist)
+                assert selected.settings_repository.get_think_level(endpoint.endpoint_id) == portable.settings_repository.get_think_level(endpoint.endpoint_id)
+        assert source.get_think_level(endpoint.endpoint_id) == "off"
+        with pytest.raises(RuntimeError, match="cancel selection"):
+            with selected.settings_repository.selection_transaction():
+                selected.settings_repository.set_think_level(endpoint.endpoint_id, "unknown")
+                assert selected._effective_thinking_level(spec) == "off"
+                raise RuntimeError("cancel selection")
+        assert selected.settings_repository.get_think_level(endpoint.endpoint_id) == "off"
+    finally:
+        selected.close()
+        portable.close()

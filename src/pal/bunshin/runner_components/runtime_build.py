@@ -4,6 +4,7 @@ import tempfile
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 from pal.artifact import ArtifactManager, ArtifactRepository, register_with_core as register_artifact_with_core
@@ -17,6 +18,9 @@ from pal.foundation import PalV2Database
 from pal.foundation.workers import join_owned_task
 from pal.llm import LLMEndpointRepository, LLMRuntime, LLMCredentialResolver, RuntimeSettingRepository, build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.models import LLMEndpointModel
+from pal.llm.native_model_service import EffortSettingInput, EffortSettingDecision
 from pal.llm.repository import RuntimeSettingSnapshot
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.secret_store import EncryptedFileSecretStore
@@ -221,8 +225,35 @@ async def _bunshin_noop_failure_handler(*args: Any, **kwargs: Any) -> _BunshinFa
     return _BunshinFailureResult(user_feedback="bunshin turn failed before a normal reply could be produced")
 
 
+@dataclass(kw_only=True)
 class _NativeRoleLLMRuntime(LLMRuntime):
-    """Retain the existing LLM facade while joining its native local owner."""
+    """Retain the LLM facade with the selected role's native data owners."""
+
+    effort_resolver: Callable[[EffortSettingInput], EffortSettingDecision]
+
+    def _effective_thinking_level(
+        self, endpoint: LLMEndpointModel | LLMEndpointSpec | None, *, persist: bool = True,
+    ) -> str | None:
+        if endpoint is None:
+            return None
+        spec = LLMEndpointSpec.from_value(endpoint)
+        settings = cast(NativeRoleSettingsSnapshot, self.settings_repository)
+
+        def resolve() -> str | None:
+            persisted = str(settings.get_think_level(spec.endpoint_id) or "").strip().lower()
+            code, effective, needs_persistence = self.effort_resolver(
+                (spec.thinking_levels_blob, None, persisted, spec.default_thinking_level),
+            )
+            if code != 0:
+                raise ValueError(f"endpoint {spec.endpoint_id} declares unsupported thinking levels")
+            if persist and needs_persistence and effective is not None:
+                settings.set_think_level(spec.endpoint_id, effective)
+            return effective
+
+        if not persist:
+            return resolve()
+        with settings.selection_transaction():
+            return resolve()
 
     def close(self) -> None:
         super().close()
@@ -262,6 +293,7 @@ def build_role_llm(
             selected_settings = native_role_model.local_settings(role_model_capture)
             try:
                 llm_runtime = _NativeRoleLLMRuntime(
+                    effort_resolver=native_role_model.resolve_effort_setting,
                     endpoint_resolver=endpoint_resolver,
                     settings_repository=selected_settings,  # type: ignore[arg-type]
                     endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id,

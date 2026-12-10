@@ -17348,3 +17348,25 @@ This completes the selected role's semantic receipt envelope owners,
 not the Python LLMRuntime retirement or the independent complete Resident
 execution composition. No production activation, real provider traffic
 or push.
+
+### Selected role effective effort resolves through shared Native Model policy
+
+The actual selected role now cold-binds the existing versioned
+`resolve_effort_setting` Portal operation rather than resolving its
+persisted/default thinking level through the portable LLMRuntime method.
+The immutable role declaration is passed as a typed value; normalization
+and receipt conversion remain at the existing facade. Any necessary
+correction is committed within the role-local native settings transaction
+(including nested rollback), not to the shared host database. The provider
+image and Manager retain their existing authority over actual request policy.
+No new transport, dispatch path or permission is introduced.
+
+30 selected role data, semantic receipt and local semantic Broker regressions
+passed, including an independent portable effort oracle and a prohibition of
+the portable effective-effort implementation on the selected role. Domain
+mypy (144 files), formal inventory and 22 architecture cases passed. The
+dynamic-access gate still fails on existing unrelated declarations;
+the complete AST inventory was compared before/after these changes and is
+identical to abd36029. No new state machine or native image changes.
+The full source gate still identifies 18 legacy sites; no Resident cutover,
+production activation or push.

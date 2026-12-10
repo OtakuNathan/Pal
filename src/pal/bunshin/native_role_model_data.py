@@ -13,6 +13,7 @@ from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_ro
 from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
+from pal.llm.native_model_service import EffortSettingInput, EffortSettingDecision
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, NativeEndpointCatalogError, NativeLLMEndpointRepository, _JSON_COLUMNS
 from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsReceipt
 from pal.llm.repository import (
@@ -33,6 +34,8 @@ class _Reader(Protocol):
 
 class _Module(Protocol):
     ROLE_MODEL_READ_ENABLED: int
+    MODEL_EFFORT_SETTINGS_OWNER_ENABLED: int
+    def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def RoleModelRead(self, version: int, path: str) -> _Reader: ...
 
 
@@ -117,6 +120,10 @@ class NativeRoleModelData:
         native = cast(_Module, module)
         factory = bind_native_factory(lambda: ((native.ROLE_MODEL_READ_ENABLED,), native.RoleModelRead),
                                       (1,), "native role model configuration contract unavailable")
+        self.resolve_effort_setting = bind_native_factory(
+            lambda: ((native.MODEL_EFFORT_SETTINGS_OWNER_ENABLED,), native.resolve_effort_setting),
+            (1,), "native role model effort contract unavailable",
+        )
         self._settings_factory = bind_role_settings(module)
         self.receipt_guard_factory = bind_native_semantic_receipt_factory(module)
         self.auxiliary_guard_factory = bind_native_semantic_auxiliary_factory(module)
