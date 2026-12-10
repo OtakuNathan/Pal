@@ -19,7 +19,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
   using Input = ::pal::native_v1::model::HostBindingPolicyQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {
     namespace ir = ::pal::native_v1::ir;
-    if(!PyTuple_CheckExact(value) || (PyTuple_GET_SIZE(value) != 11 && PyTuple_GET_SIZE(value) != 13)) return {};
+    if(!PyTuple_CheckExact(value) || (PyTuple_GET_SIZE(value) != 11 && PyTuple_GET_SIZE(value) != 13 && PyTuple_GET_SIZE(value) != 14)) return {};
     auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
     std::array<std::string, 6> strings;
     for(int n = 0; n < 6; ++n) {
@@ -34,16 +34,35 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
     if(!minimum || !threshold || !auth || !transport || !window || !std::holds_alternative<ir::Json>(parsed)) return {};
     bool strict = false;
     std::string credential;
-    if(PyTuple_GET_SIZE(value) == 13) {
+    if(PyTuple_GET_SIZE(value) >= 13) {
       auto* flag = item(11);
       auto ref = converter<std::string>::from(ctx, item(12));
       if(!PyBool_Check(flag) || !ref) return {};
       strict = flag == Py_True;
       credential = std::move(*ref);
     }
-    return Input{std::move(strings[0]),
+    Input result{std::move(strings[0]),
                  {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(std::get<ir::Json>(parsed)), *minimum,
                   *threshold, std::move(*auth), std::move(*transport), *window, strict, std::move(credential)}};
+    if(PyTuple_GET_SIZE(value) == 14) {
+      auto* cold = item(13);
+      if(!strict || !PyTuple_CheckExact(cold) || PyTuple_GET_SIZE(cold) != 5 || !PyTuple_CheckExact(PyTuple_GET_ITEM(cold, 1)) ||
+         !PyBool_Check(PyTuple_GET_ITEM(cold, 2)) || !PyBool_Check(PyTuple_GET_ITEM(cold, 3)))
+        return {};
+      auto origin = converter<std::string>::from(ctx, PyTuple_GET_ITEM(cold, 0));
+      auto attempts = history_py_detail::integer(PyTuple_GET_ITEM(cold, 4));
+      if(!origin || !attempts || !*attempts) return {};
+      std::vector<std::string> levels;
+      auto* raw_levels = PyTuple_GET_ITEM(cold, 1);
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw_levels); ++i) {
+        auto level = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw_levels, i));
+        if(!level) return {};
+        levels.push_back(std::move(*level));
+      }
+      result.query.cold = ::pal::native_v1::model::ColdBindingRequest{std::move(*origin), std::move(levels), PyTuple_GET_ITEM(cold, 2) == Py_True,
+                                                                      PyTuple_GET_ITEM(cold, 3) == Py_True, *attempts};
+    }
+    return result;
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyReply> {
@@ -76,8 +95,16 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindi
                        history_py_detail::checked(
                            Py_BuildValue("(NN)", converter<std::string>::to(ctx, std::move(entry.first)), catalog_py_detail::strings_to(ctx, entry.second))));
     }
-    return history_py_detail::checked(Py_BuildValue("(NNNN)", converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
-                                                    allowed.release(), append.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+    PyObject* replay = Py_NewRef(Py_None);
+    if(value.value.cold) {
+      auto& cold = *value.value.cold;
+      Py_DECREF(replay);
+      replay = history_py_detail::checked(Py_BuildValue("(NNN)", converter<std::string>::to(ctx, std::move(cold.base_url)),
+                                                        converter<std::string>::to(ctx, std::move(cold.access_profile)),
+                                                        converter<std::string>::to(ctx, std::move(cold.replay_family))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(NNNNN)", converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
+                                                    allowed.release(), append.release(), converter<std::string>::to(ctx, std::move(value.diagnostic)), replay));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {

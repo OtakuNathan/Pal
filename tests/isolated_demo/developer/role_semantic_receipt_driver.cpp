@@ -4,6 +4,7 @@
 #include "role_replay_proof.hpp"
 #include "role_model_identity.hpp"
 #include "role_endpoint_admission.hpp"
+#include "replay_catalogue.hpp"
 #include "role_request_admission.hpp"
 #include "role_semantic_metadata.hpp"
 #include <cassert>
@@ -157,4 +158,25 @@ int main() {
   assert(rpc::successor(static_cast<unsigned>(RO::compact_transaction)) == RC::ok);
   assert(rpc::successor(static_cast<unsigned>(RO::generate)) == RC::successor);
   assert(rpc::timeout({true, 3900.}) == RC::ok && rpc::timeout({true, 3900.1}) == RC::timeout);
+  namespace replay_view = pal::native_v1::model::replay_catalogue;
+  replay_view::Row first{"a",
+                         "one",
+                         "shape",
+                         std::string(64, 'a'),
+                         "image",
+                         "https://example.invalid/v1",
+                         "api_key_ref",
+                         "key",
+                         "",
+                         "family",
+                         {},
+                         {{"former", std::string(64, 'a')}, {"current", std::string(64, 'a')}}};
+  replay_view::Row second{"b", "two", "shape", std::string(64, 'b'), "image", "https://example.invalid/v1///", "api_key_ref", "key", "", "family"};
+  replay_view::Row current{"current", "three", "shape", std::string(64, 'c'), "image", "https://example.invalid/v1", "api_key_ref", "other", "", "family"};
+  auto catalogue = replay_view::compile({true, {first, second, current}});
+  assert(catalogue.code == replay_view::Code::ok && catalogue.selections.size() == 3);
+  assert(catalogue.selections[0].bindings.size() == 3 && catalogue.selections[0].bindings[1].endpoint == "b" &&
+         catalogue.selections[0].bindings[2].endpoint == "former" && catalogue.selections[0].aliases.size() == 1);
+  assert(catalogue.selections[2].bindings.size() == 1);
+  assert(replay_view::compile({true, {first, first}}).code == replay_view::Code::invalid);
 }

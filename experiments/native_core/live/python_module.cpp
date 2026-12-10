@@ -72,6 +72,7 @@
 #include "../model/role_replay_proof.hpp"
 #include "../model/role_model_identity.hpp"
 #include "../model/role_endpoint_admission.hpp"
+#include "../model/replay_catalogue.hpp"
 #include "../model/role_request_admission.hpp"
 #include "../model/role_semantic_metadata.hpp"
 #endif
@@ -1108,6 +1109,7 @@ namespace portal::pal_live {
 #include "role_model_identity_converters.hpp"
 #include "route_origin_converters.hpp"
 #include "role_endpoint_admission_converters.hpp"
+#include "replay_catalogue_converters.hpp"
 #include "role_request_admission_converters.hpp"
 #include "role_semantic_metadata_converters.hpp"
 #include "model_usage_converters.hpp"
@@ -1758,6 +1760,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_compile_role_endpoint_fingerprint(*state->context, module, ::pal::native_v1::model::role_model_identity::fingerprint);
     portal::export_compile_role_session_scope(*state->context, module, ::pal::native_v1::model::role_model_identity::scope);
     portal::export_compile_model_route_origin(*state->context, module, ::pal::native_v1::model::route_origin::compile);
+    portal::export_compile_model_replay_catalogue(*state->context, module, ::pal::native_v1::model::replay_catalogue::compile);
     portal::export_select_role_endpoint_assignment(*state->context, module, ::pal::native_v1::model::role_endpoint_admission::select);
     portal::export_verify_role_endpoint_assignment(*state->context, module, ::pal::native_v1::model::role_endpoint_admission::verify);
     portal::export_verify_role_request_envelope(*state->context, module, ::pal::native_v1::model::role_request_admission::envelope);
@@ -1773,6 +1776,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_replay_proof_version = ::pal::native_v1::model::role_replay_proof::contract_version;
     constexpr int role_identity_version = ::pal::native_v1::model::role_model_identity::contract_version;
     constexpr int route_origin_version = ::pal::native_v1::model::route_origin::contract_version;
+    constexpr int replay_catalogue_version = ::pal::native_v1::model::replay_catalogue::contract_version;
     constexpr int role_endpoint_admission_version = ::pal::native_v1::model::role_endpoint_admission::contract_version;
     constexpr int role_request_admission_version = ::pal::native_v1::model::role_request_admission::contract_version;
     constexpr int role_metadata_version = ::pal::native_v1::model::role_metadata::contract_version;
@@ -1800,6 +1804,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_replay_proof_version = 0;
     constexpr int role_identity_version = 0;
     constexpr int route_origin_version = 0;
+    constexpr int replay_catalogue_version = 0;
     constexpr int role_endpoint_admission_version = 0;
     constexpr int role_request_admission_version = 0;
     constexpr int role_metadata_version = 0;
@@ -1930,6 +1935,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "ROLE_REPLAY_PROOF_ENABLED", role_replay_proof_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_IDENTITY_ENABLED", role_identity_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROUTE_ORIGIN_ENABLED", route_origin_version) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED", replay_catalogue_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_ENDPOINT_ADMISSION_ENABLED", role_endpoint_admission_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_REQUEST_ADMISSION_ENABLED", role_request_admission_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_METADATA_ENABLED", role_metadata_version) != 0 ||
@@ -1940,7 +1946,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_CACHE_LIFETIME_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_TYPED_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_TYPED_BINDING_POLICY_ENABLED", model_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SWITCH_ASSESSMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SETTINGS_STORE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SETTINGS_SNAPSHOT_ENABLED", model_enabled) != 0 ||

@@ -36,6 +36,7 @@ from pal.llm.native_model_invocation import _failure as native_failure_exception
 from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortBatchPort, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+from pal.llm.native_replay_catalogue import NativeReplayCatalogueView
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -320,6 +321,7 @@ class LLMRuntime:
     cache_profile_generation: int = field(default=1, init=False)
     model_hooks: ModelHookRegistry = field(init=False)
     model_adapters: dict[str, BoundModelAdapter] = field(default_factory=dict, init=False)
+    _native_replay_view: NativeReplayCatalogueView | None = field(default=None, init=False, repr=False)
     _usage_boundaries: dict[tuple, UsageBoundary] = field(default_factory=dict, init=False, repr=False)
     _native_boundary_configs: dict[str, _NativeBoundaryConfiguration] = field(default_factory=dict, init=False, repr=False)
     _native_token_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
@@ -366,6 +368,7 @@ class LLMRuntime:
             )
         self.model_adapters = self._bind_model_adapters(self.endpoint_resolver.endpoints,
                                                       self.model_hooks, self.provider_response_hooks)
+        self._native_replay_view = self._compile_replay_view(self.endpoint_resolver.endpoints, self.model_adapters)
         if isinstance(self.endpoint_invoker, ModelAdapterInvokerPort):
             self.endpoint_invoker.configure_model_hooks(self.model_hooks)
         managed = self._managed_invoker()
@@ -395,12 +398,13 @@ class LLMRuntime:
             if host is None:
                 raise RuntimeError("native endpoint configuration service unavailable")
             receipt = host.configure_catalog(0, self._native_catalog_facts(
-                self.endpoint_resolver.endpoints, self.model_adapters, self.model_hooks, self.provider_response_hooks))
+                self.endpoint_resolver.endpoints, self.model_adapters, self.model_hooks, self.provider_response_hooks, replay_view=self._native_replay_view))
             self._require_catalog_receipt(receipt)
             self.cache_profile_generation = receipt.generation
         self.refresh_runtime_settings()
 
-    def _native_catalog_facts(self, endpoints, adapters, models, responses) -> tuple[CatalogEndpointFacts, ...]:
+    def _native_catalog_facts(self, endpoints, adapters, models, responses, *,
+                              replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogEndpointFacts, ...]:
         from pal.llm.cache_reminder import reminder_binding
         from pal.shared.json_values import thaw_json
         invoker = self.endpoint_invoker
@@ -408,6 +412,9 @@ class LLMRuntime:
         host = invoker.native_model_host
         if host is None:
             raise RuntimeError("native endpoint configuration service unavailable")
+        replay_view = replay_view or self._compile_replay_view(endpoints, adapters)
+        if replay_view is None:
+            raise LLMTransportError("native model replay catalogue unavailable")
         rows = []
         for endpoint in endpoints:
             stub = _is_stub_endpoint(endpoint)
@@ -424,11 +431,10 @@ class LLMRuntime:
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
                 allowed = policy.effort_allowed_levels
-            bindings = compatible_replay_bindings(endpoint, endpoints, route_identity=self.route_identity)
+            _, native_bindings, aliases = replay_view.selection(endpoint)
+            bindings = [list(item) for item in native_bindings]
             origin = self.route_identity(endpoint)
             levels = tuple(endpoint.thinking_levels_blob or ())
-            aliases = tuple(alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
-                            if fingerprint == origin)
             replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
                              tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
             rules = (min(endpoint.max_output_tokens or 0, (1 << 64) - 1),
@@ -498,12 +504,36 @@ class LLMRuntime:
         for endpoint in endpoints:
             binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False, observe_replay=True)
             if binding.adapter is None:
                 raise LLMTransportError("native endpoint omitted its model identity")
             result[endpoint.endpoint_id] = replace(binding.adapter, compaction_strategy=policy.route.compact,
-                                                   input_counter=policy.route.counter, native_route=policy.route)
+                                                   input_counter=policy.route.counter, native_route=policy.route, native_replay=policy.replay_assembly)
         return result
+
+    def _compile_replay_view(self, endpoints, adapters) -> NativeReplayCatalogueView | None:
+        if not self._native_model_required():
+            return None
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMTransportError("native model replay catalogue owner unavailable")
+        entries = []
+        for endpoint in endpoints:
+            adapter = adapters[endpoint.endpoint_id]
+            if adapter.native_replay is None:
+                raise LLMTransportError("native endpoint omitted its replay assembly identity")
+            entries.append((LLMEndpointSpec.from_value(endpoint), adapter.native_replay))
+        return host.replay_catalogue.compile(tuple(entries), self.route_identity)
+
+    def _replay_bindings(self, endpoint) -> list[list[str]]:
+        if not self._native_model_required():
+            return compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        view = self._native_replay_view
+        if view is None:
+            raise LLMRequestPreparationError("native model replay catalogue unavailable")
+        return view.bindings(endpoint)
 
     def _native_route(self, endpoint) -> NativeRoutePolicy | None:
         if not self._native_model_required():
@@ -1267,7 +1297,7 @@ class LLMRuntime:
         )
         if isinstance(selection, Mapping):
             capabilities["prompt_cache"] = thaw_json(dict(selection))
-        capabilities[REPLAY_BINDINGS_KEY] = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        capabilities[REPLAY_BINDINGS_KEY] = self._replay_bindings(endpoint)
         return capabilities
 
     def _endpoint_identity_fields(self, endpoint: LLMEndpointModel, *,
@@ -1290,7 +1320,7 @@ class LLMRuntime:
             "base_url": str(endpoint.base_url or ""),
             "auth_kind": str(endpoint.auth_kind),
             "credential_ref": str(endpoint.credential_ref or ""),
-            "replay_compatible_bindings": (compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+            "replay_compatible_bindings": (self._replay_bindings(endpoint)
                                            if replay_bindings is None else replay_bindings),
             "context_window": int(getattr(endpoint, "context_window", 0) or 0),
             "max_output_tokens": int(getattr(endpoint, "max_output_tokens", 0) or 0),
@@ -1337,7 +1367,7 @@ class LLMRuntime:
             return self._endpoint_config_digest(endpoint)
         adapter_identity = self.model_adapters[endpoint.endpoint_id].identity
         bindings = tuple((shape, ep, model) for shape, ep, model in
-                         compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity))
+                         self._replay_bindings(endpoint))
         exact_facts = type(adapter_identity) is str and all(type(field) is str for row in bindings for field in row)
         if not exact_facts:
             self._native_boundary_configs.pop(endpoint.endpoint_id, None)
@@ -1553,14 +1583,16 @@ class LLMRuntime:
         responses = ProviderResponseHookRegistry.load(runtime_root, defaults=self._response_hook_defaults, native_only=True)
         candidate = self.endpoint_resolver.candidate()
         adapters = self._bind_model_adapters(candidate, models, responses)
+        replay_view = self._compile_replay_view(candidate, adapters)
         receipt = host.configure_catalog(self.cache_profile_generation,
-                                         self._native_catalog_facts(candidate, adapters, models, responses))
+                                         self._native_catalog_facts(candidate, adapters, models, responses, replay_view=replay_view))
         if receipt.keepalive_cleared:
             invoker.discard_native_keepalive_observation()
         self._require_catalog_receipt(receipt)
         self.endpoint_resolver.publish(candidate)
         self.model_hooks = models
         self.model_adapters = adapters
+        self._native_replay_view = replay_view
         self.provider_response_hooks = responses
         self.cache_profile_generation = receipt.generation
         self._native_token_counts.clear()
@@ -1606,12 +1638,14 @@ class LLMRuntime:
                for ep in candidate):
             raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
         adapters = self._bind_model_adapters(candidate, model_hooks, response_hooks)
+        replay_view = self._compile_replay_view(candidate, adapters)
         self.endpoint_resolver.publish(candidate)
         refresh_settings = getattr(self.settings_repository, "refresh", None)
         if callable(refresh_settings):
             refresh_settings()
         self.model_hooks = model_hooks
         self.model_adapters = adapters
+        self._native_replay_view = replay_view
         self._native_token_counts.clear()
         self._usage_boundaries.clear()
         self._native_boundary_configs.clear()
@@ -2297,7 +2331,7 @@ class LLMRuntime:
                 **({"_pal_native_direct_projection": True}
                    if self._native_direct_for(endpoint) else {}),
             },
-            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity),
+            "replay_compatible_bindings": self._replay_bindings(endpoint),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
         }
@@ -3722,7 +3756,7 @@ class LLMRuntime:
             host = switch_advice_host or invoker.native_model_host
             if host is None:
                 raise LLMRequestPreparationError("native catalogue request owner unavailable")
-            replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+            replay_bindings = self._replay_bindings(endpoint)
             authored = replace(hooked, model_hint=endpoint.model_id, metadata={
                 **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
             })
@@ -3739,7 +3773,7 @@ class LLMRuntime:
                 generation_call=generation_call))
         policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
                                                  authorized_output_ceiling=authorized_output_ceiling)
-        replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        replay_bindings = self._replay_bindings(endpoint)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
@@ -4050,7 +4084,7 @@ class LLMRuntime:
     def _native_route_request(self, endpoint, request: LLMRequestIR | None) -> LLMRequestIR | None:
         if request is None or REPLAY_BINDINGS_KEY in request.metadata:
             return request
-        bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        bindings = self._replay_bindings(endpoint)
         return replace(request, metadata={**request.metadata, REPLAY_BINDINGS_KEY: bindings})
 
     def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None, *, allow_marker_generation: bool = True) -> bool:
@@ -4149,7 +4183,7 @@ class LLMRuntime:
         if (selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != identity
                 or thaw_json(selection["policy"]) != thaw_json(compiled.metadata.get("cache_policy_selection"))):
             return None
-        bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        bindings = self._replay_bindings(endpoint)
         if bindings != thaw_json(compiled.metadata.get(REPLAY_BINDINGS_KEY, ())):
             return None
         policy = original.policy

@@ -17878,3 +17878,36 @@ Evidence: build/native-resident-cutover-direct/model-route-origin-evidence/.
 
 The full independent Resident and Python Model service facade are
 not yet retired; no activation or push.
+
+### Shared Native model replay compatibility catalogue
+
+The strict selected Model runtime (including selected Manager) and the
+independent C++ persisted endpoint compiler now share the same native
+replay compatibility value compiler. A read-only cold SO binding observation
+returns the image's declared replay family, resolved URL and access profile.
+Exact origin/assembly remains valid; peer families require matching shape,
+normalized URL, auth/credential/access and declared image replay contract.
+An image without a cold declaration permits exact identity only. Alias
+admission requires matching origin and gives current endpoint identifiers
+precedence. Strict catalogue publication retains a sealed compatibility
+view, used by generation, switch, metadata and cache projections without
+re-running the portable compatibility heuristic. Failed candidate refresh
+preserves the published view. Selected Role without local model service
+retains portable hints only, not local replay authority or provider access.
+
+The complete Portal image and independent Host driver built. The direct
+exception-disabled semantic receipt CTest passed; Memcheck reported zero
+bytes at exit and zero errors. An initial focused run exposed the missing
+explicit cold descriptor observation; the binding query now includes it
+and the complete focused rerun passed: 426 tests, including the real mounted
+SO family, alias precedence, distinct credential, immutable publication and
+selected Manager with portable lookup forbidden. Another 76 standalone
+endpoint inventory/catalogue parity, native selection and configuration
+tests passed. 22 architecture tests, domain mypy (144 files), scoped replay
+facade mypy and formal inventory passed. No new state topology, external
+provider traffic, tool execution change, runtime activation or push.
+Evidence: build/native-resident-cutover-direct/model-replay-catalogue-evidence/.
+
+Selected Python Model service composition is not fully retired. The 18
+independent Resident legacy construction/effect gate sites are not removed
+by this change; standalone production admission remains gated.

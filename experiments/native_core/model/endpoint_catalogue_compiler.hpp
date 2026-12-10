@@ -1,26 +1,10 @@
 #pragma once
 #include "endpoint_policy_inventory.hpp"
+#include "replay_catalogue.hpp"
 #include <set>
 
 namespace pal::native_v1::model {
 namespace endpoint_catalogue {
-inline std::string untail(std::string value) {
-  while(value.ends_with('/')) value.pop_back();
-  return value;
-}
-inline bool compatible(HostEndpointPolicyRecord const& source, HostEndpointPolicyRecord const& target) {
-  if(source.replay_origin == target.replay_origin && source.assembly.identity == target.assembly.identity) return true;
-  auto const& a = source.declaration;
-  auto const& b = target.declaration;
-  auto const& p = *source.policy.value.cold;
-  auto const& q = *target.policy.value.cold;
-  // The family is authored by each real image. The host only checks the
-  // same service/access boundary and exact declared replay contract.
-  return !p.replay_family.empty() && p.replay_family == q.replay_family && a.persisted.wire_shape == b.persisted.wire_shape &&
-         untail(p.base_url) == untail(q.base_url) && a.persisted.auth_kind == b.persisted.auth_kind &&
-         a.persisted.credential_ref == b.persisted.credential_ref && p.access_profile == q.access_profile && bool(a.image) == bool(b.image) &&
-         (!a.image || a.image->replay_contract == b.image->replay_contract);
-}
 inline ir::Json decimal(std::optional<std::int64_t> value) { return value ? ir::Json(std::to_string(*value)) : ir::Json(nullptr); }
 inline ir::Json upper_decimal(std::uint64_t value) { return value ? ir::Json(std::to_string(value)) : ir::Json(nullptr); }
 inline std::optional<std::string> presentation_document(std::string source) {
@@ -41,34 +25,48 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
   if(!inventory) return inventory;
   HostCatalogUpdate result{expected, {}, true};
   result.endpoints.reserve(inventory.rows.size());
-  std::set<std::string, std::less<>> current;
-  for(auto const& record : inventory.rows)
-    if(!record.policy.value.cold || !current.insert(record.declaration.persisted.endpoint_id).second)
-      return endpoint_policy::refuse(HostEndpointPolicyCode::policy, record.declaration.persisted.endpoint_id, "incomplete native policy inventory");
+  replay_catalogue::Input replay_input;
+  replay_input.rows.reserve(inventory.rows.size());
   for(auto const& record : inventory.rows) {
+    auto const& declaration = record.declaration;
+    auto const& row = declaration.persisted;
+    if(!record.policy.value.cold) return endpoint_policy::refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "incomplete native policy inventory");
+    auto const& cold = *record.policy.value.cold;
+    replay_catalogue::Row facts{row.endpoint_id,
+                                row.model_id,
+                                row.wire_shape,
+                                record.replay_origin,
+                                record.assembly.identity,
+                                cold.base_url,
+                                row.auth_kind,
+                                row.credential_ref,
+                                cold.access_profile,
+                                cold.replay_family,
+                                declaration.image ? std::optional<std::string>(declaration.image->replay_contract) : std::nullopt};
+    if(auto former = declaration.request_capabilities.find("replay_endpoint_aliases"); former != declaration.request_capabilities.end())
+      for(auto it = former->begin(); it != former->end(); ++it) facts.aliases.emplace_back(it.key(), it->get<std::string>());
+    replay_input.rows.push_back(std::move(facts));
+  }
+  auto replay_view = replay_catalogue::compile(std::move(replay_input));
+  if(replay_view.code != replay_catalogue::Code::ok || replay_view.selections.size() != inventory.rows.size())
+    return endpoint_policy::refuse(HostEndpointPolicyCode::policy, {}, "incomplete native replay catalogue");
+  for(std::size_t i = 0; i < inventory.rows.size(); ++i) {
+    auto const& record = inventory.rows[i];
     auto const& declaration = record.declaration;
     auto const& row = declaration.persisted;
     auto const& policy = record.policy.value;
     auto const& cold = *policy.cold;
     auto const& route = policy.route;
     auto const& caps = declaration.request_capabilities;
+    auto selected = std::move(replay_view.selections[i]);
     std::vector<replay::Binding> ordered;
     std::set<replay::Binding> accepted;
-    std::set<std::string, std::less<>> aliases;
-    for(auto const& source : inventory.rows) {
-      if(!compatible(source, record)) continue;
-      auto const& original = source.declaration.persisted;
-      replay::Binding binding{original.wire_shape, original.endpoint_id, original.model_id};
-      if(accepted.insert(binding).second) ordered.push_back(std::move(binding));
+    for(auto& binding : selected.bindings) {
+      replay::Binding converted{std::move(binding.shape), std::move(binding.endpoint), std::move(binding.model)};
+      accepted.insert(converted);
+      ordered.push_back(std::move(converted));
     }
-    if(auto former = caps.find("replay_endpoint_aliases"); former != caps.end()) {
-      for(auto it = former->begin(); it != former->end(); ++it) {
-        if(*it != record.replay_origin || current.contains(it.key())) continue;
-        replay::Binding binding{row.wire_shape, it.key(), row.model_id};
-        if(accepted.insert(binding).second) ordered.push_back(std::move(binding));
-        aliases.insert(it.key());
-      }
-    }
+    auto aliases = std::move(selected.aliases);
     auto stamp = digest(record.configuration_digest, ordered, aliases);
     auto document = presentation_document(row.capabilities_blob);
     if(!stamp || !document) return endpoint_policy::refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native catalogue source stamp unavailable");

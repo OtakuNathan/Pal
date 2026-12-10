@@ -1903,3 +1903,26 @@ a keep-alive/Compact authorization. The separate economic keep-alive
 owner remains authoritative for paid actions. Scheduling, physical
 notice/card delivery and retirement belong to the installed Native
 Reminder owner, separate from this Model lane projection.
+
+### Shared replay compatibility catalogue (Portal replay view 1)
+
+The persisted standalone endpoint compiler and the strict selected Model
+service use one native value compiler for replay compatibility. A cold
+read-only binding observation obtains the resolved URL, access profile and
+replay family from the actual mounted image; an image without a declared
+cold replay plan gets exact-origin/assembly compatibility only. Matching
+families additionally require the exact shape, normalized URL, auth,
+credential reference, access profile and declared image replay contract.
+Former endpoint aliases require the current origin digest and cannot shadow
+an actual current endpoint. Duplicate endpoint/alias identities are explicit
+refusals.
+
+The selected service compiles the immutable compatibility view when composing
+or refreshing the catalogue, and publishes it only with an accepted catalogue
+receipt. Subsequent request, switch, metadata and cache projections consume
+that view, not a second provider-family heuristic. The typed binding policy
+Portal receipt is version 2: it includes the optional cold SO descriptor.
+The replay view contract is version 1. The selected Role without a local
+model host keeps portable metadata hints; it does not acquire local replay
+or provider authority. Manager admission remains authoritative. Legacy
+Python comparison stays independent for parity, not strict-path fallback.

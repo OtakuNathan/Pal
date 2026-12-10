@@ -19,6 +19,7 @@ from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.llm.native_route_identity import NativeRouteIdentity
+from pal.llm.native_replay_catalogue import NativeReplayCatalogueCompiler, ReplayAssemblyFacts
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
 from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, CacheConfigurationCommand, CacheConfigurationReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
@@ -1242,14 +1243,16 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str] | tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str, int]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
+ColdBindingValue = tuple[str, tuple[str, ...], bool, bool, int]
 BindingPolicyCommand = (tuple[str, str, str, str, str, str, int, int, str, str, int]
-                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str])
+                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str]
+                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str, ColdBindingValue])
 BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
-TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str]
-BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool]
+TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str, tuple[str, str, str] | None]
+BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool, ColdBindingValue | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1284,6 +1287,7 @@ class NativeBindingPolicy:
     route: NativeRoutePolicy
     effort_append_from: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     effort_allowed_levels: tuple[str, ...] | None = None
+    replay_assembly: ReplayAssemblyFacts | None = None
 
     @property
     def supports_effort_updates(self) -> bool:
@@ -1559,6 +1563,8 @@ class NativeModelModule(Protocol):
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     MODEL_ROUTE_ORIGIN_ENABLED: int
+    MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED: int
+    MODEL_TYPED_BINDING_POLICY_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
@@ -1653,6 +1659,8 @@ class NativeModelDataContract:
     catalogue_reminder: bool
     catalogue_metadata: bool
     route_identity: NativeRouteIdentity | None
+    typed_binding_policy: bool
+    replay_catalogue: NativeReplayCatalogueCompiler | None
 
     @classmethod
     def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
@@ -1685,7 +1693,9 @@ class NativeModelDataContract:
                    catalogue_cache_snapshot=declared(lambda: native.MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED, 1, "catalogue_cache_snapshot"),
                    catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
                    catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
-                   route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None)
+                   route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None,
+                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 2, "typed_binding_policy"),
+                   replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -1739,6 +1749,9 @@ class NativeModelHost:
         if contract.route_identity is None:
             raise RuntimeError("native model route origin unavailable")
         self.route_identity = contract.route_identity
+        if contract.replay_catalogue is None or not contract.typed_binding_policy:
+            raise RuntimeError("native model replay catalogue unavailable")
+        self.replay_catalogue = contract.replay_catalogue
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -1977,7 +1990,7 @@ class NativeModelHost:
             self.owns_switch_assessment = False
         try:
             self.owns_binding_policy = (binding_module.MODEL_BINDING_POLICY_ENABLED == 1
-                                        and getattr(binding_module, "MODEL_TYPED_BINDING_POLICY_ENABLED", 0) == 1)
+                                        and contract.typed_binding_policy)
         except AttributeError:
             self.owns_binding_policy = False
         try:
@@ -2714,9 +2727,13 @@ class NativeModelHost:
     def _binding_policy_command(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
                                 capabilities: Mapping[str, Any], minimum: int, threshold: int,
                                 auth: str, transport: str, context_window: int,
-                                strict_endpoint: bool = False, credential_ref: str = "") -> BindingPolicyCommand:
+                                strict_endpoint: bool = False, credential_ref: str = "", cold: ColdBindingValue | None = None) -> BindingPolicyCommand:
         base = (str(self._image(assembly)), provider, model, shape, url,
                 self._policy_json(capabilities), minimum, threshold, auth, transport, context_window)
+        if cold is not None:
+            if not strict_endpoint:
+                raise ValueError("cold replay observation requires a strict model binding")
+            return (*base, True, credential_ref, cold)
         return (*base, True, credential_ref) if strict_endpoint else base
 
     def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
@@ -2733,7 +2750,7 @@ class NativeModelHost:
 
     def bound_binding_policy(self, spec: LLMEndpointSpec, assembly: str, *,
                              selection: Mapping[str, Any] | None, minimum: int, threshold: int,
-                             strict_endpoint: bool = False) -> NativeBindingPolicy:
+                             strict_endpoint: bool = False, observe_replay: bool = False) -> NativeBindingPolicy:
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
         if type(spec) is not LLMEndpointSpec or not spec._validated:
@@ -2743,7 +2760,9 @@ class NativeModelHost:
         # warm lookup. An overlay is compared by canonical bytes, never by
         # its mutable Python identity.
         overlay = self._policy_json(selection) if selection is not None else None
-        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint)
+        cold: ColdBindingValue | None = (self.route_identity(spec), spec.thinking_levels_blob, spec.supports_vision,
+                                         self.secret_store_configured, 3) if observe_replay and strict_endpoint else None
+        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint, cold)
         existing = self._bound_binding_commands.get(lookup)
         if existing is not None and existing.spec is spec:
             return self._binding_policy_for_command(existing.command)
@@ -2756,7 +2775,7 @@ class NativeModelHost:
             shape=spec.wire_shape, url=spec.base_url, capabilities=capabilities,
             minimum=minimum, threshold=threshold, auth=spec.auth_kind,
             transport=spec.transport, context_window=spec.context_window or 0, strict_endpoint=strict_endpoint,
-            credential_ref=spec.credential_ref)
+            credential_ref=spec.credential_ref, cold=cold)
         value = self._binding_policy_for_command(command)
         # One authoritative DTO cache; this second map retains only the
         # precomputed command key, not another policy implementation.
@@ -2771,7 +2790,7 @@ class NativeModelHost:
         cached = self._binding_policies.get(key)
         if cached is not None:
             return cached
-        raw, allowed, append, descriptor_error = self._require().typed_binding_policy(key)
+        raw, allowed, append, descriptor_error, replay = self._require().typed_binding_policy(key)
         code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = raw
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
@@ -2786,11 +2805,14 @@ class NativeModelHost:
             raise LLMTransportError("invalid native model endpoint policy receipt")
         append_from = freeze_json_mapping(dict(append))
         counter, compact, physical_window, max_input, standard_input = route
+        # An image without a cold replay descriptor declares no family.
+        # Retain exact assembly identity only, never infer peer permission.
+        replay_facts = ReplayAssemblyFacts(key[0], *(replay or ("", "", "")))
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
                                     marker, economic, freeze_json_mapping(wire),
                                     NativeRoutePolicy(WireShape(counter) if counter else None, compact,
                                                       physical_window, max_input or None, standard_input or None),
-                                    append_from, allowed)
+                                    append_from, allowed, replay_facts)
         if len(self._binding_policies) >= 256:
             self._binding_policies.clear()
         self._binding_policies[key] = value

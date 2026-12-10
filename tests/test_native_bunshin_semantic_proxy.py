@@ -833,6 +833,7 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
             patch.setattr("pal.bunshin.llm_output_budget._optional_positive_int", forbidden)
             patch.setattr("pal.llm.replay_compatibility.historical_endpoint_id", forbidden)
             patch.setattr("pal.llm.replay_compatibility.native_origin", forbidden)
+            patch.setattr("pal.llm.runtime.compatible_replay_bindings", forbidden)
             for name in ("lookup", "output_limit", "output_budget"):
                 patch.setattr(EndpointResolver, name, forbidden)
             manager = BunshinManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
