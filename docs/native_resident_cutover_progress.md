@@ -18637,3 +18637,14 @@ also succeeded; six additional history and passive restore CTests
 passed (eleven focused tests total). This fixes a data contract
 gap, not the outstanding full production Owner composition gate.
 No activation or push.
+
+Post-change independent legacy oracle: five actual private common
+resident dialogue cases (completion-to-completion handoff,
+completion-to-Responses, completion-to-Anthropic Messages,
+completion-to-Gemini Interactions, and legacy checkpoint migration)
+passed in 45.68s. The pinned legacy process and freshly rebuilt
+native executable use only the loopback synthetic text provider.
+The comparison exercises real compact, model selection, restore
+and subsequent dialogue; it does not establish complete tool
+round or installed production graph acceptance. Evidence:
+build/native-resident-cutover-direct/mixed-seed-evidence/legacy-dialogue.log.
