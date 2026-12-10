@@ -103,6 +103,9 @@ class NativeMemoryProposalSourceGuard:
             raw = json.dumps(dict(source), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         except (TypeError, ValueError):
             return SourceObservation(SourceCode.INVALID_SOURCE, SourceStage.INPUT)
+        return self.observe_json(raw)
+
+    def observe_json(self, raw: str) -> SourceObservation:
         code, stage, sqlite_code, system_code = self._owner.observe(raw)
         return SourceObservation(SourceCode(code), SourceStage(stage), sqlite_code, system_code)
 

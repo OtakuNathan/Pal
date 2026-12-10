@@ -23,6 +23,17 @@ same graph scheduler. Workflow finalization packages the commit recorded for the
 accepted sink with its bound verification reference and queues delivery to Pal.
 Memory candidates follow the existing review path.
 
+For the independent Native resident, the human Review coordinator owns
+authorization and settlement. Only after that authorization and receipt
+reconciliation may it ask the originally bound Bunshin producer for a
+point-in-time source observation using `validate_memory_proposal_source_v1`.
+This local Manager RPC accepts the stored source JSON as an opaque string
+and returns a versioned typed receipt from the cold-bound Native read
+owner. It does not start or discover a Manager, mutate a workflow, or
+authorize a review by itself. Refused, absent, or older producer versions
+cannot fall back to the portable predicate. The explicit portable Manager
+retains its existing boolean RPC for legacy consumers.
+
 New Verifier assignments using `module_verification.v2` submit a verdict and
 batch findings with counterexamples. Execution findings can cite a tool call ID.
 Software PASS requires a successful run of the complete verifier suite on the

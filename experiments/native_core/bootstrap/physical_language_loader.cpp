@@ -192,6 +192,10 @@ public:
     if(!initialize()) return {};
     return ports_->create_review(std::move(module), std::move(selection), index_refresh);
   }
+  std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+    if(!initialize()) return {};
+    return ports_->create_bunshin_review_source(std::move(root));
+  }
   EmbeddingScope create_embedding(std::string root) noexcept override {
     if(!initialize()) return {};
     return ports_->create_embedding(std::move(root));

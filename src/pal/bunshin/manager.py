@@ -43,6 +43,7 @@ from pal.bunshin.web_broker import web_result_to_payload
 from pal.bunshin.contracts import AggregateType
 from pal.bunshin.memory_source import (
     MemoryProposalSourceGuard, NativeMemoryProposalSourceGuard, PortableMemoryProposalSourceGuard,
+    SourceCode, SourceObservation, SourceStage,
 )
 from pal.bunshin.coroutine_runtime import CoroutineRunSemaphore
 from pal.bunshin.dag_scheduling import NodeScheduler
@@ -478,6 +479,18 @@ class BunshinManager:
                     str(params.get("delivery_id") or "")
                 )
             }
+        if method == "validate_memory_proposal_source_v1":
+            # One passive observation of the already-bound local producer.
+            # The old portable Manager cannot satisfy this versioned contract.
+            guard = self.memory_source_guard
+            if not isinstance(guard, NativeMemoryProposalSourceGuard):
+                observed = SourceObservation(SourceCode.INVALID_VERSION, SourceStage.INPUT)
+            elif set(params) != {"source_json"} or not isinstance(params["source_json"], str):
+                observed = SourceObservation(SourceCode.INVALID_SOURCE, SourceStage.INPUT)
+            else:
+                observed = guard.observe_json(params["source_json"])
+            return {"contract": 1, "code": int(observed.code), "stage": int(observed.stage),
+                    "sqlite_code": observed.sqlite_code, "system_code": observed.system_code}
         if workflow_method == "validate_memory_proposal_source":
             return {"valid": self._validate_memory_proposal_source(dict(params.get("source") or {}))}
         if workflow_method == "list_task_delivery_parts":

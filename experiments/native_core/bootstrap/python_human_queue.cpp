@@ -79,6 +79,15 @@ template <> struct py_backend::converter<b::ReviewBindingProof> {
                                  PyTuple_GET_ITEM(row, 4) == Py_True,      std::move(*diagnostic)};
   }
 };
+template <> struct py_backend::converter<b::ReviewSourceReceipt> {
+  static optional<b::ReviewSourceReceipt> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    auto diagnostic = string_value(ctx, PyTuple_GET_ITEM(row, 1));
+    if(!code || !diagnostic || (*code != 0 && *code != 2 && *code != 3)) return {};
+    return b::ReviewSourceReceipt{static_cast<review::FacetCode>(*code), std::move(*diagnostic)};
+  }
+};
 template <> struct py_backend::converter<review::FacetRequest> {
   static PyObject* to(context_t& ctx, review::FacetRequest value) {
     Ref refs(PyTuple_New(static_cast<Py_ssize_t>(value.refs.size())), Backend::ref_policy::owned);
@@ -498,6 +507,18 @@ public:
     });
   }
 };
+class PythonReviewSource final : public ReviewSourceOperation {
+  std::string root_;
+
+public:
+  explicit PythonReviewSource(std::string root) : root_(std::move(root)) {}
+  ReviewSourceReceipt invoke(std::string source) noexcept override {
+    return checked(ReviewSourceReceipt{review::FacetCode::unavailable, "Memory proposal producer verification unavailable."}, [&] {
+      auto port = portal::import_from<portal::import_symbols::review_source_facet, Backend::context_t>("pal.bunshin.native_memory_source_facade");
+      return portal::call_review_source_facet(port, root_, std::move(source));
+    });
+  }
+};
 class PythonReviewOperation final : public ReviewProviderOperation {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -688,6 +709,10 @@ public:
        }))
       return {};
     return std::unique_ptr<ReviewProviderFactory>(new(std::nothrow) PythonReviewFactory(std::move(module), std::move(selection), index_refresh));
+  }
+  std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+    if(!initialize()) return {};
+    return std::unique_ptr<ReviewSourceOperation>(new(std::nothrow) PythonReviewSource(std::move(root)));
   }
   EmbeddingScope create_embedding(std::string root) noexcept override {
     if(!initialize()) return {};

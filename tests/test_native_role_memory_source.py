@@ -301,3 +301,53 @@ print(json.dumps([BunshinManager._validate_memory_proposal_source(manager, x) fo
                             input=json.dumps(cases), capture_output=True, check=True,
                             env={**os.environ, "PYTHONPATH": str(legacy / "src")})
     assert [owner.validate(case) for case in cases] == json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("mode", ["valid", "stale", "missing", "malformed", "old-contract", "portable"])
+def test_human_review_source_receipt_through_existing_local_sidecar(native_module, tmp_path, monkeypatch, mode):
+    from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
+    from pal.bunshin.native_memory_source_facade import review_source_facet
+
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root", classmethod(lambda cls, *args, **kwargs: object()))
+    manager = BunshinManager(tmp_path, native_model_service=True)
+    repo = manager.workflow_service.repository
+    seed(repo)
+    if mode == "portable":
+        manager.memory_source_guard = PortableMemoryProposalSourceGuard(repo.snapshots)
+    if mode == "stale":
+        update(repo, "dag_node_run", state="SUPERSEDED")
+    monkeypatch.setattr(repo.snapshots, "read_snapshot", lambda *a: pytest.fail("portable reader used"))
+    raw = json.dumps(source(), ensure_ascii=False)
+    original = manager._call_method
+    seen = []
+
+    async def call(method, params):
+        assert method == "validate_memory_proposal_source_v1"
+        assert params == {"source_json": raw}
+        seen.append(params)
+        if mode == "malformed":
+            return {"contract": 1, "code": False, "stage": 5, "sqlite_code": 0, "system_code": 0}
+        if mode == "old-contract":
+            return {"valid": True}
+        return await original(method, params)
+
+    monkeypatch.setattr(manager, "_call_method", call)
+
+    async def run():
+        if mode == "missing":
+            return await asyncio.to_thread(review_source_facet, str(tmp_path), raw)
+        server, _ = await start_manager_server(tmp_path, manager._handle_client)
+        try:
+            return await asyncio.to_thread(review_source_facet, str(tmp_path), raw)
+        finally:
+            server.close()
+            await server.wait_closed()
+            await cleanup_manager_endpoint(tmp_path)
+
+    receipt = asyncio.run(run())
+    assert receipt[0] == (0 if mode == "valid" else 2 if mode == "stale" else 3)
+    assert len(seen) == (0 if mode == "missing" else 1)
+    assert "记录" not in receipt[1]

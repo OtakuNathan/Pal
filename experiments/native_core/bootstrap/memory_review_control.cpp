@@ -45,6 +45,7 @@ struct OpenJob {
   ReviewRequest request;
   channel::UserRoute route;
   std::unique_ptr<ReviewProviderOperation> provider;
+  std::unique_ptr<ReviewSourceOperation> source;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
 bool absent_path(std::filesystem::file_status status, std::error_code error) noexcept {
@@ -142,6 +143,15 @@ OpenResult open_review(OpenJob job) {
     if(!job.provider) {
       unavailable = true;
       return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
+    }
+    if(request.kind == c::FacetKind::validate_source) {
+      // A stored source cannot select an arbitrary producer/module. Only
+      // the cold-admitted Bunshin verifier may observe this exact kind.
+      auto source = s::source_record(request.source);
+      if(!job.source || !source || source->policy.value("source_kind", Json()) != "bunshin")
+        return c::FacetReply{c::FacetCode::refused, {}, {}, {}, {}, "Memory proposal source verification unavailable."};
+      auto result = job.source->invoke(std::move(request.source));
+      return c::FacetReply{result.code, {}, {}, {}, {}, std::move(result.diagnostic)};
     }
     const bool commit = request.kind == c::FacetKind::commit;
     if(commit) commit_invoked = true;
@@ -328,7 +338,7 @@ struct ReviewReceiver {
 };
 }
 Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, std::unique_ptr<ReviewProviderOperation> provider,
-                          LocalReviewDone done) noexcept {
+                          std::unique_ptr<ReviewSourceOperation> source, LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos ||
      (request.action && request.batch.empty()) || (request.stage && (request.action || request.batch.empty())))
@@ -341,7 +351,7 @@ Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest reque
   // The FF receiver is nothrow-copyable, but one accepted terminal owns
   // this unique completion cell. A non-admitted runner returns it here.
   auto* transferred = completion.release();
-  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route), std::move(provider)})) {
+  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route), std::move(provider), std::move(source)})) {
     delete transferred;
     return Enqueue::full;
   }

@@ -16705,3 +16705,43 @@ FDs. No new lifecycle machine was introduced; formal inventory passed.
 Evidence: build/native-resident-cutover-direct/role-memory-source-evidence/.
 Source gate still refuses 18 legacy sites. No activation, push or
 external traffic.
+
+### Actual installed human Review uses the producer-owned Native source observer
+
+The actual independent Resident no longer asks a selected L3 provider to
+validate Bunshin source lineage. A separately scoped, read-only physical
+operation is available only for the exact enabled, non-removal-pending
+first-party Bunshin declaration admitted at cold composition. The
+stored source kind must be Bunshin; no source selects a module, path,
+transport or RPC method. The operation stays on the existing joined FF
+review worker and the language image/root remain owned until its receipt.
+
+The coordinator retains its existing human approval, batch binding and
+receipt reconciliation before it calls the original producer. The
+physical Portal facet passes the exact stored JSON to the existing local
+Manager connection using the fixed v1 observation contract. The actual
+selected Manager returns typed results from its already-bound Native
+source guard; wide opaque JSON values remain strings across msgpack.
+An absent sidecar, stale source, unknown kind, unavailable/old contract
+or malformed receipt refuses submission. No start, discovery, retry,
+portable predicate, direct database access from the common Resident, or
+change to execution/worker permissions was introduced. A valid source
+observation alone cannot authorize a commit. The existing legacy falsifiable
+boolean verifier is unchanged. Physical language ABI is now 24; old
+images cannot satisfy the new owning interface. This is a cold-declared
+facet, not evidence of a live Manager mount or general hot plugin authority.
+
+The actual no-exceptions standalone build and physical image rebuilt.
+The previously verified unchanged Native producer image was reused.
+All 34 focused producer tests passed, including six actual local
+Manager IPC cases without starting its scheduler. Five actual private
+installed-resident cases cover valid, stale, unbound, disabled and
+wrong-kind sources; only a real human submit on an admitted source
+contacts the producer, only the valid observation permits the existing
+L3 review commit, and no model provider is called. Combined related
+regression: 83 passed; 22 import/ownership/port tests passed; three
+direct native CTests passed; domain mypy 134 files clean. Formal
+inventory passed; no transition topology changed, so this is not a new
+TLC proof. Evidence: build/native-resident-cutover-direct/review-source-evidence/.
+The remaining full-production source gate is unchanged (18 legacy
+construction/effect sites). No activation, push or production traffic.

@@ -36,6 +36,16 @@ public:
   virtual ReviewBindingProof invoke() noexcept = 0;
   virtual ~ReviewBindingOperation() = default;
 };
+// Read-only observation of the original producer, not a provider mutation.
+struct ReviewSourceReceipt {
+  memory::review_coordinator::FacetCode code;
+  std::string diagnostic;
+};
+class ReviewSourceOperation {
+public:
+  virtual ReviewSourceReceipt invoke(std::string source_json) noexcept = 0;
+  virtual ~ReviewSourceOperation() = default;
+};
 class ReviewProviderOperation {
 public:
   virtual memory::review_coordinator::FacetReply invoke(memory::review_coordinator::FacetRequest) noexcept = 0;

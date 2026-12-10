@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _command, _environment, _seed, provider, compact_gate  # noqa: F401
 
 
@@ -756,3 +757,122 @@ def test_actual_external_and_l3_provider_share_one_language_image(tmp_path, prov
     assert actual_rows["receipts"][0][:2] == expected_rows["receipts"][0][:2]
     for key in ("facts", "index", "fts", "mutations"):
         assert actual_rows[key] == expected_rows[key]
+
+
+@pytest.mark.parametrize("mode", ["valid", "stale", "unbound", "disabled", "wrong-kind"])
+def test_installed_native_human_review_observes_only_admitted_producer(tmp_path, provider, mode, request, monkeypatch):
+    from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
+    from tests.test_native_role_memory_source import seed as seed_producer, source, update
+    from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args, _edge_environment
+
+    # The isolated fixture does not start the Manager's scheduler or any
+    # role. Only its existing local IPC handler and selected read owner.
+    native = request.getfixturevalue("native_module")
+    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native)
+    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root", classmethod(lambda cls, *args, **kwargs: object()))
+    root = tmp_path / "r"
+    url, seen = provider
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                            0, '{}', '{}', "created", "original", None))
+        if mode == "disabled":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:bunshin", "false", "fixture"))
+    seeded = _legacy(root, SEED.replace("storage.initialize()", "storage.create_initial()").replace("'fixture-memory'", "'sqlite_vec_l3'"), "normal")
+    batch = seeded["own"]["batch_id"]
+    state = _rows(root)[batch]
+    state["source"].update(source(), source_kind="other" if mode == "wrong-kind" else "bunshin")
+    with sqlite3.connect(root / "memory/archive.sqlite3") as connection:
+        connection.execute("UPDATE memory_reviews SET state_json=? WHERE batch_id=?", (json.dumps(state), batch))
+    checkout = Path(__file__).resolve().parents[3]
+    for plugin in ["sqlite_vec_l3"] + ([] if mode == "unbound" else ["bunshin"]):
+        path = root / "plugins/_builtin" / plugin / "plugin.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text((checkout / "src/pal/plugins_builtin" / plugin / "plugin.toml").read_text())
+    manager = BunshinManager(root, native_model_service=True)
+    repo = manager.workflow_service.repository
+    seed_producer(repo)
+    if mode == "stale":
+        update(repo, "dag_node_run", state="SUPERSEDED")
+    monkeypatch.setattr(repo.snapshots, "read_snapshot", lambda *a: pytest.fail("portable reader used"))
+    original = manager._call_method
+    calls = []
+
+    async def observe(method, params):
+        assert method == "validate_memory_proposal_source_v1"
+        assert set(params) == {"source_json"}
+        assert json.loads(params["source_json"]) == state["source"]
+        calls.append(method)
+        return await original(method, params)
+
+    monkeypatch.setattr(manager, "_call_method", observe)
+
+    async def run():
+        server, _ = await start_manager_server(root, manager._handle_client)
+        proc = None
+        writer = None
+        try:
+            proc = await asyncio.create_subprocess_exec(*_installed_language_args(_build(), root),
+                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                       env=_edge_environment())
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
+            assert ready["event"] == "ready" and ready["review_provider_bound"] is True, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            serial = 0
+
+            async def send(body):
+                nonlocal serial
+                serial += 1
+                identity = f"source-review-{serial}"
+                writer.write(pack_socket_message({**body, "request_id": identity}))
+                await writer.drain()
+                frames = []
+                while True:
+                    frame = await asyncio.wait_for(read_socket_message(reader), 40)
+                    assert frame["request_id"] == identity
+                    frames.append(frame)
+                    if frame["type"] in ("done", "error"):
+                        return frames
+
+            async def choose(card, label):
+                rows = [*card["buttons"], *(row for entry in card["items"] for row in entry["buttons"])]
+                button = next(button for row in rows for button in row if button["label"] == label)
+                return await send({"type": "interaction_result", "interaction_id": batch, "button_token": button["token"]})
+
+            opened = await send({"type": "slash_command", "text": "/memory_review " + batch})
+            marked = await choose(opened[0]["interaction"], "Accept")
+            assert not calls and not _provider_rows(root)["receipts"]
+            submitted = await choose(marked[0]["interaction"], "Submit accepted items")
+            if mode == "valid":
+                assert submitted[0]["type"] == "interactive_resolve", submitted
+                assert _rows(root)[batch]["status"] == "completed"
+                assert len(_provider_rows(root)["receipts"]) == 1
+            else:
+                assert "source is invalid" in json.dumps(submitted), submitted
+                assert _rows(root)[batch]["status"] == "authorized"
+                assert not _provider_rows(root)["receipts"]
+            assert len(calls) == (1 if mode in ("valid", "stale") else 0)
+            assert (await send({"type": "slash_command", "text": "/quit"}))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 40))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 40) == 0
+        finally:
+            if writer:
+                writer.close()
+                await writer.wait_closed()
+            if proc is not None:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                if proc.returncode:
+                    print((await proc.stderr.read()).decode(errors="replace"))
+            server.close()
+            await server.wait_closed()
+            await cleanup_manager_endpoint(root)
+
+    asyncio.run(run())
+    assert not seen
