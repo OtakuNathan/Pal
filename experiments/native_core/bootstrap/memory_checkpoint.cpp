@@ -175,15 +175,16 @@ std::variant<MemoryCheckpoint::PreparedModules, MemoryCheckpointAdmission> Memor
       return refuse(manifest::Code::module_set, declaration.id);
   return PreparedModules{std::move(contributions)};
 }
-MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions,
-                                                       bool rebase) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions, bool rebase,
+                                                       std::optional<SnapshotCustodyProof> proof) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   auto prepared = prepare_modules(std::move(contributions), false);
   if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&prepared)) return std::move(*failure);
-  return begin_save_prepared(memory, std::move(stage), std::get<PreparedModules>(std::move(prepared)), rebase);
+  return begin_save_prepared(memory, std::move(stage), std::get<PreparedModules>(std::move(prepared)), rebase, std::move(proof));
 }
-MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage, PreparedModules prepared, bool rebase) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage, PreparedModules prepared, bool rebase,
+                                                                std::optional<SnapshotCustodyProof> proof) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   auto contributions = std::move(prepared.values);
@@ -236,10 +237,11 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory& memo
     admitted.history = {TableCode::schema, "invalid native checkpoint reference inventory"};
     return admitted;
   }
-  // No result-store lease is created by checkpoint capture. This
-  // independent owner refuses reference-bearing points until the existing
-  // protection transaction is joined; it never drops those references.
-  if(!rows->empty()) return {MemoryCheckpointCode::reference_owner};
+  // Checkpoint capture cannot create file authority. A reference-bearing
+  // point must join the actual recovered Execution ledger custody and its
+  // exact detached contribution, along with the current History inventory.
+  if(proof || !rows->empty())
+    if(!proof || !proof->matches(*rows, contributions, capture.cursor.table, capture.cursor.keys)) return {MemoryCheckpointCode::reference_owner};
   auto shell_payload = encode_value(Json{{"l1_turns", Json::array()}});
   if(!shell_payload.failure.ok()) return storage_failure(shell_payload.failure);
   auto module = std::find_if(descriptors.begin(), descriptors.end(), [](auto const& item) { return item.id == "memory"; });

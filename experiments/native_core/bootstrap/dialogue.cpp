@@ -344,6 +344,12 @@ class DialogueOwner::Impl {
     if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
     return std::get<PassiveContributions>(std::move(captured));
   }
+  std::variant<PassiveCheckpointCapture, DialogueFault> capture_checkpoint_modules() {
+    if(!passive_modules_) return fault(DialogueCode::invariant);
+    auto captured = passive_modules_->capture_checkpoint();
+    if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
+    return std::get<PassiveCheckpointCapture>(std::move(captured));
+  }
   struct Pending {
     DialogueWait wait;
     std::variant<std::uint64_t, m::ModelAsyncTicket> local;
@@ -546,13 +552,15 @@ class DialogueOwner::Impl {
       turn.report.persistence = fault(DialogueCode::exhausted);
       return report_terminal(false);
     }
-    auto modules = capture_modules();
+    auto modules = capture_checkpoint_modules();
     if(auto* failed = std::get_if<DialogueFault>(&modules)) {
       turn.report.persistence = std::move(*failed);
       return report_terminal(false);
     }
-    auto receipt = memory_->write(
-        [&](ColdMemory& state) { return journal_->begin_save(state, "resident_checkpoint", std::get<PassiveContributions>(std::move(modules))); });
+    auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
+    auto receipt = memory_->write([&](ColdMemory& state) {
+      return journal_->begin_save(state, "resident_checkpoint", std::move(captured.values), false, std::move(captured.snapshots));
+    });
     auto operation = storage_operation<E::Save>(DialogueOperation::save, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       turn.report.persistence = std::move(*error);
@@ -1357,13 +1365,10 @@ class DialogueOwner::Impl {
       memory = std::get<std::unique_ptr<ColdMemory>>(std::move(empty));
     }
     if(!memory || !memory->records || !memory->cut || !memory->metadata) return restore_fault(fault(DialogueCode::recovery, recovery_evidence(result)));
-    if(!memory->references.outcome || !memory->references.references.empty() || memory->references.legacy)
-      return restore_fault(fault(DialogueCode::reference_owner));
+    if(!memory->references.outcome || memory->references.legacy) return restore_fault(fault(DialogueCode::reference_owner));
     auto index = memory->records->index();
     if(!index.outcome) return restore_fault(history_fault(index.outcome));
     if(!passive_plan_) return restore_fault(fault(DialogueCode::invariant));
-    auto modules = passive_plan_->restore(std::move(result.module_shell), existed);
-    if(auto* failed = std::get_if<PassiveModuleFault>(&modules)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
     // The detached graph does not confer permission to resume an old request.
     // Close active records as interrupted with the normal History repair rules.
     std::size_t interrupted = 0;
@@ -1385,6 +1390,22 @@ class DialogueOwner::Impl {
       auto promoted = promote_closed_prefix(*memory);
       if(!promoted.history || promoted.cut != h::Status::ok) return restore_fault(fault(DialogueCode::history, std::move(promoted)));
     }
+    // Bind the actual surviving per-turn snapshot inventory only after the
+    // interrupted-record repair has completed in the detached Memory graph.
+    auto references = memory->records->initial_snapshot_references();
+    if(!references.outcome) return restore_fault(history_fault(references.outcome));
+    std::vector<SnapshotHistoryRecord> history;
+    for(auto const& row : references.rows) {
+      auto* pin = std::get_if<h::ToolReferencePin>(&row);
+      if(!pin || !pin->value || pin->value->legacy) return restore_fault(fault(DialogueCode::reference_owner));
+      auto turn = memory->records->lookup(pin->value->turn_id);
+      if(!turn.outcome || !turn.token.value) return restore_fault(fault(DialogueCode::reference_owner));
+      history.push_back({pin->value->turn_id, turn.token.value, pin->value->refs});
+    }
+    auto table = memory->records->identity();
+    if(!table.outcome || !table.table) return restore_fault(fault(DialogueCode::reference_owner));
+    auto modules = passive_plan_->restore(std::move(result.module_shell), existed, memory->references.references, std::move(history), table.table);
+    if(auto* failed = std::get_if<PassiveModuleFault>(&modules)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
     memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
     passive_modules_ = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(modules));
     if(interrupted) {
@@ -1416,10 +1437,11 @@ class DialogueOwner::Impl {
     return started;
   }
   template <E Event> std::variant<DialogueWait, DialogueFault> begin_point_save(DialogueOperation operation, std::string stage) {
-    auto modules = capture_modules();
+    auto modules = capture_checkpoint_modules();
     if(auto* failed = std::get_if<DialogueFault>(&modules)) return std::move(*failed);
-    auto receipt =
-        memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, std::move(stage), std::get<PassiveContributions>(std::move(modules))); });
+    auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
+    auto receipt = memory_->write(
+        [&](ColdMemory& state) { return journal_->begin_save(state, std::move(stage), std::move(captured.values), false, std::move(captured.snapshots)); });
     return storage_operation<Event>(operation, receipt);
   }
   static DialoguePersistencePoint persistence_point(MemorySaveJoin value) {
@@ -1459,7 +1481,7 @@ class DialogueOwner::Impl {
 
 public:
   Impl(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity) : repair_root_(descriptors.repair_root) {
-    auto bound = PassiveCheckpointPlan::bind(descriptors.descriptors.current);
+    auto bound = PassiveCheckpointPlan::bind(descriptors.descriptors.current, (std::filesystem::path(root) / "data/result-snapshots").string());
     if(auto* failed = std::get_if<PassiveModuleFault>(&bound)) {
       graph_fault_ = fault(DialogueCode::module_state, std::move(*failed));
       return;
@@ -1619,6 +1641,7 @@ public:
     }
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(!passive_plan_ || !passive_modules_) return fault(DialogueCode::invariant);
+    if(passive_modules_->has_snapshot_records()) return fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner});
     auto plan = memory_->read([](ColdMemory const& state) { return state.records->logical_result_cut(); });
     if(auto* failed = std::get_if<h::TableOutcome>(&plan)) return history_fault(std::move(*failed));
     std::unique_ptr<PassiveCheckpointModules> fresh;
@@ -1728,6 +1751,8 @@ public:
     return step;
   }
   DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
+    if(!passive_modules_) return fault(DialogueCode::invariant);
+    if(passive_modules_->has_snapshot_records()) return fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner});
     // A strong ownership refusal is known locally. Do not spend a model
     // request and stage an archive which cannot legally retire its source.
     if(source.stamp.intra) return fault(DialogueCode::history);

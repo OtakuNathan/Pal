@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -60,7 +61,11 @@ before = owner.snapshot_state()
 removed = owner.retire_results(execution_lifetime_id="pal:resident", result_ids=("closed-result", "older-retained-result"))
 assert removed == ("closed-result", "older-retained-result")
 after = owner.snapshot_state()
-refs = (ResultSnapshotRef("a"*32, "/private-fixture-never-opened", "b"*64, 42, "closed-result"),) if fixture["snapshot"] else ()
+snapshot = fixture["snapshot"]
+if isinstance(snapshot, dict):
+    refs = (ResultSnapshotRef.from_dict(snapshot),)
+else:
+    refs = (ResultSnapshotRef("a"*32, "/private-fixture-never-opened", "b"*64, 42, "closed-result"),) if snapshot else ()
 call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("closed-result", "read_checklist", {}),), message_id="historical-tool-call")
 result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("closed-result", "read_checklist", "synthetic closed result", snapshot_refs=refs),),
                      message_id="historical-tool-result")
@@ -274,3 +279,102 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
         assert any(row.get("type") == "compaction" and row.get("id") == "cmp_fixture" for row in seen[-1][field])
     assert "private after logical retirement" in json.dumps(seen[-1])
     assert not seen[-1].get("tools")
+
+
+@pytest.mark.parametrize("shape,operation",
+    [(shape, "custody-existing") for shape in ROUTES] +
+    [("openai_response", "custody-missing"), ("openai_completion", "custody-module-only"),
+     ("openai_completion", "custody-history-only"), ("openai_completion", "custody-conflict"),
+     ("openai_completion", "custody-history-conflict"), ("openai_completion", "custody-shared"),
+     ("openai_completion", "custody-symlink")])
+def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_provider, shape, operation):
+    """Preserve real legacy-shaped snapshot metadata without opening its contents."""
+    root = tmp_path / "r"
+    url, seen = historical_provider
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        capabilities = json.loads(connection.execute("SELECT capabilities_blob FROM llm_endpoints").fetchone()[0])
+        capabilities["prompt_cache"] = {"enabled": False}
+        if shape == "gemini_interactions":
+            capabilities["continuation_mode"] = "full"
+        connection.execute("UPDATE llm_endpoints SET supports_tools=1,wire_shape=?,capabilities_blob=?",
+                           (shape, json.dumps(capabilities)))
+    executable = _build() / "pal-native"
+    shared = operation == "custody-shared"
+    initial = 2 if shared else 1
+    started = _run(executable, root, "private initial history\n" + ("private second history\n" if shared else "") + "/quit\n")
+    assert started[1]["event"] == "reply"
+    directory = root / "data/result-snapshots"
+    directory.mkdir(parents=True, exist_ok=True)
+    content = b"private snapshot body must never be read into wire"
+    identity = "a" * 32
+    path = directory / (identity + ".txt")
+    outside = tmp_path / "unrelated-private-file"
+    if operation == "custody-symlink":
+        outside.write_bytes(content)
+        path.symlink_to(outside)
+    elif operation != "custody-missing":
+        path.write_bytes(content)
+    reference = {"snapshot_id": identity, "path": str(path), "digest": hashlib.sha256(content).hexdigest(),
+                 "size_bytes": len(content), "origin_call_id": "closed-result", "coverage": "unknown"}
+    journal = open_resident_journal(root)
+    checkpoint = journal.read()
+    execution = checkpoint["modules"]["execution"]["payload"]
+    oracle = _legacy_fixture(tmp_path, execution["logical_execution"], shape,
+                             snapshot=False if operation == "custody-module-only" else reference)
+    execution["logical_execution"] = oracle["before"]
+    if operation != "custody-history-only":
+        module_ref = dict(reference)
+        if operation == "custody-conflict":
+            module_ref["digest"] = "b" * 64
+        execution["result_snapshots"]["refs"] = [module_ref]
+    turn = checkpoint["modules"]["memory"]["payload"]["l1_turns"][0]
+    original = turn["messages"]
+    turn["messages"] = [*original[:-1], *oracle["raw"], original[-1]]
+    if operation == "custody-history-conflict":
+        result = turn["messages"][-2]["parts"][0]
+        conflicting = dict(reference, digest="b" * 64)
+        result["snapshot_refs"].append(conflicting)
+    if shared:
+        other = checkpoint["modules"]["memory"]["payload"]["l1_turns"][1]
+        duplicate = json.loads(json.dumps(oracle["raw"]))
+        for message in duplicate:
+            message["message_id"] += "-second"
+            message["parts"][0]["call_id"] = "second-closed-result"
+        other["messages"] = [*other["messages"][:-1], *duplicate, other["messages"][-1]]
+    original_rows = [json.loads(json.dumps(row["messages"])) for row in checkpoint["modules"]["memory"]["payload"]["l1_turns"]]
+    assert journal.save(checkpoint) and journal.sequence == initial + 1
+    journal.close()
+    if operation in {"custody-conflict", "custody-history-conflict", "custody-symlink"}:
+        result = subprocess.run(_command(executable, root), env=_environment(), input="", capture_output=True,
+                                text=True, timeout=30)
+        assert result.returncode != 0 and "restore" in result.stdout + result.stderr, result.stdout
+        assert len(seen) == initial and open_resident_journal(root, read_only=True).read()["sequence"] == initial + 1
+        assert (outside if operation == "custody-symlink" else path).read_bytes() == content
+        return
+
+    ready, replies = asyncio.run(_resident(root, executable, ["private after snapshot restore"]))
+    assert ready["checkpoint"] == initial + 1 and replies[0][-1]["type"] == "llm_done", replies
+    field = "messages" if shape in ("openai_completion", "anthropic_messages") else "input"
+    assert any(seen[-1][field][i:i + len(oracle["wire"])] == oracle["wire"] for i in range(len(seen[-1][field])))
+    before = open_resident_journal(root, read_only=True).read()
+    assert before["sequence"] == initial + 4
+    assert before["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference]}
+    assert [row["messages"] for row in before["modules"]["memory"]["payload"]["l1_turns"][:initial]] == original_rows
+
+    # Snapshot reclamation is not mounted. Compact and Reset must refuse
+    # before any model submission, then an ordinary turn still works.
+    ready, replies = asyncio.run(_resident(root, executable, ["/compact", "/reset-confirmed", "private after refused retirement"]))
+    assert ready["checkpoint"] == before["sequence"]
+    assert [frames[-1]["type"] for frames in replies] == ["error", "error", "llm_done"], replies
+    assert len(seen) == initial + 2 and all(not body.get("tools") for body in seen)
+    assert content.decode() not in json.dumps(seen)
+    after = open_resident_journal(root, read_only=True).read()
+    assert after["sequence"] == before["sequence"] + 3
+    assert [row["messages"] for row in after["modules"]["memory"]["payload"]["l1_turns"][:initial]] == original_rows
+    assert after["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference]}
+    if operation == "custody-missing":
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == content
+    assert not list((root / "data/conversation-history").glob("*.jsonl"))

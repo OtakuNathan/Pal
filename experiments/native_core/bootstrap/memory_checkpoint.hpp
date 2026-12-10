@@ -1,6 +1,7 @@
 #pragma once
 #include "cold_restore.hpp"
 #include "logical_retirement_contract.hpp"
+#include "snapshot_custody.hpp"
 #include "compact_opaque_candidate.hpp"
 #include "../persistence/reset_commit.hpp"
 #include "pal_native/archive_outbox.hpp"
@@ -155,7 +156,8 @@ class MemoryCheckpoint final {
   [[nodiscard]] MemoryCheckpointAdmission save_admission() const noexcept;
   [[nodiscard]] std::variant<PreparedModules, MemoryCheckpointAdmission> prepare_modules(std::vector<persistence::ModuleContribution>,
                                                                                          bool validate_payloads) const noexcept;
-  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory&, std::string stage, PreparedModules, bool rebase) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory&, std::string stage, PreparedModules, bool rebase,
+                                                              std::optional<SnapshotCustodyProof> = {}) noexcept;
   using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
   [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
                                                            std::string timestamp, std::vector<persistence::ModuleContribution>,
@@ -178,7 +180,7 @@ public:
   // module exactly once at its declared current schema. There is no
   // automatic reuse of recovered opaque values or omission of a module.
   [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, std::vector<persistence::ModuleContribution> contributions,
-                                                     bool rebase = false) noexcept;
+                                                     bool rebase = false, std::optional<SnapshotCustodyProof> = {}) noexcept;
   [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
   // Only an explicitly confirmed reset of a closed, durable local history
   // may use this operation. New module contributions must come from the

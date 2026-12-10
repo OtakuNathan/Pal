@@ -105,10 +105,18 @@ canonical v2 semantic lifetime, input counters, turn contexts and logical
 file-result/snapshot records. Ordinary admitted user input advances that
 owner, expires logical snapshots and is checkpointed alongside Memory and
 Checklist. The records are retained as private state, not provider input
-or a file-access interface. Separate nonempty result snapshot references
-still require their corresponding storage owner and are refused before
-generation. This composition grants no tool or file access. Omitting a
-persisted module remains a refusal.
+or a file-access interface. A nonempty historical result snapshot
+inventory now requires the actual passive Execution SnapshotLedger.
+During detached recovery, it validates the managed-root identity,
+restores all authenticated reference records, binds surviving History
+turns, and disables reclamation before releasing the restore pin.
+Ordinary saves must join the current table/turn stamps, physical
+reference inventory and exact Execution contribution proof. Duplicate
+references to one physical snapshot are allowed; conflicting content
+identities or an unmanaged path are refused. Compact and Reset still
+refuse when physical snapshot retirement is required. This composition
+grants no tool, file-content access, capture or deletion authority.
+Omitting a persisted module remains a refusal.
 The installed bundle now declares this exact three-module roster too,
 without a private deployment override. Its explicit cold introduction
 policy recognizes only the authenticated predecessor Memory-only and

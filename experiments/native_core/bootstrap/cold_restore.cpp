@@ -244,7 +244,7 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
     result.code = ColdRestoreCode::memory_metadata;
     return result;
   }
-  candidate->references = read_packed_recovery_references(admitted.history);
+  candidate->references = read_packed_recovery_references(admitted.history, true);
   auto const& references = candidate->references; // local synchronous borrow
   if(!references.outcome || references.count != admitted.history_count) {
     result.code = ColdRestoreCode::reference_inventory;

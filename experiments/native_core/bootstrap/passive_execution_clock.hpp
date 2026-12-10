@@ -1,17 +1,22 @@
 #pragma once
 #include "../execution/logical_state.hpp"
 #include "../persistence/journal.hpp"
+#include "snapshot_custody.hpp"
 #include <limits>
 
 namespace pal::native_v1::bootstrap::execution_clock {
 // The independent ordinary-text host has no tool/permission owner. Adopt
 // serialized logical lifetime data using the actual logical Store.
-// No read, mutation or grant API is exported by this passive composition.
-// Separate result snapshot references require their own owner.
+// No read, file mutation or grant API is exported by this passive composition.
+// Physical result references are captured only through the recovered Ledger.
 namespace l = execution::logical;
 namespace p = persistence;
 enum class Code { invalid, requires_result_owner };
-using Decode = std::variant<l::StateBundle, Code>;
+struct Restored {
+  l::StateBundle logical;
+  std::vector<ir::SnapshotRef> references;
+};
+using Decode = std::variant<Restored, Code>;
 inline bool exact(p::Json const& value, std::initializer_list<std::string_view> fields) {
   if(!value.is_object() || value.size() != fields.size()) return false;
   for(auto field : fields)
@@ -118,7 +123,14 @@ inline Decode decode(p::Json value) {
   auto& results = value["result_snapshots"];
   if(!exact(logical, {"sessions"}) || !logical["sessions"].is_object() || !contexts.is_object() || !exact(results, {"refs"}) || !results["refs"].is_array())
     return Code::invalid;
-  if(!results["refs"].empty()) return Code::requires_result_owner;
+  std::vector<ir::SnapshotRef> references;
+  references.reserve(results["refs"].size());
+  for(auto& raw : results["refs"]) {
+    auto decoded = ir::decode_snapshot_reference(std::move(raw));
+    auto* ref = std::get_if<ir::SnapshotRef>(&decoded);
+    if(!ref) return Code::invalid;
+    references.push_back(std::move(*ref));
+  }
   l::StateBundle bundle;
   auto& sessions = logical["sessions"];
   bundle.sessions.reserve(sessions.size());
@@ -164,7 +176,7 @@ inline Decode decode(p::Json value) {
     if(!identity(lifetime) || !identity(input) || !turn || !retention || !*retention) return Code::invalid;
     bundle.contexts.emplace(i.key(), l::Context{std::move(lifetime), std::move(input), *turn, *retention});
   }
-  return bundle;
+  return Restored{std::move(bundle), std::move(references)};
 }
 inline p::Json encode_snapshots(l::Snapshots records) {
   p::Json out = p::Json::object();
@@ -196,7 +208,7 @@ inline p::Json encode_leases(l::Leases records) {
                              {"line_fragments", std::move(item.fragments)}});
   return out;
 }
-inline p::Json encode(l::StateBundle bundle) {
+inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references = {}) {
   p::Json sessions = p::Json::object(), contexts = p::Json::object();
   for(auto& session : bundle.sessions) {
     sessions.emplace(std::move(session.id), p::Json{{"current_user_turn", session.turn},
@@ -211,7 +223,9 @@ inline p::Json encode(l::StateBundle bundle) {
                                  {"input_id", std::move(context.input)},
                                  {"current_user_turn", context.turn},
                                  {"retention_user_turns", context.retention}});
+  auto rows = p::Json::array();
+  for(auto const& ref : references) rows.push_back(snapshot_row(ref));
   return {
-      {"logical_execution", {{"sessions", std::move(sessions)}}}, {"turn_contexts", std::move(contexts)}, {"result_snapshots", {{"refs", p::Json::array()}}}};
+      {"logical_execution", {{"sessions", std::move(sessions)}}}, {"turn_contexts", std::move(contexts)}, {"result_snapshots", {{"refs", std::move(rows)}}}};
 }
 }

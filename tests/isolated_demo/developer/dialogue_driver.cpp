@@ -1731,6 +1731,84 @@ void inline_history_compact_source() {
   check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), std::move(external)})));
 }
 
+void passive_snapshot_custody() {
+  std::error_code error;
+  auto directory = (std::filesystem::temp_directory_path(error) / "pal-snapshot-custody-XXXXXX").string();
+  check(!error && ::mkdtemp(directory.data()) != nullptr);
+  auto root = directory + "/data/result-snapshots";
+  check(std::filesystem::create_directories(root, error) && !error);
+  {
+    auto roster = passive_descriptors().descriptors.current;
+    roster.push_back({"execution", "2", {"2"}, 200});
+    auto plan = take<std::unique_ptr<b::PassiveCheckpointPlan>>(b::PassiveCheckpointPlan::bind(std::move(roster), root));
+    auto fresh = take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
+    auto parts = take<b::PassiveContributions>(fresh->capture());
+    p::Json modules = p::Json::object();
+    for(auto& part : parts) {
+      auto payload = p::decode_value(std::move(part.payload.bytes));
+      check(payload.failure.ok());
+      modules.emplace(part.module_id, p::Json{{"schema_version", part.schema_version}, {"payload", std::move(payload.value)}});
+    }
+    auto reference = [&](char id) {
+      return ir::SnapshotRef{std::string(32, id), root + "/" + std::string(32, id) + ".txt", std::string(64, id), 23, "private-closed-result", "unknown"};
+    };
+    auto first = reference('a'), second = reference('b');
+    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(first));
+    auto restore = [&](std::vector<ir::SnapshotRef> original, std::vector<b::SnapshotHistoryRecord> history) {
+      auto packed = p::encode_value({{"modules", modules}});
+      check(packed.failure.ok());
+      return plan->restore(std::move(packed.value), true, std::move(original), std::move(history), 123);
+    };
+    auto candidate = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {second}}}));
+    check(candidate->has_snapshot_records());
+    auto captured = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
+    check(captured.snapshots.has_value());
+    auto refs = ir::Json::array({ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
+    std::vector<h::TurnKey> keys{{"turn-one", 1}, {"turn-two", 2}};
+    check(captured.snapshots->matches(refs, captured.values, 123, keys));
+    auto duplicate = refs;
+    duplicate.push_back(refs[0]);
+    duplicate.back()["coverage"] = "another historical description";
+    check(captured.snapshots->matches(duplicate, captured.values, 123, keys));
+    duplicate.back()["digest"] = std::string(64, 'c');
+    check(!captured.snapshots->matches(duplicate, captured.values, 123, keys));
+    auto wrong_keys = keys;
+    ++wrong_keys[1].token;
+    check(!captured.snapshots->matches(refs, captured.values, 123, wrong_keys));
+    check(!captured.snapshots->matches(refs, captured.values, 124, keys));
+    auto missing = refs;
+    missing.erase(missing.begin());
+    check(!captured.snapshots->matches(missing, captured.values, 123, keys));
+    auto wrong = refs;
+    wrong[0]["digest"] = std::string(64, 'c');
+    check(!captured.snapshots->matches(wrong, captured.values, 123, keys));
+    wrong = refs;
+    wrong[0]["coverage"] = "different";
+    check(captured.snapshots->matches(wrong, captured.values, 123, keys));
+    auto changed = captured.values;
+    changed[1].payload.bytes.clear();
+    check(!captured.snapshots->matches(refs, changed, 123, keys));
+    auto packed = p::decode_value(captured.values[1].payload.bytes);
+    check(packed.failure.ok() && packed.value["result_snapshots"]["refs"] == p::Json::array({b::snapshot_row(first), b::snapshot_row(second)}));
+    check(!candidate->record_user("next-private-turn"));
+    auto advanced = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
+    check(advanced.snapshots && advanced.snapshots->matches(refs, advanced.values, 123, keys));
+    check(!captured.snapshots->matches(refs, advanced.values, 123, keys));
+    ir::SnapshotRef conflicting = first;
+    conflicting.digest = std::string(64, 'c');
+    check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {conflicting}}})).stage == b::PassiveStage::install);
+    auto foreign = second;
+    foreign.path = directory + "/unrelated.txt";
+    check(take<b::PassiveModuleFault>(restore({foreign}, {})).stage == b::PassiveStage::install);
+    auto orphan = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
+    auto orphan_capture = take<b::PassiveCheckpointCapture>(orphan->capture_checkpoint());
+    check(orphan->has_snapshot_records() && !orphan_capture.snapshots);
+    check(std::filesystem::is_empty(root, error) && !error);
+  }
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
+
 void passive_execution_clock() {
   auto roster = passive_descriptors().descriptors.current;
   roster.push_back({"execution", "2", {"2"}, 200});
@@ -1844,6 +1922,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 2 && std::string_view(argv[1]) == "--passive-execution-clock") {
     passive_execution_clock();
+    passive_snapshot_custody();
     inline_history_compact_source();
     return 0;
   }

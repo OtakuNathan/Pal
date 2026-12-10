@@ -1,6 +1,7 @@
 #include "passive_checkpoint_modules.hpp"
 #include "../checklist/owner.hpp"
 #include "passive_execution_clock.hpp"
+#include "../execution/snapshot_ledger.hpp"
 #include <algorithm>
 #include <set>
 #include <thread>
@@ -30,6 +31,8 @@ struct Port {
   virtual ~Port() = default;
   virtual PassiveOutcome<p::ModuleContribution> capture() = 0;
   virtual std::optional<PassiveModuleFault> finish_restore() = 0;
+  virtual bool has_snapshot_records() const noexcept { return false; }
+  virtual SnapshotCustodyFacts protected_snapshot_history() const { return {}; }
   virtual std::optional<PassiveModuleFault> record_user(std::string) { return {}; }
   virtual std::optional<PassiveModuleFault> retire_results(std::vector<std::string>) { return failure("execution", PassiveStage::prepare, tx::Code::invalid); }
   virtual PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const { return std::optional<ChecklistFacts>{}; }
@@ -39,7 +42,7 @@ struct PreparedPort {
   virtual PassiveOutcome<std::unique_ptr<Port>> install() = 0;
 };
 using Preparation = PassiveOutcome<std::unique_ptr<PreparedPort>>;
-using Prepare = Preparation (*)(std::optional<p::ModuleContribution>);
+using Prepare = Preparation (*)(std::optional<p::ModuleContribution>, SnapshotRecoveryFacts const&);
 struct Binding {
   p::manifest::Module declaration;
   Prepare prepare;
@@ -92,7 +95,7 @@ public:
     return std::unique_ptr<Port>(std::move(candidate));
   }
 };
-Preparation prepare_checklist(std::optional<p::ModuleContribution> input) {
+Preparation prepare_checklist(std::optional<p::ModuleContribution> input, SnapshotRecoveryFacts const&) {
   if(!input) return std::unique_ptr<PreparedPort>(std::make_unique<PreparedChecklist>(std::nullopt));
   auto prepared = checklist::Owner::prepare_restore(std::move(*input));
   if(auto* failed = std::get_if<checklist::Failure>(&prepared)) return checklist_fault(PassiveStage::prepare, *failed);
@@ -100,28 +103,89 @@ Preparation prepare_checklist(std::optional<p::ModuleContribution> input) {
 }
 namespace clock = execution_clock;
 namespace logical = execution::logical;
+namespace snapshots = execution::snapshots;
 PassiveModuleFault clock_failure(PassiveStage stage, int code) { return failure("execution", stage, PassiveDomainFailure{code, 0, {}}); }
+snapshots::Ref ledger_ref(ir::SnapshotRef value) {
+  return {std::move(value.snapshot_id),    std::move(value.path),    std::move(value.digest), value.size_bytes,
+          std::move(value.origin_call_id), std::move(value.coverage)};
+}
+ir::SnapshotRef history_ref(snapshots::Ref value) {
+  return {std::move(value.id), std::move(value.path), std::move(value.digest), value.size, std::move(value.origin), std::move(value.coverage)};
+}
+PassiveModuleFault snapshot_failure(PassiveStage stage, snapshots::Code code) { return clock_failure(stage, 200 + static_cast<int>(code)); }
 class ExecutionClockPort final : public Port {
   execution::OwnerCell<logical::Store> owner_;
+  std::unique_ptr<execution::OwnerCell<snapshots::Ledger>> snapshots_;
+  SnapshotCustodyFacts protected_history_;
 
 public:
+  bool has_snapshot_records() const noexcept override { return bool(snapshots_); }
+  SnapshotCustodyFacts protected_snapshot_history() const override { return protected_history_; }
   PassiveOutcome<p::ModuleContribution> capture() override {
     auto bundle = owner_.read([](logical::Store const& owner) { return owner.bundle(); });
     if(bundle.code != logical::Code::ok) return clock_failure(PassiveStage::capture, static_cast<int>(bundle.code));
-    auto packed = p::encode_value(clock::encode(std::move(bundle.value)));
+    std::vector<ir::SnapshotRef> refs;
+    if(snapshots_) {
+      auto captured = snapshots_->read([](snapshots::Ledger const& ledger) { return ledger.references(); });
+      if(captured.code != snapshots::Code::ok) return snapshot_failure(PassiveStage::capture, captured.code);
+      refs.reserve(captured.value.size());
+      for(auto& ref : captured.value) refs.push_back(history_ref(std::move(ref)));
+    }
+    auto packed = p::encode_value(clock::encode(std::move(bundle.value), std::move(refs)));
     if(!packed.failure.ok()) return failure("execution", PassiveStage::capture, packed.failure);
     return p::ModuleContribution{"execution", "2", {std::move(packed.value)}};
   }
-  std::optional<PassiveModuleFault> install(logical::StateBundle value) {
-    auto code = owner_.write([value = std::move(value)](logical::Store& owner) mutable {
+  std::optional<PassiveModuleFault> install(clock::Restored restored, SnapshotRecoveryFacts facts) {
+    auto code = owner_.write([value = std::move(restored.logical)](logical::Store& owner) mutable {
       auto prepared = owner.prepare(std::move(value));
       if(prepared.code != logical::Code::ok) return prepared.code;
       return owner.install(prepared.value).code;
     });
     if(code != logical::Code::ok) return clock_failure(PassiveStage::install, static_cast<int>(code));
+    if(restored.references.empty() && facts.original.empty() && facts.history.empty()) return {};
+    if(facts.root.empty()) return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
+    auto ledger = std::make_unique<execution::OwnerCell<snapshots::Ledger>>(std::move(facts.root), "resident-passive");
+    // Restore the complete authenticated inventory (including old records
+    // which may become unreferenced during interrupted-turn repair).
+    // No read, preview, capture, sweep or reap capability is mounted.
+    std::vector<snapshots::Ref> incoming;
+    incoming.reserve(restored.references.size() + facts.original.size());
+    for(auto& ref : restored.references) incoming.push_back(ledger_ref(std::move(ref)));
+    for(auto& ref : facts.original) incoming.push_back(ledger_ref(std::move(ref)));
+    snapshots::Transfer binding;
+    SnapshotCustodyFacts protected_history{facts.table};
+    for(auto& row : facts.history) {
+      if(!facts.table || !row.token || !protected_history.turns.emplace(row.turn, row.token).second)
+        return snapshot_failure(PassiveStage::install, snapshots::Code::invalid);
+      snapshots::OwnerUpdate update{{snapshots::OwnerKind::history, "pal:resident", std::move(row.turn)}, {}};
+      update.refs.reserve(row.references.size());
+      for(auto& ref : row.references) {
+        protected_history.references.insert_or_assign(ref.snapshot_id, ref);
+        incoming.push_back(ledger_ref(ref));
+        update.refs.push_back(ledger_ref(std::move(ref)));
+      }
+      binding.successors.push_back(std::move(update));
+    }
+    auto admitted = ledger->write([incoming = std::move(incoming), binding = std::move(binding)](snapshots::Ledger& owner) mutable {
+      auto restored = owner.restore(std::move(incoming));
+      if(restored.code != snapshots::Code::ok) return restored.code;
+      return owner.transfer(std::move(binding)).code;
+    });
+    if(admitted != snapshots::Code::ok) return snapshot_failure(PassiveStage::install, admitted);
+    snapshots_ = std::move(ledger);
+    protected_history_ = std::move(protected_history);
     return {};
   }
-  std::optional<PassiveModuleFault> finish_restore() override { return {}; }
+  std::optional<PassiveModuleFault> finish_restore() override {
+    if(!snapshots_) return {};
+    auto result = snapshots_->write([](snapshots::Ledger& owner) {
+      auto disabled = owner.disable();
+      if(disabled.code != snapshots::Code::ok) return disabled.code;
+      return owner.finish_restore().code;
+    });
+    if(result != snapshots::Code::ok) return snapshot_failure(PassiveStage::finish, result);
+    return {};
+  }
   std::optional<PassiveModuleFault> retire_results(std::vector<std::string> ids) override {
     auto retired = owner_.write([ids = std::move(ids)](logical::Store& owner) mutable { return owner.retire_results({"pal:resident", std::move(ids)}); });
     if(retired.code != logical::Code::ok) return clock_failure(PassiveStage::prepare, static_cast<int>(retired.code));
@@ -134,24 +198,30 @@ public:
   }
 };
 class PreparedClock final : public PreparedPort {
-  logical::StateBundle value_;
+  clock::Restored value_;
+  SnapshotRecoveryFacts facts_;
 
 public:
-  explicit PreparedClock(logical::StateBundle value) : value_(std::move(value)) {}
+  explicit PreparedClock(clock::Restored value, SnapshotRecoveryFacts facts) : value_(std::move(value)), facts_(std::move(facts)) {}
   PassiveOutcome<std::unique_ptr<Port>> install() override {
     auto port = std::make_unique<ExecutionClockPort>();
-    if(auto failed = port->install(std::move(value_))) return std::move(*failed);
+    if(auto failed = port->install(std::move(value_), std::move(facts_))) return std::move(*failed);
     return std::unique_ptr<Port>(std::move(port));
   }
 };
-Preparation prepare_clock(std::optional<p::ModuleContribution> input) {
-  if(!input) return std::unique_ptr<PreparedPort>(std::make_unique<PreparedClock>(logical::StateBundle{}));
-  if(input->schema_version != "2") return failure("execution", PassiveStage::prepare, p::manifest::Code::unsupported_schema);
-  auto decoded = p::decode_value(std::move(input->payload.bytes));
-  if(!decoded.failure.ok()) return failure("execution", PassiveStage::decode, decoded.failure);
-  auto value = clock::decode(std::move(decoded.value));
-  if(auto* error = std::get_if<clock::Code>(&value)) return clock_failure(PassiveStage::prepare, 100 + static_cast<int>(*error));
-  return std::unique_ptr<PreparedPort>(std::make_unique<PreparedClock>(std::get<logical::StateBundle>(std::move(value))));
+Preparation prepare_clock(std::optional<p::ModuleContribution> input, SnapshotRecoveryFacts const& facts) {
+  clock::Restored restored;
+  if(input) {
+    if(input->schema_version != "2") return failure("execution", PassiveStage::prepare, p::manifest::Code::unsupported_schema);
+    auto decoded = p::decode_value(std::move(input->payload.bytes));
+    if(!decoded.failure.ok()) return failure("execution", PassiveStage::decode, decoded.failure);
+    auto value = clock::decode(std::move(decoded.value));
+    if(auto* error = std::get_if<clock::Code>(&value)) return clock_failure(PassiveStage::prepare, 100 + static_cast<int>(*error));
+    restored = std::get<clock::Restored>(std::move(value));
+  }
+  if(facts.root.empty() && (!restored.references.empty() || !facts.original.empty() || !facts.history.empty()))
+    return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
+  return std::unique_ptr<PreparedPort>(std::make_unique<PreparedClock>(std::move(restored), facts));
 }
 }
 
@@ -160,6 +230,7 @@ public:
   const std::thread::id thread = std::this_thread::get_id();
   std::vector<Binding> bindings;
   std::vector<std::string> identities;
+  std::string snapshot_root;
 };
 class PassiveCheckpointModules::Impl {
 public:
@@ -172,8 +243,9 @@ PassiveCheckpointPlan::~PassiveCheckpointPlan() = default;
 PassiveCheckpointModules::PassiveCheckpointModules(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 PassiveCheckpointModules::~PassiveCheckpointModules() = default;
 
-PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> PassiveCheckpointPlan::bind(std::vector<p::manifest::Module> declared) {
+PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> PassiveCheckpointPlan::bind(std::vector<p::manifest::Module> declared, std::string snapshot_root) {
   auto plan = std::make_unique<Impl>();
+  plan->snapshot_root = std::move(snapshot_root);
   std::set<std::string> seen;
   for(auto& declaration : declared) {
     if(declaration.id == "memory") continue;
@@ -193,8 +265,12 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> PassiveCheckpointPlan::bi
   return std::unique_ptr<PassiveCheckpointPlan>(new PassiveCheckpointPlan(std::move(plan)));
 }
 
-PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan::restore(p::Bytes shell, bool existed) {
+PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan::restore(p::Bytes shell, bool existed, std::vector<ir::SnapshotRef> original,
+                                                                                         std::vector<SnapshotHistoryRecord> history, std::uint64_t table) {
   if(impl_->thread != std::this_thread::get_id()) return failure("", PassiveStage::transaction, tx::Code::wrong_owner);
+  if((!original.empty() || !history.empty()) && std::ranges::find(impl_->identities, "execution") == impl_->identities.end())
+    return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
+  SnapshotRecoveryFacts facts{impl_->snapshot_root, table, std::move(original), std::move(history)};
   auto candidate = std::make_unique<PassiveCheckpointModules::Impl>();
   candidate->identities = impl_->identities;
   for(auto const& binding : impl_->bindings) candidate->slots.push_back({binding.declaration.id, binding.declaration.schema, {}, {}});
@@ -234,7 +310,7 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
         }
         input.emplace(p::ModuleContribution{slot.id, (*found)["schema_version"].get<std::string>(), {std::move(packed.value)}});
       }
-      auto prepared = impl_->bindings[step.index].prepare(std::move(input));
+      auto prepared = impl_->bindings[step.index].prepare(std::move(input), facts);
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) refused = std::move(*failed);
       else slot.prepared = std::get<std::unique_ptr<PreparedPort>>(std::move(prepared));
       if(!refused && !slot.prepared) refused = transaction_fault(step, tx::Code::invalid);
@@ -265,6 +341,7 @@ PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_result
     return failure("execution", PassiveStage::prepare, tx::Code::wrong_owner);
   if(std::ranges::find(impl_->identities, "execution") == impl_->identities.end())
     return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
+  if(current.has_snapshot_records()) return clock_failure(PassiveStage::prepare, static_cast<int>(clock::Code::requires_result_owner));
   p::Bytes shell;
   PassiveContributions source;
   if(cut.whole) {
@@ -324,10 +401,21 @@ std::optional<PassiveModuleFault> PassiveCheckpointModules::record_user(std::str
   return {};
 }
 
+bool PassiveCheckpointModules::has_snapshot_records() const noexcept {
+  if(impl_->thread != std::this_thread::get_id()) return true;
+  for(auto const& slot : impl_->slots)
+    if(slot.id == "execution" && (!slot.owner || slot.owner->has_snapshot_records())) return true;
+  return false;
+}
 PassiveOutcome<PassiveContributions> PassiveCheckpointModules::capture() {
+  auto result = capture_checkpoint();
+  if(auto* refused = std::get_if<PassiveModuleFault>(&result)) return std::move(*refused);
+  return std::get<PassiveCheckpointCapture>(std::move(result)).values;
+}
+PassiveOutcome<PassiveCheckpointCapture> PassiveCheckpointModules::capture_checkpoint() {
   if(impl_->thread != std::this_thread::get_id()) return failure("", PassiveStage::transaction, tx::Code::wrong_owner);
-  PassiveContributions result;
-  result.reserve(impl_->slots.size());
+  PassiveCheckpointCapture result;
+  result.values.reserve(impl_->slots.size());
   tx::Transaction transaction({tx::Mode::capture, impl_->identities});
   for(;;) {
     auto step = transaction.next();
@@ -344,7 +432,16 @@ PassiveOutcome<PassiveContributions> PassiveCheckpointModules::capture() {
       auto part = std::get<p::ModuleContribution>(std::move(captured));
       if(part.module_id != slot.id) refused = failure(slot.id, PassiveStage::capture, p::manifest::Code::module_set);
       else if(part.schema_version != slot.schema) refused = failure(slot.id, PassiveStage::capture, p::manifest::Code::unsupported_schema);
-      else result.push_back(std::move(part));
+      else {
+        auto history = slot.owner->protected_snapshot_history();
+        if(!history.references.empty()) {
+          std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+          if(slot.id != "execution" || result.snapshots || !SHA256(part.payload.bytes.data(), part.payload.bytes.size(), digest.data()))
+            refused = failure(slot.id, PassiveStage::capture, tx::Code::invalid);
+          else result.snapshots = SnapshotCustodyProof(std::move(history), digest);
+        }
+        if(!refused) result.values.push_back(std::move(part));
+      }
     }
     if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
   }

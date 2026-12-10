@@ -249,7 +249,7 @@ struct RecoveryReferences {
   // The established legacy converter still decides their coercion/refusal.
   std::optional<std::string> legacy;
 };
-inline RecoveryReferences recovery_reference_receipt(ir::Json records) {
+inline RecoveryReferences recovery_reference_receipt(ir::Json records, bool exact_physical = false) {
   auto scanned = inspect_reference_inventory(std::move(records));
   if(auto* error = std::get_if<TableOutcome>(&scanned)) return {*error};
   auto inventory = std::get<ReferenceInventory>(std::move(scanned));
@@ -268,7 +268,12 @@ inline RecoveryReferences recovery_reference_receipt(ir::Json records) {
     auto value = std::get<ir::SnapshotRef>(std::move(reference));
     auto [position, inserted] = positions.try_emplace(value.snapshot_id, receipt.references.size());
     if(inserted) receipt.references.push_back(std::move(value));
-    else receipt.references[position->second] = std::move(value);
+    else {
+      auto& previous = receipt.references[position->second];
+      if(exact_physical && (previous.path != value.path || previous.digest != value.digest || previous.size_bytes != value.size_bytes))
+        return {{TableCode::schema, "conflicting physical snapshot identity"}};
+      previous = std::move(value);
+    }
   }
   return receipt;
 }

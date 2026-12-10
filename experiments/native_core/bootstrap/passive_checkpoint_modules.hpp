@@ -1,6 +1,7 @@
 #pragma once
 #include "../persistence/journal.hpp"
 #include "logical_retirement_contract.hpp"
+#include "snapshot_custody.hpp"
 #include "../persistence/snapshot_transaction.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include <memory>
@@ -21,6 +22,10 @@ struct PassiveModuleFault {
 };
 template <class T> using PassiveOutcome = std::variant<T, PassiveModuleFault>;
 using PassiveContributions = std::vector<persistence::ModuleContribution>;
+struct PassiveCheckpointCapture {
+  PassiveContributions values;
+  std::optional<SnapshotCustodyProof> snapshots;
+};
 // Only the explicit checklist prompt facts, not its persisted DTO or
 // operation authority. Absent module and inactive plan are distinct.
 struct ChecklistFacts {
@@ -41,6 +46,8 @@ public:
   PassiveCheckpointModules(PassiveCheckpointModules const&) = delete;
   PassiveCheckpointModules& operator=(PassiveCheckpointModules const&) = delete;
   [[nodiscard]] PassiveOutcome<PassiveContributions> capture();
+  [[nodiscard]] PassiveOutcome<PassiveCheckpointCapture> capture_checkpoint();
+  [[nodiscard]] bool has_snapshot_records() const noexcept;
   [[nodiscard]] PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const;
   [[nodiscard]] std::optional<PassiveModuleFault> record_user(std::string turn);
 };
@@ -72,10 +79,12 @@ public:
   ~PassiveCheckpointPlan();
   PassiveCheckpointPlan(PassiveCheckpointPlan const&) = delete;
   PassiveCheckpointPlan& operator=(PassiveCheckpointPlan const&) = delete;
-  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module>);
+  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module>, std::string snapshot_root = {});
   // Inputs come from the actual authenticated MemoryCheckpoint admission:
   // its normalized detached shell, or authenticated absence.
-  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed);
+  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed,
+                                                                                  std::vector<ir::SnapshotRef> original = {},
+                                                                                  std::vector<SnapshotHistoryRecord> history = {}, std::uint64_t table = 0);
   // Prepare an isolated successor via the generated module restore
   // transaction; never mutate the live logical owner while a Compact is
   // being assessed or submitted. Reset prepares a fresh graph.

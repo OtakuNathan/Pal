@@ -29,9 +29,9 @@ inline TableColdSnapshotPrepared prepare_detached_checkpoint_packed(TurnTable& t
   }
   return prepare_detached_checkpoint_value(table, std::move(value.value), std::move(repair_root), std::move(root_value));
 }
-inline cold_record::RecoveryReferences read_packed_recovery_references(persistence::Bytes bytes) {
+inline cold_record::RecoveryReferences read_packed_recovery_references(persistence::Bytes bytes, bool exact_physical = false) {
   auto decoded = persistence::decode_value<ir::Json>(std::move(bytes));
   if(!decoded.failure.ok()) return {{TableCode::syntax, "invalid packed recovery history"}};
-  return cold_record::recovery_reference_receipt(std::move(decoded.value));
+  return cold_record::recovery_reference_receipt(std::move(decoded.value), exact_physical);
 }
 }

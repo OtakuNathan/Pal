@@ -16112,3 +16112,65 @@ not generic production extension callback publication or a dynamic plugin
 lifecycle. The full native agent effect graph, active Artifact ownership,
 Bunshin and release gates remain open. Source gate still refuses 18 old
 construction/effect sites. No activation, real model calls or push.
+
+### Actual passive historical ResultSnapshot custody and durable replay
+
+The independent resident formerly refused all historical physical snapshot
+references at restore/checkpoint, even without any live tool action. The
+existing Execution SnapshotLedger is now owned by the same detached
+Execution v2 module that restores the logical clock. Cold preparation
+validates canonical managed-root identities and conflicts, restores the
+authenticated module and original History inventory, and binds each
+surviving per-turn reference owner after interrupted-record repair.
+It disables reclamation through the generated Ledger relation before
+releasing the restoring owner. No snapshot bytes, preview, capture,
+file mutation, sweep or tool route are mounted.
+
+The normal native checkpoint capture now receives a typed custody proof
+only from the actual recovered owner. It binds the exact table identity,
+reference-bearing turn tokens, immutable snapshot content identities and
+execution contribution digest. Shared references across turns do not
+duplicate physical ownership records; origin and coverage remain
+descriptive in the unchanged raw History. The native cold receipt
+rejects conflicting physical identity even within one record (the older
+bridge reader retains its existing explicit behavior). Unbound durable
+references are conserved too, including metadata for a missing managed
+file. Native Compact and Reset still explicitly refuse any physical
+snapshot retirement requirement, before a model or archive submission,
+until reclamation/retirement custody is connected.
+
+An actual new two-turn fixture reproduced a further issue in the first
+implementation: the aggregate checkpoint inventory lists duplicate
+references across turns, causing durable save to refuse even though the
+ordinary response completed. The final proof checks the physical identity
+set and exact reference-bearing turns instead of treating duplicates as
+conflicts. Eleven actual private common-resident cases use the pinned
+legacy codec for historical wire and records: all four shapes, missing
+file, module-only/history-only, shared reference, conflicting module or
+same-history identities and symlink refusal. Accepted cases assert all
+three durable points of each ordinary turn and original L1 bytes,
+successful restart, refusal of unsafe retirement, and unchanged fixture
+files without any file content entering the request. The native driver
+also checks distinct table/turn tokens, wrong digest, tampered contribution,
+duplicate physical identity with differing descriptive metadata and
+unbound preservation.
+
+Final actual checked Release/no-exceptions rebuild: 38 tasks, 46
+historical logical/physical/artifact regressions, 17 selected bundle cases,
+13 Native CTests; all passed. Generated SnapshotRef and SnapshotLedger
+relation conformance and TLC: five positive cases and 20 expected
+mutants, including eight custody payload mutants. Domain mypy 132 files,
+formal inventory and diff checks passed. Unsuppressed Memcheck of the
+direct owner and the actual shared/missing-snapshot resident fixtures
+passed. Four logged common resident lifetimes report zero definite,
+indirect or possible loss, zero memory-access errors and exactly three
+standard descriptors at exit; the direct driver reports zero errors
+and 200 reachable bytes. Evidence:
+`build/native-resident-cutover-direct/snapshot-custody-evidence/`.
+
+This closes historical metadata custody and routine checkpoint
+preservation, not physical snapshot retirement, active tool execution
+or Artifact ingestion. Generic extension lifecycle, Bunshin and the
+full release gates also remain open. Source admission still refuses
+18 legacy construction/effect sites; no activation, external provider
+traffic or push.
