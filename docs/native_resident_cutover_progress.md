@@ -18257,3 +18257,30 @@ independent artifact does not advertise a production resident run.
 Evidence:
 build/native-resident-cutover-direct/explicit-pilot-boundary-evidence/.
 No external provider traffic, deployment or push.
+
+### Current independent cutover audit (95ab4c7b)
+
+The current source/binary audit still refuses release with **17** known
+legacy owner sites. The independent `pal-native` artifact links Host SO
+166 and IR SO 36; its ELF dependency list has no Python library. Its
+actual advertised commands still do not include production resident
+`run`. The absence of a Python ELF dependency is not proof of a complete
+resident graph or of extension lifetime/behavior.
+
+| Area | Remaining production obligation |
+| --- | --- |
+| Startup and composition (2 sites) | Retire the old resident launch and mixed MainContext only once the replacement graph is actually complete. |
+| Model (1 site) | Remove the remaining resident LLMRuntime owner from the actual production composition. |
+| Memory (1 site) | Connect the replacement Memory/checkpoint owner through the complete installed graph. |
+| Turn/Execution (5 sites) | Independent full turn and execution lifecycle acceptance is not established. |
+| Channel/Control/Plugin (5 sites) | Complete installed common owner graph and behavior acceptance, not just passive registries. |
+| Role composition (3 sites) | Independent role graph and existing process boundary acceptance remain open. |
+
+The previously recorded focused data, model, persistence, history,
+channel and lifecycle evidence does not certify these integration
+obligations. Full release gates (actual installed graph, old checkpoint
+handoff, independent legacy parity, all local regressions/TLC, full
+end-to-end Memcheck and matched performance) remain unmet. Preserve the
+working legacy runtime and do not publish or activate this candidate.
+No gate was changed for this audit. Evidence:
+build/native-resident-cutover-direct/cutover-current-audit.json.
