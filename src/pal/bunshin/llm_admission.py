@@ -11,6 +11,7 @@ from typing import Any, Protocol, overload
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.llm_proxy import LLMProxyError
+from pal.bunshin.semantic_metadata import PORTABLE_METADATA_POLICY, SemanticMetadataPolicy
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.context_budget import counting_shape, count_payload
 from pal.llm.model_adapter import supports_native_compaction
@@ -258,6 +259,7 @@ def authorize_role_semantic_request(
     run_id: str,
     attempt_id: str,
     observe_endpoint: RoleEndpointObserver | None = None,
+    metadata_policy: SemanticMetadataPolicy = PORTABLE_METADATA_POLICY,
 ) -> RoleSemanticRequest:
     """Bind to the already authenticated run/attempt and immutable endpoint.
 
@@ -319,11 +321,7 @@ def authorize_role_semantic_request(
             raise LLMProxyError("semantic output budget exceeds assignment authority")
         # The exact authenticated assignment owns scope and replay/cache
         # policy. The worker cannot supply another native owner capability.
-        metadata = dict(request.metadata)
-        for field in ("cache_policy_selection", "cache_policy_snapshot", "prompt_cache_scope_id", "projection_scope_id",
-                      "keepalive_compact_epoch", "_pal_replay_compatible_bindings", "preferred_endpoint_id",
-                      "preferred_model_id", "preferred_endpoint_source", "model_hooks_already_applied"):
-            metadata.pop(field, None)
+        metadata = metadata_policy.bind(request.metadata)
         return replace(request, model_hint=endpoint.model_id, logical_scope_id=scope, metadata=metadata)
 
     if "request" not in params:

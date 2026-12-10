@@ -17634,3 +17634,33 @@ Evidence: build/native-resident-cutover-direct/manager-replay-proof-evidence/.
 
 The remaining Python model business facade and complete independent
 Resident composition are not retired by this change.
+
+### Selected Manager role metadata projection
+
+The selected semantic broker cold-binds a versioned Native Portal field
+projection and uses that same object for assignment binding and preparation.
+The native declaration owns the existing cross-process request vocabulary,
+assignment field removal, message-local field removal, and owner-authored
+turn/scope/endpoint overrides. The Portal receives names only and returns
+ordered indices and exactly four overrides; Python retains the opaque
+values and performs only receipt-checked materialization. Unknown request
+fields still refuse at preparation, not at assignment binding. The
+independent portable oracle keeps the old field rules for parity and is
+not a native fallback. This removes the old general LLM contract field
+list; it does not add metadata validation to local Resident history,
+expand role authority, or change any execution, shell, or channel behavior.
+
+The full Portal image and exception-disabled direct receipt driver built.
+The direct CTest passed; Memcheck reported zero bytes at exit and zero
+errors. 59 focused semantic metadata/replay/role model/transport cases
+passed, including shuffled full-vocabulary parity, opaque identity,
+unknown/NUL/Unicode names, typed refusal without partial indices and four
+actual selected Manager local model fixtures with both portable projection
+methods forbidden. 22 architecture gates, 144-file domain mypy, strict
+two-file facade/admission mypy, and formal inventory passed. No new
+transition topology was introduced. No external provider traffic,
+production activation or push. Evidence:
+build/native-resident-cutover-direct/role-metadata-evidence/.
+
+Independent resident composition is still refused by the 18 legacy
+construction/effect sites; this is not a completed Resident migration.

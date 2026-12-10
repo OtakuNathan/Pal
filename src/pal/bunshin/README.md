@@ -112,6 +112,16 @@ receipt failure after physical submission preserves that submission fact.
 The independent portable reference is explicitly constructed in tests,
 never a fallback after Native refusal.
 
+The selected Manager binds the versioned semantic metadata projection at
+cold composition and uses the same policy at authenticated assignment binding
+and request preparation. Its C++ field declaration is specific to the
+cross-process Role/Manager RPC, not a local resident IR compatibility gate.
+Portal carries field names and returns retained indices plus owner-authored
+scope/endpoint overrides; opaque values remain in the facade. Existing
+request vocabulary, message field removal, replay/cache ownership and
+endpoint fallback prohibition are unchanged. The portable projection is
+an independent legacy oracle and never a selected native fallback.
+
 The selected Manager also binds its restart replay source to the Native
 checkpoint observer before bootstrap. It uses the same managed attempt
 directory convention as checkpoint publication. The observer opens only

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.bunshin.manager_replay_ledger import ReplayLedger
+from pal.bunshin.semantic_metadata import NativeSemanticMetadataPolicy, PORTABLE_METADATA_POLICY, PortableSemanticMetadataPolicy
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
@@ -55,7 +56,7 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
         host.configure_secrets(tmp_path)
         from pal.llm.native_usage import NativeUsageLedger
         broker = NativeSemanticBroker(invoker, usage=NativeUsageLedger(host, scope="bunshin_manager_transport"),
-                                      replay_ledger=ReplayLedger.native(native_module))
+                                      replay_ledger=ReplayLedger.native(native_module), metadata_policy=NativeSemanticMetadataPolicy(native_module))
         monkeypatch.setattr("pal.bunshin.manager_replay_proofs._portable_digest", forbidden)
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
@@ -169,7 +170,7 @@ def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module,
 
     async def run():
         host.configure_secrets(tmp_path)
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, replay_ledger=ReplayLedger.portable())
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, replay_ledger=ReplayLedger.portable(), metadata_policy=PORTABLE_METADATA_POLICY)
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         client = BunshinRoleGatewayClient(tmp_path, "synthetic-role-token", request_timeout_seconds=5)
         denied = BunshinRoleGatewayClient(tmp_path, "invalid-token", request_timeout_seconds=5)
@@ -295,7 +296,7 @@ def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tm
             lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
-        broker = NativeSemanticBroker(invoker, replay_ledger=ReplayLedger.portable())
+        broker = NativeSemanticBroker(invoker, replay_ledger=ReplayLedger.portable(), metadata_policy=PORTABLE_METADATA_POLICY)
         count = asyncio.run(call(command("count", "input_tokens")))
         assert count[-1] == {"event": "semantic_count", "input_tokens": 31}
         compact = asyncio.run(call(command("compact", "compact", compact_target=1024)))
@@ -392,7 +393,7 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
         native_runtime = (LLMRuntime(EndpointResolver(endpoints=(configured,)), RuntimeSettingRepository(),
             endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
             if owned_retry else None)
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable())
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable(), metadata_policy=PORTABLE_METADATA_POLICY)
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         try:
             worker.configure_attempt_sink(attempts.append)
@@ -533,7 +534,7 @@ def test_semantic_worker_complete_compact_transaction_and_successor(native_modul
         message_id="next", prompt_region=PromptRegionIR.ACTIVE_INPUT)))
 
     async def run():
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable())
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable(), metadata_policy=PORTABLE_METADATA_POLICY)
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
@@ -618,6 +619,11 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
         credential_ref="PAL_NATIVE_ROLE_RECOVERY_KEY", supports_streaming=False, context_window=2048 if mode == "budget" else 100000,
         max_output_tokens=128, capabilities_blob=caps)).to_payload())
     RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    def forbidden_metadata(*_, **__):
+        pytest.fail("selected semantic metadata must not use the portable oracle")
+
+    monkeypatch.setattr(PortableSemanticMetadataPolicy, "bind", forbidden_metadata)
+    monkeypatch.setattr(PortableSemanticMetadataPolicy, "prepare", forbidden_metadata)
     manager = BunshinManager(tmp_path, native_model_service=True)
     broker = manager.native_semantic_broker
     assert broker is not None and broker.runtime is not None

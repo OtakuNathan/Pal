@@ -29,7 +29,8 @@ from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseD
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, RequestSubmission
+from pal.llm.request_contracts import RequestSubmission
+from pal.bunshin.semantic_metadata import NativeSemanticMetadataPolicy, SemanticMetadataPolicy
 from pal.llm.runtime import LLMRuntime
 from pal.llm.serde import part_to_payload, response_to_payload
 from pal.llm.transport_contracts import LLMStreamControl
@@ -38,8 +39,6 @@ from pal.llm.native_usage import NativeUsageLedger
 from pal.shared.json_values import thaw_json
 
 
-_ROLE_LOCAL_REQUEST = frozenset({"bunshin_run_id", "max_output_tokens_source", "prompt_observation_tag"})
-_ROLE_LOCAL_MESSAGE = frozenset({"_pal_input_id", "recovery_of", "retry_note"})
 _ATTEMPT_RECEIPTS: ContextVar[list[LLMAttemptResult] | None] = ContextVar("semantic_attempt_receipts", default=None)
 
 
@@ -85,6 +84,7 @@ class NativeSemanticBroker:
     authorize: SemanticRequestAuthorizer = field(default=authorize_role_semantic_request, repr=False)
     local_settings: NativeRoleSettingsSnapshot | None = field(default=None, repr=False)
     replay_ledger: ReplayLedger = field(kw_only=True, repr=False)
+    metadata_policy: SemanticMetadataPolicy = field(kw_only=True, repr=False)
     _active: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _idle: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
@@ -102,6 +102,7 @@ class NativeSemanticBroker:
 
         extension = load_native_extension()
         replay_ledger = ReplayLedger.native(extension)
+        metadata_policy = NativeSemanticMetadataPolicy(extension)
         data = NativeManagerModelData(extension, database_path)
         capture = data.capture()
         with contextlib.ExitStack() as cleanup:
@@ -121,7 +122,8 @@ class NativeSemanticBroker:
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
-                authorize=partial(authorize_role_semantic_request, observe_endpoint=data.observe_endpoint))
+                metadata_policy=metadata_policy, authorize=partial(authorize_role_semantic_request,
+                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy))
             cleanup.pop_all()
             return broker
 
@@ -173,30 +175,18 @@ class NativeSemanticBroker:
     def _prepare(self, command: RoleSemanticRequest, request: LLMRequestIR | None = None) -> LLMRequestIR:
         request = command.request if request is None else request
         scope = request.logical_scope_id
-        if not scope.startswith("bunshin:") or scope == "pal:resident":
-            raise LLMProxyError("unbound semantic broker scope")
-        if set(request.metadata) - NATIVE_LOCAL_REQUEST_FIELDS - _ROLE_LOCAL_REQUEST:
-            raise LLMProxyError("unsupported semantic broker request metadata")
+        source = tuple(request.messages)
+        metadata, message_metadata = self.metadata_policy.prepare(
+            request.metadata, tuple(message.metadata for message in source),
+            scope=scope, endpoint=command.endpoint.endpoint_id)
         proofs = []
         messages = []
-        for message in request.messages:
+        for message, projected in zip(source, message_metadata):
             proof = self.replay_ledger.message_proof(message)
             if proof is not None:
                 proofs.append(proof)
-            metadata = {name: value for name, value in message.metadata.items() if name not in _ROLE_LOCAL_MESSAGE}
-            messages.append(replace(message, metadata=metadata))
+            messages.append(replace(message, metadata=projected))
         self.replay_ledger.verify(scope, proofs)
-        metadata = {name: value for name, value in request.metadata.items() if name not in _ROLE_LOCAL_REQUEST}
-        # Never let a worker choose another ledger's cache turn or its
-        # keepalive claim. Endpoint replay aliases require separate authority.
-        metadata["turn_id"] = scope
-        metadata["artifact_turn_id"] = scope
-        metadata.pop("_pal_replay_compatible_bindings", None)
-        metadata.pop("cache_policy_selection", None)
-        metadata.pop("cache_policy_snapshot", None)
-        metadata.pop("keepalive_compact_epoch", None)
-        metadata["preferred_endpoint_id"] = command.endpoint.endpoint_id
-        metadata["endpoint_fallback_policy"] = "none"
         return replace(request, messages=tuple(messages), metadata=metadata)
 
     def _remember(self, scope: str, response: LLMResponseIR) -> None:

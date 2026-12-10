@@ -2,6 +2,7 @@
 #include "role_semantic_auxiliary.hpp"
 #include "manager_replay_ledger.hpp"
 #include "role_replay_proof.hpp"
+#include "role_semantic_metadata.hpp"
 #include <cassert>
 #include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -100,4 +101,20 @@ int main() {
   assert(compact_writer.append("null"));
   auto compact_proof = proof::compile(compact_writer.finish(true));
   assert(compact_proof.code == proof::Code::ok && compact_proof.digest == "compact:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b");
+  namespace metadata = pal::native_v1::model::role_metadata;
+  using MC = metadata::Code;
+  auto bound = metadata::bind({true, {"unknown", "prompt_cache_scope_id", "turn_id", "model_hooks_already_applied"}});
+  assert(bound.code == MC::ok && (bound.request == std::vector<std::size_t>{0, 2}));
+  auto projected = metadata::prepare({true,
+                                      "bunshin:fixture",
+                                      "endpoint",
+                                      {true, {"turn_id", "cache_policy_selection", "bunshin_run_id", "purpose"}},
+                                      {{true, {"_pal_input_id", "external", "retry_note"}}, {true, {"recovery_of"}}}});
+  assert(projected.code == MC::ok && (projected.request == std::vector<std::size_t>{0, 3}));
+  assert((projected.messages == std::vector<std::vector<std::size_t>>{{1}, {}}));
+  assert(projected.overrides.size() == 4 && projected.overrides[0].second == "bunshin:fixture" && projected.overrides[2].second == "endpoint" &&
+         projected.overrides[3].second == "none");
+  auto denied = metadata::prepare({true, "bunshin:fixture", "endpoint", {true, {"purpose", "unknown"}}});
+  assert(denied.code == MC::unknown_request_field && denied.request.empty() && denied.messages.empty() && denied.overrides.empty());
+  assert(metadata::prepare({true, "pal:resident", "endpoint", {true, {"purpose"}}}).code == MC::invalid_scope);
 }

@@ -70,6 +70,7 @@
 #include "role_semantic_aux_binding.hpp"
 #include "manager_replay_binding.hpp"
 #include "../model/role_replay_proof.hpp"
+#include "../model/role_semantic_metadata.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
@@ -1101,6 +1102,7 @@ namespace portal::pal_live {
 #include "role_semantic_aux_converters.hpp"
 #include "manager_replay_converters.hpp"
 #include "role_replay_proof_converters.hpp"
+#include "role_semantic_metadata_converters.hpp"
 #include "model_usage_converters.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1745,9 +1747,12 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::RoleSemanticAuxiliary::register_all(*state->context, module);
     portal::exports::ManagerReplayLedger::register_all(*state->context, module);
     portal::export_compile_role_replay_proof(*state->context, module, ::pal::native_v1::model::role_replay_proof::compile);
+    portal::export_compile_role_metadata_bind(*state->context, module, ::pal::native_v1::model::role_metadata::bind);
+    portal::export_compile_role_metadata_prepare(*state->context, module, ::pal::native_v1::model::role_metadata::prepare);
     constexpr int role_semantic_aux_version = ::pal::native_v1::model::role_semantic_aux::contract_version;
     constexpr int manager_replay_version = ::pal::native_v1::model::manager_replay::contract_version;
     constexpr int role_replay_proof_version = ::pal::native_v1::model::role_replay_proof::contract_version;
+    constexpr int role_metadata_version = ::pal::native_v1::model::role_metadata::contract_version;
     constexpr int role_semantic_version = ::pal::native_v1::model::role_semantic::contract_version;
     constexpr int role_settings_version = ::pal::native_v1::model::role_settings::contract_version;
     constexpr int role_usage_version = ::pal::native_v1::model::role_data::usage_contract_version;
@@ -1766,6 +1771,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_semantic_aux_version = 0;
     constexpr int manager_replay_version = 0;
     constexpr int role_replay_proof_version = 0;
+    constexpr int role_metadata_version = 0;
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
@@ -1889,6 +1895,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_AUX_ENABLED", role_semantic_aux_version) != 0 ||
        PyModule_AddIntConstant(object, "MANAGER_REPLAY_LEDGER_ENABLED", manager_replay_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_REPLAY_PROOF_ENABLED", role_replay_proof_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_SEMANTIC_METADATA_ENABLED", role_metadata_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
