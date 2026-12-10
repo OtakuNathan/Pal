@@ -4492,7 +4492,7 @@ private:
          !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" ||
          (input.hot_compact ? request.key.scope != "pal:resident" : !request.key.scope.starts_with("compact:")) ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() ||
-         (input.hot_compact ? !replay::ordinary_compact_source(request.frozen_input) : !replay::closed_semantic_compact_source(request.frozen_input))) {
+         (input.hot_compact ? !replay::ordinary_compact_source(request.frozen_input) : !replay::closed_inline_compact_source(request.frozen_input))) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
@@ -4507,7 +4507,7 @@ private:
          request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
          request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() || !request.surface->suffix.empty() ||
-         input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_compact_source(request.frozen_input) ||
+         input.budget.limits.verify || !input.budget.limits.compact || !replay::closed_inline_compact_source(request.frozen_input) ||
          !replay::ordinary_successor_layout(input.opaque_successor)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;

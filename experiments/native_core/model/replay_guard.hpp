@@ -147,16 +147,17 @@ inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
     }
   return true;
 }
-// Semantic Compact may summarize settled inline tool history as data only.
-// There is no tool surface or invocation grant. The paid carrier and opaque
-// window routes intentionally keep their narrower existing admission.
-inline bool closed_semantic_compact_source(ir::FrozenInput const& prefix) {
+// A detached Compact may summarize settled inline result history as data.
+// There is no tool surface or invocation grant. The paid carrier retains its
+// narrower admission; the opaque output still has a separate text-only guard.
+inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
   if(!prefix || !prefix->count) return false;
   std::map<std::string, std::string, std::less<>> pending;
   for(auto slice : prefix->slices())
     for(auto message : slice.messages()) {
       if(message.state != ir::State::complete) return false;
       bool tool_message = message.role == ir::Role::tool;
+      if(!tool_message && !pending.empty()) return false;
       bool has_call = false, has_result = false;
       for(auto const& part : message.parts) {
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {

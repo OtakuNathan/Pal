@@ -1984,5 +1984,25 @@ int main(int argc, char** argv) {
     auto value = owner.write([](TurnTable& t) { return t.checkpoint({}); });
     check(bool(value.outcome) && value.cursor.keys == index.keys);
   }
+  {
+    // The retained R may reference an ID that also occurred in L. It
+    // must survive the exact cut, even when both appearances are old
+    // continuation metadata rather than physical snapshot references.
+    TurnTable history;
+    auto left = std::get<ir::Json>(ir::parse_json(turn("left", "settled")));
+    auto right = std::get<ir::Json>(ir::parse_json(turn("right", "settled")));
+    left["metadata"]["compact_retained_result_refs"] = {"left-only", "shared"};
+    right["metadata"]["compact_retained_result_refs"] = {"shared", "right-only"};
+    auto offered = history.prepare(TableChange::replace_all, {{left.dump(), right.dump()}});
+    check(bool(offered.outcome) && bool(history.publish(offered.ticket)));
+    auto cut = std::get<LogicalResultCut>(history.logical_result_cut(1));
+    check(cut.whole == 1 && cut.before == std::vector<std::string>{"left-only", "shared", "right-only"} &&
+          cut.removed == std::vector<std::string>{"left-only"});
+    auto no_cut = std::get<LogicalResultCut>(history.logical_result_cut(0));
+    check(no_cut.removed.empty() && no_cut.before == cut.before);
+    auto reset = std::get<LogicalResultCut>(history.logical_result_cut());
+    check(!reset.whole && reset.removed == cut.before);
+    check(std::get<TableOutcome>(history.logical_result_cut(3)).code == TableCode::invalid);
+  }
   std::cout << "native L1 table detached publication, stale guard and rollback passed\n";
 }

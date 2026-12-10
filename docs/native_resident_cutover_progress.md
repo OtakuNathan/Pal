@@ -16010,3 +16010,51 @@ active Artifact owner, Bunshin composition, legacy retirement and the full
 release validation remain open. Source gate still refuses 18 old owner
 construction/effect sites; production run remains unadvertised. No live
 provider calls, deployment or push.
+
+### All four historical shapes and detached opaque Compact
+
+The logical retirement cold recovery is now exercised through four actual
+selected shape images, not just Completion. Each of the 16 shape/operation
+cases uses independently pinned legacy 27874658 to produce the exact
+historical call/result wire rows and logical state. Ordinary generation
+and semantic Compact assert the unique contiguous historical wire segment;
+Reset, failed semantic candidate and physical snapshot refusal assert the
+same durable ownership behavior. All four shapes passed. The endpoint's
+tool declaration is empty throughout and no tool is invoked.
+
+The new actual Responses opaque fixture reproduced a second unsupported
+historical operation: the former opaque Model preparation guard rejected
+closed inline historical exchanges before submission. Detached semantic
+and opaque compaction now share the same closed-inline-history admission.
+Every call group has to close before another message group begins, and
+external result references remain refused. The opaque output guard stays
+unchanged: only ordinary text, reasoning and opaque continuity are admitted;
+a synthetic provider result containing a function call is refused, as is
+an invalid encrypted marker. The actual fixture compares ordered historical
+wire, checks logical retirement and reopens the persisted native opaque
+window on the next ordinary turn. Both rejected provider candidates preserve
+the original Memory and logical state. Paid hot Compact retains its distinct
+carrier admission, rather than treating the detached route as cache proof.
+
+Direct TurnTable regression checks a result ID shared by L and retained R,
+whole-cut versus reset, no-op cut and invalid cut. Direct Dialogue guard
+checks closed parallel results, orphan, incomplete, mismatched, duplicate,
+interleaved and external result references. No runtime topology or ABI change.
+
+Checked Release/no-exceptions: 32 incremental resident build tasks, two
+TurnTable driver build tasks. 19 historical logical cases, 16 historical
+artifact cases, 16 selected bundle regressions, 15 opaque Model/Dialogue
+regressions, 4 paid hot regressions and 9 Native CTest cases passed.
+Generated DialoguePhase conformance and reference-retirement TLC: three
+positive checks, seven expected mutants. Formal inventory passed.
+Unsuppressed actual opaque success and rejected provider output Memcheck:
+two fixtures passed, with five logged common resident lifetimes each
+showing zero definite/indirect/possible loss, zero memory errors and
+exactly three standard descriptors remaining at exit. Evidence:
+`build/native-resident-cutover-direct/historical-shape-opaque-evidence/`.
+
+This closes detached historical inline compaction on the tested four
+shape and opaque routes; it does not mount active tools, physical artifact
+protection, a complete extension lifecycle or Bunshin. Source gate still
+refuses 18 legacy construction/effect sites and public production run.
+No activation, push, or real provider traffic.

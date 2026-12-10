@@ -7,23 +7,25 @@ canonical records, wire representation, and expected logical retirement.
 from __future__ import annotations
 
 import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
 from pal.memory.persistence.journal import open_resident_journal
 from tests.isolated_demo.developer.test_native_bundle_deployment import (
-    _build, _command, _environment, _run, _seed, provider, compact_gate,
+    _build, _command, _environment, _run, _seed,
 )  # noqa: F401
 from tests.isolated_demo.developer.test_native_historical_artifact_projection import _resident
 
 
-def _legacy_fixture(tmp_path, logical, snapshot=False):
+def _legacy_fixture(tmp_path, logical, shape, snapshot=False, *, opaque=False):
     root = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
     if not root:
         pytest.skip("pinned independent legacy source required")
@@ -39,6 +41,9 @@ from pal.llm.ir import LLMMessageIR, MessageRole, LLMRequestIR, GenerationPolicy
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 from pal.llm.serde import message_to_payload
 from pal.llm.shapes.openai_completion import OpenAICompletionCodec
+from pal.llm.shapes.openai_response import OpenAIResponseCodec
+from pal.llm.shapes.anthropic_messages import AnthropicMessagesCodec
+from pal.llm.shapes.gemini import GeminiInteractionsCodec
 from pal.llm.shapes.base import ShapeContext
 from pal.shared.result_snapshot import ResultSnapshotRef
 fixture = json.load(sys.stdin)
@@ -60,36 +65,150 @@ call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("closed-result", "read_ch
 result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("closed-result", "read_checklist", "synthetic closed result", snapshot_refs=refs),),
                      message_id="historical-tool-result")
 request = LLMRequestIR((call, result), (), GenerationPolicyIR(64, tool_choice="none"))
-context = ShapeContext(WireShape.OPENAI_COMPLETION, "fixture-offline", "offline")
-wire = OpenAICompletionCodec().encode(request, context).payload["messages"]
+shape = WireShape(fixture["shape"])
+context = ShapeContext(shape, "fixture-" + fixture["model"], fixture["model"], capabilities={"continuation_mode": "full"})
+codec = {WireShape.OPENAI_COMPLETION: OpenAICompletionCodec, WireShape.OPENAI_RESPONSE: OpenAIResponseCodec,
+         WireShape.ANTHROPIC_MESSAGES: AnthropicMessagesCodec, WireShape.GEMINI_INTERACTIONS: GeminiInteractionsCodec}[shape]()
+field = "messages" if shape in (WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES) else "input"
+wire = codec.encode(request, context).payload[field]
 print(json.dumps({"before": before, "after": after, "raw": [message_to_payload(call), message_to_payload(result)], "wire": wire}))
 """
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=legacy,
         env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(legacy / "src"),
              "PYTHONNOUSERSITE": "1", "LANG": "C.UTF-8"},
-        input=json.dumps({"logical": logical, "snapshot": snapshot}), capture_output=True, text=True, timeout=20,
+        input=json.dumps({"logical": logical, "snapshot": snapshot, "shape": shape, "model": "gpt-6.2-sol" if opaque else "offline"}), capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
-@pytest.mark.parametrize(("provider", "operation"), [(None, "compact"), (None, "reset"), ("bad_compact", "failed"), (None, "snapshot")],
-                         indirect=["provider"])
-def test_historical_inline_result_retirement_on_actual_resident(tmp_path, provider, operation):
+ROUTES = {
+    "openai_completion": "/chat/completions",
+    "openai_response": "/responses",
+    "anthropic_messages": "/messages",
+    "gemini_interactions": "/interactions",
+}
+
+
+@pytest.fixture
+def historical_provider(shape, operation):
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
+                response = {"input_tokens": 35, "total_tokens": 35, "totalTokens": 35}
+            elif self.path.endswith("/responses/compact"):
+                assert operation.startswith("opaque_") and not body.get("tools")
+                seen.append(body)
+                response = {"output": [{"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": "private compacted left"}]},
+                                       {"type": "compaction", "id": "cmp_fixture",
+                                        "encrypted_content": "SYNTHETIC_WINDOW_" * 10}],
+                            "usage": {"input_tokens": 1800, "output_tokens": 80}}
+                if operation == "opaque_failed":
+                    response["output"][1].pop("encrypted_content")
+                if operation == "opaque_retains_inline":
+                    # A synthetically returned historical call cannot be
+                    # promoted into the ordinary opaque successor.
+                    response["output"].append({"type": "function_call", "call_id": "inert",
+                                               "name": "read_checklist", "arguments": "{}"})
+            else:
+                assert self.path == "/v1" + ROUTES[shape], self.path
+                assert not body.get("tools"), body
+                seen.append(body)
+                n = len(seen)
+                compact = "Produce a bounded continuity checkpoint" in json.dumps(body)
+                text = f"answer {n}"
+                if compact:
+                    text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                                       "summary": {"summary": "Private left summary."},
+                                       "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                                       "retained_result_refs": []})
+                    if operation == "failed":
+                        text = "invalid checkpoint fixture"
+                if shape == "openai_completion":
+                    response = {"id": f"fixture-{n}", "model": body["model"],
+                                "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                                             "finish_reason": "stop"}],
+                                "usage": {"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24}}
+                elif shape == "openai_response":
+                    response = {"id": f"resp_{n}", "object": "response", "model": body["model"],
+                                "status": "completed", "output": [{"type": "message", "id": f"msg_{n}",
+                                "role": "assistant", "status": "completed",
+                                "content": [{"type": "output_text", "text": text, "annotations": []}]}],
+                                "usage": {"input_tokens": 20, "output_tokens": 4, "total_tokens": 24}}
+                elif shape == "anthropic_messages":
+                    response = {"id": f"msg_{n}", "type": "message", "model": body["model"], "role": "assistant",
+                                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                                "usage": {"input_tokens": 20, "output_tokens": 4}}
+                else:
+                    response = {"id": f"interaction_{n}", "model": body["model"], "status": "completed",
+                                "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}],
+                                "usage": {"total_input_tokens": 20, "total_output_tokens": 4, "total_tokens": 24}}
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(3)
+
+
+@pytest.mark.parametrize("shape,operation",
+    [(shape, operation) for shape in ROUTES for operation in ("compact", "reset", "failed", "snapshot")] +
+    [("openai_response", "opaque_compact"), ("openai_response", "opaque_failed"),
+     ("openai_response", "opaque_retains_inline")])
+def test_historical_inline_result_retirement_on_actual_resident(tmp_path, historical_provider, shape, operation):
     root = tmp_path / "r"
-    url, seen = provider
+    url, seen = historical_provider
     db = _seed(root, url)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE llm_endpoints SET supports_tools=1")
-    executable = _build() / "pal-native"
-    started = _run(executable, root, "private initial history\n/quit\n")
+        capabilities = json.loads(connection.execute("SELECT capabilities_blob FROM llm_endpoints").fetchone()[0])
+        capabilities["prompt_cache"] = {"enabled": False}
+        if shape == "gemini_interactions":
+            capabilities["continuation_mode"] = "full"
+        connection.execute("UPDATE llm_endpoints SET supports_tools=1,wire_shape=?,capabilities_blob=?",
+                           (shape, json.dumps(capabilities)))
+    build = _build()
+    executable = build / "pal-native"
+    opaque = operation.startswith("opaque_")
+    extra = ()
+    if opaque:
+        def artifact(identity):
+            image = next(build.glob(f"pal_model_{identity}.*"))
+            return {"identity": identity, "path": str(image), "revision": "opaque-historical-fixture"}
+        manifest = root / "opaque.json"
+        manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
+            "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
+            "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+        capabilities["native_model"]["assembly"] = "fixture_opaque_assembly"
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET endpoint_id='fixture-gpt-6.2-sol',model_id='gpt-6.2-sol',default_thinking_level='low',thinking_levels_blob=?,capabilities_blob=?",
+                               (json.dumps(["low", "high"]), json.dumps(capabilities)))
+            connection.execute("UPDATE pal_runtime_settings SET setting_value='fixture-gpt-6.2-sol' WHERE setting_key='active_llm_endpoint_id'")
+        extra = ("--deployment", str(manifest))
+    started = _run(executable, root, "private initial history\n/quit\n", extra=extra)
     assert started[1]["event"] == "reply"
     journal = open_resident_journal(root)
     checkpoint = journal.read()
     assert checkpoint["sequence"] == 1
     execution = checkpoint["modules"]["execution"]["payload"]
-    oracle = _legacy_fixture(tmp_path, execution["logical_execution"], snapshot=operation == "snapshot")
+    oracle = _legacy_fixture(tmp_path, execution["logical_execution"], shape, snapshot=operation == "snapshot", opaque=opaque)
     execution["logical_execution"] = oracle["before"]
     turn = checkpoint["modules"]["memory"]["payload"]["l1_turns"][0]
     original = turn["messages"]
@@ -107,10 +226,17 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, provid
 
     # Confirm actual ordinary history wire first. This is historical replay,
     # not a tool invocation; the provider never emits tool calls.
-    ready, replies = asyncio.run(_resident(root, executable, ["private after historical result"]))
+    ready, replies = asyncio.run(_resident(root, executable, ["private after historical result"], extra=extra))
     assert ready["checkpoint"] == 2
     assert replies[0][-1]["type"] == "llm_done", replies
-    assert len(seen) == 2 and all(row in seen[-1]["messages"] for row in oracle["wire"]), seen
+    field = "messages" if shape in ("openai_completion", "anthropic_messages") else "input"
+
+    def assert_historical_wire(body):
+        rows, expected = body[field], oracle["wire"]
+        assert expected and sum(rows[i:i + len(expected)] == expected for i in range(len(rows))) == 1, (expected, rows)
+
+    assert len(seen) == 2
+    assert_historical_wire(seen[-1])
     assert not seen[-1].get("tools")
     before = open_resident_journal(root, read_only=True).read()
     old_execution = before["modules"]["execution"]["payload"]
@@ -121,27 +247,30 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, provid
     expected_after["sessions"]["pal:resident"]["file_results"] = oracle["after"]["sessions"]["pal:resident"]["file_results"]
 
     command = "/reset-confirmed" if operation == "reset" else "/compact"
-    ready, replies = asyncio.run(_resident(root, executable, [command]))
+    ready, replies = asyncio.run(_resident(root, executable, [command], extra=extra))
     assert ready["checkpoint"] == before["sequence"]
     after = open_resident_journal(root, read_only=True).read()
     actual = after["modules"]["execution"]["payload"]
-    if operation == "failed":
+    if operation in ("failed", "opaque_failed", "opaque_retains_inline"):
         assert replies[0][-1]["type"] == "error", replies
         assert actual == old_execution
         assert after["modules"]["memory"]["payload"]["l1_turns"] == before["modules"]["memory"]["payload"]["l1_turns"]
         assert len(seen) == 3 and not list((root / "data/conversation-history").glob("*.jsonl"))
         return
     assert replies[0][-1]["type"] == "done", replies
-    if operation == "compact":
-        assert len(seen) == 3 and all(row in seen[-1]["messages"] for row in oracle["wire"])
+    if operation in ("compact", "opaque_compact"):
+        assert len(seen) == 3
+        assert_historical_wire(seen[-1])
         assert actual["logical_execution"] == expected_after
         assert actual["turn_contexts"] == old_execution["turn_contexts"]
     else:
         assert len(seen) == 2 and actual["logical_execution"] == {"sessions": {}}
         assert actual["turn_contexts"] == {}
     assert actual["result_snapshots"] == {"refs": []}
-    ready, replies = asyncio.run(_resident(root, executable, ["private after logical retirement"]))
+    ready, replies = asyncio.run(_resident(root, executable, ["private after logical retirement"], extra=extra))
     assert replies[0][-1]["type"] == "llm_done", replies
     assert "closed-result" not in json.dumps(seen[-1])
+    if operation == "opaque_compact":
+        assert any(row.get("type") == "compaction" and row.get("id") == "cmp_fixture" for row in seen[-1][field])
     assert "private after logical retirement" in json.dumps(seen[-1])
     assert not seen[-1].get("tools")

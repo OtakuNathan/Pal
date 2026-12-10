@@ -69,13 +69,13 @@ print(json.dumps({"raw": message_to_payload(source), "projected": wire}, ensure_
     return json.loads(result.stdout)
 
 
-async def _resident(root, executable, commands):
+async def _resident(root, executable, commands, *, extra=()):
     from itertools import count
     from pal.channel.endpoints.socket_protocol import read_socket_message
     from pal.tty.session import SocketSession
 
     proc = await asyncio.create_subprocess_exec(
-        *_command(executable, root, entry="dialogue-resident-socket"),
+        *_command(executable, root, *extra, entry="dialogue-resident-socket"),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment(),
     )
     errors = asyncio.create_task(proc.stderr.read())

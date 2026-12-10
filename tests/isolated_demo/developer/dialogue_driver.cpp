@@ -1700,6 +1700,37 @@ void composed_human_host(std::string root, std::string manifest) {
   auto done = second.host->close();
   check(done.controls_closed && done.dialogue.closed);
 }
+// A detached closed history exchange is data only. Reject orphaned,
+// mismatched or unresolved result sequences before provider preparation.
+void inline_history_compact_source() {
+  auto frozen = [](std::vector<ir::Message> messages) {
+    auto count = messages.size();
+    auto batch = take<ir::MessageBatch>(ir::NativeValues::seal_messages(std::move(messages)));
+    auto range = take<ir::MessageSlice>(ir::MessageSlice::select(std::move(batch), 0, count));
+    return take<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(range)}));
+  };
+  auto call = [](std::string id, std::string message) {
+    return ir::Message{ir::Role::assistant, {ir::ToolCall{std::move(id), "read_checklist"}}, std::move(message)};
+  };
+  auto result = [](std::string id, std::string message, std::string name = "read_checklist") {
+    return ir::Message{ir::Role::tool, {ir::ToolResult{std::move(id), std::move(name), "inert historical note"}}, std::move(message)};
+  };
+  auto good = frozen({call("a", "a-call"), result("a", "a-result")});
+  check(m::replay::closed_inline_compact_source(good));
+  check(!m::replay::ordinary_compact_source(good));
+  check(!m::replay::closed_inline_compact_source(frozen({result("a", "a-result")})));
+  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call")})));
+  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), result("b", "b-result")})));
+  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), result("a", "a-result", "different")})));
+  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), call("b", "b-call"), result("a", "a-result"), result("b", "b-result")})));
+  ir::Message combined{ir::Role::assistant, {ir::ToolCall{"a", "read_checklist"}, ir::ToolCall{"b", "read_checklist"}}, "call"};
+  check(m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("b", "b-result")})));
+  check(!m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("a", "repeated-result")})));
+  auto external = result("a", "a-result");
+  std::get<ir::ToolResult>(external.parts[0]).replay_result_ref = "opaque-reference";
+  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), std::move(external)})));
+}
+
 void passive_execution_clock() {
   auto roster = passive_descriptors().descriptors.current;
   roster.push_back({"execution", "2", {"2"}, 200});
@@ -1813,6 +1844,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 2 && std::string_view(argv[1]) == "--passive-execution-clock") {
     passive_execution_clock();
+    inline_history_compact_source();
     return 0;
   }
   if(argc == 3 && (std::string_view(argv[1]) == "--seed-passive" || std::string_view(argv[1]) == "--seed-memory")) {
