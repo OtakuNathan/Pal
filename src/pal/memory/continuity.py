@@ -13,6 +13,10 @@ ANCHOR_KEY = "continuity_anchor"
 SUMMARY_CONTEXT_KEY = "reference:memory.prompt.default:memory_current_summary:Conversation summary"
 
 
+def standalone_continuity_id(source_id: str) -> str:
+    return f"continuity:{source_id}"
+
+
 def is_summary_projection(message: LLMMessageIR) -> bool:
     return message.semantic_kind == L1MessageKind.RUNTIME_CONTEXT_SUMMARY or bool(
         message.semantic_kind == "pal_prompt_context"
@@ -63,7 +67,7 @@ class Continuity:
 
     @property
     def standalone_id(self) -> str:
-        return f"continuity:{self.source_id}"
+        return standalone_continuity_id(self.source_id)
 
     def standalone_message(self) -> LLMMessageIR:
         """The ONE model-view message this seed projects as (R3).

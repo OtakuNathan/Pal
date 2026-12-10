@@ -221,7 +221,14 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
     records: tuple[NativeSelectedTurn, ...]
     series: NativeHistorySeries | None = field(default=None, compare=False, repr=False)
     preserve_scoped: bool = False
+    # The table's coherent selection observation includes this published
+    # identity. None denotes an explicitly older comparison binding.
+    continuity_identity: tuple[str, str, int] | None = None
     batches: tuple[NativeHistoryBatch, ...] = field(init=False)
+
+    @property
+    def continuity_id(self) -> str | None:
+        return self.continuity_identity[1] if self.continuity_identity is not None else None
 
     def __post_init__(self) -> None:
         if len({record.turn_id for record in self.records}) != len(self.records):

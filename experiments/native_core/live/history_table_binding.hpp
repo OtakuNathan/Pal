@@ -92,6 +92,13 @@ using ::pal::native_v1::history::read_frozen_turn;
 using ::pal::native_v1::history::read_frozen_archive;
 using ::pal::native_v1::history::read_reset_recovery;
 using ::pal::native_v1::history::read_diagnostic_right;
+struct HistorySelectionIdentity {
+  ::pal::native_v1::history::TableSelection selection;
+  ::pal::native_v1::history::TableSummaryIdentity identity;
+  explicit HistorySelectionIdentity(::pal::native_v1::history::TableOutcome failure) : selection{failure}, identity{std::move(failure)} {}
+  HistorySelectionIdentity(::pal::native_v1::history::TableSelection result, ::pal::native_v1::history::TableSummaryIdentity summary)
+      : selection(std::move(result)), identity(std::move(summary)) {}
+};
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
   using TableNumber = ::pal::native_v1::history::TableNumber;
@@ -330,6 +337,21 @@ public:
     auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known, ProjectionScope::preserve); });
     if(cached) return std::move(*cached);
     return write_owner([&input](Table& table) { return table.select_history(input, ProjectionScope::preserve); });
+  }
+  auto select_history_identity(std::string const& input, TableNumber known, bool preserve) {
+    using namespace ::pal::native_v1::history;
+    if(owner_ != std::this_thread::get_id()) return HistorySelectionIdentity{Outcome{TableCode::wrong_owner, "foreign turn owner"}};
+    auto scope = preserve ? ProjectionScope::preserve : ProjectionScope::ordinary;
+    auto cached = table_.read([&input, known, scope](Table const& table) -> std::optional<HistorySelectionIdentity> {
+      auto selection = table.cached_selection(input, known, scope);
+      if(!selection) return {};
+      return HistorySelectionIdentity{std::move(*selection), table.summary_identity()};
+    });
+    if(cached) return std::move(*cached);
+    return write_owner([&input, scope](Table& table) {
+      auto selection = table.select_history(input, scope);
+      return HistorySelectionIdentity{std::move(selection), table.summary_identity()};
+    });
   }
   auto control_selection(TableNumber token) const {
     return read_owner([token](Table const& table) { return table.control_selection(token); });

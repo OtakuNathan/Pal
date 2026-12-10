@@ -18321,3 +18321,29 @@ selection with summary-body reads forbidden. 22 architecture gates and
 144-file domain mypy passed. No new native state topology, external
 provider traffic, or activation. Evidence:
 build/native-resident-cutover-direct/history-pack-identity-evidence/.
+
+### Coherent Native History selection identity
+
+The live History table now returns the settled selection and exact
+summary turn/source/token in one owner observation (Portal contract
+`HISTORY_SELECTION_IDENTITY_ENABLED=1`). This is shared by ordinary
+and preserved-scope selection, including cached read receipts. The
+identity-only Memory pack and warm Compact coverage mapping consume
+the detached native identity with the selected pins, never separately
+reading the summary body or the Python summary identity. Raw-to-model
+continuity mapping shares one canonical helper with the presentation
+DTO. The ordinary public summary view remains available unchanged.
+
+The matching full Portal extension rebuilt; no Host/IR layout or new
+Jacquard topology. 275 focused native history, compact, role Memory,
+checkpoint, passive contract and legacy warm-handoff regressions
+passed. Tests forbid both separate summary identity and presentation
+reads, exercise old views across committed replacement and both
+selection scopes, and reject missing capability or method before
+strict composition. Unsuppressed Memcheck of the actual Portal table
+cold/warm receipt (100 repeated reads in each scope): zero errors and
+zero definite, indirect or possible losses; 733,437 reachable bytes.
+22 architecture gates, 144-file domain mypy and formal inventory
+passed. Evidence:
+build/native-resident-cutover-direct/history-selection-identity-evidence/.
+No provider traffic, runtime activation or push.

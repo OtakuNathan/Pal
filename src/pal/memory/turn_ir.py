@@ -571,12 +571,17 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         return self._portable_summary_turn_id if identity is None else identity[0]
 
     @property
-    def continuity_source_id(self) -> str:
-        """Observe the committed seed identity without reading its body."""
+    def continuity_identity(self) -> tuple[str, str, int]:
+        """Observe the committed seed coordinates without reading its body."""
         identity = self._records.summary_identity()
         if identity is not None:
-            return identity[1]
-        return self._continuity_view.source_id if self._continuity_view is not None else ""
+            return identity
+        return (self._portable_summary_turn_id,
+                self._continuity_view.source_id if self._continuity_view is not None else "", 0)
+
+    @property
+    def continuity_source_id(self) -> str:
+        return self.continuity_identity[1]
 
     @property
     def continuity(self) -> Continuity | None:

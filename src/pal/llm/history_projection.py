@@ -596,7 +596,8 @@ class HistoryProjection:
         return mapped, coverage(mapped)
 
     def left_model_ids(
-        self, memory_service: Any, left_ids: tuple[str, ...]
+        self, memory_service: Any, left_ids: tuple[str, ...],
+        *, continuity_identity: tuple[str, str, int] | None = None,
     ) -> tuple[str, ...]:
         """R3: map raw L ids into the model-view coordinates.
 
@@ -609,23 +610,20 @@ class HistoryProjection:
         history.  No cut-owned seed means no substitution.
         """
 
+        from pal.memory.continuity import standalone_continuity_id
         ids = tuple(str(value) for value in left_ids)
-        turns = (memory_service.history if memory_service is not None else None)
-        continuity = (turns.continuity if turns is not None else None)
-        if continuity is None or not str((continuity.source_id if continuity is not None else '') or ""):
+        turns = memory_service.history if memory_service is not None else None
+        if continuity_identity is None:
+            if turns is None:
+                return ids
+            continuity_identity = turns.continuity_identity
+        summary_turn_id, source_id, _ = continuity_identity
+        if not source_id or not summary_turn_id:
             return ids
-        root = (memory_service.history_root if memory_service is not None else None)
-        summary_turn_id = (turns.summary_turn_id if turns is not None else None)
-        if root is None or not summary_turn_id:
+        root = memory_service.history_root if memory_service is not None else None
+        if root is None or not root.left_contains_turn(summary_turn_id) or source_id not in ids:
             return ids
-        if not root.left_contains_turn(summary_turn_id):
-            return ids
-        if continuity.source_id not in ids:
-            return ids
-        return tuple(
-            continuity.standalone_id if value == continuity.source_id else value
-            for value in ids
-        )
+        return tuple(standalone_continuity_id(source_id) if value == source_id else value for value in ids)
 
     def prepare_compaction_source(
         self, memory_service: MemoryServicePort, llm_runtime: LLMService, left_snapshot: LeftSnapshot, *,
@@ -835,23 +833,6 @@ class HistoryProjection:
             left_ids = tuple(str(value) for value in left_message_ids)
             if not left_ids:
                 return None, "", ""
-            # R3 (review 95373ef): the anchor's ids are the MODEL view of L
-            # (the cut-owned seed appears as its standalone continuity
-            # reference), while left_ids are raw authority coordinates.
-            # Compare through the ONE canonical mapping — shared with the
-            # normal compiler injection and the rebase seed view — instead
-            # of raw-vs-model equality that refuses every two-segment warm.
-            model_left_ids = self.left_model_ids(memory_service, left_ids)
-            if anchor_message_id not in model_left_ids:
-                # The anchor is not LEFT content: its cached prefix either
-                # reaches past the cut into R or predates the segment.
-                return None, "", ""
-            anchor_conversation_ids = anchor_request.conversation_message_ids()
-            anchor_position = model_left_ids.index(anchor_message_id)
-            if anchor_conversation_ids != model_left_ids[: anchor_position + 1]:
-                # W02/W03 prefix equality: the cached prefix must be L
-                # exactly up to the anchor — no gap, no R, no extras.
-                return None, "", ""
         anchor_endpoint = str(
             anchor_request.metadata.get("preferred_endpoint_id") or ""
         ).strip()
@@ -897,6 +878,27 @@ class HistoryProjection:
             return None, "", ""
         from pal.memory.context_view import projected_messages
         from pal.memory.native_selection import NativeSettledHistory, NativeSelectedTurn, SelectedMessages
+
+        if left_ids is not None:
+            # R3 (review 95373ef): the anchor's ids are the MODEL view of L
+            # (the cut-owned seed appears as its standalone continuity
+            # reference), while left_ids are raw authority coordinates.
+            # Compare through the ONE canonical mapping — shared with the
+            # normal compiler injection and the rebase seed view — instead
+            # of raw-vs-model equality that refuses every two-segment warm.
+            selected_identity = (memory_pack.l1_turns.continuity_identity
+                                 if isinstance(memory_pack.l1_turns, NativeSettledHistory) else None)
+            model_left_ids = self.left_model_ids(memory_service, left_ids, continuity_identity=selected_identity)
+            if anchor_message_id not in model_left_ids:
+                # The anchor is not LEFT content: its cached prefix either
+                # reaches past the cut into R or predates the segment.
+                return None, "", ""
+            anchor_conversation_ids = anchor_request.conversation_message_ids()
+            anchor_position = model_left_ids.index(anchor_message_id)
+            if anchor_conversation_ids != model_left_ids[: anchor_position + 1]:
+                # W02/W03 prefix equality: the cached prefix must be L
+                # exactly up to the anchor — no gap, no R, no extras.
+                return None, "", ""
 
         suffix: list[LLMMessageIR] = []
         ranges: list[tuple[NativeHistoryRange, Callable[[], tuple[LLMMessageIR, ...]]]] = []

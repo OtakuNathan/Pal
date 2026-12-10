@@ -767,3 +767,15 @@ and uses the current journal's exact predecessor for policy changes.
 The provider's description operation only produces its typed identity
 from the detached resolved settings; no provider network operation is
 needed until index execution. The other facet operations remain as above.
+
+### Coherent history selection and continuity identity
+
+The live History table exposes a version-1 selection-identity receipt.
+Both the cached read and cold selection return the owning selected pins
+and exact summary turn/source/token under the same owner access. It
+does not read summary presentation. Warm receipt reuse preserves the
+same immutable selected view when the identity is unchanged; a changed
+identity is an explicit new detached observation even if the settled
+pins themselves remain reusable. Native default composition requires
+the new declaration and actual bound method. The prior selection
+method remains for explicit older comparison fixtures.

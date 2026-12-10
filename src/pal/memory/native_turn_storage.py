@@ -203,6 +203,7 @@ class NativeTableBinding(Protocol):
     def prepare_submission(self, fence: SubmissionFence, ids: tuple[str, ...], expected: int) -> tuple[int, str, int, int, int, tuple[str, ...], object | None]: ...
     def validate_submission(self, pin: object, fence: SubmissionFence, whole: int, intra: int, ids: tuple[str, ...]) -> tuple[int, str, bool]: ...
     def select_history(self, input_id: str, known: int) -> SelectionWire: ...
+    def select_history_identity(self, input_id: str, known: int, preserve: bool) -> tuple[SelectionWire, tuple[int, str, str, str, int]]: ...
     def select_scoped_history(self, input_id: str, known: int) -> SelectionWire: ...
     def control_selection(self, token: int) -> tuple[int, str, bool, bool]: ...
     def control_projection(self, token: int, whole: int, intra: int) -> ControlProjectionWire: ...
@@ -348,6 +349,7 @@ class NativeTableModule(Protocol):
     HISTORY_ACTIVE_PROJECTION_ENABLED: int
     HISTORY_SCOPED_PROJECTION_ENABLED: int
     HISTORY_SELECTION_ENABLED: int
+    HISTORY_SELECTION_IDENTITY_ENABLED: int
     HISTORY_CONTROL_SELECTION_ENABLED: int
     read_selected_turn: Callable[[object], tuple[int, str, str]]
     read_selected_message: Callable[[object, int], tuple[int, str, str]]
@@ -653,7 +655,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, conversation_stamps: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None, archive_checkpoint: bool = False, reset_recovery_reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]] | None = None, checkpoint_payload_reader: Callable[[object], bytes] | None = None, control_seed_reader: Callable[[object], tuple[int, str, str]] | None = None, control_projection_enabled: bool = False, require_passive_contract: bool = False) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, conversation_stamps: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None, archive_checkpoint: bool = False, reset_recovery_reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]] | None = None, checkpoint_payload_reader: Callable[[object], bytes] | None = None, control_seed_reader: Callable[[object], tuple[int, str, str]] | None = None, control_projection_enabled: bool = False, require_passive_contract: bool = False, selection_identity_enabled: bool = False) -> None:
         self._native = constructor(0)
         self._archive_checkpoint = archive_checkpoint
         self._reset_recovery_reader = reset_recovery_reader
@@ -705,6 +707,9 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         self._compact_restriction = compact_restriction
         self._compact_install = compact_install
         self._selection = selection
+        self._selection_identity = (bind_native_factory(lambda: ((), self._native.select_history_identity), (),
+                                                       "native history selection identity method unavailable")
+                                    if selection_identity_enabled else None)
         self._control_selection = control_selection
         self._control_projection: Callable[[int, int, int], ControlProjectionWire] | None
         try:
@@ -1133,7 +1138,12 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             return None
         cached = self._selected_scoped_cache if preserve_scoped else self._selected_cache
         known = cached[1] if cached is not None and cached[0] == input_id else 0
-        receipt = (self._native.select_scoped_history(input_id, known) if preserve_scoped else self._native.select_history(input_id, known))
+        continuity_identity = None
+        identity = None
+        if self._selection_identity is not None:
+            receipt, identity = self._selection_identity(input_id, known, preserve_scoped)
+        else:
+            receipt = (self._native.select_scoped_history(input_id, known) if preserve_scoped else self._native.select_history(input_id, known))
         if len(receipt) not in (5, 6):
             raise L1TurnProtocolError("invalid native history selection receipt")
         code, diagnostic, token, unchanged, rows = receipt[:5]
@@ -1146,10 +1156,25 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
                 self._selected_cache = None
             return None  # explicit compatibility projection selected before request construction
         _check("select history", code, diagnostic)
+        if identity is not None:
+            continuity_identity = self._checked_summary_identity(identity)
+        elif self._selection_identity is not None:
+            raise L1TurnProtocolError("native history selection omitted summary identity")
         if unchanged:
             if cached is None or not known or token != known or rows or series_wire is not None:
                 raise L1TurnProtocolError("invalid warm native selection receipt")
-            return cached[2]
+            value = cached[2]
+            if value.continuity_identity == continuity_identity:
+                return value
+            # Active record updates may change the seed without changing
+            # the frozen settled series. Preserve its pins, replace only
+            # the detached coherent observation.
+            value = replace(value, continuity_identity=continuity_identity)
+            if preserve_scoped:
+                self._selected_scoped_cache = (input_id, token, value)
+            else:
+                self._selected_cache = (input_id, token, value)
+            return value
         if not token:
             raise L1TurnProtocolError("native selection has no receipt identity")
         records = []
@@ -1174,7 +1199,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             handle, flags, count = series_wire
             series = NativeHistorySeries(tuple(record.batch for record in records), handle,
                 NativeHistoryFacts(*flags, compact_scope_clean=self._compact_id_reader is not None), count)
-        value = NativeSettledHistory(tuple(records), series, preserve_scoped)
+        value = NativeSettledHistory(tuple(records), series, preserve_scoped, continuity_identity)
         if preserve_scoped:
             self._selected_scoped_cache = (input_id, token, value)
         else:
@@ -1532,7 +1557,11 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         return _decode(payload) if payload is not None else None
 
     def summary_identity(self) -> tuple[str, str, int]:
-        code, diagnostic, turn, source, token = self._native.summary_identity()
+        return self._checked_summary_identity(self._native.summary_identity())
+
+    @staticmethod
+    def _checked_summary_identity(receipt: tuple[int, str, str, str, int]) -> tuple[str, str, int]:
+        code, diagnostic, turn, source, token = receipt
         _check("summary identity", code, diagnostic)
         if (bool(turn) != bool(token) or source and not turn):
             raise L1TurnProtocolError("invalid native summary identity receipt")
@@ -2101,6 +2130,10 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
         selection_enabled = False
     selection = (binding.read_selected_turn, binding.read_selected_message) if selection_enabled else None
     try:
+        selection_identity_enabled = binding.HISTORY_SELECTION_IDENTITY_ENABLED == 1
+    except AttributeError:
+        selection_identity_enabled = False
+    try:
         control_selection = binding.HISTORY_CONTROL_SELECTION_ENABLED == 1
     except AttributeError:
         control_selection = False
@@ -2277,6 +2310,7 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
                  ("projection_facts", projection_facts and callable(metadata_reader)),
                  ("context_facts", context_facts),
                  ("selection", selection is not None and all(callable(read) for read in selection)),
+                 ("selection_identity", selection_identity_enabled),
                  ("control_projection", control_projection_enabled and control_selection and scoped_projection
                   and callable(control_seed_reader)),
                  ("active_projection", active_projection and active_record),
@@ -2293,4 +2327,4 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
         if missing:
             raise RuntimeError("native passive history contract unavailable: " + ", ".join(missing))
     return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, conversation_stamps=conversation_stamps, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=tool_reference_reader, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=True, reset_recovery_reader=reset_recovery_reader, checkpoint_payload_reader=checkpoint_payload_reader, control_seed_reader=control_seed_reader, control_projection_enabled=control_projection_enabled, require_passive_contract=require_passive_contract)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=tool_reference_reader, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=True, reset_recovery_reader=reset_recovery_reader, checkpoint_payload_reader=checkpoint_payload_reader, control_seed_reader=control_seed_reader, control_projection_enabled=control_projection_enabled, require_passive_contract=require_passive_contract, selection_identity_enabled=selection_identity_enabled)

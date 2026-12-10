@@ -1492,17 +1492,18 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                 self.remove_projected_entries([key for key, entry in self.l2_store.items.items()
                                                if key in deleted or entry.source_ref in deleted])
             hot_entries = self.l2_store.list_hot_entries()
+        active_input_id = str(request.active_input_id or "").strip()
+        selected = (self.l1_store.turns.select_native_history(active_input_id, preserve_scoped=request.preserve_scoped_instructions)
+                    if request.native_history_projection and not request.include_l1_recent_context
+                    else None)
         if request.include_summary_presentation:
             continuity = self.l1_store.turns.continuity
             current_summary = continuity.entry if continuity is not None else None
             continuity_id = continuity.source_id if continuity is not None else ""
         else:
             current_summary = None
-            continuity_id = self.l1_store.turns.continuity_source_id
-        active_input_id = str(request.active_input_id or "").strip()
-        selected = (self.l1_store.turns.select_native_history(active_input_id, preserve_scoped=request.preserve_scoped_instructions)
-                    if request.native_history_projection and not request.include_l1_recent_context
-                    else None)
+            continuity_id = (selected.continuity_id if selected is not None and selected.continuity_id is not None
+                             else self.l1_store.turns.continuity_source_id)
         if selected is not None:
             valid_l1_items = []
             settled_turns: Sequence[L1TurnIR] = selected

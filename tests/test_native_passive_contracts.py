@@ -100,6 +100,7 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
 @pytest.mark.parametrize("field,value,diagnostic", [
     ("HISTORY_PAYLOAD_ENABLED", 0, "requires the complete history cut and payload contract"),
     ("HISTORY_CONTROL_PROJECTION_ENABLED", 0, "passive history contract unavailable: control_projection"),
+    ("HISTORY_SELECTION_IDENTITY_ENABLED", 0, "passive history contract unavailable: selection_identity"),
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", 0, "conversation stamp owner contract unavailable"),
     ("PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0, "typed memory checkpoint metadata"),
     ("MEMORY_REVIEW_STORE_ENABLED", 0, "review storage contract unavailable"),
@@ -189,7 +190,11 @@ def test_history_binding_allows_portable_table_only_in_explicit_pilot():
     assert pilot.history_owner_factory is None and pilot.checkpoint_metadata is None
 
 
-def test_strict_history_refuses_claimed_but_missing_table_method(native_module, monkeypatch):
+@pytest.mark.parametrize("missing,diagnostic", [
+    ("project_request_seed", "native passive history table methods unavailable"),
+    ("select_history_identity", "native history selection identity method unavailable"),
+])
+def test_strict_history_refuses_claimed_but_missing_table_method(native_module, monkeypatch, missing, diagnostic):
     from pal.bootstrap.native_history import NativeHistoryBindings
     from pal.core.native_profile import NativeCompositionProfile
 
@@ -200,11 +205,11 @@ def test_strict_history_refuses_claimed_but_missing_table_method(native_module, 
             self._native = constructor(version)
 
         def __getattr__(self, name):
-            if name == "project_request_seed":
+            if name == missing:
                 raise AttributeError(name)
             return getattr(self._native, name)
 
     monkeypatch.setattr(native_module, "HistoryTable", PartialTable)
     profile = NativeCompositionProfile(mode="default", history_cut=True, history_payload=True)
-    with pytest.raises(RuntimeError, match="native passive history table methods unavailable"):
+    with pytest.raises(RuntimeError, match=diagnostic):
         NativeHistoryBindings.bind(native_module, profile)

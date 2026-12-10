@@ -1330,6 +1330,13 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSummary
                                                     static_cast<unsigned long long>(value.value.token)));
   }
 };
+template <> struct py_backend::converter<pal_live::HistorySelectionIdentity> {
+  static PyObject* to(context_t& ctx, pal_live::HistorySelectionIdentity value) {
+    using namespace ::pal::native_v1::history;
+    return history_py_detail::checked(
+        Py_BuildValue("(NN)", converter<TableSelection>::to(ctx, value.selection), converter<TableSummaryIdentity>::to(ctx, std::move(value.identity))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::SummaryPresentation> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::SummaryPresentation const& value) {
     return history_py_detail::checked(Py_BuildValue("(iNNNNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
