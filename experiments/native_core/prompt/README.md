@@ -249,3 +249,16 @@ the next epoch. Explicit fixture identity remains unchanged.
 This does not mount any tool capabilities or add tool availability
 claims; capability-dependent declarations remain a separate integration
 boundary.
+
+### Read-only model advice continuity
+
+Independent model-switch advice consumes the preserved closed selection
+and the History owner's control projection at the observed cut. It no
+longer unconditionally prefixes a summary before historical developer
+instructions. The exact native standalone seed or one-batch adjusted
+series is used for the full measurement; the fixed-only baseline
+remains the original fixed pin. Both legacy anchored text and a
+cut-owned standalone seed follow the existing control placement rules.
+Missing anchors are interpreted read-only, never persisted by advice.
+Repeated advice reuses the same adjusted series. Neither projection
+grants submission authority.

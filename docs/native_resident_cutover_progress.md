@@ -18461,3 +18461,30 @@ Evidence: build/native-resident-cutover-direct/selected-seed-evidence/.
 No external provider traffic, deployment or push. The 17 independent
 production owner sites remain; this is actual data/History ownership
 progress, not full resident integration acceptance.
+
+### Independent model advice uses canonical History continuity placement
+
+The actual independent `capture_switch` now uses the preserved
+closed History control projection and the current cut instead of
+unconditionally prepending the standalone summary to its full budget
+input. A legacy anchored text summary, a virtual first-user anchor or
+a missing anchor and an L-owned standalone seed retain the established
+read-only placement after leading historical instructions. The exact
+one-batch changed series and native seed pins are reused; the fixed
+baseline is unchanged. Advice does not mutate an anchor, the history,
+model selection or a request submission state. Existing semantic and
+control refusal facts remain authoritative.
+
+Rebuilt the independent `pal-native`, dialogue and prompt drivers with
+the no-exceptions/lease-checking configuration; no Python dynamic
+dependency in the independent binary. The standalone data fixture
+covers six cut/anchor combinations, exact full/fixed ordering, warm
+pin reuse and unchanged stored summary token/body. Four focused CTest
+cases, five actual private local dialogue/human model-control fixtures
+(including Compact then switch), and 69 portable/native model and
+history comparison regressions passed. Unsuppressed Memcheck of the
+standalone advice fixture: 0 errors and 0 definite/indirect/possible
+losses, 200 bytes still reachable. No new state topology or external
+provider traffic. The actual source/binary audit still refuses release
+with 17 production owner sites. No deployment or push.
+Evidence: build/native-resident-cutover-direct/switch-continuity-evidence/.

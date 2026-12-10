@@ -2025,6 +2025,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         target_link_libraries(native_prompt_model_driver PRIVATE pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
         add_test(NAME native_prompt_epoch_test COMMAND native_prompt_model_driver --epoch-only)
+        add_test(NAME native_switch_continuity_test COMMAND native_prompt_model_driver --switch-continuity)
     endif()
     if(TARGET pal_native_dialogue)
         add_executable(native_dialogue_driver

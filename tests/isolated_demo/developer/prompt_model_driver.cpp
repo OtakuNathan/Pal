@@ -2,6 +2,7 @@
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include "../../../experiments/native_core/prompt/model_projection.hpp"
+#include "../../../experiments/native_core/prompt/switch_projection.hpp"
 #include "../../../experiments/native_core/prompt/epoch.hpp"
 #include "../../../experiments/native_core/prompt/core_guidance.hpp"
 #include "pal_native/model_host_port.hpp"
@@ -380,7 +381,74 @@ void epoch_only() {
     check(take<ir::Json>(ir::encode_message((*next_fixed.messages)[i])) == take<ir::Json>(ir::encode_message((*refreshed.wire)[i])));
   check(bool(state.records->model_projection("", "epoch-turn", token).outcome));
 }
+// The advice projection is pure data: no model host, request submission,
+// provider credentials, channel or execution callbacks.
+void switch_continuity_only() {
+  for(bool cut_owned : {false, true})
+    for(std::string anchor : {"", "user", "missing"}) {
+      h::TurnTable table;
+      h::CutAuthority cut(h::OwnerStamp{"switch-private", "switch-cut", cut_owned ? 1u : 0u, 0, 0, 0});
+      auto row = [](std::string id, std::vector<ir::Message> messages, ir::Json metadata = ir::Json::object()) {
+        ir::Json parts = ir::Json::array();
+        for(auto& m : messages) parts.push_back(take<ir::Json>(ir::encode_message(m)));
+        return ir::Json{{"turn_id", std::move(id)}, {"state", "settled"}, {"revision", 0}, {"metadata", std::move(metadata)}, {"messages", std::move(parts)}}
+            .dump();
+      };
+      auto text = [](std::string id, ir::Role role, std::string body, std::string kind = {}) {
+        ir::Message value;
+        value.message_id = std::move(id);
+        value.role = role;
+        value.semantic_kind = std::move(kind);
+        value.parts.emplace_back(ir::Text{std::move(body)});
+        return value;
+      };
+      auto seed_row = row("summary-turn", {text("seed", ir::Role::assistant, "summary body", "runtime_context_summary")},
+                          anchor.empty() ? ir::Json::object() : ir::Json{{"continuity_anchor", anchor}});
+      auto next_row = row("history-turn", {text("header", ir::Role::developer, "historical instruction"), text("user", ir::Role::user, "question")});
+      for(auto value : {seed_row, next_row}) {
+        auto candidate = table.prepare(h::TableChange::append, {{std::move(value)}});
+        check(bool(candidate.outcome) && bool(table.publish(candidate.ticket)));
+      }
+      auto before = table.summary_identity();
+      check(bool(before.outcome) && before.value.source_id == "seed");
+      auto before_payload = table.read("summary-turn", {before.value.token}).payload;
+      auto epoch = take<pr::EpochObservation>(pr::observe_epoch(table, cut));
+      check(epoch.cold());
+      auto fixed = take<ir::MessageBatch>(pr::prepare_fixed_epoch(epoch.epoch, contributions(true)));
+      auto capture = [&] {
+        auto inputs = request("unused", {}, 1);
+        return take<m::HostCatalogueSwitchQuery>(pr::capture_switch(table, cut, {std::move(inputs.policy), std::move(inputs.surface), inputs.limits, fixed}));
+      };
+      auto first = capture(), second = capture();
+      auto stable = first.history.request.stable;
+      check(first.fixed && first.fixed->stable.size() == 1 && first.fixed->stable[0] == fixed);
+      // Only one selected batch is adjusted and subsequent advice reuses its
+      // exact seals. The fixed-only baseline stays byte-for-byte identical.
+      check(stable.same_seals(second.history.request.stable));
+      std::vector<ir::Message> observed;
+      for(std::size_t i = 1; i < stable.size(); ++i)
+        for(auto const& m : *stable[i]) observed.push_back(m);
+      const bool inserted = cut_owned || anchor == "missing";
+      check(observed.size() == (inserted ? 3u : 2u));
+      check(observed[0].message_id == "header");
+      if(inserted) {
+        check(observed[1].message_id == "continuity:seed" && observed[2].message_id == "user");
+        check(observed[1].role == ir::Role::user && observed[1].parts.size() == 1);
+      } else {
+        check(observed[1].message_id == "user" && observed[1].parts.size() == 2);
+        check(std::get<ir::Text>(observed[1].parts[0]).text == h::continuity_reference_text("summary body"));
+        check(std::get<ir::Text>(observed[1].parts[1]).text == "question");
+      }
+      auto after = table.summary_identity();
+      check(bool(after.outcome) && after.value.token == before.value.token && after.value.source_id == before.value.source_id);
+      check(table.read("summary-turn", {before.value.token}).payload == before_payload);
+    }
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--switch-continuity") {
+    switch_continuity_only();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--epoch-only") {
     epoch_only();
     return 0;
