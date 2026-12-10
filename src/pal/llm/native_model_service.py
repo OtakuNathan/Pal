@@ -1251,7 +1251,8 @@ BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
-TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str, tuple[str, str, str] | None]
+ColdBindingPolicyValue = tuple[str, str, str, HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]]
+TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str, ColdBindingPolicyValue | None]
 BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool, ColdBindingValue | None]
 
 
@@ -1274,6 +1275,14 @@ class NativeRoutePolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeColdBindingPolicy:
+    history: NativeHistoryAdmission
+    instructions: tuple[bool, bool, bool, bool, bool]
+    reasoning_context: int
+    recovery: tuple[bool, int, int]
+
+
+@dataclass(frozen=True, slots=True)
 class NativeBindingPolicy:
     mode: str
     dialect: str
@@ -1288,6 +1297,7 @@ class NativeBindingPolicy:
     effort_append_from: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     effort_allowed_levels: tuple[str, ...] | None = None
     replay_assembly: ReplayAssemblyFacts | None = None
+    cold: NativeColdBindingPolicy | None = None
 
     @property
     def supports_effort_updates(self) -> bool:
@@ -1295,6 +1305,8 @@ class NativeBindingPolicy:
 
     def instruction_facts(self, shape: WireShape | str) -> dict[str, bool]:
         """Project the selected assembly's effective codec flags, not model presets."""
+        if self.cold is not None:
+            return dict(zip(PUBLIC_INSTRUCTION_FACTS, self.cold.instructions))
         def flag(name: str) -> bool:
             value = self.wire_options.get(name, False)
             if type(value) is not bool:
@@ -1694,7 +1706,7 @@ class NativeModelDataContract:
                    catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
                    catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
                    route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None,
-                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 2, "typed_binding_policy"),
+                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 3, "typed_binding_policy"),
                    replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None)
 
     @staticmethod
@@ -2732,7 +2744,7 @@ class NativeModelHost:
                 self._policy_json(capabilities), minimum, threshold, auth, transport, context_window)
         if cold is not None:
             if not strict_endpoint:
-                raise ValueError("cold replay observation requires a strict model binding")
+                raise ValueError("cold policy observation requires a strict model binding")
             return (*base, True, credential_ref, cold)
         return (*base, True, credential_ref) if strict_endpoint else base
 
@@ -2750,7 +2762,8 @@ class NativeModelHost:
 
     def bound_binding_policy(self, spec: LLMEndpointSpec, assembly: str, *,
                              selection: Mapping[str, Any] | None, minimum: int, threshold: int,
-                             strict_endpoint: bool = False, observe_replay: bool = False) -> NativeBindingPolicy:
+                             strict_endpoint: bool = False, observe_cold: bool = False,
+                             default_recovery_attempts: int = 3) -> NativeBindingPolicy:
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
         if type(spec) is not LLMEndpointSpec or not spec._validated:
@@ -2761,7 +2774,7 @@ class NativeModelHost:
         # its mutable Python identity.
         overlay = self._policy_json(selection) if selection is not None else None
         cold: ColdBindingValue | None = (self.route_identity(spec), spec.thinking_levels_blob, spec.supports_vision,
-                                         self.secret_store_configured, 3) if observe_replay and strict_endpoint else None
+                                         self.secret_store_configured, default_recovery_attempts) if observe_cold and strict_endpoint else None
         lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint, cold)
         existing = self._bound_binding_commands.get(lookup)
         if existing is not None and existing.spec is spec:
@@ -2807,12 +2820,13 @@ class NativeModelHost:
         counter, compact, physical_window, max_input, standard_input = route
         # An image without a cold replay descriptor declares no family.
         # Retain exact assembly identity only, never infer peer permission.
-        replay_facts = ReplayAssemblyFacts(key[0], *(replay or ("", "", "")))
+        replay_facts = ReplayAssemblyFacts(key[0], *(replay[:3] if replay is not None else ("", "", "")))
+        cold = None if replay is None else NativeColdBindingPolicy(NativeHistoryAdmission(*replay[3]), replay[4], replay[5], replay[6])
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
                                     marker, economic, freeze_json_mapping(wire),
                                     NativeRoutePolicy(WireShape(counter) if counter else None, compact,
                                                       physical_window, max_input or None, standard_input or None),
-                                    append_from, allowed, replay_facts)
+                                    append_from, allowed, replay_facts, cold)
         if len(self._binding_policies) >= 256:
             self._binding_policies.clear()
         self._binding_policies[key] = value

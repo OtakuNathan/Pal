@@ -9,6 +9,7 @@ from pal.llm.cache_policy import (CacheProfileError,binding_affinity,binding_mar
 from pal.llm.ir import WireShape
 from pal.llm.shapes.base import ShapeContext,request_parameter_declared,request_parameter_supported
 from pal.llm.native_model_service import NativeModelHost
+from pal.llm.transport_contracts import LLMTransportError
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
@@ -186,6 +187,11 @@ def test_runtime_applies_selected_assembly_auxiliary_route(native_module, monkey
         assert runtime._route_physical_window(spec) == 777000
         assert runtime._route_max_input(spec) == 700000
         assert runtime._target_input_budget(spec, 1024) == 1000
+        assert adapter.native_policy.cold.history.reasoning_context
+        assert adapter.native_policy.cold.recovery == (True, 8192, 2)
+        metadata = runtime.metadata(preferred_endpoint_id="selected").to_payload()
+        assert metadata["max_output_tokens_upper_limit"] == 8192
+        assert not metadata["supports_request_instructions"]
     finally:
         runtime.close()
 
@@ -318,7 +324,6 @@ def test_strict_metadata_uses_native_policy_without_python_model_presets(native_
     from pal.llm.native_model_invocation import NativeProjectionBridge
     from pal.llm.runtime import EndpointResolver, LLMRuntime
     from pal.llm.transport import DirectEndpointTransport
-    from pal.llm.transport_contracts import LLMTransportError
     from tests.test_model_switch import Settings, endpoint
 
     def forbidden(*args, **kwargs):
@@ -343,16 +348,105 @@ def test_strict_metadata_uses_native_policy_without_python_model_presets(native_
         assert metadata["supports_effort_updates"] == admitted.supports_effort_updates
         assert metadata["effort_append_from"] == dict(admitted.effort_append_from)
 
-        # A descriptor supplied by a different assembly remains the source
-        # of truth, even for a known model name. No request is submitted.
-        changed = replace(admitted, wire_options={**admitted.wire_options, "instructions": False})
-        monkeypatch.setattr(invoker, "model_binding_policy", lambda *a, **kw: changed)
+        # Published metadata cannot be changed by re-entering a warm
+        # policy query. Rebinding is the explicit catalogue transaction.
+        monkeypatch.setattr(invoker, "model_binding_policy", forbidden)
         metadata = runtime.metadata(preferred_endpoint_id="policy").to_payload()
-        assert not metadata["supports_request_instructions"]
-        assert not metadata["supports_suffix_instructions"]
-        malformed = replace(admitted, wire_options={"instructions": "true"})
-        monkeypatch.setattr(invoker, "model_binding_policy", lambda *a, **kw: malformed)
-        with pytest.raises(LLMTransportError, match="invalid native instruction policy receipt"):
-            runtime.metadata(preferred_endpoint_id="policy")
+        assert {name: metadata[name] for name in expected} == expected
+        assert runtime.model_adapters["policy"].native_policy.cold is not None
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("raw_recovery,expected_upper,expected_attempts", [
+    ({"enabled": True, "upper_limit": None, "max_continuations": None}, 0, 7),
+    ({"enabled": True, "upper_limit": 32768, "max_continuations": "bad"}, 32768, 7),
+    ({"enabled": True}, 16384, 2),
+])
+def test_strict_catalogue_publishes_cold_so_recovery_and_history(native_module, monkeypatch, tmp_path,
+                                                               raw_recovery, expected_upper, expected_attempts):
+    import json
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_settings import NativeRuntimeSettingsRepository
+    from pal.llm.output_recovery import recovery_rules
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint
+    from tests.test_native_model_settings import prepare_database
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("strict real catalogue re-entered portable policy or provider access")
+
+    spec = endpoint("selected", "gpt-6.2-sol", capabilities_blob={
+        "max_output_recovery": raw_recovery, "max_output_recovery_attempts": 2,
+        "max_output_tokens_upper_limit": 16384, "reasoning_context": "current_turn",
+    })
+    expected = recovery_rules(spec, default_attempts=7)
+    assert expected == (True, 4096, expected_upper, expected_attempts)
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+    settings.set_active_llm_endpoint_id("selected")
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_required=True, native_model_auto=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    rows = []
+    configure = host.configure_catalog
+    def capture(generation, values):
+        rows.extend(values)
+        return configure(generation, values)
+    monkeypatch.setattr(host, "configure_catalog", capture)
+    monkeypatch.setattr("pal.llm.runtime.recovery_rules", forbidden)
+    monkeypatch.setattr("pal.llm.runtime.endpoint_output_upper_limit", forbidden)
+    monkeypatch.setattr("pal.llm.runtime.native_history_admission", forbidden)
+    monkeypatch.setattr(LLMRuntime, "_portable_instruction_facts", forbidden)
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), settings,
+                         config=RuntimeConfig(runtime_root=tmp_path, llm_max_output_recovery_attempts=7),
+                         endpoint_invoker=invoker)
+    try:
+        cold = runtime.model_adapters["selected"].native_policy.cold
+        assert cold.recovery == (True, expected_upper, expected_attempts)
+        assert rows[0][9][1] == cold.reasoning_context == 2
+        assert rows[0][11] == cold.history.wire()
+        assert rows[0][13] == expected
+        assert rows[0][15][0] == cold.instructions
+        presentation = json.loads(rows[0][15][3])
+        assert presentation["max_output_tokens_upper_limit"] == (str(expected_upper) if expected_upper else None)
+        assert runtime.metadata().max_output_tokens_upper_limit == (expected_upper or None)
+    finally:
+        runtime.close()
+
+
+def test_strict_catalogue_refuses_missing_cold_policy_without_publishing(native_module, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import Settings, endpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("cold descriptor refusal must not contact a provider")
+
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    source = endpoint("selected", "gpt-6.2-sol")
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_required=True, native_model_auto=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(source,)), Settings("selected"), endpoint_invoker=invoker)
+    try:
+        published = runtime._native_replay_view
+        adapter = runtime.model_adapters["selected"]
+        original = host.bound_binding_policy
+        def missing(*args, **kwargs):
+            return replace(original(*args, **kwargs), cold=None)
+        monkeypatch.setattr(host, "bound_binding_policy", missing)
+        with pytest.raises(LLMTransportError, match="omitted its cold policy"):
+            runtime.refresh_llm_endpoints()
+        assert runtime._native_replay_view is published
+        assert runtime.model_adapters["selected"] is adapter
     finally:
         runtime.close()

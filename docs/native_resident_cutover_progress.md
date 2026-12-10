@@ -17944,3 +17944,41 @@ execution boundary change, activation or push. Rechecked source admission:
 18 known legacy construction/effect sites still prevent complete standalone
 production admission. Evidence:
 build/native-resident-cutover-direct/model-config-identity-evidence/.
+
+### Selected cold Model SO policy authority
+
+Strict real endpoint composition now requires the actual selected image's
+cold declaration. Typed binding policy Portal version 3 extends the
+previous replay descriptor to history admission, public instruction flags,
+reasoning-context policy and output recovery. The selected adapter retains
+one cold declaration, and catalogue construction and warm metadata consume
+it. The Python shape/hook history heuristic and recovery configuration
+parser are no longer the authority for strict real catalogue rows. Explicit
+local stub fixture behavior and portable inspection remain separate. A
+missing descriptor prevents publication and preserves the prior view.
+The configured default recovery attempts participate in the cold query.
+The shared builtin SO compiler corrects recovery precedence: explicit
+nested null upper limits do not inherit outer limits, and invalid nested
+attempts fall back to the configured default. A real independent test
+assembly declares different recovery capability to prove that selected
+metadata follows the image, not hardcoded model names.
+
+The complete Portal image, all four builtin assembly images and fixture
+cache/strategy images built. 554 focused tests passed, including actual
+selected catalogue and detached model clients, warm metadata with policy
+lookup forbidden, missing cold descriptor candidate refusal, exact legacy
+recovery configuration parity, local synthetic generation/recovery, hot
+strategy refresh and Manager process startup. The preliminary run exposed
+two stale fixture strategy ABI uses and a missing child-process module
+search path; a fresh matching fixture and explicit private build PYTHONPATH
+resolved these, and the complete focused rerun passed without skips.
+Another 32 independent persisted endpoint policy/catalogue and selected
+Role/Manager tests passed. The independent endpoint policy test with
+unsuppressed Memcheck passed both successful and refused inventories:
+zero errors and zero definite/indirect/possible loss (528 bytes still
+reachable in each). 22 architecture checks, 144-file domain mypy and
+formal inventory passed. No new state topology, external provider traffic,
+execution boundary change, activation or push. Source gate still reports
+18 known legacy construction/effect sites; selected Model facade and
+standalone resident composition remain outstanding.
+Evidence: build/native-resident-cutover-direct/model-cold-policy-evidence/.

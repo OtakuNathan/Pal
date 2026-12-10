@@ -1942,3 +1942,25 @@ consumers reuse it; an endpoint/adapter outside the published snapshot is
 stale, not grounds for recomputing an unpublished identity. The legacy
 configuration digest remains independent for parity. The standalone
 persisted catalogue retains its own native source-stamp representation.
+
+### Selected strict cold binding declaration (typed Portal policy 3)
+
+At catalogue composition the selected strict real endpoint must return
+its actual cold SO descriptor. In addition to service/replay identity,
+this receipt carries typed history admission, the five public instruction
+capabilities, reasoning-context policy and output-recovery declaration.
+The selected facade retains it with the exact adapter and uses these
+facts for the common Model catalogue publication; it does not reconstruct
+history permission from shape and hook names, parse recovery settings a
+second time, or re-query the SO for warm public metadata. An absent cold
+descriptor refuses candidate publication. The only explicit exception is
+the existing local stub fixture; portable nonresident inspection can
+still use the old non-cold binding query.
+
+The default recovery attempt count is supplied from the actual runtime
+configuration on cold observation. Nested recovery declarations override
+the outer value even when explicitly null; invalid attempt values use the
+configured default. The standalone persisted catalogue uses the same
+builtin SO cold compiler. This extends the detached descriptor receipt,
+not the provider submission or access contract. Dynamic request overlay
+policy remains a separate observation when needed by detached clients.

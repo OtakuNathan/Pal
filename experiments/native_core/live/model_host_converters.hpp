@@ -98,10 +98,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindi
     PyObject* replay = Py_NewRef(Py_None);
     if(value.value.cold) {
       auto& cold = *value.value.cold;
+      auto const& h = cold.history;
+      auto b = [](bool v) { return v ? Py_True : Py_False; };
+      auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
       Py_DECREF(replay);
-      replay = history_py_detail::checked(Py_BuildValue("(NNN)", converter<std::string>::to(ctx, std::move(cold.base_url)),
-                                                        converter<std::string>::to(ctx, std::move(cold.access_profile)),
-                                                        converter<std::string>::to(ctx, std::move(cold.replay_family))));
+      replay = history_py_detail::checked(
+          Py_BuildValue("(NNN(OOOOOOOO)(OOOOO)i(OKK))", converter<std::string>::to(ctx, std::move(cold.base_url)),
+                        converter<std::string>::to(ctx, std::move(cold.access_profile)), converter<std::string>::to(ctx, std::move(cold.replay_family)),
+                        b(h.vision), b(h.scoped), b(h.effort), b(h.unbound_reasoning), b(h.private_recovery), b(h.root_instructions), b(h.manual_budget),
+                        b(h.reasoning_context), b(cold.instructions[0]), b(cold.instructions[1]), b(cold.instructions[2]), b(cold.instructions[3]),
+                        b(cold.instructions[4]), cold.reasoning_context ? static_cast<int>(*cold.reasoning_context) + 1 : 0, b(cold.recovery_enabled),
+                        n(cold.recovery_upper), n(cold.recovery_attempts)));
     }
     return history_py_detail::checked(Py_BuildValue("(NNNNN)", converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
                                                     allowed.release(), append.release(), converter<std::string>::to(ctx, std::move(value.diagnostic)), replay));

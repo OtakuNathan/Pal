@@ -117,13 +117,15 @@ class ShapeEndpointInvoker:
         return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
 
     def model_binding_policy(self, endpoint: LLMEndpointModel, metadata: Mapping[str, Any], *,
-                             require_hook: bool = True) -> NativeBindingPolicy:
+                             require_hook: bool = True, observe_cold: bool = False,
+                             default_recovery_attempts: int = 3) -> NativeBindingPolicy:
         host=self.native_model_host
         if host is None or not self.native_model_required:
             raise RuntimeError("native endpoint policy owner unavailable")
         return native_binding_policy(host,self._binding(endpoint),metadata,
             minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens,
-            require_hook=require_hook)
+            require_hook=require_hook, observe_cold=observe_cold,
+            default_recovery_attempts=default_recovery_attempts)
 
     def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                          allow_marker_generation: bool = True) -> bool:

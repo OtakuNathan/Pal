@@ -397,15 +397,27 @@ class LLMRuntime:
         rows = []
         for endpoint in endpoints:
             stub = _is_stub_endpoint(endpoint)
-            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
-            policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
+            policy = adapters[endpoint.endpoint_id].native_policy
+            if policy is None:
+                raise LLMTransportError("native endpoint omitted its bound policy")
             if stub:
+                binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
+                history = native_history_admission(host, binding, policy).wire()
+                context = _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context"))
+                recovery = recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())
+                upper = endpoint_output_upper_limit(endpoint)
                 supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
                 append = ()
                 allowed = None
                 instructions = self._portable_instruction_facts(endpoint)
             else:
+                if policy.cold is None:
+                    raise LLMTransportError("native endpoint omitted its cold policy")
+                history = policy.cold.history.wire()
+                context = policy.cold.reasoning_context
+                enabled, raw_upper, attempts = policy.cold.recovery
+                upper = raw_upper or None
+                recovery = (enabled, min(OUTPUT_LIMIT, endpoint.max_output_tokens or 0), min(OUTPUT_LIMIT, raw_upper), attempts)
                 instructions = policy.instruction_facts(endpoint.wire_shape)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
@@ -417,8 +429,7 @@ class LLMRuntime:
             replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
                              tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
             rules = (min(endpoint.max_output_tokens or 0, (1 << 64) - 1),
-                     _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context")),
-                     allowed, str(endpoint.default_thinking_level or ""))
+                     context, allowed, str(endpoint.default_thinking_level or ""))
             route = adapters[endpoint.endpoint_id].native_route
             if route is None:
                 raise LLMTransportError("native endpoint omitted its budget rules")
@@ -427,7 +438,7 @@ class LLMRuntime:
             presentation = {
                 "context_window": str(endpoint.context_window) if endpoint.context_window is not None else None,
                 "max_output_tokens": str(endpoint.max_output_tokens) if endpoint.max_output_tokens is not None else None,
-                "max_output_tokens_upper_limit": str(upper) if (upper := endpoint_output_upper_limit(endpoint)) is not None else None,
+                "max_output_tokens_upper_limit": str(upper) if upper is not None else None,
                 "supports_streaming": bool(endpoint.supports_streaming),
                 "supports_tools": bool(endpoint.supports_tools),
                 "supports_vision": bool(endpoint.supports_vision),
@@ -446,8 +457,8 @@ class LLMRuntime:
                 "transport": getattr(endpoint, "transport", "http"),
             }
             rows.append((endpoint.endpoint_id,
-                replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
-                    recovery_rules(endpoint, default_attempts=self._default_recovery_attempts()),
+                replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, history, bool(endpoint.supports_vision),
+                    recovery,
                     (str(endpoint.provider), str(endpoint.base_url or ""),
                      json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
                                 ensure_ascii=False, allow_nan=False, separators=(",", ":")),
@@ -482,11 +493,15 @@ class LLMRuntime:
         for endpoint in endpoints:
             binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False, observe_replay=True)
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False, observe_cold=True,
+                                           default_recovery_attempts=self._default_recovery_attempts())
             if binding.adapter is None:
                 raise LLMTransportError("native endpoint omitted its model identity")
+            if not _is_stub_endpoint(endpoint) and policy.cold is None:
+                raise LLMTransportError("native endpoint omitted its cold policy")
             result[endpoint.endpoint_id] = replace(binding.adapter, compaction_strategy=policy.route.compact,
-                                                   input_counter=policy.route.counter, native_route=policy.route, native_replay=policy.replay_assembly)
+                                                   input_counter=policy.route.counter, native_route=policy.route, native_replay=policy.replay_assembly,
+                                                   native_policy=policy)
         return result
 
     def _compile_replay_view(self, endpoints, adapters) -> NativeReplayCatalogueView | None:
@@ -1909,7 +1924,7 @@ class LLMRuntime:
             effort_updates = None
             history_admission = None
             if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
-                policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata)
+                policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata, observe_cold=True)
                 effort_updates = bool(policy.wire_options.get("effort_updates"))
                 history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
             guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
@@ -2039,7 +2054,9 @@ class LLMRuntime:
     def _effort_policy_facts(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            strategy = self.endpoint_invoker.model_binding_policy(endpoint, {}, require_hook=False)
+            strategy = self.model_adapters[endpoint.endpoint_id].native_policy
+            if strategy is None:
+                raise LLMTransportError("native endpoint omitted its bound policy")
             return {"supports_effort_updates": strategy.supports_effort_updates,
                     "effort_append_from": dict(strategy.effort_append_from)}
         from pal.llm.cache_capabilities import supports_effort_updates
@@ -2290,13 +2307,17 @@ class LLMRuntime:
             # The same selected assembly that admits the codec options is
             # authoritative for the public prompt capability facts.
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            policy = self.endpoint_invoker.model_binding_policy(endpoint, {}, require_hook=False)
+            policy = self.model_adapters[endpoint.endpoint_id].native_policy
+            if policy is None or policy.cold is None:
+                raise LLMTransportError("native endpoint omitted its cold policy")
+            upper_limit = policy.cold.recovery[1] or None
             policy_facts = {
                 "supports_effort_updates": policy.supports_effort_updates,
                 "effort_append_from": dict(policy.effort_append_from),
                 **policy.instruction_facts(endpoint.wire_shape),
             }
         else:
+            upper_limit = endpoint_output_upper_limit(endpoint)
             policy_facts = {**self._effort_policy_facts(endpoint), **self._portable_instruction_facts(endpoint)}
         return {
             "route_origin": self.route_identity(endpoint),
@@ -2306,7 +2327,7 @@ class LLMRuntime:
             "wire_shape": endpoint.wire_shape,
             "context_window": endpoint.context_window,
             "max_output_tokens": endpoint.max_output_tokens,
-            "max_output_tokens_upper_limit": endpoint_output_upper_limit(endpoint),
+            "max_output_tokens_upper_limit": upper_limit,
             "supports_streaming": bool(endpoint.supports_streaming),
             "supports_tools": bool(endpoint.supports_tools),
             "supports_vision": bool(endpoint.supports_vision),
@@ -3723,7 +3744,8 @@ class LLMRuntime:
         selected_binding=None
         if self._native_model_required():
             assert isinstance(self.endpoint_invoker,ShapeEndpointInvoker)
-            selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata)
+            selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata,
+                observe_cold=self._selection_store() is None)
 
         else:
             validate_cache_policy(ShapeContext(

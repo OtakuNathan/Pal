@@ -383,6 +383,10 @@ class NativeRouteReason(StrEnum):
 
 
 def native_history_admission(host: NativeModelHost, binding: EndpointCodec, policy: NativeBindingPolicy) -> NativeHistoryAdmission:
+    if policy.cold is not None:
+        return policy.cold.history
+    if isinstance(binding.codec, NativeCodecFence) and not (binding.spec.capabilities_blob.get("stub") or binding.spec.base_url.startswith("stub://")):
+        raise LLMTransportError("native endpoint omitted its cold history policy")
     shape = binding.context.wire_shape
     image = _native_model_assembly(binding)
     return NativeHistoryAdmission(
@@ -994,7 +998,8 @@ def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, An
 
 def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadata: Mapping[str, Any], *,
                           minimum: int = 1024, threshold: int = 1024,
-                          require_hook: bool = True, observe_replay: bool = False) -> NativeBindingPolicy:
+                          require_hook: bool = True, observe_cold: bool = False,
+                          default_recovery_attempts: int = 3) -> NativeBindingPolicy:
     from pal.llm.cache_policy import CacheProfileError
     assembly = _native_model_assembly(binding)
     strict = isinstance(binding.codec, NativeCodecFence)
@@ -1007,7 +1012,8 @@ def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadat
     stub = bool(binding.spec.capabilities_blob.get("stub")) or binding.spec.base_url.startswith("stub://")
     return host.bound_binding_policy(binding.spec, assembly or "default_assembly",
         selection=_native_policy_selection(binding, metadata), minimum=minimum, threshold=threshold,
-        strict_endpoint=strict and not stub, observe_replay=observe_replay)
+        strict_endpoint=strict and not stub, observe_cold=observe_cold,
+        default_recovery_attempts=default_recovery_attempts)
 
 
 def native_observer_context(binding: EndpointCodec, metadata: Mapping[str, Any], policy: NativeBindingPolicy) -> ShapeContext:

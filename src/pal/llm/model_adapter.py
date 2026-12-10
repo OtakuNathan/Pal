@@ -12,7 +12,7 @@ from pal.llm.response_hook_contracts import BoundResponseHooks
 from pal.llm.response_hooks import ProviderResponseHookRegistry
 
 if TYPE_CHECKING:
-    from pal.llm.native_model_service import NativeRoutePolicy
+    from pal.llm.native_model_service import NativeBindingPolicy, NativeRoutePolicy
     from pal.llm.native_replay_catalogue import ReplayAssemblyFacts
 
 COMPACTION_STRATEGIES = ("auto", "semantic_checkpoint", "openai_responses")
@@ -37,6 +37,7 @@ class BoundModelAdapter:
     input_counter: WireShape | None = None
     native_route: NativeRoutePolicy | None = None
     native_replay: ReplayAssemblyFacts | None = None
+    native_policy: NativeBindingPolicy | None = None
 
     @property
     def input_count_field(self) -> str:

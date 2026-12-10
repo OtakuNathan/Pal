@@ -416,11 +416,12 @@ inline std::optional<BindingColdPolicy> cold_plan(BindingPolicyQuery const& quer
     else if(!raw->is_null()) return {};
   }
   if(auto enabled = recovery.find("enabled"); enabled != recovery.end()) out.recovery_enabled = truth(*enabled);
-  auto upper = integer(caps, "max_output_tokens_upper_limit", 0);
-  auto attempts = integer(caps, "max_output_recovery_attempts", request.default_recovery_attempts);
-  if(!upper || !attempts) return {};
-  auto recovery_upper = integer(recovery, "upper_limit", *upper);
-  auto recovery_attempts = integer(recovery, "max_continuations", *attempts);
+  // The nested declaration is the effective value even when explicitly
+  // null or malformed; the historical fallback for an invalid attempt
+  // count is the configured default, never the overridden outer count.
+  auto recovery_upper = recovery.contains("upper_limit") ? integer(recovery, "upper_limit", 0) : integer(caps, "max_output_tokens_upper_limit", 0);
+  auto recovery_attempts = recovery.contains("max_continuations") ? integer(recovery, "max_continuations", request.default_recovery_attempts)
+                                                                  : integer(caps, "max_output_recovery_attempts", request.default_recovery_attempts);
   if(!recovery_upper || !recovery_attempts) return {};
   out.recovery_upper = *recovery_upper;
   out.recovery_attempts = *recovery_attempts;

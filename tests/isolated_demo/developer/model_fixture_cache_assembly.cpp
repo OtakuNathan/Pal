@@ -39,6 +39,17 @@ public:
         result.wire_options["effort_append_from"] = {{"high", ir::Json::array({"low", "high"})}};
       }
     }
+    if(query.cold) {
+      // Deliberately image-owned descriptor, not guessed from the shape.
+      BindingColdPolicy cold;
+      cold.base_url = query.url;
+      cold.history.vision = query.cold->vision;
+      cold.history.reasoning_context = true;
+      cold.recovery_enabled = true;
+      cold.recovery_upper = 8192;
+      cold.recovery_attempts = 2;
+      result.cold = std::move(cold);
+    }
     return result;
   }
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
