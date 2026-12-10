@@ -52,7 +52,14 @@ class ApprovalExecutionDecorator:
             decision = self.request(request, call)
             if inspect.isawaitable(decision):
                 decision = await decision
-            normalized = str(decision or "timeout").strip().lower()
+            # Approval is an authorization receipt, not a coercible display
+            # value. Only the declared string type can convey acceptance.
+            if decision is None:
+                normalized = "timeout"
+            elif type(decision) is str:
+                normalized = decision.strip().lower() or "timeout"
+            else:
+                normalized = "invalid"
             if normalized != "accept":
                 text = f"approval {normalized}"
                 return ToolExecutionResult(

@@ -18284,3 +18284,21 @@ end-to-end Memcheck and matched performance) remain unmet. Preserve the
 working legacy runtime and do not publish or activate this candidate.
 No gate was changed for this audit. Evidence:
 build/native-resident-cutover-direct/cutover-current-audit.json.
+
+### Approval receipt boundary regression
+
+Preserved existing approval policy while making the approval receipt
+strictly fail-closed. The decorator no longer coerces non-string values
+into authorization decisions. Direct interactions require the exact
+outstanding approval identity; malformed, stale or mismatched receipts
+refuse without changing the auto-accept policy. The existing suspended
+exchange retains its canonical identity ownership, and malformed receipt
+shapes fail closed. Request failures and pending-request cancellation
+never enter the delegate. This is a defensive boundary change, not the
+remaining independent Execution/Turn integration or a new tool
+capability.
+
+Seven focused approval tests with inert delegates and synthetic receipts
+and 22 existing architecture gates passed. Strict mypy for the two
+changed modules passed. No real tool was executed. Evidence:
+build/native-resident-cutover-direct/approval-receipt-evidence/.
