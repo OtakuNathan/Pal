@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
-from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation
+from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation, PreparedArtifactRetirement
 from pal.artifact.repository import ArtifactRepository
 from pal.foundation.native_contracts import bind_native_factory
 
@@ -132,6 +132,12 @@ class NativeReadOnlyArtifactRepository(ArtifactRepository):
 
     def list_expired_hot_states(self, *, expires_at: str, scope_key: str | None = None) -> tuple[ArtifactHotState, ...]:
         return tuple(ArtifactHotState(*row) for row in self._read(_Query.EXPIRED, scope_key or "", expires_at))
+
+    def prepare_retirement(self, artifact_id: str, *, reason: str, retired_at: str) -> PreparedArtifactRetirement:
+        raise PermissionError("native artifact metadata owner is read-only")
+
+    def settle_retirement(self, prepared: PreparedArtifactRetirement, *, cleanup_error: str | None = None) -> None:
+        raise PermissionError("native artifact metadata owner is read-only")
 
     def upsert_record(self, record: ArtifactRecord) -> ArtifactRecord:
         raise PermissionError("native artifact metadata owner is read-only")

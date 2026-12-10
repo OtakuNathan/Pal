@@ -14,10 +14,20 @@ schema or choosing a per-operation fallback.
 
 - `artifact/read_repository.hpp`: fixed SQLite read-only database queries,
   owning typed row receipts, no attachment file access.
-- `artifact/write_repository.hpp`: six fixed metadata mutations, each with
+- `artifact/write_repository.hpp`: six fixed metadata mutations and version-2 retirement receipts, each with
   transaction, receipt and commit/rollback extent. Upsert returns the
   row observed within the same transaction and preserves the original
   creation timestamp unless explicitly changed.
+- `retirement_phase.inc`: Jacquard topology for one retirement attempt.
+  The Native repository publishes a pending tombstone before the existing
+  physical cleanup callback. A failure retains the exact pending debt
+  and diagnostic. Completion matches the exact persisted receipt and
+  removes representation and hot metadata atomically with the terminal
+  tombstone. It never deletes a file itself. Retry creates a fresh
+  pending receipt rather than reusing a stale completion. Run
+  `experiments/native_core/spec/check_artifact_retirement.py` with the
+  pinned Jacquard checkout and TLC jar to verify generated conformance,
+  bounded safety and expected mutants.
 - `NativeArtifactRepository`: resident Python facade converting DTOs only.
   `NativeReadOnlyArtifactRepository`: separate role facade without
   mutation authority. Role database mounts and scope/TTL checks remain

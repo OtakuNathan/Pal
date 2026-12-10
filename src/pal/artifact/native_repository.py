@@ -6,7 +6,7 @@ from pathlib import Path
 import json
 from typing import Any, Callable, Protocol, cast
 
-from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation
+from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation, PreparedArtifactRetirement
 from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository, _Owner, _Row, _bind_reader, _record, _representation
 from pal.foundation import utc_now
 from pal.foundation.native_contracts import bind_native_factory
@@ -19,6 +19,9 @@ class _Write(IntEnum):
     MIGRATE_CLEANUP = 3
     DELETE_REPRESENTATIONS = 4
     DELETE_HOT = 5
+    PREPARE_RETIREMENT = 6
+    RETAIN_RETIREMENT = 7
+    COMPLETE_RETIREMENT = 8
 
 
 _WriteReceipt = tuple[int, int, int, int, int, tuple[_Row, ...]]
@@ -53,7 +56,7 @@ class NativeArtifactRepository(NativeReadOnlyArtifactRepository):
                  _reader: Callable[[int, str], _Owner] | None = None) -> None:
         super().__init__(module, database_path, _reader=_reader)
         factory = _writer if _writer is not None else _bind_writer(module)
-        self._writer = factory(1, str(database_path))
+        self._writer = factory(2, str(database_path))
         _check(self._writer.status(), committed=False)
 
     def _change(self, operation: _Write, fields: _Row = ()) -> tuple[int, tuple[_Row, ...]]:
@@ -64,6 +67,25 @@ class NativeArtifactRepository(NativeReadOnlyArtifactRepository):
         if count != 1 or len(rows) != 1 or rows[0][0] != fields[0]:
             raise RuntimeError("native artifact mutation receipt mismatch")
         return rows[0]
+
+    def prepare_retirement(self, artifact_id: str, *, reason: str, retired_at: str) -> PreparedArtifactRetirement:
+        identity = str(artifact_id or "").strip()
+        count, rows = self._change(_Write.PREPARE_RETIREMENT, (identity, reason, retired_at))
+        if not rows and count == 0:
+            return PreparedArtifactRetirement(None, False)
+        if len(rows) != 1 or count not in (0, 1) or rows[0][0] != identity:
+            raise RuntimeError("native artifact retirement preparation receipt mismatch")
+        return PreparedArtifactRetirement(_record(rows[0]), count == 1, rows[0])
+
+    def settle_retirement(self, prepared: PreparedArtifactRetirement, *, cleanup_error: str | None = None) -> None:
+        if prepared.record is None or not isinstance(prepared.receipt, tuple) or len(prepared.receipt) != 18:
+            raise ValueError("missing native artifact retirement receipt")
+        fields = prepared.receipt
+        operation = _Write.COMPLETE_RETIREMENT
+        if cleanup_error is not None:
+            operation = _Write.RETAIN_RETIREMENT
+            fields = (*fields, cleanup_error)
+        self._saved(operation, fields)
 
     def upsert_record(self, record: ArtifactRecord) -> ArtifactRecord:
         return _record(self._saved(_Write.RECORD, (
@@ -101,7 +123,7 @@ def _bind_writer(module: object) -> Callable[[int, str], _WriteOwner]:
     native = cast(_WriteModule, module)
     return bind_native_factory(
         lambda: ((native.ARTIFACT_WRITE_REPOSITORY_ENABLED,), native.ArtifactWriteRepository),
-        (1,), "native artifact metadata mutation contract unavailable",
+        (2,), "native artifact metadata mutation contract unavailable",
     )
 
 

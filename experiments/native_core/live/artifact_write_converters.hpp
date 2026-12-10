@@ -5,7 +5,7 @@ template <> struct py_backend::converter<artifact_read_py::Mutation> {
     if(!PyTuple_CheckExact(raw)) return {};
     artifact_read_py::Mutation value;
     const auto size = PyTuple_GET_SIZE(raw);
-    if(size > 18) return {};
+    if(size > 19) return {};
     value.fields.reserve(static_cast<std::size_t>(size));
     for(Py_ssize_t i = 0; i < size; ++i) {
       auto* item = PyTuple_GET_ITEM(raw, i);

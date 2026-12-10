@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from peewee import DoesNotExist, fn
 
@@ -10,6 +10,7 @@ from pal.artifact.contracts import (
     ArtifactHotState,
     ArtifactRecord,
     ArtifactRepresentation,
+    PreparedArtifactRetirement,
 )
 from pal.artifact.models import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
 from pal.foundation.persistence import utc_now
@@ -24,6 +25,42 @@ class ArtifactRepository:
         counts = {row["status"]: int(row["total"]) for row in rows}
         return {"scope_key": scope_key, "record_count": sum(counts.values()), "status_counts": counts,
                 "hot_state_count": ArtifactHotStateModel.select().where(ArtifactHotStateModel.scope_key == scope_key).count()}
+
+    def prepare_retirement(self, artifact_id: str, *, reason: str, retired_at: str) -> PreparedArtifactRetirement:
+        record = self.get_record(str(artifact_id or "").strip())
+        if record is None:
+            self.delete_hot_states(artifact_id)
+            return PreparedArtifactRetirement(None, False)
+        first = record.status not in {ARTIFACT_STATUS_RETIRING, ARTIFACT_STATUS_RETIRED}
+        retirement_reason = str(record.metadata.get("retirement_reason") or reason or "handler_retired")
+        metadata = {
+            "retired_at": str(record.metadata.get("retired_at") or retired_at),
+            "retirement_reason": retirement_reason,
+            "managed_cleanup": "pending",
+        }
+        owned_source_root = str(record.metadata.get("_owned_source_root") or "").strip()
+        if owned_source_root:
+            metadata["_owned_source_root"] = owned_source_root
+        tombstone = self.upsert_record(replace(
+            record, original_path="", original_size_bytes=0, normalized_path="", normalized_size_bytes=0,
+            status=ARTIFACT_STATUS_RETIRING, notes=f"artifact handler retired: {retirement_reason}",
+            metadata=metadata, updated_at="",
+        ))
+        return PreparedArtifactRetirement(tombstone, first)
+
+    def settle_retirement(self, prepared: PreparedArtifactRetirement, *, cleanup_error: str | None = None) -> None:
+        tombstone = prepared.record
+        if tombstone is None:
+            raise ValueError("missing artifact retirement receipt")
+        if cleanup_error is not None:
+            self.upsert_record(replace(tombstone, metadata={**tombstone.metadata, "cleanup_error": cleanup_error},
+                                       updated_at=""))
+            return
+        self.delete_representations(tombstone.artifact_id)
+        self.delete_hot_states(tombstone.artifact_id)
+        metadata = {key: value for key, value in tombstone.metadata.items() if key != "_owned_source_root"}
+        self.upsert_record(replace(tombstone, status=ARTIFACT_STATUS_RETIRED,
+                                   metadata={**metadata, "managed_cleanup": "complete"}, updated_at=""))
 
     def upsert_record(self, record: ArtifactRecord) -> ArtifactRecord:
         now = utc_now()

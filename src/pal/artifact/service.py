@@ -176,74 +176,19 @@ class ArtifactManager:
         reason: str,
         retired_at: datetime | None = None,
     ) -> tuple[bool, bool]:
-        record = self.repository.get_record(str(artifact_id or "").strip())
-        if record is None:
-            self.repository.delete_hot_states(artifact_id)
+        prepared = self.repository.prepare_retirement(
+            artifact_id, reason=reason, retired_at=(retired_at or _utc_now_dt()).isoformat())
+        tombstone = prepared.record
+        if tombstone is None:
             return False, True
-
-        already_retired = record.status in {
-            ARTIFACT_STATUS_RETIRING,
-            ARTIFACT_STATUS_RETIRED,
-        }
-        retired_time = retired_at or _utc_now_dt()
-        retirement_reason = str(
-            record.metadata.get("retirement_reason") or reason or "handler_retired"
-        )
-        tombstone_metadata = {
-            "retired_at": str(
-                record.metadata.get("retired_at") or retired_time.isoformat()
-            ),
-            "retirement_reason": retirement_reason,
-            "managed_cleanup": "pending",
-        }
-        owned_source_root = str(record.metadata.get("_owned_source_root") or "").strip()
-        if owned_source_root:
-            tombstone_metadata["_owned_source_root"] = owned_source_root
-        tombstone = replace(
-            record,
-            original_path="",
-            original_size_bytes=0,
-            normalized_path="",
-            normalized_size_bytes=0,
-            status=ARTIFACT_STATUS_RETIRING,
-            notes=f"artifact handler retired: {retirement_reason}",
-            metadata=tombstone_metadata,
-            updated_at="",
-        )
-        tombstone = self.repository.upsert_record(tombstone)
-
         try:
             self._remove_managed_artifact_tree(tombstone)
             self._remove_owned_source_tree(tombstone)
         except Exception as exc:
-            self.repository.upsert_record(
-                replace(
-                    tombstone,
-                    metadata={
-                        **tombstone_metadata,
-                        "cleanup_error": exception_report(exc),
-                    },
-                    updated_at="",
-                )
-            )
-            return not already_retired, False
-
-        self.repository.delete_representations(tombstone.artifact_id)
-        self.repository.delete_hot_states(tombstone.artifact_id)
-        complete_metadata = {
-            key: value
-            for key, value in tombstone_metadata.items()
-            if key != "_owned_source_root"
-        }
-        self.repository.upsert_record(
-            replace(
-                tombstone,
-                status=ARTIFACT_STATUS_RETIRED,
-                metadata={**complete_metadata, "managed_cleanup": "complete"},
-                updated_at="",
-            )
-        )
-        return not already_retired, True
+            self.repository.settle_retirement(prepared, cleanup_error=exception_report(exc))
+            return prepared.first_retirement, False
+        self.repository.settle_retirement(prepared)
+        return prepared.first_retirement, True
 
     def _remove_managed_artifact_tree(self, record: ArtifactRecord) -> None:
         managed_root = self._managed_root()

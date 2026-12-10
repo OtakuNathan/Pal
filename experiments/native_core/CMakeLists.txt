@@ -446,7 +446,7 @@ if(PAL_NATIVE_BUILD_LIVE)
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/stagnation.cpp)
     target_include_directories(_pal_native_resident PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/config
+        ${CMAKE_CURRENT_SOURCE_DIR}/config ${CMAKE_CURRENT_SOURCE_DIR}/artifact
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
@@ -1319,7 +1319,7 @@ if(PAL_NATIVE_BUILD_IR)
             add_test(NAME native_role_memory_source_test COMMAND native_role_memory_source_driver)
             add_executable(native_artifact_read_repository_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/artifact_read_repository_driver.cpp)
-            target_include_directories(native_artifact_read_repository_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/artifact)
+            target_include_directories(native_artifact_read_repository_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/artifact ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
             target_link_libraries(native_artifact_read_repository_driver PRIVATE pal_native_ir SQLite::SQLite3)
             target_compile_options(native_artifact_read_repository_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_artifact_read_repository_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)

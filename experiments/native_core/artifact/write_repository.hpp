@@ -1,11 +1,24 @@
 #pragma once
 #include "read_repository.hpp"
 #include "pal_native/json_tokens.hpp"
+#include "pal_native/text_trim.hpp"
+#define SM_DEF "retirement_phase.inc"
+#include "jacquard/machine.hpp"
 #include <type_traits>
 
 namespace pal::native_v1::artifact::read_repository {
-inline constexpr unsigned write_contract_version = 1;
-enum class WriteQuery : unsigned { record, representation, hot, migrate_cleanup, delete_representations, delete_hot };
+inline constexpr unsigned write_contract_version = 2;
+enum class WriteQuery : unsigned {
+  record,
+  representation,
+  hot,
+  migrate_cleanup,
+  delete_representations,
+  delete_hot,
+  prepare_retirement,
+  retain_retirement,
+  complete_retirement
+};
 enum class Extent : unsigned { not_applied, committed, rolled_back, unknown };
 struct Mutation {
   Row fields;
@@ -20,6 +33,27 @@ struct WriteReceipt {
 inline bool object_field(std::string_view value) {
   auto parsed = ir::split_json_object_strict(value);
   return std::holds_alternative<ir::JsonObjectMembers>(parsed);
+}
+using RetirementPhase = jacquard::ArtifactRetirementPhase;
+inline constexpr bool retirement_step(RetirementPhase::State from, RetirementPhase::Event event, RetirementPhase::State to) noexcept {
+  for(auto edge : RetirementPhase::Tab::kEdges)
+    if(edge.from == from && edge.event == event && edge.to == to) return true;
+  return false;
+}
+inline std::optional<std::string> metadata_text(ir::JsonObjectMembers const& fields, std::string_view key) {
+  for(auto const& field : fields) {
+    if(field.key != key) continue;
+    auto parsed = ir::parse_json(field.value);
+    auto* value = std::get_if<ir::Json>(&parsed);
+    if(!value) return {};
+    if(value->is_string()) return value->get<std::string>();
+    if(value->is_null() || (value->is_boolean() && !value->get<bool>()) || (value->is_number() && *value == 0) ||
+       ((value->is_object() || value->is_array()) && value->empty()))
+      return std::string{};
+    // Internal retirement custody fields are typed strings.
+    return {};
+  }
+  return std::string{};
 }
 class WriteOwner final {
   std::string path_;
@@ -70,6 +104,17 @@ class WriteOwner final {
   static bool valid(WriteQuery op, Mutation const& data, std::string_view timestamp) {
     auto const& fields = data.fields;
     if(op == WriteQuery::migrate_cleanup) return fields.empty();
+    if(op == WriteQuery::prepare_retirement)
+      return fields.size() == 3 && std::ranges::all_of(fields, [](auto const& v) { return std::holds_alternative<std::string>(v); }) &&
+             !std::get<std::string>(fields[0]).empty() && !std::get<std::string>(fields[2]).empty() && !timestamp.empty();
+    if(op == WriteQuery::retain_retirement || op == WriteQuery::complete_retirement) {
+      if(fields.size() != (op == WriteQuery::retain_retirement ? 19 : 18) || timestamp.empty()) return false;
+      auto selected = selection(Query::record, "", "");
+      for(std::size_t i = 0; i < 18; ++i)
+        if(selected.integers[i] != std::holds_alternative<std::int64_t>(fields[i])) return false;
+      return op != WriteQuery::retain_retirement || std::holds_alternative<std::string>(fields[18]);
+    }
+
     if(op == WriteQuery::delete_representations || op == WriteQuery::delete_hot) return fields.size() == 1 && std::holds_alternative<std::string>(fields[0]);
     auto selected = selection(lookup_query(op), "", "");
     if(fields.size() != selected.integers.size()) return false;
@@ -109,6 +154,85 @@ class WriteOwner final {
     return result;
   }
 
+  // A published pending row is the exact durable receipt for the existing
+  // facade's physical cleanup. No native file deletion is performed here.
+  static WriteReceipt prepare_retirement(sqlite3* db, Mutation value, std::string timestamp) {
+    using S = RetirementPhase::State;
+    using E = RetirementPhase::Event;
+    if(!retirement_step(S::Start, E::Publish, S::Pending)) return {Code::invalid};
+    auto id = std::get<std::string>(value.fields[0]);
+    auto observed = Owner::read(db, selection(Query::record, id, ""));
+    if(observed.code != Code::ok) return from_read(std::move(observed));
+    if(observed.rows.empty()) {
+      auto deleted = execute(db, "DELETE FROM artifact_hot_states WHERE artifact_id=?", {id});
+      deleted.count = 0;
+      return deleted;
+    }
+    if(observed.rows.size() != 1) return {Code::schema, SQLITE_CONSTRAINT};
+    auto row = std::move(observed.rows.front());
+    if(std::get<std::string>(row[17]) == timestamp) return {Code::invalid};
+    auto decoded = ir::split_json_object_strict(std::get<std::string>(row[15]));
+    auto* fields = std::get_if<ir::JsonObjectMembers>(&decoded);
+    if(!fields) return {Code::schema, SQLITE_MISMATCH};
+    auto prior_time = metadata_text(*fields, "retired_at"), prior_reason = metadata_text(*fields, "retirement_reason"),
+         root = metadata_text(*fields, "_owned_source_root");
+    if(!prior_time || !prior_reason || !root) return {Code::schema, SQLITE_MISMATCH};
+    auto reason = prior_reason->empty() ? std::get<std::string>(value.fields[1]) : std::move(*prior_reason);
+    if(reason.empty()) reason = "handler_retired";
+    auto retired_time = prior_time->empty() ? std::get<std::string>(value.fields[2]) : std::move(*prior_time);
+    auto status = std::get<std::string>(row[13]);
+    const bool first = status != "retiring" && status != "retired";
+    auto owned = text::strip(*root);
+    ir::Json metadata{{"retired_at", retired_time}, {"retirement_reason", reason}, {"managed_cleanup", "pending"}};
+    if(!owned.empty()) metadata["_owned_source_root"] = std::string(owned);
+    row[6] = std::string{};
+    row[8] = std::int64_t{};
+    row[9] = std::string{};
+    row[11] = std::int64_t{};
+    row[13] = std::string("retiring");
+    row[14] = "artifact handler retired: " + reason;
+    row[15] = metadata.dump();
+    row[17] = std::move(timestamp);
+    auto saved = upsert(db, WriteQuery::record, {std::move(row)}, "");
+    if(saved.code == Code::ok) saved.count = first ? 1 : 0;
+    return saved;
+  }
+  static WriteReceipt settle_retirement(sqlite3* db, WriteQuery op, Mutation value, std::string timestamp) {
+    using S = RetirementPhase::State;
+    using E = RetirementPhase::Event;
+    const bool complete = op == WriteQuery::complete_retirement;
+    if(!retirement_step(S::Pending, complete ? E::Complete : E::Retain, complete ? S::Done : S::Failed)) return {Code::invalid};
+    std::string error;
+    if(!complete) {
+      error = std::get<std::string>(value.fields.back());
+      value.fields.pop_back();
+    }
+    auto id = std::get<std::string>(value.fields[0]);
+    auto observed = Owner::read(db, selection(Query::record, id, ""));
+    if(observed.code != Code::ok) return from_read(std::move(observed));
+    // No settlement against a changed/missing/different operation receipt.
+    if(observed.rows.size() != 1 || observed.rows.front() != value.fields || std::get<std::string>(value.fields[13]) != "retiring" ||
+       std::get<std::string>(value.fields[17]) == timestamp)
+      return {Code::invalid};
+    auto parsed = ir::parse_json(std::get<std::string>(value.fields[15]));
+    auto* metadata = std::get_if<ir::Json>(&parsed);
+    if(!metadata || !metadata->is_object() || !metadata->contains("managed_cleanup") || (*metadata)["managed_cleanup"] != "pending")
+      return {Code::schema, SQLITE_MISMATCH};
+    if(complete) {
+      auto removed = execute(db, "DELETE FROM artifact_representations WHERE artifact_id=?", {id});
+      if(removed.code != Code::ok) return removed;
+      removed = execute(db, "DELETE FROM artifact_hot_states WHERE artifact_id=?", {id});
+      if(removed.code != Code::ok) return removed;
+      metadata->erase("_owned_source_root");
+      metadata->erase("cleanup_error");
+      (*metadata)["managed_cleanup"] = "complete";
+      value.fields[13] = std::string("retired");
+    } else (*metadata)["cleanup_error"] = std::move(error);
+    value.fields[15] = metadata->dump();
+    value.fields[17] = std::move(timestamp);
+    return upsert(db, WriteQuery::record, std::move(value), "");
+  }
+
 public:
   explicit WriteOwner(unsigned version, std::string path) : path_(std::move(path)) {
     if(version != write_contract_version || path_.empty() || path_.find('\0') != path_.npos) return;
@@ -132,7 +256,7 @@ public:
   WriteReceipt status() const { return ready_; }
   WriteReceipt mutate(unsigned operation, Mutation value, std::string timestamp) const {
     if(ready_.code != Code::ok) return ready_;
-    if(operation > static_cast<unsigned>(WriteQuery::delete_hot)) return {Code::invalid};
+    if(operation > static_cast<unsigned>(WriteQuery::complete_retirement)) return {Code::invalid};
     auto op = static_cast<WriteQuery>(operation);
     if(!valid(op, value, timestamp)) return {Code::invalid};
     auto opened = open();
@@ -142,6 +266,9 @@ public:
     if(code != SQLITE_OK) return {Code::storage, code};
     WriteReceipt result;
     if(op <= WriteQuery::hot) result = upsert(db.get(), op, std::move(value), std::move(timestamp));
+    else if(op == WriteQuery::prepare_retirement) result = prepare_retirement(db.get(), std::move(value), std::move(timestamp));
+    else if(op == WriteQuery::retain_retirement || op == WriteQuery::complete_retirement)
+      result = settle_retirement(db.get(), op, std::move(value), std::move(timestamp));
     else if(op == WriteQuery::migrate_cleanup)
       result = execute(
           db.get(),

@@ -17153,3 +17153,46 @@ composition, not the actual standalone Native human artifact ingestion
 and protection owner. The final source gate remains refused at 18
 legacy construction/effect sites. No production activation, external
 provider request or push.
+
+### Actual Artifact retirement receipt and terminal metadata transaction
+
+The selected Native artifact write contract is now version 2, with
+separate fixed prepare, retain-failure and complete operations. The
+existing ArtifactManager facade delegates retirement metadata ownership
+once to its bound repository; it retains its existing managed-file
+cleanup and path protections. Native prepare publishes the pending
+tombstone before the effect, strips content paths, retains original
+retirement time/reason/owned-source custody and issues the exact
+detached row receipt. Missing records clear only the existing stale hot
+metadata. Failure retains pending debt and the diagnostic. Completion
+requires the exact current pending receipt and atomically removes the
+representation and hot-state metadata with the terminal tombstone.
+A stale or duplicate completion refuses, and a failed SQL write after
+the first metadata delete rolls back both deletes and the tombstone.
+The selected read-only role repository refuses both new methods.
+
+The native retirement attempt's phase relation is generated from
+`retirement_phase.inc` and used by the production prepare/settle guards.
+The pinned Jacquard/TLC checker passed regeneration conformance, two
+positive checks (phase and bounded safety) and two expected
+counterexamples (stale receipt and completion without cleanup).
+Runtime guards validate the exact row, and actual failure-injection
+regressions validate the SQL transaction and the physical cleanup
+callback; topology alone does not prove those effects.
+
+85 focused Native artifact/startup/role regressions passed, 80 portable
+Artifact and architecture checks passed, mypy (141 files) and formal
+inventory passed. The final full Portal build and exception-disabled
+driver passed. The direct CTest exercises stale debt, successful retry
+and failure after metadata removal; standalone Valgrind reports zero
+errors and zero definite/indirect/possible loss (200 reachable bytes).
+A private existing-manager fixture verifies physical cleanup failure,
+retained debt, later retry and preservation of the original human
+fixture. Evidence:
+build/native-resident-cutover-direct/artifact-retirement-evidence/.
+
+No new file-deletion authority, model dispatch, sandbox policy or
+network access was added. This is the existing plugin's actual
+retirement data owner, not a new native channel attachment ingestion
+or a complete standalone production graph. The original source gate
+remains refused at 18 legacy construction/effect sites.

@@ -59,7 +59,7 @@ def test_native_mutation_refusal_retains_existing_row(native_module, fixture_db)
     with pytest.raises(RuntimeError, match="extent=2"):
         repo.upsert_record(replace(record, summary="must not commit"))
     assert repo.get_record("row") == saved
-    raw = native_module.ArtifactWriteRepository(1, str(fixture_db.db_path))
+    raw = native_module.ArtifactWriteRepository(2, str(fixture_db.db_path))
     assert raw.mutate(100, (), "")[0:4] == (1, 0, 0, 0)
     assert raw.mutate(0, ("bad",), "")[0:4] == (1, 0, 0, 0)
     assert repo.get_record("row") == saved
@@ -110,3 +110,76 @@ def test_artifact_contract_admission_does_not_create_missing_database(native_mod
     with pytest.raises(RuntimeError, match="artifact metadata read refused"):
         NativeArtifactRepositoryFactory(native_module)(path)
     assert not path.exists()
+
+
+def test_native_retirement_retains_debt_and_rejects_stale_receipts(native_module, fixture_db, monkeypatch):
+    from pal.artifact import native_repository
+
+    repo = NativeArtifactRepository(native_module, fixture_db.db_path)
+    record = ArtifactRecord("row", "scope", "turn", "text", "local", "fixture.txt", "opaque", "text/plain", 4,
+                            status="ready", metadata={"wide": 2**84})
+    repo.upsert_record(record)
+    rep = ArtifactRepresentation("rep", "row", "text", path="opaque")
+    repo.upsert_representation(rep)
+    hot = ArtifactHotState("hot", "row", "scope", "1", "2", "3")
+    repo.upsert_hot_state(hot)
+    times = iter(("4", "5", "6", "7", "8", "9", "10"))
+    monkeypatch.setattr(native_repository, "utc_now", lambda: next(times))
+    first = repo.prepare_retirement("row", reason="hot_ttl_expired", retired_at="4")
+    assert first.first_retirement and first.record.status == "retiring"
+    assert first.record.metadata == {"retired_at": "4", "retirement_reason": "hot_ttl_expired", "managed_cleanup": "pending"}
+    assert first.record.original_path == "" and first.record.original_size_bytes == 0
+    repo.settle_retirement(first, cleanup_error="fixture cleanup failed")
+    pending = repo.get_record("row")
+    assert pending.status == "retiring" and pending.metadata["cleanup_error"] == "fixture cleanup failed"
+    assert repo.get_representation("rep") is not None and repo.get_hot_state("hot") == hot
+    with pytest.raises(RuntimeError, match="extent=2"):
+        repo.settle_retirement(first)
+    retry = repo.prepare_retirement("row", reason="new reason", retired_at="7")
+    assert not retry.first_retirement and retry.record.metadata["retirement_reason"] == "hot_ttl_expired"
+    fixture_db.peewee_db.execute_sql(
+        "CREATE TRIGGER refuse_fixture BEFORE INSERT ON artifact_records BEGIN SELECT RAISE(ABORT,'fixture refused'); END")
+    with pytest.raises(RuntimeError, match="extent=2"):
+        repo.settle_retirement(retry)
+    assert repo.get_record("row") == retry.record
+    assert repo.get_representation("rep") is not None and repo.get_hot_state("hot") == hot
+    fixture_db.peewee_db.execute_sql("DROP TRIGGER refuse_fixture")
+    repo.settle_retirement(retry)
+    retired = repo.get_record("row")
+    assert retired.status == "retired" and retired.metadata["managed_cleanup"] == "complete"
+    assert "cleanup_error" not in retired.metadata
+    assert repo.get_representation("rep") is None and repo.get_hot_state("hot") is None
+    with pytest.raises(RuntimeError, match="extent=2"):
+        repo.settle_retirement(retry)
+
+
+def test_actual_artifact_facade_retries_native_cleanup_debt(native_module, fixture_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from pal.artifact.service import ArtifactManager
+
+    root = fixture_db.db_path.parent
+    repo = NativeArtifactRepository(native_module, fixture_db.db_path)
+    manager = ArtifactManager(root, repo)
+    source = root / "ordinary-fixture.txt"
+    source.write_text("human-only private attachment", encoding="utf-8")
+    ref = manager.register_ingested(source, scope_key="scope", turn_id="turn", source_channel="local")
+    original = repo.get_record(ref.artifact_id)
+    assert original is not None and original.original_path
+    future = datetime.now(timezone.utc) + timedelta(days=2)
+
+    def failing_cleanup(*args, **kwargs):
+        raise OSError("fixture cleanup failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_remove_managed_artifact_tree", failing_cleanup)
+        patch.setattr(ArtifactRepository, "prepare_retirement", lambda *a, **k: pytest.fail("portable retirement preparation"))
+        patch.setattr(ArtifactRepository, "settle_retirement", lambda *a, **k: pytest.fail("portable retirement settlement"))
+        first = manager.reap_expired(now=future, scope_key="scope")
+        assert first == {"retired": 1, "cleaned": 0, "pending": 1}
+        assert repo.get_record(ref.artifact_id).metadata["managed_cleanup"] == "pending"
+    retry = manager.reap_expired(now=future, scope_key="scope")
+    assert retry == {"retired": 0, "cleaned": 1, "pending": 0}
+    assert repo.get_record(ref.artifact_id).status == "retired"
+    assert repo.list_representations(ref.artifact_id) == ()
+    assert repo.list_hot_states(scope_key="scope") == ()
+    assert source.read_text() == "human-only private attachment"

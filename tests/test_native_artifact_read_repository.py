@@ -65,6 +65,10 @@ def test_native_read_repository_matches_existing_rows(native_module, fixture_db)
     ):
         with pytest.raises(PermissionError, match="read-only"):
             operation(*args)
+    with pytest.raises(PermissionError, match="read-only"):
+        native.prepare_retirement("a", reason="expired", retired_at="2025-01-02")
+    with pytest.raises(PermissionError, match="read-only"):
+        native.settle_retirement(None)
     assert old.get_record("a") == first
     assert old.get_representation("rep") == rep
     assert old.get_hot_state("h").access_count == 2

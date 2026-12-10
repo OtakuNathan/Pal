@@ -138,6 +138,15 @@ class ArtifactRecord:
 
 
 @dataclass(frozen=True)
+class PreparedArtifactRetirement:
+    record: ArtifactRecord | None
+    first_retirement: bool
+    # The Native repository retains the exact detached storage receipt;
+    # the portable implementation has no separate token.
+    receipt: object | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
 class ArtifactRepresentation:
     representation_id: str
     artifact_id: str

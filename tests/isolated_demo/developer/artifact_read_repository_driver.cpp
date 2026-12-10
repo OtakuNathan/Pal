@@ -35,7 +35,7 @@ int main() {
   auto missing = owner.query(static_cast<unsigned>(ar::Query::missing_hot), "", "");
   assert(missing.code == ar::Code::ok && missing.rows.empty());
   assert(owner.query(100, "", "").code == ar::Code::invalid);
-  const ar::WriteOwner write(1, name);
+  const ar::WriteOwner write(2, name);
   assert(write.status().code == ar::Code::ok);
   auto row = receipt.rows.front();
   row[12] = std::string("new summary");
@@ -60,6 +60,41 @@ int main() {
   auto deleted = write.mutate(5, {{std::string("a")}}, "");
   assert(deleted.code == ar::Code::ok && deleted.extent == ar::Extent::committed && deleted.count == 1);
   assert(owner.query(6, "h", "").rows.empty());
+  assert(sqlite3_open_v2(name, &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  assert(sqlite3_exec(raw,
+                      "DROP TRIGGER reject_record;"
+                      "INSERT INTO artifact_hot_states VALUES('h','a','scope','1','2','3',1);"
+                      "INSERT INTO artifact_representations VALUES('rep','a','text','{}','opaque','text/plain',4,'','summary','ready','{}','1','2');",
+                      nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(raw) == SQLITE_OK);
+  auto retired = write.mutate(6, {{std::string("a"), std::string("expired"), std::string("5")}}, "5");
+  assert(retired.code == ar::Code::ok && retired.count == 1 && retired.extent == ar::Extent::committed);
+  assert(std::get<std::string>(retired.rows[0][13]) == "retiring");
+  assert(std::get<std::string>(retired.rows[0][6]).empty());
+  auto error = retired.rows[0];
+  error.emplace_back(std::string("fixture cleanup failed"));
+  auto retained = write.mutate(7, {std::move(error)}, "6");
+  assert(retained.code == ar::Code::ok && retained.extent == ar::Extent::committed);
+  assert(owner.query(4, "rep", "").rows.size() == 1);
+  assert(write.mutate(8, {retired.rows[0]}, "7").extent == ar::Extent::rolled_back);
+  auto retry = write.mutate(6, {{std::string("a"), std::string("different"), std::string("7")}}, "7");
+  assert(retry.code == ar::Code::ok && retry.count == 0);
+  assert(std::get<std::string>(retry.rows[0][15]).find("expired") != std::string::npos);
+  assert(sqlite3_open_v2(name, &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  assert(sqlite3_exec(raw, "CREATE TRIGGER reject_completion BEFORE INSERT ON artifact_records BEGIN SELECT RAISE(ABORT,'fixture refusal'); END", nullptr,
+                      nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(raw) == SQLITE_OK);
+  auto failed_complete = write.mutate(8, {retry.rows[0]}, "8");
+  assert(failed_complete.code != ar::Code::ok && failed_complete.extent == ar::Extent::rolled_back);
+  assert(owner.query(0, "a", "").rows == retry.rows && owner.query(4, "rep", "").rows.size() == 1 && owner.query(6, "h", "").rows.size() == 1);
+  assert(sqlite3_open_v2(name, &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  assert(sqlite3_exec(raw, "DROP TRIGGER reject_completion", nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(raw) == SQLITE_OK);
+  auto complete = write.mutate(8, {retry.rows[0]}, "9");
+  assert(complete.code == ar::Code::ok && complete.extent == ar::Extent::committed);
+  assert(std::get<std::string>(complete.rows[0][13]) == "retired");
+  assert(owner.query(4, "rep", "").rows.empty() && owner.query(6, "h", "").rows.empty());
+  assert(write.mutate(8, {retry.rows[0]}, "10").code == ar::Code::invalid);
 
   assert(unlink(name) == 0);
   assert(owner.query(0, "a", "").code == ar::Code::storage);
