@@ -397,7 +397,8 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   auto dir = make_temp_dir("async-facet");
   struct Stats {
     std::atomic<bool> ran_off_loop{false};
-    std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0};
+    std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0}, aborted{0}, destroyed{0};
+    bool transport_ok = true, abort_ok = true;
   } stats;
 
   class MockFacet final : public b::ToolFacet {
@@ -406,6 +407,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
 
   public:
     MockFacet(std::thread::id t, Stats& s) : loop_thread_(t), stats_(s) {}
+    ~MockFacet() override { stats_.destroyed.fetch_add(1); }
     std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
       b::ToolFacetManifest m;
       m.generation = 1;
@@ -423,7 +425,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
       if(std::this_thread::get_id() != loop_thread_) stats_.ran_off_loop.store(true, std::memory_order_release);
       b::ToolFacetInvokeReply rep;
-      rep.transport_ok = true;
+      rep.transport_ok = stats_.transport_ok;
       rep.ok = true;
       rep.status = "ok";
       rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
@@ -440,6 +442,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept override {
       if(action == b::ToolFacetDeliveryAction::commit) stats_.committed.fetch_add(1);
       else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_.acked.fetch_add(1);
+      else if(action == b::ToolFacetDeliveryAction::abort) {
+        stats_.aborted.fetch_add(1);
+        return stats_.abort_ok;
+      }
       return true;
     }
   };
@@ -467,6 +473,36 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   check(stats.committed.load() == 1 && stats.acked.load() == 1);
   check(stats.began.load() == 1 && stats.sealed.load() == 1 && stats.ended.load() == 1);
   check(out.outbox.size() == 1 && out.outbox[0].text == "Handled facet and unknown tool.");
+  // Exercise physical completion independently of a live dialogue owner:
+  // destruction before callback, missing consumer, and failed transport.
+  for(int mode = 0; mode < 4; ++mode) {
+    Stats retired;
+    retired.transport_ok = mode < 2;
+    retired.abort_ok = mode != 3;
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retired);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    unsigned callbacks = 0;
+    std::function<void(b::ToolCallOutcome)> done;
+    if(mode != 1)
+      done = [&](b::ToolCallOutcome value) {
+        ++callbacks;
+        auto failure = take<n::Fault>(std::move(value));
+        check(failure.kind == n::FaultKind::transport);
+        if(mode == 3) check(failure.diagnostic.find("delivery abort failed") != std::string::npos);
+      };
+    check(host->submit_call({"retirement", "retired-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true}, std::move(done)) == n::Enqueue::queued);
+    if(mode == 0) host.reset();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(callbacks == (mode >= 2 ? 1u : 0u));
+    check(retired.aborted.load() == 1 && retired.committed.load() == 0 && retired.acked.load() == 0);
+    host.reset();
+    check(retired.destroyed.load() == 1);
+    check(uv_loop_close(&loop) == 0);
+  }
+
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }

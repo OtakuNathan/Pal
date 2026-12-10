@@ -18815,3 +18815,25 @@ Read syscall failure injection was not exercised by this fixture.
 Unsuppressed execution-host Memcheck: zero errors, zero definite,
 indirect or possible loss; 896 bytes still reachable. Evidence:
 build/native-resident-cutover-direct/snapshot-validation-evidence/.
+
+### Release unpublished facet delivery on abandoned completion
+
+The execution host now aborts a physical delivery reservation if the
+host retired before the worker callback, the callback is absent, or
+the physical transport receipt failed. These paths never published an
+L1 result. The transport failure retains uncertain submission extent;
+an unsuccessful abort is included in its diagnostic. A retired consumer
+cannot receive a typed result, so an unsuccessful abort there is
+explicitly reported to stderr. This does not assert that abort undoes
+the physical tool operation or that failed cleanup succeeded.
+
+The actual dedicated-worker fixture covers consumer retirement,
+missing callback, failed transport and failed abort: each attempts
+abort once, never commits or acknowledges, joins the worker and
+releases the facet exactly once. The existing two focused CTests
+passed, including four-shape active round trips. Unsuppressed Memcheck
+reported zero errors, zero definite/indirect/possible loss and
+896 bytes still reachable. Existing shared facet ownership and the
+complete language-image retirement protocol remain migration work.
+No generated state topology changed.
+Evidence: build/native-resident-cutover-direct/tool-retirement-evidence/.

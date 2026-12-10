@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cerrno>
 #include <limits>
 #include <fcntl.h>
@@ -433,9 +434,21 @@ struct NativeToolExecutionHost::Impl {
          auto max_chars = self->max_inline_chars;
          auto snap_root = std::move(self->snapshot_root);
          uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
-         if(!shared || !shared->alive.load(std::memory_order_acquire) || !cb) return;
+         // A physical invocation may have reserved a delivery even when
+         // its consumer retired or its transport receipt failed. No L1
+         // publication happened, so release that reservation on the owner.
+         auto abort_unpublished = [&]() noexcept {
+           if(!reply.delivery_token || reply.delivery_token->empty()) return true;
+           return shared && shared->facet && shared->facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort);
+         };
+         if(!shared || !shared->alive.load(std::memory_order_acquire) || !cb) {
+           if(!abort_unpublished()) std::fputs("native tool delivery abort failed after consumer retirement\n", stderr);
+           return;
+         }
          if(!reply.transport_ok) {
-           cb(Fault{FaultKind::transport, Extent::uncertain, reply.diagnostic.empty() ? "tool facet transport failure" : reply.diagnostic});
+           auto diagnostic = reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::move(reply.diagnostic);
+           if(!abort_unpublished()) diagnostic += "; unpublished delivery abort failed";
+           cb(Fault{FaultKind::transport, Extent::uncertain, std::move(diagnostic)});
            return;
          }
          ToolCallResult out;
