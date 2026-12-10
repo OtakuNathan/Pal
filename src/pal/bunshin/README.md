@@ -141,6 +141,16 @@ checks the projected configuration's shape and fingerprint. The facade
 marshals detached facts and maps existing public errors; it neither
 grants provider access nor retries after refusal.
 
+The selected Manager also binds the semantic request envelope/options
+policy to Native. The native receipts check the exact authenticated
+run/attempt identity, request operation and option combinations, model
+identity, output ceiling, successor eligibility and finite timeout. The
+canonical DTO facade supplies exact Unicode identities and arbitrary-width
+positive integer magnitudes; it does not parse provider wire or infer
+authorization. Auxiliary capability facts come from the already loaded
+model image's read-only binding policy, with no provider submission.
+The independent portable request policy remains the legacy oracle.
+
 The selected Manager binds the versioned semantic metadata projection at
 cold composition and uses the same policy at authenticated assignment binding
 and request preparation. Its C++ field declaration is specific to the

@@ -1,15 +1,15 @@
 """Validate a role's encoded request against its Manager-bound endpoint and output budget."""
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from collections.abc import Mapping
 from typing import Any, Protocol
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.bunshin.semantic_identity import PORTABLE_IDENTITY_POLICY, SemanticIdentityPolicy, semantic_role_scope as semantic_role_scope
+from pal.bunshin.semantic_request_policy import (PORTABLE_REQUEST_POLICY, SemanticRequestPolicy,
+    SemanticOperation as SemanticOperation, bounded_transport_timeout as _bounded_transport_timeout)
 from pal.bunshin.semantic_metadata import PORTABLE_METADATA_POLICY, SemanticMetadataPolicy
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.context_budget import counting_shape, count_payload
@@ -19,22 +19,6 @@ from pal.llm.serde import request_from_payload
 from pal.llm.models import LLMEndpointModel
 from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
 from pal.llm.transport_contracts import EncodedTransportRequest
-
-
-_LLM_TRANSPORT_MAX_TIMEOUT_SECONDS = 3900.0
-
-
-def _bounded_transport_timeout(value: Any) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise LLMProxyError("LLM transport timeout must be numeric") from exc
-    if not math.isfinite(parsed) or parsed <= 0 or parsed > _LLM_TRANSPORT_MAX_TIMEOUT_SECONDS:
-        raise LLMProxyError(
-            "LLM transport timeout must be within "
-            f"(0, {_LLM_TRANSPORT_MAX_TIMEOUT_SECONDS:g}]"
-        )
-    return parsed
 
 
 def _validate_transport_payload_authority(
@@ -210,14 +194,6 @@ def authorize_role_request(
         payload=dict(payload), extra_body=dict(extra_body), stream=stream, operation=operation,
     )
 
-class SemanticOperation(StrEnum):
-    GENERATE = "generate"
-    PREFLIGHT = "preflight"
-    COUNT = "input_tokens"
-    COMPACT = "compact"
-    COMPACT_TRANSACTION = "compact_transaction"
-
-
 @dataclass(frozen=True, slots=True)
 class RoleSemanticRequest:
     """Manager-admitted semantic operation, never provider wire or send authority."""
@@ -242,6 +218,7 @@ def authorize_role_semantic_request(
     endpoint_authorizer: SemanticEndpointAuthorizer = _authorize_role_endpoint,
     metadata_policy: SemanticMetadataPolicy = PORTABLE_METADATA_POLICY,
     identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
+    request_policy: SemanticRequestPolicy = PORTABLE_REQUEST_POLICY,
 ) -> RoleSemanticRequest:
     """Bind to the already authenticated run/attempt and immutable endpoint.
 
@@ -249,47 +226,10 @@ def authorize_role_semantic_request(
     provider wire, credentials, arbitrary method paths or owner cache scope.
     Replay receipts and trusted provider policy are separate Manager checks.
     """
-    allowed = {"run_id", "_broker_attempt_id", "request_id", "endpoint_id", "endpoint_spec_fingerprint",
-               "wire_shape", "operation", "stream", "timeout_seconds", "request", "compact_source", "compact_target", "successor"}
-    if set(params) - allowed:
-        raise LLMProxyError("unexpected semantic RPC fields")
-    if (type(params.get("endpoint_id")) is not str or type(params.get("wire_shape")) is not str
-            or type(params.get("endpoint_spec_fingerprint")) is not str
-            or type(params.get("timeout_seconds")) not in {int, float}):
-        raise LLMProxyError("invalid semantic RPC identity or timeout")
-    if not run_id or not attempt_id or params.get("run_id") != run_id:
-        raise PermissionError("semantic RPC does not own the active run")
-    if params.get("_broker_attempt_id", attempt_id) != attempt_id:
-        raise PermissionError("semantic RPC attempt changed before admission")
+    request_policy.envelope(params, run_id=run_id, attempt_id=attempt_id)
     configured, endpoint = endpoint_authorizer(pack_metadata, params)
-    request_id = params.get("request_id")
-    if (type(request_id) is not str or not 1 <= len(request_id) <= 128
-            or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in request_id)):
-        raise LLMProxyError("invalid semantic RPC request identity")
-    operation_value = params.get("operation")
-    if not isinstance(operation_value, str):
-        raise LLMProxyError("invalid semantic RPC operation")
-    try:
-        operation = SemanticOperation(operation_value)
-    except (TypeError, ValueError):
-        raise LLMProxyError("invalid semantic RPC operation") from None
-    stream = params.get("stream")
-    compact_source = params.get("compact_source", False)
-    target = params.get("compact_target", 0)
-    if type(stream) is not bool or type(compact_source) is not bool or type(target) is not int:
-        raise LLMProxyError("invalid semantic RPC operation options")
-    if (operation is not SemanticOperation.GENERATE and stream
-            or operation is not SemanticOperation.COUNT and compact_source
-            or operation is not SemanticOperation.COMPACT and target != 0
-            or operation is SemanticOperation.COMPACT and not 1 <= target <= 2**32 - 1):
-        raise LLMProxyError("invalid semantic RPC operation options")
-    if operation is SemanticOperation.COUNT and counting_shape(endpoint) is None:
-        raise LLMProxyError("endpoint does not support semantic token counting")
-    if (operation in {SemanticOperation.COMPACT, SemanticOperation.COMPACT_TRANSACTION} or compact_source) and (not supports_native_compaction(endpoint)
-            or endpoint.capabilities_blob.get("compaction_strategy") == "semantic_checkpoint"):
-        raise LLMProxyError("endpoint does not support standalone compact")
-    if target and endpoint.context_window is not None and target > endpoint.context_window:
-        raise LLMProxyError("semantic compact target exceeds endpoint capacity")
+    options = request_policy.options(params)
+    request_policy.auxiliary(options, endpoint)
     scope = identity_policy.scope(run_id, attempt_id)
 
     def bind_request(payload: Any) -> LLMRequestIR:
@@ -297,10 +237,7 @@ def authorize_role_semantic_request(
             request = request_from_payload(payload)
         except (KeyError, TypeError, ValueError):
             raise LLMProxyError("invalid semantic RPC request") from None
-        if request.model_hint not in {None, endpoint.model_id}:
-            raise LLMProxyError("semantic request changed endpoint model identity")
-        if endpoint.max_output_tokens is not None and request.policy.max_output_tokens > endpoint.max_output_tokens:
-            raise LLMProxyError("semantic output budget exceeds assignment authority")
+        request_policy.body(request, endpoint)
         # The exact authenticated assignment owns scope and replay/cache
         # policy. The worker cannot supply another native owner capability.
         metadata = metadata_policy.bind(request.metadata)
@@ -311,9 +248,9 @@ def authorize_role_semantic_request(
     request = bind_request(params["request"])
     successor = None
     if params.get("successor") is not None:
-        if operation is not SemanticOperation.COMPACT_TRANSACTION:
-            raise LLMProxyError("only a compact transaction may bind a successor")
+        request_policy.successor(options.operation)
         successor = bind_request(params["successor"])
 
-    return RoleSemanticRequest(request_id, endpoint, LLMEndpointSpec.from_value(configured), request, operation, stream,
-                               _bounded_transport_timeout(params.get("timeout_seconds")), compact_source, target, successor)
+    return RoleSemanticRequest(options.request_id, endpoint, LLMEndpointSpec.from_value(configured), request,
+                               options.operation, options.stream, request_policy.timeout(params.get("timeout_seconds")),
+                               options.compact_source, options.target, successor)

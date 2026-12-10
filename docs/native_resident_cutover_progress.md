@@ -17765,3 +17765,42 @@ Evidence: build/native-resident-cutover-direct/role-endpoint-admission-evidence/
 
 The higher-level role/Manager Python LLMRuntime facade, RPC operation
 envelope and independent Resident composition remain unretired.
+
+### Selected semantic request RPC admission
+
+Cold selected Manager composition now binds the Native semantic envelope,
+operation/options, body identity/output, successor and timeout policy.
+The facade supplies the exact RPC shape/type observations and canonical
+message DTO; the business checks use typed native receipts. Native
+checks the existing field vocabulary, authenticated run/attempt match,
+ASCII request identity, allowed operation/stream/compact combinations,
+model hint, exact positive arbitrary-width output ceiling, successor
+eligibility and finite bounded timeout. Unicode code points (including
+lone surrogates) preserve exact comparison and refusal behavior. The
+positive magnitude comparison is shared with the assignment override
+owner. The old portable rules are a separate oracle, not an operation
+fallback. Token count/compact capability observations are obtained from
+the exact current endpoint's already loaded Native model binding policy,
+rather than evaluating another portable model catalogue or provider rule.
+Strict mount denial is preserved, including the existing unadmitted
+ordinary API-key WebSocket configuration. No provider submission or
+execution/tool authorization occurs in this admission contract.
+
+The full Portal image and exception-disabled direct semantic receipt
+and model settings drivers built; both CTests passed. Memcheck on the
+fresh semantic receipt driver reported zero errors and zero bytes at
+exit. 392 focused tests passed, including legacy operation and refusal
+parity, Unicode and wide integer edge cases, finite timeout boundaries,
+actual selected Manager local text and auxiliary value admission with
+portable methods forbidden, and the independent mounted SO binding
+matrix. Two stale fixture-assembly ABI failures initially observed in
+the larger matrix were resolved by rebuilding the existing fixture
+image; the complete rerun passed without skips. The 22 architecture
+gates plus 15 portable admission tests, 144-file domain mypy, strict
+three-file policy mypy, and formal inventory also passed. No new
+transition topology, external provider traffic, activation or push.
+Evidence: build/native-resident-cutover-direct/role-request-admission-evidence/.
+
+The selected model RPC policy is now native, but the Python LLMRuntime
+service facade and the 18 known independent Resident source-gate sites
+remain outstanding.

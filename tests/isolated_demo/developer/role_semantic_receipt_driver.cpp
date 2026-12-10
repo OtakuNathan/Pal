@@ -4,6 +4,7 @@
 #include "role_replay_proof.hpp"
 #include "role_model_identity.hpp"
 #include "role_endpoint_admission.hpp"
+#include "role_request_admission.hpp"
 #include "role_semantic_metadata.hpp"
 #include <cassert>
 #include <thread>
@@ -137,4 +138,22 @@ int main() {
   assert(admission::verify({true, "shape", "shape", origin_digest.digest, origin_digest.digest}).code == EC::ok);
   assert(admission::verify({true, "wrong", "shape", "", origin_digest.digest}).code == EC::shape_stale);
   assert(admission::verify({true, "shape", "shape", "", origin_digest.digest}).code == EC::fingerprint_stale);
+  namespace rpc = pal::native_v1::model::role_request_admission;
+  using RC = rpc::Code;
+  using RO = rpc::Operation;
+  assert(rpc::envelope({true, {U"run_id", U"request"}, true, U"r", U"a", U"r", U"a"}) == RC::ok);
+  assert(rpc::envelope({true, {U"unknown"}, true, U"r", U"a", U"r", U"a"}) == RC::unknown_field);
+  assert(rpc::envelope({true, {}, true, U"r", U"a", U"r", U"b"}) == RC::attempt);
+  auto inputs = rpc::options({true, U"req-1", U"compact", false, false, true, 400});
+  assert(inputs.code == RC::ok && inputs.operation == RO::compact && inputs.target == 400);
+  assert(rpc::options({true, U"req-1", U"compact", true, false, true, 400}).code == RC::operation_options);
+  assert(rpc::options({true, U"req-1", U"compact", false, false, true, UINT64_MAX}).code == RC::operation_options);
+  assert(rpc::auxiliary({true, RO::compact, false, false, true, 400, 399}) == RC::compact_capacity);
+  assert(rpc::auxiliary({true, RO::count, true, false, false}) == RC::counter);
+  assert(rpc::body({true, U"other", U"bound", "100", "ff"}) == RC::model);
+  assert(rpc::body({true, U"bound", U"bound", "100000000000000000001", "100000000000000000000"}) == RC::output_budget);
+  assert(rpc::body({true, {}, U"bound", "100000000000000000001", {}}) == RC::ok);
+  assert(rpc::successor(static_cast<unsigned>(RO::compact_transaction)) == RC::ok);
+  assert(rpc::successor(static_cast<unsigned>(RO::generate)) == RC::successor);
+  assert(rpc::timeout({true, 3900.}) == RC::ok && rpc::timeout({true, 3900.1}) == RC::timeout);
 }

@@ -627,6 +627,9 @@ def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, m
     monkeypatch.setattr(PortableSemanticMetadataPolicy, "prepare", forbidden_metadata)
     monkeypatch.setattr(PortableSemanticIdentityPolicy, "fingerprint", forbidden_metadata)
     monkeypatch.setattr(PortableSemanticIdentityPolicy, "scope", forbidden_metadata)
+    from pal.bunshin.semantic_request_policy import PortableSemanticRequestPolicy
+    for method in ("envelope", "options", "auxiliary", "body", "successor", "timeout"):
+        monkeypatch.setattr(PortableSemanticRequestPolicy, method, forbidden_metadata)
     manager = BunshinManager(tmp_path, native_model_service=True)
     broker = manager.native_semantic_broker
     assert broker is not None and broker.runtime is not None
@@ -856,6 +859,10 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
             with pytest.raises(LLMProxyError, match="specification changed"):
                 observe({"max_output_tokens": 32}, first)
             assert observe({}, first).configured_endpoint.endpoint_id == first.endpoint_id
+            with pytest.raises(LLMProxyError, match="semantic token counting"):
+                observe({}, first, operation="input_tokens", stream=False)
+            with pytest.raises(LLMProxyError, match="standalone compact"):
+                observe({}, first, operation="compact", stream=False, compact_target=128)
             assert observe({"preferred_endpoint_id": "historical"}, first).configured_endpoint.endpoint_id == first.endpoint_id
             with pytest.raises(PermissionError, match="does not allow"):
                 observe({"preferred_endpoint_id": first.endpoint_id}, second)

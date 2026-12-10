@@ -2107,6 +2107,24 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_role_metadata_prepare)
     DECL_CALLABLE(::pal::native_v1::model::role_metadata::Projection, ::pal::native_v1::model::role_metadata::Prepare)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_envelope)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Envelope)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_request_options)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Options, ::pal::native_v1::model::role_request_admission::OptionsInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_auxiliary)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Auxiliary)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_body)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Body)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_successor)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, unsigned)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_timeout)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::TimeoutInput)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(select_role_endpoint_assignment)
     DECL_CALLABLE(::pal::native_v1::model::role_endpoint_admission::Verdict, ::pal::native_v1::model::role_endpoint_admission::Selection)
 END_CALLABLE_GROUP

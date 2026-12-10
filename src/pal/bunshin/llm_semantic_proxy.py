@@ -23,14 +23,16 @@ from pal.bunshin.manager_replay_ledger import ReplayLedger
 from pal.bunshin.manager_replay_proofs import compact_replay_value
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.output_recovery import stream_recovery_updates
 from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, MessageState
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
-from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
+from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted, NativeRoutePolicy
 from pal.llm.request_contracts import RequestSubmission
 from pal.bunshin.semantic_identity import SemanticIdentityPolicy
+from pal.bunshin.native_role_request_admission import NativeSemanticRequestPolicy
 from pal.bunshin.semantic_metadata import NativeSemanticMetadataPolicy, SemanticMetadataPolicy
 from pal.llm.runtime import LLMRuntime
 from pal.llm.serde import part_to_payload, response_to_payload
@@ -123,9 +125,19 @@ class NativeSemanticBroker:
                 view_factory=data.endpoint_view_factory, project_output=data.project_output)
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
+            from pal.llm.endpoint_components import compile_endpoint_codec
+            from pal.llm.native_model_invocation import native_binding_policy
+
+            def observe_route(spec: LLMEndpointSpec) -> NativeRoutePolicy:
+                binding = compile_endpoint_codec(spec, hooks, native_only=True)
+                return native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
+                    threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False).route
+
+            request_policy = NativeSemanticRequestPolicy(extension, observe_route=observe_route)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
                 metadata_policy=metadata_policy, identity_policy=data.identity_policy, authorize=partial(authorize_role_semantic_request,
-                    endpoint_authorizer=data.endpoint_admission, metadata_policy=metadata_policy, identity_policy=data.identity_policy))
+                    endpoint_authorizer=data.endpoint_admission, metadata_policy=metadata_policy, identity_policy=data.identity_policy,
+                    request_policy=request_policy))
             cleanup.pop_all()
             return broker
 

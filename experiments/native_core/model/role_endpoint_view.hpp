@@ -1,5 +1,6 @@
 #pragma once
 #include "request_policy.hpp"
+#include "exact_magnitude.hpp"
 #include <map>
 
 namespace pal::native_v1::model::role_endpoint_view {
@@ -42,19 +43,10 @@ struct OverrideReceipt {
   Code code = Code::ok;
   OverrideSource source = OverrideSource::unchanged;
 };
-inline bool valid_magnitude(std::string_view value) noexcept {
-  if(value.empty()) return true;
-  if(value.front() == '0') return false;
-  for(auto digit : value)
-    if(!((digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f'))) return false;
-  return true;
-}
 inline OverrideReceipt select_override(OverrideInput value) noexcept {
-  if(!value.valid || !valid_magnitude(value.requested) || !valid_magnitude(value.context)) return {Code::invalid};
+  if(!value.valid || !exact_magnitude::valid(value.requested) || !exact_magnitude::valid(value.context)) return {Code::invalid};
   if(value.requested.empty()) return {};
-  if(!value.context.empty() &&
-     (value.context.size() < value.requested.size() || (value.context.size() == value.requested.size() && value.context < value.requested)))
-    return {Code::ok, OverrideSource::context};
+  if(!value.context.empty() && exact_magnitude::less(value.context, value.requested)) return {Code::ok, OverrideSource::context};
   return {Code::ok, OverrideSource::requested};
 }
 
