@@ -36,7 +36,7 @@ def seed(root):
     return source, role, path
 
 
-def checkpoint(root, *, preferred="fixture-new", opaque="fixture-alias", version="6"):
+def checkpoint(root, *, preferred="fixture-new", opaque="fixture-alias", version="6", modify=None):
     identity = {
         "logical_coroutine_id": "session-1", "workflow_id": "workflow-1", "stage_key": "fixture",
         "sequence": 1, "producer_fencing_token": 1, "runtime_spec_hash": "fixture-spec",
@@ -50,6 +50,8 @@ def checkpoint(root, *, preferred="fixture-new", opaque="fixture-alias", version
                                         {"turn_id": "turn", "state": "settled", "revision": 0, "metadata": {},
                                          "messages": [message_to_payload(message)]}
                                     ]}}}}}
+    if modify is not None:
+        modify(payload)
     return seal_agent_session_checkpoint(root, payload)
 
 
@@ -276,3 +278,53 @@ def test_role_history_refuses_unreadable_or_unverified_evidence(tmp_path, kind):
     report = json.loads(result.stdout)
     assert report["role_history_unverified"] and not report["role_history_checked"] and report["role_history_code"] != 0
     assert report["role_conflicts"] == [] and dump_state(tmp_path) == before and path.read_bytes() == role_bytes
+
+
+@pytest.mark.parametrize("kind", ["wide-opaque", "numeric-schema", "wrong-row", "snapshot-mismatch", "invalid-snapshot",
+                                  "wide-metrics", "noncanonical-sequence"])
+def test_stopped_role_history_uses_same_authenticated_record_contract(tmp_path, kind):
+    source, role, path = seed(tmp_path)
+
+    def modify(payload):
+        if kind == "wide-opaque":
+            # These are not route-bearing fields. They must not enter a
+            # bounded DOM number domain before relevant history selection.
+            wide = 10**1000
+            payload["coroutine_state"]["opaque"] = wide
+            payload["runtime_snapshot"]["modules"]["opaque-module"] = {"opaque": wide}
+            payload["runtime_snapshot"]["modules"]["memory"]["payload"]["opaque"] = wide
+        elif kind == "numeric-schema":
+            payload["runtime_snapshot"]["schema_version"] = 1
+        elif kind == "snapshot-mismatch":
+            payload["runtime_snapshot"]["workflow_id"] = "private mismatched workflow"
+        elif kind == "invalid-snapshot":
+            payload["runtime_snapshot"]["schema_version"] = "999"
+
+    envelope = checkpoint(tmp_path, modify=modify)
+    if kind == "wide-metrics":
+        envelope["metrics"]["opaque"] = 10**1000
+    if kind == "noncanonical-sequence":
+        # Equality after DOM number coercion is not the typed v8 contract.
+        envelope["sequence"] = 1.0
+    with closing(sqlite3.connect(path)) as db, db:
+        add_session(db)
+        if kind == "wrong-row":
+            db.execute("UPDATE bunshin_role_sessions SET session_id='different-session'")
+        db.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)",
+                   ("different-session" if kind == "wrong-row" else "session-1", json.dumps(envelope)))
+    before = dump_state(tmp_path)
+    role_bytes = path.read_bytes()
+    key = tmp_path / "data/security/runtime_state.key"
+    key_bytes = key.read_bytes()
+    result = check(tmp_path, changed(source))
+    report = json.loads(result.stdout)
+    assert result.returncode == 2, report
+    if kind in {"wide-opaque", "numeric-schema", "wide-metrics"}:
+        assert report["role_history_checked"] and not report["role_history_unverified"]
+        assert sorted(report["role_conflicts"]) == legacy_conflicts(tmp_path, ["fixture-new", "fixture-alias"])
+        assert set(report["role_conflicts"]) == {"fixture-new", "fixture-alias"}
+    else:
+        assert report["role_history_unverified"] and not report["role_history_checked"]
+        assert report["role_history_code"] == 4 and report["role_conflicts"] == []
+    assert "private mismatched workflow" not in result.stdout + result.stderr
+    assert dump_state(tmp_path) == before and path.read_bytes() == role_bytes and key.read_bytes() == key_bytes

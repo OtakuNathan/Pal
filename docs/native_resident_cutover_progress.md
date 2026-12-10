@@ -16745,3 +16745,41 @@ inventory passed; no transition topology changed, so this is not a new
 TLC proof. Evidence: build/native-resident-cutover-direct/review-source-evidence/.
 The remaining full-production source gate is unchanged (18 legacy
 construction/effect sites). No activation, push or production traffic.
+
+### One checkpoint authentication contract for the stopped role history observer
+
+The actual native offline endpoint guard and the selected Manager opener
+now use the same v8 public-envelope admission and authenticated private
+snapshot validation. The stopped observer retains one scoped read-only
+derived key across admitted heads; an empty store still does not create
+or resolve key material. SQLite head identity must equal the exact
+admitted logical-coroutine identity before publication of route evidence.
+Authentication and malformed-header/snapshot diagnostics remain distinct.
+The Portal receipt and on-disk v8 format have not changed.
+
+After authentication, the read-only observer projects only the selected
+Memory history and the coroutine's preferred endpoint field. Opaque other
+coroutine fields, module records, and unrelated Memory payload fields and
+public metrics do not have to fit the Native wire numeric domain. The
+shared contract's numeric and string spellings of runtime-snapshot schema
+1 both work. The actual semantic message/replay/effort checks are retained;
+no stored route is silently dropped. Plaintext lexical fragments remain
+scoped and cleansed, and failures publish no partial binding result.
+No runtime worker, permission, publication or endpoint mutation policy
+was changed.
+
+The independent stopped-runtime fixture suite now has 23 cases, including
+seven new contract fixtures; valid wide opaque values and the numeric
+schema spelling match the pinned Python route-conflict oracle, while
+noncanonical sequence, mismatched SQLite head, and malformed or mismatched
+authenticated snapshots fail closed without any disk or config changes.
+49 related actual endpoint CLI cases and three direct CTests passed.
+All seven new actual offline processes ran under Memcheck with no definite,
+indirect or possible losses, no errors, and three standard FDs at exit.
+Formal inventory passed; no state topology changed.
+Evidence: build/native-resident-cutover-direct/role-history-contract-evidence/.
+The direct Release no-exceptions executable and the full Portal extension
+both rebuilt successfully. The newly rebuilt producer/Manager image
+passed 93 focused authentication, source and legacy checkpoint cases.
+The original source gate still refuses 18 legacy construction/effect
+sites; no activation, push or external provider requests.

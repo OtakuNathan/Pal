@@ -69,36 +69,66 @@ inline std::variant<f::Key, RoleHistoryFailure> checkpoint_key(std::string root)
   if(auto* fail = std::get_if<history::role_checkpoint_auth::KeyFailure>(&key)) return RoleHistoryFailure{RoleHistoryCode::key, fail->system};
   return std::get<f::Key>(std::move(key));
 }
-inline std::optional<RoleHistoryFailure> checkpoint_bindings(p::Json envelope, f::Key const& key, RoleHistoryReceipt& out) {
-  constexpr std::array identity{"logical_coroutine_id", "workflow_id", "stage_key", "sequence", "producer_fencing_token", "runtime_spec_hash"};
-  if(!envelope.is_object() || envelope.size() != 10 || text(envelope, "schema_version") != "8" || text(envelope, "cipher") != "fernet" ||
-     !field(envelope, "metrics") || !field(envelope, "metrics")->is_object())
-    return RoleHistoryFailure{RoleHistoryCode::envelope};
-  for(auto name : {identity[0], identity[1], identity[2], identity[5]}) {
-    auto value = text(envelope, name);
-    if(!value || value->empty()) return RoleHistoryFailure{RoleHistoryCode::envelope};
-  }
-  auto seq = positive(envelope, identity[3]), fence = positive(envelope, identity[4]);
-  auto ciphertext = text(envelope, "ciphertext");
-  if(!seq || !fence || !ciphertext || ciphertext->empty()) return RoleHistoryFailure{RoleHistoryCode::envelope};
-  auto decoded = key.open(std::move(*ciphertext), max_bytes);
-  if(auto* fault = std::get_if<f::Failure>(&decoded)) return RoleHistoryFailure{RoleHistoryCode::authentication, static_cast<int>(*fault)};
-  f::Cleansed plaintext(std::move(std::get<std::string>(decoded)));
-  auto private_record = parse(plaintext.value);
-  if(!private_record || !private_record->is_object()) return RoleHistoryFailure{RoleHistoryCode::envelope};
-  auto state = field(*private_record, "coroutine_state"), snapshot = field(*private_record, "runtime_snapshot");
-  if(!state || !state->is_object() || !snapshot || !snapshot->is_object() || snapshot->size() != 8) return RoleHistoryFailure{RoleHistoryCode::envelope};
-  for(auto name : identity) {
-    auto a = field(envelope, name), b = field(*private_record, name), c = field(*snapshot, name);
-    if(!a || !b || !c || *a != *b || *b != *c) return RoleHistoryFailure{RoleHistoryCode::envelope};
-  }
-  auto history = observe_endpoint_snapshot(*snapshot, *seq);
+namespace auth = history::role_checkpoint_auth;
+// Project only the memory history required by the offline route observer.
+// The authenticated snapshot header and opaque other modules have already
+// been checked by the shared owner; do not force their values into a DOM.
+inline EndpointHistoryReceipt checkpoint_history(std::string_view snapshot, std::uint64_t sequence) {
+  auto fail = [&] { return EndpointHistoryReceipt{EndpointHistoryCode::schema, {}, sequence, {}}; };
+  auto opened = ir::split_json_object_strict(snapshot);
+  auto* fields = std::get_if<ir::JsonObjectMembers>(&opened);
+  if(!fields) return fail();
+  auth::FragmentCleanup cleanup{*fields};
+  auto modules = auth::field(*fields, "modules");
+  if(!auth::object(modules)) return fail();
+  auto split_modules = ir::split_json_object_strict(*modules);
+  auto* module_fields = std::get_if<ir::JsonObjectMembers>(&split_modules);
+  if(!module_fields) return fail();
+  auth::FragmentCleanup module_cleanup{*module_fields};
+  auto memory = auth::field(*module_fields, "memory");
+  if(!auth::object(memory)) return fail();
+  auto split_memory = ir::split_json_object_strict(*memory);
+  auto* memory_fields = std::get_if<ir::JsonObjectMembers>(&split_memory);
+  if(!memory_fields) return fail();
+  auth::FragmentCleanup memory_cleanup{*memory_fields};
+  auto version = auth::as_string(auth::field(*memory_fields, "schema_version"));
+  auto payload = auth::field(*memory_fields, "payload");
+  if(!version || !auth::object(payload)) return fail();
+  auto split_payload = ir::split_json_object_strict(*payload);
+  auto* payload_fields = std::get_if<ir::JsonObjectMembers>(&split_payload);
+  if(!payload_fields) return fail();
+  auth::FragmentCleanup payload_cleanup{*payload_fields};
+  auto turns_raw = auth::field(*payload_fields, "l1_turns");
+  if(!turns_raw) return fail();
+  auto turns = parse(*turns_raw);
+  if(!turns || !turns->is_array()) return fail();
+  p::Json selected_memory{{"schema_version", std::move(*version)}, {"payload", {{"l1_turns", std::move(*turns)}}}};
+  return observe_endpoint_snapshot({{"schema_version", "1"}, {"modules", {{"memory", std::move(selected_memory)}}}}, sequence);
+}
+inline std::optional<RoleHistoryFailure> checkpoint_bindings(auth::PublicEnvelope envelope, f::Key const& key, RoleHistoryReceipt& out) {
+  auto sequence = envelope.sequence;
+  auto opened = auth::authenticate_envelope(std::move(envelope), key);
+  if(opened.code != auth::Code::ok)
+    return RoleHistoryFailure{opened.code == auth::Code::authentication ? RoleHistoryCode::authentication : RoleHistoryCode::envelope, opened.system};
+  f::Cleansed plaintext(std::move(opened.plaintext));
+  auto parsed = ir::split_json_object_strict(plaintext.value);
+  auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
+  if(!fields) return RoleHistoryFailure{RoleHistoryCode::envelope};
+  auth::FragmentCleanup cleanup{*fields};
+  auto state = auth::field(*fields, "coroutine_state"), snapshot = auth::field(*fields, "runtime_snapshot");
+  if(!state || !snapshot) return RoleHistoryFailure{RoleHistoryCode::envelope};
+  auto history = checkpoint_history(*snapshot, sequence);
   if(!history) return RoleHistoryFailure{RoleHistoryCode::history, static_cast<int>(history.code)};
-  out.bindings.merge(history.bindings);
-  if(auto preferred = field(*state, "preferred_llm_endpoint_id"); preferred && !preferred->is_null()) {
-    if(!preferred->is_string()) return RoleHistoryFailure{RoleHistoryCode::envelope};
-    if(!preferred->get_ref<std::string const&>().empty()) out.bindings.insert(preferred->get<std::string>());
+  auto split_state = ir::split_json_object_strict(*state);
+  auto* state_fields = std::get_if<ir::JsonObjectMembers>(&split_state);
+  if(!state_fields) return RoleHistoryFailure{RoleHistoryCode::envelope};
+  auth::FragmentCleanup state_cleanup{*state_fields};
+  if(auto preferred = auth::field(*state_fields, "preferred_llm_endpoint_id"); preferred && *preferred != "null") {
+    auto endpoint = auth::as_string(preferred);
+    if(!endpoint) return RoleHistoryFailure{RoleHistoryCode::envelope};
+    if(!endpoint->empty()) history.bindings.insert(std::move(*endpoint));
   }
+  out.bindings.merge(history.bindings);
   ++out.checkpoints;
   return {};
 }
@@ -174,6 +204,22 @@ template <class Receive> std::optional<RoleHistoryFailure> rows(sqlite3* databas
   if(code != SQLITE_DONE) return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
   return {};
 }
+template <class Receive> std::optional<RoleHistoryFailure> checkpoint_rows(sqlite3* database, std::string sql, Receive receive) {
+  sqlite3_stmt* raw = nullptr;
+  auto code = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
+  sqlite::Statement statement(raw);
+  if(code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
+  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    if(sqlite3_column_type(raw, 0) != SQLITE_TEXT || sqlite3_column_type(raw, 1) != SQLITE_TEXT ||
+       static_cast<std::size_t>(sqlite3_column_bytes(raw, 0)) > max_bytes || static_cast<std::size_t>(sqlite3_column_bytes(raw, 1)) > max_bytes * 2)
+      return RoleHistoryFailure{RoleHistoryCode::schema};
+    auto session = sqlite::column_text(raw, 0), record = sqlite::column_text(raw, 1);
+    if(!session.valid || !session.value || !record.valid || !record.value) return RoleHistoryFailure{RoleHistoryCode::schema};
+    if(auto fault = receive(std::move(*session.value), std::move(*record.value))) return fault;
+  }
+  if(code != SQLITE_DONE) return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
+  return {};
+}
 }
 inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
   namespace d = role_history_detail;
@@ -233,16 +279,18 @@ inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
                  }))
     return *fault;
   std::optional<security::fernet::Key> key;
-  if(auto fault = d::rows(raw, "SELECT envelope_json FROM " + prefix + "role_checkpoint_heads", [&](std::string value) -> std::optional<RoleHistoryFailure> {
-       auto envelope = d::parse(value);
-       if(!envelope) return RoleHistoryFailure{RoleHistoryCode::envelope};
-       if(!key) {
-         auto derived = d::checkpoint_key(root.string());
-         if(auto* failure = std::get_if<RoleHistoryFailure>(&derived)) return *failure;
-         key.emplace(std::get<security::fernet::Key>(std::move(derived)));
-       }
-       return d::checkpoint_bindings(std::move(*envelope), *key, out);
-     }))
+  if(auto fault = d::checkpoint_rows(raw, "SELECT session_id,envelope_json FROM " + prefix + "role_checkpoint_heads",
+                                     [&](std::string session, std::string value) -> std::optional<RoleHistoryFailure> {
+                                       auto admitted = d::auth::decode_envelope(value);
+                                       auto* envelope = std::get_if<d::auth::PublicEnvelope>(&admitted);
+                                       if(!envelope || envelope->identity[0] != session) return RoleHistoryFailure{RoleHistoryCode::envelope};
+                                       if(!key) {
+                                         auto derived = d::checkpoint_key(root.string());
+                                         if(auto* failure = std::get_if<RoleHistoryFailure>(&derived)) return *failure;
+                                         key.emplace(std::get<security::fernet::Key>(std::move(derived)));
+                                       }
+                                       return d::checkpoint_bindings(std::move(*envelope), *key, out);
+                                     }))
     return *fault;
   if(auto fault = d::rows(raw, "SELECT execution_spec_json FROM " + prefix + "role_assignments WHERE state NOT IN ('settled','cancelled')",
                           [&](std::string value) -> std::optional<RoleHistoryFailure> {

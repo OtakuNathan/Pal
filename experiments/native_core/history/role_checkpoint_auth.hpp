@@ -27,6 +27,7 @@ enum class Code {
 struct Receipt {
   Code code = Code::invalid_envelope;
   std::string plaintext{}, field{};
+  int system{}; // Native diagnostic only; the existing Portal receipt is unchanged.
 };
 struct KeyFailure {
   int system = 0;
@@ -115,32 +116,43 @@ inline std::optional<Receipt> validate_snapshot(std::string_view snapshot, std::
   if(mismatch) return Receipt{Code::snapshot_identity_mismatch, {}, identity_names[*mismatch]};
   return {};
 }
-inline Receipt authenticate(std::string root, std::string envelope) {
-  if(envelope.size() > p::max_record * 4 / 3 + 4096) return {Code::invalid_envelope};
+// Both consumers use exactly the same public envelope and authenticated
+// snapshot contract. The stopped history reader can keep one scoped key.
+struct PublicEnvelope {
+  std::array<std::string, 6> identity;
+  std::uint64_t sequence{};
+  std::string ciphertext;
+};
+using EnvelopeOutcome = std::variant<Receipt, PublicEnvelope>;
+inline EnvelopeOutcome decode_envelope(std::string_view envelope) {
+  if(envelope.size() > p::max_record * 4 / 3 + 4096) return Receipt{Code::invalid_envelope};
   auto outer = ir::split_json_object_strict(envelope);
   auto* fields = std::get_if<ir::JsonObjectMembers>(&outer);
   if(!fields || fields->size() != 10 || as_string(field(*fields, "schema_version")) != "8" || as_string(field(*fields, "cipher")) != "fernet" ||
      !object(field(*fields, "metrics")))
-    return {Code::invalid_envelope};
-  std::array<std::string, 6> public_identity;
+    return Receipt{Code::invalid_envelope};
+  PublicEnvelope selected;
   for(std::size_t i = 0; i < identity_names.size(); ++i) {
     auto raw = field(*fields, identity_names[i]);
     if(i == 3 || i == 4) {
       auto value = unsigned_identity(raw);
-      if(!value) return {Code::invalid_envelope, {}, identity_names[i]};
-      public_identity[i] = std::to_string(*value);
+      if(!value) return Receipt{Code::invalid_envelope, {}, identity_names[i]};
+      selected.identity[i] = std::to_string(*value);
+      if(i == 3) selected.sequence = *value;
     } else {
       auto value = as_string(raw);
-      if(!value || text::strip(*value).empty()) return {Code::invalid_envelope, {}, identity_names[i]};
-      public_identity[i] = std::move(*value);
+      if(!value || text::strip(*value).empty()) return Receipt{Code::invalid_envelope, {}, identity_names[i]};
+      selected.identity[i] = std::move(*value);
     }
   }
   auto ciphertext = as_string(field(*fields, "ciphertext"));
-  if(!ciphertext || ciphertext->empty()) return {Code::invalid_envelope};
-  auto derived = checkpoint_key(std::move(root));
-  auto* key = std::get_if<fern::Key>(&derived);
-  if(!key) return {Code::authentication};
-  auto opened = key->open(std::move(*ciphertext), p::max_record);
+  if(!ciphertext || ciphertext->empty()) return Receipt{Code::invalid_envelope};
+  selected.ciphertext = std::move(*ciphertext);
+  return selected;
+}
+inline Receipt authenticate_envelope(PublicEnvelope envelope, fern::Key const& key) {
+  auto opened = key.open(std::move(envelope.ciphertext), p::max_record);
+  if(auto* failure = std::get_if<fern::Failure>(&opened)) return {Code::authentication, {}, {}, static_cast<int>(*failure)};
   auto* raw = std::get_if<std::string>(&opened);
   if(!raw) return {Code::authentication};
   fern::Cleansed plaintext(std::move(*raw));
@@ -152,18 +164,26 @@ inline Receipt authenticate(std::string root, std::string envelope) {
     auto value = field(*private_fields, identity_names[i]);
     if(i == 3 || i == 4) {
       auto number = unsigned_identity(value);
-      if(!number || std::to_string(*number) != public_identity[i]) return {Code::identity_mismatch, {}, identity_names[i]};
+      if(!number || std::to_string(*number) != envelope.identity[i]) return {Code::identity_mismatch, {}, identity_names[i]};
     } else {
       auto decoded = as_string(value);
       if(!decoded) return {Code::identity_mismatch, {}, identity_names[i]};
       fern::Cleansed identity(std::move(*decoded));
-      if(identity.value != public_identity[i]) return {Code::identity_mismatch, {}, identity_names[i]};
+      if(identity.value != envelope.identity[i]) return {Code::identity_mismatch, {}, identity_names[i]};
     }
   }
   if(!object(field(*private_fields, "coroutine_state"))) return {Code::missing_coroutine};
   auto snapshot = field(*private_fields, "runtime_snapshot");
   if(!object(snapshot)) return {Code::missing_snapshot};
-  if(auto failed = validate_snapshot(*snapshot, public_identity)) return std::move(*failed);
+  if(auto failed = validate_snapshot(*snapshot, envelope.identity)) return std::move(*failed);
   return {Code::ok, std::move(plaintext.value), {}};
+}
+inline Receipt authenticate(std::string root, std::string envelope) {
+  auto admitted = decode_envelope(envelope);
+  if(auto* failure = std::get_if<Receipt>(&admitted)) return std::move(*failure);
+  auto derived = checkpoint_key(std::move(root));
+  auto* key = std::get_if<fern::Key>(&derived);
+  if(!key) return {Code::authentication};
+  return authenticate_envelope(std::get<PublicEnvelope>(std::move(admitted)), *key);
 }
 }
