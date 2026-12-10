@@ -17278,3 +17278,40 @@ build/native-resident-cutover-direct/role-settings-evidence/.
 The selected role still uses the existing Python LLMRuntime facade and
 the full source acceptance gate is not cleared. No deployment, provider
 network call or push.
+
+### Selected role semantic generation stream owns Native receipt admission
+
+The actual selected role model data composition now cold-binds version 1
+of the Native semantic generation receipt guard. Each stream owns its
+retry origin/index, provider acceptance identity, explicit physical attempt
+set, exact update sequence, terminal and joined receipt on its stream
+thread. The generated RoleSemanticPhase relation separates terminal
+observation from stream join; no second handwritten terminal lifecycle
+authority remains in the native guard. Python converts the already
+admitted semantic IR/usage DTOs and retains the existing actual transport
+submission/cancellation authority. The original physical Sidecar channel
+and Manager model request ownership are unchanged. An explicit portable
+guard provides a separate oracle and is never selected following a native
+refusal. This is generation receipt validation, not the auxiliary
+preflight/count/compact receipt ABI or a new tool-dispatch path.
+
+The coherent local semantic Broker regression initially exposed old Shape
+SO artifacts next to the rebuilt Portal extension (registry ABI mismatch
+before request submission). The four current shape images and their
+assemblies were rebuilt, and the extension target now depends on all four
+shape module targets as well as its existing strategy/assembly images so
+targeted extension builds cannot retain this stale dependency.
+No provider credentials, external target, or real provider request
+was used in the private fixtures.
+
+The generated phase and bounded admission/sequence safety model passed
+pinned Jacquard/TLC conformance, two positive checks and both expected
+mutants (wrong sequence and compact advice after retry). Actual
+exception-disabled CTest and Memcheck passed (all heap blocks freed,
+zero errors and three standard FDs). 30 combined actual local Broker, role receipt and cold composition
+regressions passed on the final coherent image, together with 22 architecture checks,
+mypy (144 files), and formal inventory.
+Evidence: build/native-resident-cutover-direct/role-semantic-receipt-evidence/.
+
+The remaining Python LLMRuntime and complete Resident composition are
+not retired by this guard. No production activation or push.

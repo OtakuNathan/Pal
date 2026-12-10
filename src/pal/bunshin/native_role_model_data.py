@@ -10,6 +10,7 @@ from typing import Any, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
+from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, NativeEndpointCatalogError, NativeLLMEndpointRepository, _JSON_COLUMNS
@@ -117,6 +118,7 @@ class NativeRoleModelData:
         factory = bind_native_factory(lambda: ((native.ROLE_MODEL_READ_ENABLED,), native.RoleModelRead),
                                       (1,), "native role model configuration contract unavailable")
         self._settings_factory = bind_role_settings(module)
+        self.receipt_guard_factory = bind_native_semantic_receipt_factory(module)
         self._database_path = database_path
         self._reader = factory(1, str(database_path))
         _setting(self._reader.status())

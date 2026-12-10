@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from pal.bunshin.ipc import BunshinManagerClient, BunshinRoleGatewayClient, LLM_SEMANTIC_STREAM_METHOD, ROLE_GATEWAY_TOKEN_ENV
+from pal.bunshin.semantic_receipts import PortableSemanticReceiptGuard, SemanticReceiptGuard
 from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
@@ -63,6 +64,7 @@ class ManagerSemanticInvoker:
     runtime_root: Path
     run_id: str
     response_hooks: ProviderResponseHookRegistry = field(default_factory=ProviderResponseHookRegistry.native_builtin)
+    receipt_guard_factory: Callable[[str], SemanticReceiptGuard] = PortableSemanticReceiptGuard
     _attempt_sink: Callable[[LLMAttemptResult], Any] | None = field(default=None, init=False, repr=False)
     _controls: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
@@ -198,30 +200,15 @@ class ManagerSemanticInvoker:
         if projection is not None:
             raise LLMTransportError("semantic RPC does not accept provider projections")
         request_id = "llm_" + uuid4().hex
-        sequence = 0
         terminal = None
-        retry_origin = ""
-        retry_index = 0
-        accepted_id = ""
-        observed_attempts: set[str] = set()
+        guard = self.receipt_guard_factory(request_id)
         events = self._events(endpoint, request, operation="generate", stream=stream, timeout=timeout,
                               control=control, request_id=request_id)
         try:
             for event in events:
+                accepted = guard.observe(event)
                 if event.get("event") == "semantic_retry":
-                    identity, index, delay, reason = (event.get("attempt_id"), event.get("index"), event.get("delay_ms"), event.get("reason_code"))
-                    if (set(event) != {"event", "attempt_id", "index", "delay_ms", "reason_code", "usage"}
-                            or control.provider_started or terminal is not None or sequence
-                            or type(identity) is not str or not 1 <= len(identity) <= 128
-                            or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in identity)
-                            or type(index) is not int or index != retry_index
-                            or type(delay) is not int or not 500 <= delay <= 40000
-                            or type(reason) is not int or not 0 <= reason <= 16):
-                        raise LLMTransportError("invalid semantic retry attempt receipt")
-                    if not retry_origin:
-                        retry_origin = identity
-                    elif identity != f"{retry_origin}-retry-{index}":
-                        raise LLMTransportError("semantic retry attempt identity changed")
+                    identity, reason = event["attempt_id"], event["reason_code"]
                     usage = (LLMUsageIR() if event["usage"] is None else
                              NativeProviderEvidence.read({"usage": event["usage"]}).usage)
                     if usage is None:
@@ -229,24 +216,12 @@ class ManagerSemanticInvoker:
                     if self._attempt_sink is not None:
                         self._attempt_sink(LLMAttemptResult(identity, str(endpoint.endpoint_id), str(endpoint.model_id),
                                                            str(endpoint.provider), "failed", usage, error_type=retry_reason(reason)))
-                    retry_index += 1
                     continue
                 if event.get("event") == "provider_started":
-                    identity = event.get("attempt_id", request_id)
-                    if (not isinstance(identity, str) or not identity
-                            or retry_origin and identity != f"{retry_origin}-retry-{retry_index}"):
-                        raise LLMTransportError("semantic provider acceptance has wrong attempt identity")
-                    accepted_id = identity
                     if submission_sink is not None:
-                        submission_sink(RequestSubmission(identity, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
+                        submission_sink(RequestSubmission(accepted, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
                     continue
                 if event.get("event") == "semantic_preflight":
-                    if (set(event) != {"event", "target_input_budget", "reserved_output_tokens", "response"}
-                            or terminal is not None or control.provider_started or sequence or retry_index
-                            or not isinstance(event["response"], Mapping)
-                            or type(event["target_input_budget"]) is not int or event["target_input_budget"] <= 0
-                            or type(event["reserved_output_tokens"]) is not int or event["reserved_output_tokens"] <= 0):
-                        raise LLMTransportError("invalid semantic compact advice")
                     response = response_from_payload(event["response"])
                     if response.finish_reason is not LLMFinishReason.COMPACT_REQUIRED or response.attempt_ids:
                         raise LLMTransportError("semantic compact advice contains provider settlement")
@@ -255,32 +230,17 @@ class ManagerSemanticInvoker:
                         preferred_endpoint_id=str(endpoint.endpoint_id), preferred_model_id=str(endpoint.model_id)))
                     continue
                 if event.get("event") == "semantic_attempt":
-                    keys = {"event", "attempt_id", "status", "usage", "provider_generation_id", "returned_model",
-                            "actual_provider", "service_tier", "error_type"}
-                    identity = event.get("attempt_id")
-                    if (set(event) != keys or terminal is not None or not accepted_id or type(identity) is not str
-                            or not 1 <= len(identity) <= 128 or identity in observed_attempts
-                            or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in identity)
-                            or (not observed_attempts and identity != accepted_id)
-                            or event["status"] not in {"success", "failed"}
-                            or any(type(event[key]) is not str for key in keys - {"event", "usage"})):
-                        raise LLMTransportError("invalid semantic physical attempt receipt")
+                    identity = event["attempt_id"]
                     usage = NativeProviderEvidence.read({"usage": event["usage"]}).usage
                     if usage is None:
                         raise LLMTransportError("semantic physical attempt omitted usage facts")
-                    observed_attempts.add(identity)
                     if self._attempt_sink is not None:
                         self._attempt_sink(LLMAttemptResult(identity, str(endpoint.endpoint_id), str(endpoint.model_id),
                             str(endpoint.provider), event["status"], usage, provider_generation_id=event["provider_generation_id"],
                             returned_model=event["returned_model"], actual_provider=event["actual_provider"],
                             service_tier=event["service_tier"], error_type=event["error_type"]))
                     continue
-                if (terminal is not None or event.get("event") != "semantic_update"
-                        or type(event.get("sequence")) is not int or event["sequence"] != sequence):
-                    raise LLMTransportError("invalid semantic broker update sequence")
-                payload = event.get("response")
-                if not isinstance(payload, Mapping):
-                    raise LLMTransportError("invalid semantic broker response")
+                payload = event["response"]
                 response = response_from_payload(payload)
                 call = part_from_payload(event["tool_call"]) if event.get("tool_call") is not None else None
                 if call is not None and not isinstance(call, ToolCallIR):
@@ -288,17 +248,16 @@ class ManagerSemanticInvoker:
                 update = LLMResponseUpdate(response, LLMResponseDeltaKind(event["delta_kind"]),
                     text_delta=str(event.get("text_delta") or ""), tool_call=call,
                     item_id=str(event.get("item_id") or ""), item_kind=event.get("item_kind"))
-                sequence += 1
                 if update.delta_kind is LLMResponseDeltaKind.STATE:
                     terminal = update
                 else:
                     yield update
             if terminal is None:
+                guard.finish(())
                 raise LLMTransportError("semantic broker omitted terminal response")
             response = terminal.response
-            if observed_attempts and not set(response.attempt_ids).issubset(observed_attempts):
-                raise LLMTransportError("semantic terminal attempt identities do not match receipts")
-            if self._attempt_sink is not None and response.attempt_ids and not observed_attempts:
+            explicit_attempts = guard.finish(tuple(response.attempt_ids))
+            if self._attempt_sink is not None and response.attempt_ids and not explicit_attempts:
                 self._attempt_sink(LLMAttemptResult(
                     attempt_id=response.attempt_ids[-1], endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),
                     provider=str(endpoint.provider), status="failed" if response.finish_reason is LLMFinishReason.ERROR else "success",

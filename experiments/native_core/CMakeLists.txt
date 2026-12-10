@@ -1868,7 +1868,10 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         endif()
         target_include_directories(_pal_native_resident PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model)
         target_link_libraries(_pal_native_resident PRIVATE pal_native_model_host)
-        add_dependencies(_pal_native_resident pal_model_default_assembly pal_model_common_strategies pal_model_deepseek_assembly pal_model_gemini_assembly pal_model_chatgpt_assembly)
+        # The Portal extension and all dynamically mounted shapes must
+        # belong to one current build, including targeted extension builds.
+        add_dependencies(_pal_native_resident pal_model_default_assembly pal_model_common_strategies pal_model_deepseek_assembly pal_model_gemini_assembly pal_model_chatgpt_assembly
+            pal_model_openai_response pal_model_openai_completion pal_model_anthropic_messages pal_model_gemini_interactions)
     endif()
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_model_settings_store_driver
@@ -1886,6 +1889,17 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_compile_definitions(native_model_settings_store_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_model_settings_store_test COMMAND native_model_settings_store_driver)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            add_executable(native_role_semantic_receipt_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/role_semantic_receipt_driver.cpp)
+            target_include_directories(native_role_semantic_receipt_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+            target_compile_options(native_role_semantic_receipt_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_role_semantic_receipt_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            target_link_libraries(native_role_semantic_receipt_driver PRIVATE pthread)
+            add_test(NAME native_role_semantic_receipt_test COMMAND native_role_semantic_receipt_driver)
+        endif()
+
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
             add_executable(native_memory_fence_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_fence_driver.cpp)

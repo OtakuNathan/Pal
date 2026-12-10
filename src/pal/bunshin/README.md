@@ -61,6 +61,15 @@ Native operations. No transaction writes the host database. The role's
 existing LLM facade joins this owner at close. Neither owner initiates
 model requests or reads credentials.
 
+The selected role's semantic generation stream also binds a versioned Native
+receipt guard before constructing its LLM facade. The guard owns only stream
+admission, retry/physical-attempt identity, update sequence, terminal and
+joined-receipt facts. The existing Sidecar framing, submission control and
+semantic IR/usage conversion remain at their current boundaries. The guard
+never initiates a request, calls a tool or gains provider credentials. An
+explicit portable role uses its independent data guard, not a fallback after
+a Native refusal.
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the

@@ -264,7 +264,8 @@ def build_role_llm(
                 llm_runtime = _NativeRoleLLMRuntime(
                     endpoint_resolver=endpoint_resolver,
                     settings_repository=selected_settings,  # type: ignore[arg-type]
-                    endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id),
+                    endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id,
+                        receipt_guard_factory=native_role_model.receipt_guard_factory),
                     config=config,
                 )
             except BaseException:
