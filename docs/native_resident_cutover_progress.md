@@ -17911,3 +17911,36 @@ Evidence: build/native-resident-cutover-direct/model-replay-catalogue-evidence/.
 Selected Python Model service composition is not fully retired. The 18
 independent Resident legacy construction/effect gate sites are not removed
 by this change; standalone production admission remains gated.
+
+### Published selected Native catalogue configuration stamp
+
+The selected strict Model/Manager now receives the native configuration
+identity during the same detached candidate construction as its replay
+view. The Portal codec uses the fixed validated endpoint DTO projection,
+adapter identity and ordered replay bindings. It preserves the historical
+sorted, ASCII, spaced JSON digest, including Unicode code points, large
+integers and float spelling. Existing compact UTF-8 semantic proof encoding
+uses a separate compile-time specialization. No live Python object crosses
+into the retained identity. The strict publication carries one stamp per
+endpoint, reusing it for catalogue selection, policy, replay and budget.
+A detached changed spec (including Python-equal but differently encoded
+numbers), a replaced adapter or incompatible replay receipt cannot select
+an unpublished digest. Both compatibility compilation and configuration
+stamp failure preserve the old view. The portable path remains the
+independent historical oracle; the independent persisted native catalogue
+continues to use its own native source stamp.
+
+The final full Portal image built and 531 focused tests passed: real SO
+replay view, native stamp versus portable exact JSON, typed malformed DTO
+refusal, selected Manager/Role, model switch, effort, selection/configuration,
+cache binding and boundary budget. The preliminary suite found one malformed
+boolean DTO admitted by the initial codec, addressed by exact field typing;
+the final suite passed without skips. The candidate identity-failure test
+was also rerun directly (3 passed). The direct exception-disabled semantic
+receipt CTest and unsuppressed Memcheck passed (0 bytes at exit, 0 errors).
+22 architecture checks, domain mypy (144 files), scoped replay facade mypy
+and formal inventory passed. No new state machine, provider traffic,
+execution boundary change, activation or push. Rechecked source admission:
+18 known legacy construction/effect sites still prevent complete standalone
+production admission. Evidence:
+build/native-resident-cutover-direct/model-config-identity-evidence/.

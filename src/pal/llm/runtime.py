@@ -16,7 +16,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
 from pal.llm.contracts import (
@@ -36,7 +35,7 @@ from pal.llm.native_model_invocation import _failure as native_failure_exception
 from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortBatchPort, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
-from pal.llm.native_replay_catalogue import NativeReplayCatalogueView
+from pal.llm.native_replay_catalogue import NativeReplayCatalogueView, same_frozen_config_json
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -274,26 +273,6 @@ class _NativeBoundaryConfiguration:
     digest: str
 
 
-def _same_frozen_config_json(left: object, right: object) -> bool:
-    """Compare exact JSON spelling facts, not Python's bool/int/float equality.
-
-    Unsupported (potentially mutable or user-authored) values cannot select a
-    cache hit. The digest's existing cold encoder remains authoritative.
-    """
-    kind = type(left)
-    if kind is not type(right):
-        return False
-    if kind is MappingProxyType:
-        return (len(left) == len(right) and all(type(k) is str for k in right)
-                and all(type(k) is str and k in right and _same_frozen_config_json(v, right[k])
-                        for k, v in left.items()))
-    if kind is tuple:
-        return len(left) == len(right) and all(_same_frozen_config_json(a, b) for a, b in zip(left, right))
-    if kind is float:
-        return left.hex() == right.hex()
-    if kind in (str, int, bool, type(None)):
-        return left == right
-    return False
 
 
 @dataclass
@@ -467,8 +446,7 @@ class LLMRuntime:
                 "transport": getattr(endpoint, "transport", "http"),
             }
             rows.append((endpoint.endpoint_id,
-                self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
+                replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
                     recovery_rules(endpoint, default_attempts=self._default_recovery_attempts()),
                     (str(endpoint.provider), str(endpoint.base_url or ""),
                      json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
@@ -524,7 +502,7 @@ class LLMRuntime:
             adapter = adapters[endpoint.endpoint_id]
             if adapter.native_replay is None:
                 raise LLMTransportError("native endpoint omitted its replay assembly identity")
-            entries.append((LLMEndpointSpec.from_value(endpoint), adapter.native_replay))
+            entries.append((LLMEndpointSpec.from_value(endpoint), adapter.native_replay, adapter.identity))
         return host.replay_catalogue.compile(tuple(entries), self.route_identity)
 
     def _replay_bindings(self, endpoint) -> list[list[str]]:
@@ -1351,6 +1329,12 @@ class LLMRuntime:
         profile, so callers compare THIS digest before trusting a prepared
         binding."""
 
+        if self._native_model_required():
+            view = self._native_replay_view
+            if view is None:
+                raise LLMRequestPreparationError("native model configuration identity unavailable")
+            adapter = self.model_adapters[endpoint.endpoint_id].identity if adapter_identity is None else adapter_identity
+            return view.configuration(endpoint, adapter, replay_bindings)
         return hashlib.sha256(
             json.dumps(
                 self._endpoint_identity_fields(endpoint, adapter_identity=adapter_identity, replay_bindings=replay_bindings),
@@ -1360,6 +1344,8 @@ class LLMRuntime:
         ).hexdigest()
 
     def _native_boundary_config_digest(self, endpoint) -> str:
+        if self._native_model_required():
+            return self._endpoint_config_digest(endpoint)
         # Only an exact validated immutable snapshot can reuse the static
         # configuration digest. A live mutable repository row keeps the
         # original recomputable identity at publication/refresh time.
@@ -1375,13 +1361,13 @@ class LLMRuntime:
         cached = self._native_boundary_configs.get(endpoint.endpoint_id)
         if (cached is not None and cached.adapter_identity == adapter_identity and cached.replay_bindings == bindings
                 and (cached.spec is endpoint or
-                     (_same_frozen_config_json(cached.spec.capabilities_blob, endpoint.capabilities_blob)
+                     (same_frozen_config_json(cached.spec.capabilities_blob, endpoint.capabilities_blob)
                       and cached.spec == endpoint))):
             return cached.digest
         # Use the exact facts checked above; do not reread mutable registry
         # or adapter information while constructing a reusable digest.
         digest = self._endpoint_config_digest(endpoint, adapter_identity=adapter_identity, replay_bindings=bindings)
-        if not _same_frozen_config_json(endpoint.capabilities_blob, endpoint.capabilities_blob):
+        if not same_frozen_config_json(endpoint.capabilities_blob, endpoint.capabilities_blob):
             self._native_boundary_configs.pop(endpoint.endpoint_id, None)
             return digest
         if endpoint.endpoint_id not in self._native_boundary_configs and len(self._native_boundary_configs) >= 256:

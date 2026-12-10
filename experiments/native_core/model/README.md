@@ -1926,3 +1926,19 @@ The replay view contract is version 1. The selected Role without a local
 model host keeps portable metadata hints; it does not acquire local replay
 or provider authority. Manager admission remains authoritative. Legacy
 Python comparison stays independent for parity, not strict-path fallback.
+
+### Published selected catalogue configuration identity (Portal contract 1)
+
+The selected strict Model facade now obtains the endpoint configuration
+stamp while constructing its detached replay catalogue candidate. The
+native codec projects the fixed configuration fields from a validated
+endpoint DTO, the exact adapter identity and ordered replay bindings.
+It preserves the historical sorted ASCII JSON digest, including the
+spacing, Unicode escapes, arbitrary-width integers and signed floating
+zero. The open capability object is consumed only by the cold converter;
+no Python object or borrow survives that call. The strict binding retains
+one stamp per published endpoint. Switch, policy, replay and budget
+consumers reuse it; an endpoint/adapter outside the published snapshot is
+stale, not grounds for recomputing an unpublished identity. The legacy
+configuration digest remains independent for parity. The standalone
+persisted catalogue retains its own native source-stamp representation.

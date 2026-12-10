@@ -1757,6 +1757,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::RoleSemanticAuxiliary::register_all(*state->context, module);
     portal::exports::ManagerReplayLedger::register_all(*state->context, module);
     portal::export_compile_role_replay_proof(*state->context, module, ::pal::native_v1::model::role_replay_proof::compile);
+    portal::export_compile_model_configuration_identity(*state->context, module, ::pal::native_v1::model::role_model_identity::configuration);
     portal::export_compile_role_endpoint_fingerprint(*state->context, module, ::pal::native_v1::model::role_model_identity::fingerprint);
     portal::export_compile_role_session_scope(*state->context, module, ::pal::native_v1::model::role_model_identity::scope);
     portal::export_compile_model_route_origin(*state->context, module, ::pal::native_v1::model::route_origin::compile);
@@ -1776,6 +1777,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_replay_proof_version = ::pal::native_v1::model::role_replay_proof::contract_version;
     constexpr int role_identity_version = ::pal::native_v1::model::role_model_identity::contract_version;
     constexpr int route_origin_version = ::pal::native_v1::model::route_origin::contract_version;
+    constexpr int configuration_identity_version = ::pal::native_v1::model::role_model_identity::configuration_version;
     constexpr int replay_catalogue_version = ::pal::native_v1::model::replay_catalogue::contract_version;
     constexpr int role_endpoint_admission_version = ::pal::native_v1::model::role_endpoint_admission::contract_version;
     constexpr int role_request_admission_version = ::pal::native_v1::model::role_request_admission::contract_version;
@@ -1804,6 +1806,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_replay_proof_version = 0;
     constexpr int role_identity_version = 0;
     constexpr int route_origin_version = 0;
+    constexpr int configuration_identity_version = 0;
     constexpr int replay_catalogue_version = 0;
     constexpr int role_endpoint_admission_version = 0;
     constexpr int role_request_admission_version = 0;
@@ -1935,6 +1938,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "ROLE_REPLAY_PROOF_ENABLED", role_replay_proof_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_IDENTITY_ENABLED", role_identity_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROUTE_ORIGIN_ENABLED", route_origin_version) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_CONFIGURATION_IDENTITY_ENABLED", configuration_identity_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED", replay_catalogue_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_ENDPOINT_ADMISSION_ENABLED", role_endpoint_admission_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_REQUEST_ADMISSION_ENABLED", role_request_admission_version) != 0 ||

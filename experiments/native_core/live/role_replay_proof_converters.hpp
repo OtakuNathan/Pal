@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <type_traits>
 
 namespace portal {
 namespace role_replay_proof_py {
@@ -12,6 +13,16 @@ inline std::optional<std::string_view> utf8(PyObject* value) noexcept {
   if(!bytes) return {};
   return std::string_view(bytes, static_cast<std::size_t>(size));
 }
+inline std::u32string unicode_points(PyObject* value) {
+  std::u32string result;
+  const auto size = PyUnicode_GET_LENGTH(value);
+  result.reserve(static_cast<std::size_t>(size));
+  const int kind = PyUnicode_KIND(value);
+  const void* data = PyUnicode_DATA(value);
+  for(Py_ssize_t i = 0; i < size; ++i) result.push_back(static_cast<char32_t>(PyUnicode_READ(kind, data, i)));
+  return result;
+}
+template <bool ascii_spaced = false>
 inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, std::size_t& nodes, bool allow_nonfinite = false) {
   // The existing native JSON domain is bounded; no arbitrary language
   // object methods, cycles, or dynamic attribute access are admitted here.
@@ -20,6 +31,7 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
   if(value == Py_True) return writer.append("true");
   if(value == Py_False) return writer.append("false");
   if(PyUnicode_CheckExact(value)) {
+    if constexpr(ascii_spaced) return writer.ascii_string(unicode_points(value));
     auto bytes = utf8(value);
     return bytes && writer.string(*bytes);
   }
@@ -39,8 +51,8 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     const bool list = PyList_CheckExact(value);
     const auto count = list ? PyList_GET_SIZE(value) : PyTuple_GET_SIZE(value);
     for(Py_ssize_t i = 0; i < count; ++i) {
-      if(i && !writer.append(",")) return false;
-      if(!append_json(writer, list ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i), depth + 1, nodes, allow_nonfinite)) return false;
+      if(i && !writer.append(ascii_spaced ? ", " : ",")) return false;
+      if(!append_json<ascii_spaced>(writer, list ? PyList_GET_ITEM(value, i) : PyTuple_GET_ITEM(value, i), depth + 1, nodes, allow_nonfinite)) return false;
     }
     return writer.append("]");
   }
@@ -48,7 +60,7 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     // These references are local to the synchronous converter. The exact
     // dict is retained by the caller, and no Python callback can escape.
     struct Member {
-      std::string key;
+      std::conditional_t<ascii_spaced, std::u32string, std::string> key;
       PyObject* value;
     };
     std::vector<Member> members;
@@ -58,16 +70,24 @@ inline bool append_json(proof::Writer& writer, PyObject* value, unsigned depth, 
     Py_ssize_t position = 0;
     while(PyDict_Next(value, &position, &key, &item)) {
       if(!PyUnicode_CheckExact(key)) return false;
-      auto bytes = utf8(key);
-      if(!bytes) return false;
-      members.push_back({std::string(*bytes), item});
+      if constexpr(ascii_spaced) members.push_back({unicode_points(key), item});
+      else {
+        auto bytes = utf8(key);
+        if(!bytes) return false;
+        members.push_back({std::string(*bytes), item});
+      }
     }
-    // Valid UTF-8 byte ordering is the same as Unicode scalar ordering.
+    // Sort keys by Unicode code points (as the historical JSON encoder does).
     std::ranges::sort(members, {}, &Member::key);
     if(!writer.append("{")) return false;
     for(std::size_t i = 0; i < members.size(); ++i) {
-      if(i && !writer.append(",")) return false;
-      if(!writer.string(members[i].key) || !writer.append(":") || !append_json(writer, members[i].value, depth + 1, nodes, allow_nonfinite)) return false;
+      if(i && !writer.append(ascii_spaced ? ", " : ",")) return false;
+      if constexpr(ascii_spaced) {
+        if(!writer.ascii_string(members[i].key)) return false;
+      } else {
+        if(!writer.string(members[i].key)) return false;
+      }
+      if(!writer.append(ascii_spaced ? ": " : ":") || !append_json<ascii_spaced>(writer, members[i].value, depth + 1, nodes, allow_nonfinite)) return false;
     }
     return writer.append("}");
   }

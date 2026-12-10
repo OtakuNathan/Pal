@@ -14,6 +14,11 @@ inline Digest fingerprint(FingerprintInput input) {
   if(input.value.digest.size() != 64) return {Code::invalid};
   return std::move(input.value);
 }
+struct ConfigurationInput {
+  Digest value;
+};
+inline Digest configuration(ConfigurationInput input) { return fingerprint({std::move(input.value)}); }
+inline constexpr unsigned configuration_version = 1;
 struct ScopeInput {
   bool valid = true;
   std::u32string run, attempt;
