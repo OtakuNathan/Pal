@@ -1964,3 +1964,27 @@ configured default. The standalone persisted catalogue uses the same
 builtin SO cold compiler. This extends the detached descriptor receipt,
 not the provider submission or access contract. Dynamic request overlay
 policy remains a separate observation when needed by detached clients.
+
+### Shared catalogue row compiler (Portal facts contract 1)
+
+`catalogue_facts.hpp` is the single value compiler for the common
+`HostEndpointFacts` projection. The independently compiled persisted
+catalogue constructs a typed declaration from its validated storage
+inventory and attached image plan; the selected strict Portal facade
+submits a sealed endpoint DTO, its already bound SO facts, and the
+published replay/digest values. The same C++ implementation creates the
+replay, effort, generation, budget, recovery, cache and presentation
+facts. It preserves ordered replay bindings, exact configured decimal
+presentation, and the opaque open capability JSON document. Native
+reminder identity is compiled from the same five canonical values; the
+selected edge passes the historical Unicode-lowered provider spelling.
+A missing/malformed receipt refuses the candidate before publication.
+
+The selected transitional facade still receives the typed detached row
+through Portal and submits it using the existing catalogue update
+contract. That cold roundtrip is not a new owner or request-time fallback;
+removing the entire Python composition is the remaining integration
+obligation. The independent C++ path directly consumes the owning value
+and additionally attaches its bound mount/access source. Neither this
+compiler nor its data receipt grants provider execution authority.
+The explicit local stub fixture retains its separate legacy projection.

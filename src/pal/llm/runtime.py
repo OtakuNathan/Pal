@@ -400,31 +400,24 @@ class LLMRuntime:
             policy = adapters[endpoint.endpoint_id].native_policy
             if policy is None:
                 raise LLMTransportError("native endpoint omitted its bound policy")
-            if stub:
-                binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
-                history = native_history_admission(host, binding, policy).wire()
-                context = _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context"))
-                recovery = recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())
-                upper = endpoint_output_upper_limit(endpoint)
-                supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
-                append = ()
-                allowed = None
-                instructions = self._portable_instruction_facts(endpoint)
-            else:
-                if policy.cold is None:
-                    raise LLMTransportError("native endpoint omitted its cold policy")
-                history = policy.cold.history.wire()
-                context = policy.cold.reasoning_context
-                enabled, raw_upper, attempts = policy.cold.recovery
-                upper = raw_upper or None
-                recovery = (enabled, min(OUTPUT_LIMIT, endpoint.max_output_tokens or 0), min(OUTPUT_LIMIT, raw_upper), attempts)
-                instructions = policy.instruction_facts(endpoint.wire_shape)
-                supports = policy.supports_effort_updates
-                append = tuple(policy.effort_append_from.items())
-                allowed = policy.effort_allowed_levels
             _, native_bindings, aliases = replay_view.selection(endpoint)
-            bindings = [list(item) for item in native_bindings]
             origin = self.route_identity(endpoint)
+            digest = replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity)
+            if not stub:
+                rows.append(host.compile_catalogue_facts(LLMEndpointSpec.from_value(endpoint), policy, digest=digest,
+                    origin=origin, bindings=native_bindings, aliases=aliases, direct=bool(invoker.native_direct_projection)))
+                continue
+            # The explicit local stub fixture has no mounted SO cold plan.
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
+            history = native_history_admission(host, binding, policy).wire()
+            context = _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context"))
+            recovery = recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())
+            upper = endpoint_output_upper_limit(endpoint)
+            supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
+            append = ()
+            allowed = None
+            instructions = self._portable_instruction_facts(endpoint)
+            bindings = [list(item) for item in native_bindings]
             levels = tuple(endpoint.thinking_levels_blob or ())
             replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
                              tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
@@ -457,7 +450,7 @@ class LLMRuntime:
                 "transport": getattr(endpoint, "transport", "http"),
             }
             rows.append((endpoint.endpoint_id,
-                replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, history, bool(endpoint.supports_vision),
+                digest, origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, history, bool(endpoint.supports_vision),
                     recovery,
                     (str(endpoint.provider), str(endpoint.base_url or ""),
                      json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),

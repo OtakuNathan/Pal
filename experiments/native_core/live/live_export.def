@@ -2140,6 +2140,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_model_route_origin)
     DECL_CALLABLE(::pal::native_v1::model::canonical_json_digest::Digest, ::pal::native_v1::model::route_origin::Input)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_catalogue_facts)
+    DECL_CALLABLE(::pal::native_v1::model::catalogue_facts::Receipt, ::pal::native_v1::model::catalogue_facts::Input)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_model_configuration_identity)
     DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::ConfigurationInput)
 END_CALLABLE_GROUP

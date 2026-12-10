@@ -1323,6 +1323,14 @@ class NativeBindingPolicy:
             "supports_interaction_instructions": shape == WireShape.GEMINI_INTERACTIONS and instructions,
         }
 
+_SelectedCatalogueCommand = tuple[
+    dict[str, Any], str, str, str, bool,
+    tuple[str, str, ReplayBindings, tuple[str, ...]],
+    tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...] | None, BindingRouteValue, str,
+          HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]],
+]
+_SelectedCatalogueCompiler = Callable[[_SelectedCatalogueCommand], tuple[int, CatalogEndpointFacts | None]]
+
 
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
@@ -1576,6 +1584,8 @@ class NativeModelModule(Protocol):
     MODEL_SERVICE_ENABLED: int
     MODEL_ROUTE_ORIGIN_ENABLED: int
     MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED: int
+    MODEL_CATALOGUE_FACTS_ENABLED: int
+    def compile_model_catalogue_facts(self, value: _SelectedCatalogueCommand) -> tuple[int, CatalogEndpointFacts | None]: ...
     MODEL_TYPED_BINDING_POLICY_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
@@ -1673,6 +1683,7 @@ class NativeModelDataContract:
     route_identity: NativeRouteIdentity | None
     typed_binding_policy: bool
     replay_catalogue: NativeReplayCatalogueCompiler | None
+    catalogue_facts: _SelectedCatalogueCompiler | None
 
     @classmethod
     def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
@@ -1707,7 +1718,10 @@ class NativeModelDataContract:
                    catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
                    route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None,
                    typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 3, "typed_binding_policy"),
-                   replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None)
+                   replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None,
+                   catalogue_facts=bind_native_factory(lambda: ((native.MODEL_CATALOGUE_FACTS_ENABLED,), native.compile_model_catalogue_facts),
+                                                       (1,), "native model catalogue facts unavailable")
+                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 1, "catalogue_facts") else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -1764,6 +1778,9 @@ class NativeModelHost:
         if contract.replay_catalogue is None or not contract.typed_binding_policy:
             raise RuntimeError("native model replay catalogue unavailable")
         self.replay_catalogue = contract.replay_catalogue
+        if contract.catalogue_facts is None:
+            raise RuntimeError("native model catalogue facts unavailable")
+        self._catalogue_facts = contract.catalogue_facts
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -3932,6 +3949,30 @@ class NativeModelHost:
             capabilities["_pal_native_direct_projection"] = True
         facts["capabilities"] = capabilities
         return selected, facts
+
+    def compile_catalogue_facts(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
+                                digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
+                                direct: bool) -> CatalogEndpointFacts:
+        if not spec._validated or policy.cold is None:
+            raise LLMTransportError("native catalogue requires a sealed endpoint and cold policy")
+        from pal.shared.json_values import thaw_json
+        payload = spec.to_payload()
+        capabilities = payload["capabilities_blob"]
+        route, cold = policy.route, policy.cold
+        command: _SelectedCatalogueCommand = (
+            payload, spec.provider.lower(),
+            json.dumps(capabilities, separators=(",", ":")),
+            json.dumps(thaw_json(capabilities.get("prompt_cache") or {}), ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            direct, (digest, origin, bindings, aliases),
+            (tuple(policy.effort_append_from.items()), policy.effort_allowed_levels,
+             (str(route.counter) if route.counter is not None else "", route.compact, route.physical_window,
+              route.max_input or 0, route.standard_input or 0), policy.mode,
+             cold.history.wire(), cold.instructions, cold.reasoning_context, cold.recovery),
+        )
+        code, result = self._catalogue_facts(command)
+        if code != 0 or result is None or result[:3] != (spec.endpoint_id, digest, origin):
+            raise LLMTransportError("native catalogue facts refused")
+        return result
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:

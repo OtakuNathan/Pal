@@ -415,6 +415,14 @@ def test_strict_catalogue_publishes_cold_so_recovery_and_history(native_module, 
         presentation = json.loads(rows[0][15][3])
         assert presentation["max_output_tokens_upper_limit"] == (str(expected_upper) if expected_upper else None)
         assert runtime.metadata().max_output_tokens_upper_limit == (expected_upper or None)
+        published, generation = runtime._native_replay_view, runtime.cache_profile_generation
+        with monkeypatch.context() as patch:
+            patch.setattr(host, "_catalogue_facts", lambda _: (1, None))
+            with pytest.raises(LLMTransportError, match="catalogue facts refused"):
+                runtime.refresh_llm_endpoints()
+            assert runtime._native_replay_view is published
+            assert runtime.cache_profile_generation == generation
+            assert runtime.metadata().max_output_tokens_upper_limit == (expected_upper or None)
     finally:
         runtime.close()
 
@@ -448,5 +456,57 @@ def test_strict_catalogue_refuses_missing_cold_policy_without_publishing(native_
             runtime.refresh_llm_endpoints()
         assert runtime._native_replay_view is published
         assert runtime.model_adapters["selected"] is adapter
+    finally:
+        runtime.close()
+
+
+def test_native_catalogue_facts_codec_preserves_exact_presentation_and_rejects_bad_rows(native_module, monkeypatch, tmp_path):
+    import json
+    from pal.llm.cache_reminder import reminder_binding
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import Settings, endpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("catalogue compilation must not access credentials")
+
+    spec = LLMEndpointSpec.from_value(endpoint("selected", "gpt-6.2-sol", provider="Ünicode",
+        capabilities_blob={"catalog_extension": {"wide": 10 ** 400, "text": "汉字🚀"}, "prompt_cache": {"enabled": False}}))
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_required=True, native_model_auto=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("selected"), endpoint_invoker=invoker)
+    try:
+        view = runtime._native_replay_view
+        adapter = runtime.model_adapters["selected"]
+        digest = view.configuration(spec, adapter.identity)
+        _, bindings, aliases = view.selection(spec)
+        seen = []
+        compiler = host._catalogue_facts
+        def capture(command):
+            seen.append(command)
+            return compiler(command)
+        monkeypatch.setattr(host, "_catalogue_facts", capture)
+        row = host.compile_catalogue_facts(spec, adapter.native_policy, digest=digest,
+            origin=runtime.route_identity(spec), bindings=bindings, aliases=aliases, direct=True)
+        assert row[14][4] == reminder_binding(endpoint_id=spec.endpoint_id, model_id=spec.model_id,
+            provider_id=spec.provider, wire_shape=spec.wire_shape, base_url=spec.base_url)
+        document = json.loads(row[15][3])
+        assert json.loads(document["capabilities_wire"]) == spec.to_payload()["capabilities_blob"]
+        assert document["priority"] == str(spec.priority)
+        assert row[8][4] == bindings and row[15][2] == bindings
+        command = seen[0]
+        assert native_module.compile_model_catalogue_facts(command) == (0, row)
+        assert native_module.compile_model_catalogue_facts(("bad",)) == (1, None)
+        payload = dict(command[0], supports_tools=1)
+        assert native_module.compile_model_catalogue_facts((payload, *command[1:])) == (1, None)
+        identity = command[5]
+        assert native_module.compile_model_catalogue_facts((*command[:5], (*identity[:2], (), identity[3]), command[6])) == (1, None)
+        assert native_module.compile_model_catalogue_facts((*command[:3], "[]", *command[4:])) == (1, None)
     finally:
         runtime.close()

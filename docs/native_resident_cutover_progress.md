@@ -17982,3 +17982,38 @@ execution boundary change, activation or push. Source gate still reports
 18 known legacy construction/effect sites; selected Model facade and
 standalone resident composition remain outstanding.
 Evidence: build/native-resident-cutover-direct/model-cold-policy-evidence/.
+
+### Shared native catalogue facts compiler
+
+The selected strict real catalogue and independent persisted native
+catalogue now use one C++ value compiler for the common HostEndpointFacts
+row. The selected Python facade submits sealed endpoint DTO values,
+retained cold SO declaration, immutable replay/digest receipt and raw
+open catalogue metadata, then consumes the typed compiled row; the
+former Python assembly of generation, budget, recovery, cache, replay and
+public metadata is no longer in that real endpoint path. The common
+compiler preserves legacy selected Unicode reminder identity, wide open
+JSON values and configured decimal presentation. The independent path
+attaches its existing mount/access source after the common compile. The
+explicit local stub remains a separate fixture. Candidate compilation
+refusal preserves the previously published view and generation.
+The selected Portal row still makes a cold compatibility roundtrip;
+no claim of a completely independent production composition.
+
+The complete Portal extension and exception-disabled Lease-checked
+Model Host/driver built. 556 focused model tests passed, 30 Role/Manager
+tests passed in an independent process, and 2 independent persisted
+policy/catalogue oracle tests passed. A combined process run found four
+module-identity failures after staged plugin lifecycle tests; the role
+suite passed when isolated and the same stale-class assertion was
+reproduced on an archive of the prior commit with the same native image.
+The combined-order defect is not claimed resolved. Exact native compiler
+fixtures cover malformed DTOs, missing self replay binding, nonobject
+cache policy, Unicode reminder hashing, arbitrary-width open metadata,
+and candidate publication refusal. Direct Memcheck on both inventory
+paths and actual independent catalogue publication reported zero errors
+and zero definite/indirect/possible loss (528 still-reachable bytes each).
+22 architecture gates, 144-file domain mypy and formal inventory passed.
+No new state topology, external provider traffic, tool execution change,
+activation or push. Source gate still refuses 18 legacy construction/effect
+sites. Evidence: build/native-resident-cutover-direct/model-catalogue-facts-evidence/.
