@@ -368,6 +368,26 @@ ConfigurationReply HumanDialogueHost::finish_text_memory_effect(std::uint64_t ti
     return ConfigurationUnavailable{};
   return impl_->settle_configuration(std::move(reply));
 }
+std::optional<ConfigurationReply> HumanDialogueHost::begin_text_plugin_inspection(std::uint64_t ticket) {
+  if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease || !impl_->plugin_inventory) return ConfigurationUnavailable{};
+  auto route = impl_->configuration_routes->acquire(ConfigurationQuery::plugins_inspect);
+  if(auto* fault = std::get_if<configuration::Fault>(&route)) return ConfigurationReply{*fault};
+  impl_->configuration_lease.emplace(std::get<configuration::Lease>(std::move(route)));
+  if(impl_->configuration_lease->domain() != configuration::Domain::plugins) return impl_->settle_configuration(ConfigurationUnavailable{});
+  if(!physical_admission_current()) return impl_->settle_configuration(PluginInventoryFailure{{InstalledLanguageStage::root}});
+  return {};
+}
+ConfigurationReply HumanDialogueHost::finish_text_plugin_inspection(std::uint64_t ticket, InstalledRegistryObservation observed) {
+  if(!impl_->text_admitted(ticket) || !impl_->configuration_lease || impl_->configuration_wait ||
+     impl_->configuration_lease->domain() != configuration::Domain::plugins || impl_->configuration_lease->query() != ConfigurationQuery::plugins_inspect ||
+     !impl_->plugin_inventory)
+    return ConfigurationUnavailable{};
+  if(!physical_admission_current()) return impl_->settle_configuration(PluginInventoryFailure{{InstalledLanguageStage::root}});
+  if(auto* failure = std::get_if<InstalledLanguageFailure>(&observed)) return impl_->settle_configuration(PluginInventoryFailure{*failure});
+  auto result = *impl_->plugin_inventory;
+  result.current.emplace(std::get<config::plugins::Roster>(std::move(observed)));
+  return impl_->settle_configuration(std::move(result));
+}
 ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t ticket, ConfigurationQuery query,
                                                               std::optional<m::cache_configuration::Patch> patch, bool cache_idle,
                                                               std::optional<memory::index_refresh::Request> refresh,
@@ -381,8 +401,9 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t tick
   auto work = [&]() -> ConfigurationStep {
     switch(domain) {
     case configuration::Domain::plugins:
-      if(patch || refresh || operation || swap || !impl_->plugin_inventory) return ConfigurationReply{ConfigurationUnavailable{}};
-      return ConfigurationReply{*impl_->plugin_inventory};
+      // The common resident supplies the separate joined read-only work
+      // receipt. Never substitute the cold declaration snapshot.
+      return ConfigurationReply{ConfigurationUnavailable{}};
     case configuration::Domain::identity:
     case configuration::Domain::control:
       if(patch || refresh || operation || swap) return ConfigurationReply{ConfigurationUnavailable{}};
@@ -495,7 +516,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
   auto invoke = [&]() -> ConfigurationReply {
     switch(pin.domain()) {
     case configuration::Domain::plugins:
-      return impl_->plugin_inventory ? ConfigurationReply{*impl_->plugin_inventory} : ConfigurationReply{ConfigurationUnavailable{}};
+      return ConfigurationUnavailable{};
     case configuration::Domain::identity:
     case configuration::Domain::control:
       return impl_->human->configuration(pin.query(), joiner);

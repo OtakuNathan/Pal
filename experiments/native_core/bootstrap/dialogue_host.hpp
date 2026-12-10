@@ -119,6 +119,9 @@ public:
   [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle,
                                                                            bool joined_pause = false);
   [[nodiscard]] ConfigurationReply finish_text_memory_effect(std::uint64_t ticket, ConfigurationReply);
+  [[nodiscard]] std::optional<ConfigurationReply> begin_text_plugin_inspection(std::uint64_t ticket);
+  [[nodiscard]] ConfigurationReply finish_text_plugin_inspection(std::uint64_t ticket, InstalledRegistryObservation);
+
   [[nodiscard]] ConfigurationStep resume_text_configuration(std::uint64_t ticket, ConfigurationReadWake);
   [[nodiscard]] ConfigurationReply finish_text_cache(std::uint64_t ticket, CatalogueControlResult);
   [[nodiscard]] HumanHostClose close();

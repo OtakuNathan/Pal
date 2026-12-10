@@ -529,23 +529,45 @@ Json configuration_response(ConfigurationReply reply) {
     }
     return {{"type", "response"}, {"ok", true}, {"result", {{"status", "ok"}, {"activation", "live"}, {"state", std::move(state)}}}};
   }
+  if(auto* failed = std::get_if<PluginInventoryFailure>(&reply)) {
+    auto evidence = failed->evidence;
+    return {{"type", "response"},
+            {"ok", false},
+            {"error",
+             {{"kind", "sidecar"},
+              {"message", "Native installed declaration observation refused"},
+              {"details", {{"stage", static_cast<int>(evidence.stage)}, {"code", evidence.detail}, {"system", evidence.system}}}}}};
+  }
   if(auto* inv = std::get_if<PluginInventoryReceipt>(&reply)) {
     namespace plugins = config::plugins;
-    Json rows = Json::array(), missing = Json::array(), live = Json::array();
-    for(auto& row : inv->declarations.rows) {
-      auto& facts = row.manifest;
-      rows.push_back({{"plugin_id", std::move(facts.id)},
-                      {"module_id", std::move(facts.module)},
-                      {"version", std::move(facts.version)},
-                      {"source", facts.source == plugins::Source::first_party ? "first_party" : "third_party"},
-                      {"enabled", row.enabled},
-                      {"enabled_source", static_cast<int>(row.enabled_source)},
-                      {"removal_pending", row.removal_pending},
-                      {"requires_plugins", std::move(facts.requires_plugins)},
-                      {"requires_ports", std::move(facts.requires_ports)},
-                      {"channel_types", std::move(facts.channel_types)}});
-    }
-    for(auto& row : inv->declarations.missing) missing.push_back({{"plugin", std::move(row.plugin)}, {"dependency", std::move(row.dependency)}});
+    if(!inv->current)
+      return {{"type", "response"}, {"ok", false}, {"error", {{"kind", "sidecar"}, {"message", "Native current declaration receipt unavailable"}}}};
+    auto project = [](plugins::Roster roster) {
+      Json rows = Json::array(), missing = Json::array();
+      for(auto& row : roster.rows) {
+        auto& facts = row.manifest;
+        rows.push_back({{"plugin_id", std::move(facts.id)},
+                        {"module_id", std::move(facts.module)},
+                        {"version", std::move(facts.version)},
+                        {"source", facts.source == plugins::Source::first_party ? "first_party" : "third_party"},
+                        {"enabled", row.enabled},
+                        {"enabled_source", static_cast<int>(row.enabled_source)},
+                        {"removal_pending", row.removal_pending},
+                        {"requires_plugins", std::move(facts.requires_plugins)},
+                        {"requires_ports", std::move(facts.requires_ports)},
+                        {"channel_types", std::move(facts.channel_types)}});
+      }
+      for(auto& row : roster.missing) missing.push_back({{"plugin", std::move(row.plugin)}, {"dependency", std::move(row.dependency)}});
+      return Json{{"declarations", std::move(rows)},
+                  {"dependency_order", std::move(roster.dependency_order)},
+                  {"missing_dependencies", std::move(missing)},
+                  {"persisted_without_manifest", std::move(roster.persisted_without_manifest)}};
+    };
+    auto state = project(std::move(inv->declarations));
+    state["declaration_scope"] = "startup_snapshot";
+    state["current"] = project(std::move(*inv->current));
+    state["current"]["declaration_scope"] = "joined_read";
+    Json live = Json::array();
     for(auto& binding : inv->bindings) {
       std::string_view facet = binding.facet == PluginFacet::checklist_state ? "checklist_state"
                                : binding.facet == PluginFacet::cache_control ? "cache_control"
@@ -559,19 +581,9 @@ Json configuration_response(ConfigurationReply reply) {
       if(!binding.provider.empty()) row["provider"] = std::move(binding.provider);
       live.push_back(std::move(row));
     }
-    return {{"type", "response"},
-            {"ok", true},
-            {"result",
-             {{"status", "ok"},
-              {"activation", "live"},
-              {"state",
-               {{"declaration_scope", "startup_snapshot"},
-                {"declarations", std::move(rows)},
-                {"dependency_order", std::move(inv->declarations.dependency_order)},
-                {"missing_dependencies", std::move(missing)},
-                {"persisted_without_manifest", std::move(inv->declarations.persisted_without_manifest)},
-                {"native_bindings", std::move(live)},
-                {"complete_plugin_graph", false}}}}}};
+    state["native_bindings"] = std::move(live);
+    state["complete_plugin_graph"] = false;
+    return {{"type", "response"}, {"ok", true}, {"result", {{"status", "ok"}, {"activation", "live"}, {"state", std::move(state)}}}};
   }
   if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
     if(status->code != execution::GateCode::ok)

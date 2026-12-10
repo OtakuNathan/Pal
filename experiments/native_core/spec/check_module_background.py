@@ -70,6 +70,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        inventory = SPEC / "PluginInventoryObservationSafety.tla"
+        check(inventory, "plugin_inventory_observation", True)
+        source = inventory.read_text()
+        for name, old, new, invariant in (
+            ("inventory_root_changed", 'IF before /\\ root /\\ observation="good"',
+             'IF before /\\ observation="good"', "ReceiptRequiresAdmission"),
+            ("inventory_failed_read", 'IF before /\\ root /\\ observation="good"',
+             'IF before /\\ root', "ReceiptRequiresObservation"),
+            ("inventory_retire_busy", "/\\ ~held /\\ Next /\\ event'=\"Retire\"",
+             "/\\ Next /\\ event'=\"Retire\"", "NoRetiredWork"),
+        ):
+            assert source.count(old) == 1
+            path = work / name
+            path.mkdir()
+            module = path / inventory.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

@@ -1235,8 +1235,14 @@ The installed native composition also exposes the human-only
 --runtime-root <directory> --json`). It owns the exact declarations
 observed under the startup root/package admission; desired settings
 and observed dependency metadata are explicitly a `startup_snapshot`,
-not an assertion of current attachment. Its separate
-`native_bindings` rows describe the actual checklist-state,
+not an assertion of current attachment. A separate `current` roster
+(`declaration_scope: joined_read`) comes from the read-only installed
+declaration observer on an FF/libuv work lane. The exact configuration
+lease spans the worker receipt; runtime/package identity is checked at
+admission and again before publication. A failed observation is a typed
+refusal, never a reply using the cold roster. The same read-only
+declaration reader supplies Memory-provider admission without repeating
+its storage logic. Its separate `native_bindings` rows describe the actual checklist-state,
 cache-control and Memory-review facets. A Memory provider attachment
 or retirement is reflected only after its actual lineage/membership
 receipt joins, including declarations added since startup. An enabled

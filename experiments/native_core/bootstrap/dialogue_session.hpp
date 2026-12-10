@@ -239,9 +239,9 @@ struct MemoryInspectionReceipt {
   ConfigurationQuery query;
   memory::l3_inventory::Inspection outcome;
 };
-using ConfigurationReply =
-    std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus, model::cache_configuration::Receipt,
-                 model::HostCacheConfigurationObservation, MemoryInspectionReceipt, ProviderLifecycleReceipt, PluginInventoryReceipt, configuration::Fault>;
+using ConfigurationReply = std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus,
+                                        model::cache_configuration::Receipt, model::HostCacheConfigurationObservation, MemoryInspectionReceipt,
+                                        ProviderLifecycleReceipt, PluginInventoryReceipt, PluginInventoryFailure, configuration::Fault>;
 struct ConfigurationReadWait {
   ConfigurationQuery query;
   std::uint64_t sequence;

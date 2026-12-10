@@ -231,6 +231,15 @@ def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provi
                 inventory = (await client.request("plugins.inspect", {}))["state"]
                 assert inventory["declaration_scope"] == "startup_snapshot"
                 assert [item["plugin_id"] for item in inventory["declarations"]] == [primary]
+                import tomllib
+                current = {item["plugin_id"]: item for item in inventory["current"]["declarations"]}
+                assert inventory["current"]["declaration_scope"] == "joined_read"
+                assert set(current) == ({primary, alternate} if alternate_manifest.exists() else {primary})
+                for name, path in ((primary, primary_manifest), (alternate, alternate_manifest)):
+                    if path.exists():
+                        declared = tomllib.loads(path.read_text())
+                        assert current[name]["version"] == declared["version"]
+                        assert current[name]["enabled"] is declared.get("enabled_by_default", True)
                 bindings = {item["provider"]: item for item in inventory["native_bindings"]}
                 assert set(bindings) == {name for name, mounted in expected if mounted}
                 for name, item in bindings.items():

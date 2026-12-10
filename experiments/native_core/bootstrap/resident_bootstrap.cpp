@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "plugin_inventory_work.hpp"
 #include "installed_language_plan.hpp"
 #include "cache_reminder_owner.hpp"
 #include <filesystem>
@@ -777,6 +778,20 @@ class CommonTextService final : public LoopService {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
     if(configuration_done_ || (cache_owner_ && cache_owner_->observing())) return Enqueue::full;
     configuration_done_ = std::move(done);
+    if(query == ConfigurationQuery::plugins_inspect) {
+      if(provider || patch || refresh || swap) {
+        finish_configuration(ConfigurationUnavailable{});
+        return Enqueue::queued;
+      }
+      if(auto refusal = host_->begin_text_plugin_inspection(*ticket_)) {
+        finish_configuration(std::move(*refusal));
+        return Enqueue::queued;
+      }
+      auto joined = [this](InstalledRegistryObservation value) { finish_configuration(host_->finish_text_plugin_inspection(*ticket_, std::move(value))); };
+      auto admitted = plugin_inventory_work::submit(*configuration_loop_, root_, joined);
+      if(admitted != Enqueue::queued) joined(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
+      return Enqueue::queued;
+    }
     if(provider || memory_provider_query(query)) {
       if(!provider || patch || refresh || swap || query != provider_method(provider->action)) finish_configuration(ConfigurationUnavailable{});
       else provider_lifecycle(query, std::move(*provider), cache_idle);

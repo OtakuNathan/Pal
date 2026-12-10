@@ -521,9 +521,11 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
         assert select.select([process.stdout], [], [], 30)[0]
         ready = json.loads(process.stdout.readline())
         assert ready["event"] == "ready", ready
+        def request():
+            return subprocess.run([str(native), "plugins", "inspect", "--runtime-root", str(root), "--json"],
+                                  capture_output=True, text=True, env=env, timeout=15)
         def inspect():
-            result = subprocess.run([str(native), "plugins", "inspect", "--runtime-root", str(root), "--json"],
-                                    capture_output=True, text=True, env=env, timeout=15)
+            result = request()
             assert result.returncode == 0, (result.stdout, result.stderr)
             return json.loads(result.stdout)["state"]
         observed = inspect()
@@ -535,6 +537,9 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
             assert row["module_id"] == prior["module"]
             for key in ("version", "source", "enabled", "enabled_source", "removal_pending", "requires_plugins", "requires_ports", "channel_types"):
                 assert row[key] == prior[key]
+        assert observed["current"]["declaration_scope"] == "joined_read"
+        for key in ("declarations", "dependency_order", "missing_dependencies", "persisted_without_manifest"):
+            assert observed["current"][key] == observed[key]
         assert observed["dependency_order"] == offline_rows["dependency_order"]
         assert observed["missing_dependencies"] == offline_rows["missing"]
 
@@ -552,7 +557,34 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='plugin.enabled:checklist'",
                                (json.dumps(not selected),))
-        assert inspect() == observed
+        manifest(root, "fixture-later", source="community")
+        changed = inspect()
+        assert {k: v for k, v in changed.items() if k != "current"} == {
+            k: v for k, v in observed.items() if k != "current"}
+        current = {row["plugin_id"]: row for row in changed["current"]["declarations"]}
+        assert set(current) == set(rows) | {"fixture-later"}
+        assert current["checklist"]["enabled"] is not selected
+        assert current["cache_reminder"] == rows["cache_reminder"]
+        checklist.write_text("not valid toml [")
+        try:
+            failed = request()
+            assert failed.returncode == 2, (failed.stdout, failed.stderr)
+            assert "observation refused" in failed.stdout
+            assert "state" not in json.loads(failed.stdout)
+        finally:
+            checklist.write_text(source)
+        assert inspect() == changed
+        lock = root / "packages/.runtime.lock"
+        old = lock.with_suffix(".old")
+        lock.rename(old)
+        lock.touch()
+        try:
+            failed = request()
+            assert failed.returncode == 2, (failed.stdout, failed.stderr)
+            assert "state" not in json.loads(failed.stdout)
+        finally:
+            old.replace(lock)
+        assert inspect() == changed
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(15)
             peer.connect(str(root / "pal.sock"))

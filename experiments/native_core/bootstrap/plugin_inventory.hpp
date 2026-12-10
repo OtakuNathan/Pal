@@ -1,5 +1,5 @@
 #pragma once
-#include "../config/plugin_roster.hpp"
+#include "installed_plugin_registry.hpp"
 
 namespace pal::native_v1::bootstrap {
 // Human-only inventory. The immutable startup declaration observation is
@@ -13,8 +13,12 @@ struct PluginBinding {
   std::uint64_t mount{};
   bool selected{};
 };
+struct PluginInventoryFailure {
+  InstalledLanguageFailure evidence;
+};
 struct PluginInventoryReceipt {
   config::plugins::Roster declarations;
   std::vector<PluginBinding> bindings;
+  std::optional<config::plugins::Roster> current{};
 };
 }

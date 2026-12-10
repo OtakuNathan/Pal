@@ -16471,3 +16471,31 @@ introspection. The observation scope is deliberately explicit; it
 does not pretend to be a refreshed desired registry or complete
 production graph. Source gate still refuses 18 legacy sites. No
 production activation, push or external model calls.
+
+### Actual FF current installed declaration observation
+
+The installed human-only configuration port now reports three independent
+facts: the immutable startup declaration snapshot, a newly joined read-only
+declaration observation, and the exact actual native facet membership.
+The current observation uses a constexpr FF blueprint and libuv work
+receipt. Its scoped configuration lease survives until the join; the
+actual runtime/package admission is checked on both sides of the work.
+The read-only SQLite/declaration observer is shared with Memory-provider
+registration. A failed read or changed root admission returns a typed
+refusal, not the last good observation. No declaration change alone
+alters a facet binding or its pinned version.
+
+Actual installed fixtures verify changes in persisted preferences and
+newly installed declarations, a malformed manifest, replaced package
+lease, recovery of subsequent reads, and live-versus-declared Memory
+provider identity/version after actual attachment and retirement. Checked
+Release/no-exceptions build, 70 focused pytest cases, four CTests, domain
+mypy (132 files), formal inventory, generated module work relation, three
+positive TLC models and seven expected mutant counterexamples all passed.
+Two actual native-only lifetimes pass unsuppressed Memcheck with zero
+definite/indirect/possible loss and zero access errors. Evidence:
+`build/native-resident-cutover-direct/plugin-current-evidence/`.
+No production activation or external traffic; the source release gate
+still refuses 18 legacy construction/effect sites. This is a passive
+configuration observation, not generic extension execution or whole
+production graph parity.
