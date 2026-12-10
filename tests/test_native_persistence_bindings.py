@@ -85,6 +85,71 @@ def test_default_persistence_and_prompt_abi_refuses_before_memory_recovery(nativ
         provisioned.database.close()
 
 
+@pytest.mark.parametrize("flag,missing", [
+    ("EXECUTION_ROUTES_ENABLED", "execution_routes"),
+    ("EXECUTION_GATE_ENABLED", "execution_gate"),
+    ("EXECUTION_REGISTRY_ENABLED", "execution_registry"),
+    ("EXECUTION_WORKER_ENABLED", "execution_worker"),
+    ("EXECUTION_RESULT_ENABLED", "execution_result"),
+    ("EXECUTION_OUTPUT_ENABLED", "execution_output"),
+    ("EXECUTION_CATALOG_ENABLED", "execution_catalog"),
+    ("EXECUTION_RANK_ENABLED", "execution_rank"),
+    ("EXECUTION_LOGICAL_ENABLED", "execution_logical"),
+    ("EXECUTION_SNAPSHOT_ENABLED", "execution_snapshot"),
+    ("EXECUTION_SNAPSHOT_PREVIEW_ENABLED", "execution_snapshot"),
+    ("FROZEN_TOOL_SURFACE_ENABLED", "tool_surface"),
+    ("HTTP_ENABLED", "http"),
+    ("WS_ENABLED", "websocket"),
+])
+def test_default_partial_subsystem_profile_refused_before_native_storage(native_module, tmp_path, monkeypatch,
+                                                                       flag, missing):
+    from pal.bootstrap import compose_runtime
+    from pal.bootstrap.native_passive import NativePassiveOwners
+    from pal.memory.storage import MemoryStorage
+    from pal.wizard import WizardService
+
+    clear_pilots(monkeypatch)
+    wizard = WizardService()
+    provisioned = wizard.provision_stub_runtime(tmp_path / "runtime")
+    monkeypatch.setattr(native_module, flag, 0)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("partial default native profile reached owner construction or memory storage")
+    monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(forbidden))
+    monkeypatch.setattr(MemoryStorage, "initialize", forbidden)
+    monkeypatch.setattr(MemoryStorage, "migrate", forbidden)
+    try:
+        with pytest.raises(RuntimeError, match=f"native default composition missing mandatory subsystem: {missing}"):
+            compose_runtime(wizard=wizard, registration=provisioned.registration,
+                            database=provisioned.database, native_core=True)
+    finally:
+        provisioned.database.close()
+
+
+@pytest.mark.parametrize("field", ["model", "model_auto", "model_required", "projection", "direct"])
+def test_default_startup_rejects_inconsistent_model_profile(native_module, tmp_path, monkeypatch, field):
+    from dataclasses import replace
+    from pal.bootstrap.native_passive import NativePassiveOwners
+    from pal.core.native_profile import select_native_profile
+
+    profile = select_native_profile(native_module, tmp_path, {})
+    assert profile.model_required and profile.direct
+    def forbidden(*args, **kwargs):
+        pytest.fail("inconsistent default profile constructed the passive graph")
+    monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(forbidden))
+    with pytest.raises(RuntimeError, match="requires the complete model service declaration"):
+        NativeStartupSelection.bind(tmp_path, native_module, replace(profile, **{field: False}))
+
+
+@pytest.mark.parametrize("mode", ["python", "unknown"])
+def test_native_startup_rejects_non_native_profile(native_module, tmp_path, monkeypatch, mode):
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid profile entered persistence binding")
+    monkeypatch.setattr(NativePersistenceBindings, "bind", staticmethod(forbidden))
+    with pytest.raises(RuntimeError, match="invalid native startup profile mode"):
+        NativeStartupSelection.bind(tmp_path, native_module, NativeCompositionProfile(mode=mode))
+
+
 def test_binding_does_not_construct_journal_or_create_storage(native_module, tmp_path, monkeypatch):
     clear_pilots(monkeypatch)
     def unexpected(*args):

@@ -18202,3 +18202,32 @@ Source/binary audit still refuses 18 legacy owner construction/effect
 sites. Evidence:
 build/native-resident-cutover-direct/model-data-contract-evidence/.
 No production activation or push.
+
+### Refuse partial default Native subsystem composition
+
+The transitional selected Native startup now rejects any missing
+default execution-plane, frozen-surface or HTTP/WebSocket declaration
+before persistence binding, passive-owner construction or mutable
+Memory storage. The top-level profile must be native default or explicit
+pilot, and a manually supplied default profile cannot claim native
+model-required while omitting its direct/auto/projection/model fields.
+The detached inventory observer still reports a partial artifact; it
+is not an admission decision. Explicit developer pilot selection remains
+separate. No execution mechanism, permissions or sidecar boundary changed.
+
+140 focused profile, startup, persistence and Model data admission tests
+passed, including 14 real extension missing-subsystem cases before storage,
+five inconsistent supplied model profiles and two invalid mode cases.
+47 additional passive/strict-model/private local HTTP tests passed.
+The latter corrects an obsolete default DeepSeek fixture that explicitly
+removed a mandatory model-access declaration but still expected a
+portable default fallback; the already-existing startup guard refused
+this fixture before the present change too. Its regression now asserts
+the actual required refusal and unchanged absent runtime root.
+22 architecture gates, 144-file domain mypy, strict two-file profile/
+startup mypy and formal inventory passed. No new state topology.
+The independent production graph remains incomplete: the current actual
+source/binary gate still lists 18 legacy owner sites and the binary does
+not advertise production resident run. Evidence:
+build/native-resident-cutover-direct/strict-default-subsystems-evidence/.
+No deployment or push.

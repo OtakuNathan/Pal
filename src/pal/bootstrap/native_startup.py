@@ -29,12 +29,16 @@ class NativeStartupSelection:
     @classmethod
     def bind(cls, root: Path, module: ModuleType, profile: NativeCompositionProfile) -> NativeStartupSelection:
         canonical = root.resolve()
+        if profile.mode not in {"default", "pilot"}:
+            raise RuntimeError("invalid native startup profile mode")
+        profile.require_default_subsystems()
         persistence = NativePersistenceBindings.bind(module, canonical, profile)
         if profile.mode == "default" and not profile.prompt_layout:
             raise RuntimeError("native resident requires the prompt layout contract")
         layout = NativePromptLayout(module) if profile.prompt_layout else None
         history = NativeHistoryBindings.bind(module, profile)
-        if profile.mode == "default" and not profile.model_required:
+        if profile.mode == "default" and not all((profile.model, profile.model_auto,
+                                                   profile.model_required, profile.projection, profile.direct)):
             raise RuntimeError("native resident requires the complete model service declaration")
         model_data = (NativeModelDataContract.bind(module, required=profile.mode == "default")
                       if profile.model else None)

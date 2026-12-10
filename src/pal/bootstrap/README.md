@@ -81,3 +81,14 @@ recall presentation. The provider still owns retrieval/index/storage
 effects. The same owner is carried into borrowed Memory contexts.
 The independent resident's general tool-turn path is a separate cutover
 gate; this does not replace that path with a Python orchestration fallback.
+
+The default transitional Native composition also admits the complete
+subsystem declaration set before binding persistence or constructing
+passive owners. Missing native execution-plane, frozen-surface, HTTP or
+WebSocket declarations refuse explicitly; they cannot implicitly select
+Python implementations. The model direct/auto/projection/required flags
+must agree even for a manually supplied default profile. The detached
+profile observer still describes partial artifacts for diagnostics and
+the explicitly selected experimental pilot remains a differential fixture.
+This startup guard grants no new execution, provider or plugin authority;
+it does not publish an independent production Native resident.

@@ -67,6 +67,26 @@ class NativeCompositionProfile:
     persistence: bool = False
     persistence_reason: str = "python"
 
+    def require_default_subsystems(self) -> None:
+        """Refuse a partial default graph; explicit pilot profiles are fixtures.
+
+        Persistence, history, Prompt and Model have their own typed cold
+        contracts. The remaining formerly optional planes must not select a
+        Python implementation merely because a feature declaration is absent.
+        """
+        if self.mode != "default":
+            return
+        missing = tuple(name for name, available in (
+            ("execution_routes", self.execution), ("execution_gate", self.gate),
+            ("execution_registry", self.registry), ("execution_worker", self.worker),
+            ("execution_result", self.result), ("execution_output", self.output),
+            ("execution_catalog", self.catalog), ("execution_rank", self.rank),
+            ("execution_logical", self.logical), ("execution_snapshot", self.snapshot),
+            ("tool_surface", self.surface), ("http", self.http), ("websocket", self.websocket),
+        ) if not available)
+        if missing:
+            raise RuntimeError("native default composition missing mandatory subsystem: " + ", ".join(missing))
+
 
 def _native_flag(declarations: Mapping[str, object], name: str) -> bool:
     return declarations.get(name, 0) == 1
@@ -76,20 +96,21 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     if module is None:
         return NativeCompositionProfile()
     if any(variable in environment for variable in _PILOTS.values()):
-        selected = {name: environment.get(variable) == "1" for name, variable in _PILOTS.items()}
+        pilot = {name: environment.get(variable) == "1" for name, variable in _PILOTS.items()}
         # Preserve the existing strict opt-in matrix and its dependency closure.
         for (previous, _), (current, _) in reversed(tuple(zip(_EXECUTION, _EXECUTION[1:]))):
-            selected[previous] = selected[previous] or selected[current]
-        selected["history_cut"] = selected["history_cut"] or selected["history_payload"]
-        selected["projection"] = selected["projection"] or selected["direct"]
-        selected["model"] = selected["model"] or selected["projection"]
-        return NativeCompositionProfile(mode="pilot", persistence_reason="explicit_pilot", **selected)
+            pilot[previous] = pilot[previous] or pilot[current]
+        pilot["history_cut"] = pilot["history_cut"] or pilot["history_payload"]
+        pilot["projection"] = pilot["projection"] or pilot["direct"]
+        pilot["model"] = pilot["model"] or pilot["projection"]
+        return NativeCompositionProfile(mode="pilot", persistence_reason="explicit_pilot", **pilot)
 
     # Capture the declared ABI inventory once. Composition requires the
     # complete admitted default History, model data, Prompt and persistence
-    # contracts; remaining optional capabilities are still migration debt.
-    # Explicit pilots keep their declared selection, never per-operation
-    # fallback. Do not probe runtime owners here.
+    # contracts; the startup binder also refuses a partial default set of
+    # the other subsystem declarations. This function remains a detached
+    # observation for diagnostics and explicit differential fixtures.
+    # Do not probe runtime owners here.
     declarations = module.__dict__
     selected: dict[str, bool] = {}
     prefix = True
