@@ -265,17 +265,23 @@ def test_selected_role_effective_effort_uses_native_policy_with_legacy_parity(na
         def forbidden(*args, **kwargs):
             pytest.fail("native role entered portable effort resolution")
 
-        monkeypatch.setattr(LLMRuntime, "_effective_thinking_level", forbidden)
         spec = selected.endpoint_resolver.endpoints[0]
-        for persisted in (" off ", "OFF", "unknown", ""):
+        for persisted in (" off ", "OFF", "\u00a0OFF\u3000", "unknown", ""):
             for persist in (False, True):
                 for runtime in (portable, selected):
                     if persisted:
                         runtime.settings_repository.set(f"think_level:{endpoint.endpoint_id}", persisted)
                     else:
                         runtime.settings_repository.delete(f"think_level:{endpoint.endpoint_id}")
-                assert selected._effective_thinking_level(spec, persist=persist) == legacy(portable, spec, persist=persist)
+                with monkeypatch.context() as patch:
+                    patch.setattr(selected.settings_repository, "get_think_level", forbidden)
+                    patch.setattr(selected.settings_repository, "set_think_level", forbidden)
+                    assert selected._effective_thinking_level(spec, persist=persist) == legacy(portable, spec, persist=persist)
                 assert selected.settings_repository.get_think_level(endpoint.endpoint_id) == portable.settings_repository.get_think_level(endpoint.endpoint_id)
+        with monkeypatch.context() as patch:
+            patch.setattr(selected.settings_repository, "get_think_level", forbidden)
+            patch.setattr(selected.settings_repository, "set_think_level", forbidden)
+            assert selected.thinking_levels_snapshot() == {endpoint.endpoint_id: "off"}
         assert source.get_think_level(endpoint.endpoint_id) == "off"
         with pytest.raises(RuntimeError, match="cancel selection"):
             with selected.settings_repository.selection_transaction():
@@ -286,6 +292,42 @@ def test_selected_role_effective_effort_uses_native_policy_with_legacy_parity(na
     finally:
         selected.close()
         portable.close()
+
+
+def test_role_effort_batch_ordered_refusal_and_exact_transaction(native_module, role_db, monkeypatch):
+    from pal.llm.native_settings import NativeSettingsError, SettingsCode
+    source = RuntimeSettingRepository()
+    one = fixture_endpoint(LLMEndpointRepository(), "effort-one")
+    two = fixture_endpoint(LLMEndpointRepository(), "effort-two")
+    source.set_think_level(one.endpoint_id, "off")
+    source.set_think_level(two.endpoint_id, "off")
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    local = data.local_settings(data.capture())
+    first = (one.endpoint_id, ("off", "high"), None, "high")
+    invalid = (two.endpoint_id, ("off", "high"), ("off",), "off")
+    try:
+        local.set_think_level(one.endpoint_id, "unknown")
+        assert local.resolve_model_effort_batch((first, invalid), persist=False) == ((0, "high", True), (1, None, False))
+        assert local.get_think_level(one.endpoint_id) == "unknown"
+        assert local.resolve_model_effort_batch((first, invalid, first), persist=True) == ((0, "high", True), (1, None, False))
+        assert local.get_think_level(one.endpoint_id) == "high"
+        assert local.get_think_level(two.endpoint_id) == "off"
+        with pytest.raises(RuntimeError, match="cancel"):
+            with local.selection_transaction():
+                local.set_think_level(one.endpoint_id, "bad")
+                assert local.resolve_model_effort_batch((first,), persist=True) == ((0, "high", True),)
+                raise RuntimeError("cancel")
+        assert local.get_think_level(one.endpoint_id) == "high"
+        assert local.resolve_model_effort_batch((), persist=True) == ()
+        assert source.get_think_level(one.endpoint_id) == "off"
+    finally:
+        local.close()
+    with pytest.raises(NativeSettingsError) as closed:
+        local.resolve_model_effort_batch((first,), persist=True)
+    assert closed.value.status is SettingsCode.UNAVAILABLE
+    monkeypatch.setattr(native_module, "ROLE_LOCAL_EFFORT_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="settings contract unavailable"):
+        NativeRoleModelData(native_module, role_db.db_path)
 
 
 def test_selected_role_usage_ledger_reuses_native_owner_without_portable_aggregate(native_module, role_db, monkeypatch):

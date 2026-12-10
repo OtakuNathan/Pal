@@ -42,4 +42,55 @@ template <> struct py_backend::converter<role_settings_py::Reply> {
                                                     static_cast<unsigned long long>(value.ticket), PyBool_FromLong(value.existed)));
   }
 };
+template <> struct py_backend::converter<role_settings_py::EffortBatch> {
+  using Input = role_settings_py::EffortBatch;
+  static optional<Input> from(context_t& ctx, PyObject* raw) {
+    using namespace catalog_py_detail;
+    if(!tuple(raw, 3) || !PyBool_Check(PyTuple_GET_ITEM(raw, 1))) return Input{false};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* rows = PyTuple_GET_ITEM(raw, 2);
+    if(!ticket || !PyTuple_CheckExact(rows)) return Input{false};
+    Input result{true, *ticket, PyTuple_GET_ITEM(raw, 1) == Py_True};
+    auto levels = [&](PyObject* value) -> std::optional<std::vector<std::string>> {
+      if(!PyTuple_CheckExact(value)) return {};
+      std::vector<std::string> out;
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+        auto part = text(ctx, PyTuple_GET_ITEM(value, i));
+        if(!part) return {};
+        out.push_back(std::move(*part));
+      }
+      return out;
+    };
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!tuple(row, 4)) return Input{false};
+      auto id = text(ctx, PyTuple_GET_ITEM(row, 0));
+      auto declared = levels(PyTuple_GET_ITEM(row, 1));
+      auto* available = PyTuple_GET_ITEM(row, 2);
+      auto default_level = text(ctx, PyTuple_GET_ITEM(row, 3));
+      if(!id || !declared || !default_level) return Input{false};
+      role_settings_py::EffortEntry entry{std::move(*id), std::move(*declared), {}, std::move(*default_level)};
+      if(available != Py_None) {
+        auto allowed = levels(available);
+        if(!allowed) return Input{false};
+        entry.allowed = std::move(*allowed);
+      }
+      result.entries.push_back(std::move(entry));
+    }
+    return result;
+  }
+};
+template <> struct py_backend::converter<role_settings_py::EffortBatchReply> {
+  using Receipt = role_settings_py::EffortBatchReply;
+  static PyObject* to(context_t& ctx, Receipt value) {
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(static_cast<Py_ssize_t>(value.decisions.size()))), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.decisions.size(); ++i) {
+      auto& entry = value.decisions[i];
+      auto* level = entry.effective ? history_py_detail::checked(converter<std::string>::to(ctx, std::move(*entry.effective))) : Py_NewRef(Py_None);
+      PyTuple_SET_ITEM(rows.get(), static_cast<Py_ssize_t>(i),
+                       history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(entry.code), level, PyBool_FromLong(entry.needs_persistence))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iiN)", static_cast<int>(value.status.code), value.status.sqlite_code, rows.release()));
+  }
+};
 }

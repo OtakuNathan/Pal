@@ -5,8 +5,8 @@
 
 namespace pal::native_v1::model::role_data {
 inline constexpr unsigned usage_contract_version = 1;
-using Command = std::variant<role_settings::Command, usage::Command>;
-using Result = std::variant<role_settings::Reply, usage::Reply>;
+using Command = std::variant<role_settings::Command, role_settings::EffortBatch, usage::Command>;
+using Result = std::variant<role_settings::Reply, role_settings::EffortBatchReply, usage::Reply>;
 struct Reply {
   role_settings::Status status{};
   Result result{};
@@ -22,6 +22,7 @@ public:
   role_settings::Status configure(std::string path) { return settings_.configure(std::move(path)); }
   Reply apply(Command command) {
     if(auto* value = std::get_if<role_settings::Command>(&command)) return {{}, settings_.apply(std::move(*value))};
+    if(auto* value = std::get_if<role_settings::EffortBatch>(&command)) return {{}, settings_.resolve_efforts(std::move(*value))};
     if(auto* value = std::get_if<usage::Command>(&command)) return {{}, usage_.apply(std::move(*value))};
     return {{role_settings::Code::invalid}};
   }
@@ -38,6 +39,12 @@ public:
     auto reply = storage_.apply(std::move(command));
     if(!reply.status.ok()) return {reply.status};
     if(auto* result = std::get_if<role_settings::Reply>(&reply.result)) return std::move(*result);
+    return {{role_settings::Code::invalid}};
+  }
+  role_settings::EffortBatchReply resolve_efforts(role_settings::EffortBatch command) noexcept {
+    auto reply = storage_.apply(std::move(command));
+    if(!reply.status.ok()) return {reply.status};
+    if(auto* result = std::get_if<role_settings::EffortBatchReply>(&reply.result)) return std::move(*result);
     return {{role_settings::Code::invalid}};
   }
   usage::Reply apply_usage(usage::Command command) noexcept {

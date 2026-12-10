@@ -2057,6 +2057,9 @@ BEGIN_CLASS(pal_live, RoleSettings)
     BEGIN_MEMBER_CALLABLE_GROUP(apply)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_settings::Reply, ::pal::native_v1::model::role_settings::Command)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve_efforts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_settings::EffortBatchReply, ::pal::native_v1::model::role_settings::EffortBatch)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(close)
         DECL_MEMBER_FUNCTION(void)
     END_MEMBER_CALLABLE_GROUP

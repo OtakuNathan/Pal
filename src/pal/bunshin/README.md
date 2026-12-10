@@ -112,6 +112,16 @@ receipt failure after physical submission preserves that submission fact.
 The independent portable reference is explicitly constructed in tests,
 never a fallback after Native refusal.
 
+Effective local effort resolution and ordered inventory snapshots now
+execute on the same selected Role/Manager Native FF settings lane, with
+the existing exact transaction ticket. The lane reads/normalizes the
+private setting, invokes the shared model effort resolver and applies
+only its accepted default repair. A declaration refusal stops the
+ordered batch; prior successful repairs retain their existing semantics.
+The facade supplies model declarations and materializes receipts, not
+separate get/resolve/set transactions. Host database settings stay
+read-only, and usage accounting remains independent of settings rollback.
+
 Role and Manager catalogue snapshots and Manager assignment-specific
 model configuration use the same cold-bound Native output override
 projection. It selects the requested value or the context-window ceiling,

@@ -847,6 +847,13 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
             assert broker.runtime.resolve_output_budget(preferred_endpoint_id="unknown") == RuntimeConfig.defaults().fallback_max_output_tokens
             assert {item.endpoint_id for item in broker.runtime.endpoint_resolver.endpoints} == {first.endpoint_id, second.endpoint_id}
             assert settings.get_active_llm_endpoint_id() == first.endpoint_id
+            settings.set_think_level(first.endpoint_id, "invalid")
+            with monkeypatch.context() as effort_patch:
+                effort_patch.setattr(settings, "get_think_level", forbidden)
+                effort_patch.setattr(settings, "set_think_level", forbidden)
+                assert broker.runtime._effective_thinking_level(broker.runtime.active_endpoint()) == "off"
+                assert broker.runtime.thinking_levels_snapshot() == {first.endpoint_id: "off", second.endpoint_id: "off"}
+            assert settings.get_think_level(first.endpoint_id) == "off"
 
             def observe(meta, item, **changes):
                 return broker.authorize(meta, params(item, **changes), run_id="fixture", attempt_id="attempt")

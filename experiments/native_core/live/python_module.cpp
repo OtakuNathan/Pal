@@ -1775,6 +1775,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_metadata_version = ::pal::native_v1::model::role_metadata::contract_version;
     constexpr int role_semantic_version = ::pal::native_v1::model::role_semantic::contract_version;
     constexpr int role_settings_version = ::pal::native_v1::model::role_settings::contract_version;
+    constexpr int role_local_effort_version = ::pal::native_v1::model::role_settings::effort_contract_version;
     constexpr int role_usage_version = ::pal::native_v1::model::role_data::usage_contract_version;
     constexpr int role_model_read_version = ::pal::native_v1::model::role_read::contract_version;
     constexpr int role_endpoint_view_version = ::pal::native_v1::model::role_endpoint_view::contract_version;
@@ -1788,6 +1789,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_output_override_version = 0;
     constexpr int role_model_observe_version = 0;
     constexpr int role_settings_version = 0;
+    constexpr int role_local_effort_version = 0;
     constexpr int role_usage_version = 0;
     constexpr int role_semantic_version = 0;
     constexpr int role_semantic_aux_version = 0;
@@ -1916,6 +1918,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "ROLE_OUTPUT_OVERRIDE_ENABLED", role_output_override_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_OBSERVE_ENABLED", role_model_observe_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SETTINGS_ENABLED", role_settings_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_LOCAL_EFFORT_ENABLED", role_local_effort_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_USAGE_LEDGER_ENABLED", role_usage_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_RECEIPT_ENABLED", role_semantic_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_AUX_ENABLED", role_semantic_aux_version) != 0 ||

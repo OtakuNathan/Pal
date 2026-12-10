@@ -168,6 +168,26 @@ int main() {
   if(!settings.apply({Op::erase, 0, "think_level:openai-a"}).existed || settings.apply({Op::get, 0, "think_level:openai-a"}).value ||
      role_data.setting("think_level:openai-a").value != "off")
     return 61;
+  namespace effort = pal::native_v1::model::policy;
+  local::EffortEntry effort_entry{"openai-a", {"off", "high"}, {}, "high"};
+  local::EffortEntry invalid_entry{"openai-b", {"bad"}, {}, "off"};
+  if(!settings
+          .apply({Op::set, 0, "think_level:openai-a",
+                  std::string("\xc2\xa0"
+                              "OFF"
+                              "\xe3\x80\x80")})
+          .status.ok())
+    return 76;
+  auto exact_effort = settings.resolve_efforts({true, 0, true, {effort_entry}});
+  if(!exact_effort.status.ok() || exact_effort.decisions.size() != 1 || exact_effort.decisions[0].effective != "off" ||
+     exact_effort.decisions[0].needs_persistence)
+    return 77;
+  if(!settings.apply({Op::set, 0, "think_level:openai-a", std::string("unknown")}).status.ok()) return 78;
+  auto partial = settings.resolve_efforts({true, 0, true, {effort_entry, invalid_entry, effort_entry}});
+  if(!partial.status.ok() || partial.decisions.size() != 2 || partial.decisions[0].effective != "high" ||
+     partial.decisions[1].code != effort::EffortSettingCode::invalid_declaration || settings.apply({Op::get, 0, "think_level:openai-a"}).value != "high" ||
+     role_data.setting("think_level:openai-a").value != "off")
+    return 79;
 #ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
   {
     using Lane = pal::native_v1::model::role_data::Lane;
@@ -177,6 +197,10 @@ int main() {
     if(lane.apply_usage(usage::ReadSnapshot{}).code != usage::Code::unavailable || !lane.apply_usage(usage::Configure{"role", "fixture"}).accepted) return 66;
     auto tx = lane.apply({Op::begin});
     if(!tx.status.ok() || !tx.ticket) return 63;
+    if(lane.resolve_efforts({true, 0, true, {effort_entry}}).status.code != Code::busy) return 80;
+    if(!lane.apply({Op::set, tx.ticket, "think_level:openai-a", std::string("bad")}).status.ok()) return 81;
+    auto repair = lane.resolve_efforts({true, tx.ticket, true, {effort_entry}});
+    if(!repair.status.ok() || repair.decisions.size() != 1 || repair.decisions[0].effective != "high") return 82;
     auto refused = Code::ok;
     bool usage_accepted = false;
     std::thread outsider([&] {

@@ -1876,6 +1876,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_model_settings_store_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/model_settings_store_driver.cpp)
+        target_sources(native_model_settings_store_driver PRIVATE model/request_policy.cpp)
         target_include_directories(native_model_settings_store_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
         target_link_libraries(native_model_settings_store_driver PRIVATE SQLite::SQLite3)
         if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_LEASE_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY)

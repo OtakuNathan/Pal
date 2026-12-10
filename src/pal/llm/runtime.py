@@ -34,7 +34,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
 from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
-from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortBatchPort, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
@@ -299,6 +299,7 @@ def _same_frozen_config_json(left: object, right: object) -> bool:
 class LLMRuntime:
     endpoint_resolver: EndpointResolver
     settings_repository: ModelSelectionSettingsPort
+    role_effort_store: EffortBatchPort | None = field(default=None, kw_only=True, repr=False)
     endpoint_invoker: LLMEndpointInvokerPort | None = None
     config: Any = None
     safety_margin_tokens: int = 16_384
@@ -339,6 +340,8 @@ class LLMRuntime:
     )
 
     def __post_init__(self) -> None:
+        if self.role_effort_store is not None and self.role_effort_store is not self.settings_repository:
+            raise ValueError("role effort store belongs to another model settings owner")
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
         native_only = self._native_policy_owner()
         self.model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
@@ -2062,7 +2065,7 @@ class LLMRuntime:
         }
 
     def _native_effort_batch_snapshot(
-        self, settings: NativeRuntimeSettingsRepository,
+        self, settings: EffortBatchPort,
         *, active_first: str | None = None,
     ) -> dict[str, str]:
         endpoints = self.endpoint_resolver.enabled()
@@ -2090,6 +2093,8 @@ class LLMRuntime:
         if catalogue is not None and not catalogue.has_staged_settings:
             return {endpoint: effective for endpoint, _, _, effective, _ in
                     self._catalogue_effort_rows(catalogue, None, inventory=True) if effective is not None}
+        if self.role_effort_store is not None:
+            return self._native_effort_batch_snapshot(self.role_effort_store)
         settings = self.settings_repository
         if (self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository)
                 and settings.owns_effort_batch):
@@ -4444,6 +4449,15 @@ class LLMRuntime:
     def _effective_thinking_level(self, endpoint: LLMEndpointModel | None, *, persist: bool = True) -> str | None:
         if endpoint is None:
             return None
+        if self.role_effort_store is not None:
+            entry = self._effort_declaration(endpoint)
+            decisions = self.role_effort_store.resolve_model_effort_batch((entry,), persist=persist)
+            if len(decisions) != 1:
+                raise RuntimeError("native role effort receipt omitted its setting")
+            code, effective, _ = decisions[0]
+            if code != 0:
+                raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(entry[2] or ())}")
+            return effective
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
             if (isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
                     and self.settings_repository.owns_effort_resolution):

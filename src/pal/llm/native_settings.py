@@ -50,6 +50,11 @@ EffortDeclaration = tuple[str, tuple[str, ...], tuple[str, ...] | None, str]
 EffortBatchReceipt = tuple[SettingsReceipt, tuple[EffortReceipt, ...]]
 EffortSelectionInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSelection = tuple[int, str | None, bool]
+class EffortBatchPort(Protocol):
+    def resolve_model_effort_batch(self, entries: tuple[EffortDeclaration, ...], *,
+                                   persist: bool) -> tuple[EffortSelection, ...]: ...
+
+
 SelectionCommand = (tuple[int, tuple[EffortQuery, ...]] | tuple[int, str, str]
                     | tuple[int, str, str, str])
 SelectionView = tuple[str | None, str | None, str]

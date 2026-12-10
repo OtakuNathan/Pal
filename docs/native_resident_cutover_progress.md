@@ -17804,3 +17804,39 @@ Evidence: build/native-resident-cutover-direct/role-request-admission-evidence/.
 The selected model RPC policy is now native, but the Python LLMRuntime
 service facade and the 18 known independent Resident source-gate sites
 remain outstanding.
+
+### Native local effort resolution and ordered snapshots
+
+Selected Role and Manager now bind the same exact local settings owner
+as their effort-batch port. The existing FF storage lane accepts a
+versioned typed effort-batch command under its current exact transaction
+ticket. It reads the private observed setting, uses the existing
+Unicode whitespace trim and shared Model effort resolver, and applies
+only accepted local default repairs. Ordered refusal stops the batch,
+retaining the prior successful repair behavior; a failed declaration
+does not publish its own repair. Nested transaction/rollback and
+unrelated usage ownership remain on the existing modeled lifecycle.
+No new transition topology or shared database mutation. The selected
+role subclass no longer has a Python get/resolve/set implementation;
+the actual Manager runtime also uses the same native command. The
+Python facade supplies the immutable declared/allowed/default settings
+and consumes typed results. A snapshot uses one settings-lane command
+rather than one get/resolve/set cycle per endpoint; model SO declaration
+observation remains a distinct read-only policy contract.
+
+The full Portal image and exception-disabled settings driver built
+against the shared model effort implementation. CTest passed; Memcheck
+reported zero errors and zero definite/indirect/possible loss
+(200 still-reachable bytes). 399 focused role/Manager, endpoint admission,
+model switch and SO policy tests passed, plus 30 existing native settings
+and effort/data-contract tests. Tests cover Unicode whitespace,
+non-persisted reads, actual selected Role/Manager effective and batch
+queries with Python get/set forbidden, ordered refusal, exact
+transaction tickets, rollback, read-only host settings and closed
+owner refusal. 22 architecture gates, domain mypy (144 files), strict
+three-file facade mypy and formal inventory passed. No new state
+transition, external provider traffic, production activation or push.
+Evidence: build/native-resident-cutover-direct/role-local-effort-evidence/.
+
+The selected Python Model service facade and independent Resident source
+gate still require further ownership migration.

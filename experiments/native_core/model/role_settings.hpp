@@ -1,5 +1,6 @@
 #pragma once
 #include "role_model_read.hpp"
+#include "request_policy.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include <limits>
 #include <map>
@@ -27,6 +28,23 @@ struct Reply {
   std::optional<std::string> value;
   std::uint64_t ticket{};
   bool existed{};
+};
+inline constexpr unsigned effort_contract_version = 1;
+struct EffortEntry {
+  std::string endpoint;
+  std::vector<std::string> declared;
+  std::optional<std::vector<std::string>> allowed;
+  std::string default_level;
+};
+struct EffortBatch {
+  bool valid = true;
+  std::uint64_t ticket{};
+  bool persist = false;
+  std::vector<EffortEntry> entries;
+};
+struct EffortBatchReply {
+  Status status{};
+  std::vector<policy::EffortSettingDecision> decisions;
 };
 using Phase = jacquard::RoleSettingsPhase;
 inline constexpr bool step(Phase::State from, Phase::Event event, Phase::State to) noexcept {
@@ -84,6 +102,52 @@ public:
   Status configure(std::string path) {
     reader_.emplace(role_read::contract_version, std::move(path));
     return translate(reader_->status());
+  }
+  // One data operation on the same existing owner lane and ticket.
+  // Ordered default repairs survive a later declaration refusal, matching
+  // the old snapshot loop. A failed row never publishes its own repair.
+  EffortBatchReply resolve_efforts(EffortBatch batch) {
+    if(!batch.valid) return {{Code::invalid}};
+    if(!reader_ || !reader_->status() || !initialized_) return {{Code::unavailable}};
+    if(!exact(batch.ticket)) return {{batch.ticket ? Code::stale : Code::busy}};
+    EffortBatchReply result;
+    result.decisions.reserve(batch.entries.size());
+    for(auto& entry : batch.entries) {
+      if(!text(entry.endpoint) || ::pal::native_v1::text::strip(entry.endpoint) != entry.endpoint) {
+        result.status = {Code::invalid};
+        break;
+      }
+      auto key = "think_level:" + entry.endpoint;
+      auto& values = current();
+      auto found = values.find(key);
+      std::optional<std::string> observed;
+      if(found != values.end()) observed = found->second;
+      else {
+        auto read = reader_->setting(key);
+        if(!read) {
+          result.status = translate(std::move(read));
+          break;
+        }
+        observed = std::move(read.value);
+      }
+      if(observed && !utf8::valid_utf8(*observed)) {
+        result.status = {Code::invalid};
+        break;
+      }
+      auto normalized = observed ? ::pal::native_v1::text::strip(*observed) : std::string{};
+      for(auto& ch : normalized)
+        if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+      auto decision =
+          policy::resolve_effort_setting({std::move(entry.declared), std::move(entry.allowed), std::move(normalized), std::move(entry.default_level)});
+      const auto accepted = decision.code == policy::EffortSettingCode::ok;
+      if(accepted) {
+        if(batch.persist && decision.needs_persistence && decision.effective) values.insert_or_assign(std::move(key), *decision.effective);
+        else if(found == values.end()) values.emplace(std::move(key), std::move(observed));
+      }
+      result.decisions.push_back(std::move(decision));
+      if(!accepted) break;
+    }
+    return result;
   }
   Reply apply(Command value) {
     using S = Phase::State;

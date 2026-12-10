@@ -14,6 +14,9 @@ public:
   role_settings::Reply apply(role_settings::Command value) {
     return lane_ ? lane_->apply(std::move(value)) : role_settings::Reply{{role_settings::Code::unavailable}};
   }
+  role_settings::EffortBatchReply resolve_efforts(role_settings::EffortBatch value) {
+    return lane_ ? lane_->resolve_efforts(std::move(value)) : role_settings::EffortBatchReply{{role_settings::Code::unavailable}};
+  }
   ::pal::native_v1::model::usage::Reply apply_usage(::pal::native_v1::model::usage::Command value) {
     return lane_ ? lane_->apply_usage(std::move(value)) : ::pal::native_v1::model::usage::Reply{::pal::native_v1::model::usage::Code::unavailable};
   }

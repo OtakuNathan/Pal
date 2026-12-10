@@ -123,7 +123,7 @@ class NativeSemanticBroker:
                 native_model_auto=True, native_model_required=True)
             endpoints = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
                 view_factory=data.endpoint_view_factory, project_output=data.project_output)
-            runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
+            runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings, role_effort_store=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             from pal.llm.endpoint_components import compile_endpoint_codec
             from pal.llm.native_model_invocation import native_binding_policy
