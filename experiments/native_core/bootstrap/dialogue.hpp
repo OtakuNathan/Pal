@@ -78,6 +78,7 @@ enum class DialogueOperation {
   reset_commit,
   submit_generation,
   accept_draft,
+  record_tool,
   close_record,
   preflight,
   save_opening,
@@ -122,9 +123,23 @@ struct DialogueNeedsCompact {
   DialogueTicket ticket;
   std::uint64_t target, reserved;
 };
-// Joined text-only response, still private to the round owner.
+// Joined response, still private to the round owner.
 struct DialogueDraft {
   DialogueTicket ticket;
+};
+// Accepted assistant response containing authorized tool calls.
+// Execution authority begins only after L1 publication succeeds.
+struct DialogueAcceptedBatch {
+  DialogueTicket ticket;
+  std::uint64_t batch = 0;
+  ir::ResponseRef accepted;
+  std::vector<ir::ToolCallLocator> calls;
+  bool prompt_debug = false;
+};
+// Exact receipt after publishing one ordered ToolResult to active L1.
+struct DialogueToolRecorded {
+  DialogueTicket ticket;
+  std::size_t remaining = 0;
 };
 // The ordinary record needs explicit closure. An accepted response
 // is an owning receipt of RAM publication, not durable checkpoint proof.
@@ -137,6 +152,7 @@ struct DialogueCloseReady {
   model::Extent extent = model::Extent::not_submitted;
   bool cancelled = false;
   bool prompt_debug = false; // snapshot of this admitted turn, not the live setting
+  bool batch_round = false;  // true after sealing a completed tool batch ready for next round
 };
 // Read-only observation of the actual owner; no lifecycle transition or
 // generation admission. Queue occupancy belongs to the human adapter.
@@ -277,8 +293,8 @@ struct DialogueActiveCompact {
   std::variant<DialogueOpened, DialogueCloseReady, DialogueTurn, DialogueFault> next;
 };
 using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
-                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueOpened,
-                                  DialogueNeedsCompact, DialogueActiveCompact, model::PaidHeartbeatReceipt>;
+                                  DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
+                                  DialogueCloseReady, DialogueOpened, DialogueNeedsCompact, DialogueActiveCompact, model::PaidHeartbeatReceipt>;
 struct DialoguePaidCancelTaken {
   model::PollStatus status;
   std::optional<model::PaidHeartbeatCancelReceipt> receipt;
@@ -296,6 +312,8 @@ struct DialogueInput {
   bool transient = false;
   bool automatic_compact = false;
   std::optional<history::HumanBody> human_body{};
+  ir::ToolBatch frozen_tools{};
+  bool tools_enabled = false;
 };
 struct DialogueClarification {
   std::string message, text, timestamp;
@@ -333,9 +351,12 @@ public:
   [[nodiscard]] DialogueStep begin(DialogueInput);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
-  [[nodiscard]] DialogueStep preflight(DialogueTicket);
+  [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
-  [[nodiscard]] DialogueStep accept(DialogueTicket);
+  [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization = false, std::string fallback_reply = {});
+  [[nodiscard]] DialogueStep record_tool_result(DialogueTicket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
+                                                std::function<bool()> commit_delivery = {}, std::optional<history::ToolSuccessHint> hint = {});
+  [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;
   [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});

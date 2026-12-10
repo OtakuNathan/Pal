@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
+#include "tool_execution_port.hpp"
 #include "cache_notice_projection.hpp"
 #include "model_refresh_values.hpp"
 #include "../channel/user_route.hpp"
@@ -18,6 +19,8 @@ struct DialogueTextRecipe {
   std::uint32_t compact_timeout_ms = 30000;
   std::string archive_timezone = "UTC";
   bool memory_proposals = false;
+  ir::ToolBatch frozen_tools{};
+  bool tools_enabled = false;
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;
@@ -169,8 +172,10 @@ public:
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;
   [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
+  [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
   bool supports_compaction() const noexcept override;
   Enqueue submit(Effect) noexcept override;
   void cancel_generation(Ticket const&) noexcept override;
+  void stop_latched(Lease const&) noexcept override;
 };
 }

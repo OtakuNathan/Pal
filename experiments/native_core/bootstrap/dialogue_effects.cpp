@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "../kernel/stagnation.hpp"
 #include "../model/human_prompt_debug.hpp"
 #include "pal_native/static_flow.hpp"
 #include <openssl/crypto.h>
@@ -178,13 +179,25 @@ std::optional<AcceptedText> answer(ir::ResponseRef value) {
 }
 class DialogueTextEffects::Impl {
   struct NoRecord {};
-  using Boundary =
-      std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
+  using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
+                                DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
+  struct ActiveBatch {
+    std::uint64_t batch_id = 0;
+    ir::ResponseRef response;
+    std::vector<ir::ToolCallLocator> calls;
+    std::optional<MidTextRef> mid_text;
+    std::size_t recorded = 0;
+  };
   struct Active {
     Lease lease;
     std::string binding, message;
     Boundary boundary;
     std::optional<TextRef> text;
+    std::optional<ActiveBatch> batch;
+    std::uint64_t round_index = 0;
+    bool stop_latched = false;
+    bool invoking_tool = false;
+    std::string last_tool_name, last_tool_summary;
   };
   struct Watch {
     uv_poll_t handle{};
@@ -195,6 +208,8 @@ class DialogueTextEffects::Impl {
   std::thread::id owner_thread_;
   std::unique_ptr<DialogueOwner> owner_;
   std::unique_ptr<DialogueTextSink> sink_;
+  std::unique_ptr<ToolExecutionPort> tool_port_;
+  turn_guard::Guard stagnation_{turn_guard::Policy{}};
   std::optional<DialogueTextRecipe> recipe_;
   std::optional<Active> active_;
   std::optional<Effect> pending_;
@@ -401,6 +416,8 @@ class DialogueTextEffects::Impl {
     if(auto* opened = std::get_if<DialogueOpened>(&step)) active_->boundary = std::move(*opened);
     else if(auto* prepared = std::get_if<DialoguePrepared>(&step)) active_->boundary = std::move(*prepared);
     else if(auto* draft = std::get_if<DialogueDraft>(&step)) active_->boundary = std::move(*draft);
+    else if(auto* batch = std::get_if<DialogueAcceptedBatch>(&step)) active_->boundary = std::move(*batch);
+    else if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) active_->boundary = std::move(*recorded);
     else if(auto* closing = std::get_if<DialogueCloseReady>(&step)) active_->boundary = std::move(*closing);
     else if(auto* terminal = std::get_if<DialogueTurn>(&step)) active_->boundary = std::move(*terminal);
     else if(auto* needed = std::get_if<DialogueNeedsCompact>(&step)) active_->boundary = std::move(*needed);
@@ -459,21 +476,33 @@ class DialogueTextEffects::Impl {
       diagnose(std::move(error));
     }
     auto closed_memory = value.memory_closed || !value.history_opened;
+    auto turn_id = active_ ? active_->lease.turn_id : std::string{};
     settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, closed_memory ? MemoryStatus::closed : MemoryStatus::unconfirmed, persisted, diagnostic,
                 std::move(value));
-    if(closed_memory) active_.reset();
+    if(closed_memory) {
+      if(!turn_id.empty()) {
+        stagnation_.clear(turn_id);
+        if(tool_port_) tool_port_->end_turn(turn_id);
+      }
+      active_.reset();
+    }
     complete<CloseTurn>({std::move(memory), persisted, std::move(diagnostic)});
   }
   void continue_close() {
     if(!active_) return fault_pending({FaultKind::stale, Extent::uncertain, "no matching native turn"});
     if(std::holds_alternative<NoRecord>(active_->boundary)) {
+      auto turn_id = active_->lease.turn_id;
       settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, MemoryStatus::closed, ClosePoint::not_attempted);
+      stagnation_.clear(turn_id);
+      if(tool_port_) tool_port_->end_turn(turn_id);
       active_.reset();
       return complete<CloseTurn>({MemoryClosed{}, ClosePoint::not_attempted, {}});
     }
     auto kind = intent(std::get<Request<CloseTurn>>(*pending_).input.kind);
     if(auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary)) return consume(owner_->close_turn(closing->ticket, kind));
     if(auto* terminal = std::get_if<DialogueTurn>(&active_->boundary)) return closed(std::move(*terminal));
+    if(auto* batch = std::get_if<DialogueAcceptedBatch>(&active_->boundary)) return consume(owner_->abort_batch(batch->ticket));
+    if(auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary)) return consume(owner_->abort_batch(recorded->ticket));
     if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) {
       auto ticket = opened->ticket;
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(std::move(*error), Extent::uncertain));
@@ -603,6 +632,21 @@ class DialogueTextEffects::Impl {
       return fail_step<Generate>(std::move(step), observed);
     }
     if(std::holds_alternative<Request<Accept>>(*pending_)) {
+      if(auto* batch = std::get_if<DialogueAcceptedBatch>(&step); batch && batch->accepted && !batch->calls.empty()) {
+        std::vector<CallId> ordered;
+        ordered.reserve(batch->calls.size());
+        for(auto const& item : batch->calls) ordered.push_back({item.call_id});
+        std::optional<MidTextRef> mid;
+        std::variant<std::monostate, MidTextRef> mid_variant{std::monostate{}};
+        if(auto text = answer(batch->accepted); text && text->bytes > 0) {
+          mid.emplace(MidTextRef{batch->batch, std::move(*text)});
+          mid_variant = *mid;
+        }
+        auto batch_id = batch->batch;
+        active_->batch.emplace(ActiveBatch{batch_id, batch->accepted, batch->calls, std::move(mid), 0});
+        active_->boundary = std::move(*batch);
+        return complete<Accept>(Accept::Result{Batch{BatchRef{batch_id}, std::move(ordered), std::move(mid_variant)}});
+      }
       if(auto* accepted = std::get_if<DialogueCloseReady>(&step); accepted && accepted->accepted) {
         auto text = answer(accepted->accepted);
         if(!text) return fail_step<Accept>(std::move(step), Extent::applied);
@@ -616,6 +660,10 @@ class DialogueTextEffects::Impl {
     if(std::holds_alternative<Request<SealRound>>(*pending_)) {
       if(auto* sealed = std::get_if<DialogueCloseReady>(&step); sealed && sealed->round_point) {
         auto result = point(*sealed->round_point);
+        if(sealed->batch_round) {
+          active_->batch.reset();
+          if(tool_port_) tool_port_->seal_batch(active_->lease.turn_id);
+        }
         active_->boundary = std::move(*sealed);
         return complete<SealRound>(result);
       }
@@ -684,13 +732,72 @@ class DialogueTextEffects::Impl {
     auto observed = std::get<prompt::EpochObservation>(std::move(epoch));
     auto policy = recipe_->policy;
     policy.timestamp = *now;
+    auto surface = recipe_->surface;
+    auto frozen_tools = recipe_->frozen_tools;
+    bool tools_enabled = recipe_->tools_enabled;
+    if(tool_port_ && tool_port_->tools_enabled()) {
+      tools_enabled = true;
+      frozen_tools = tool_port_->frozen_tools();
+      surface.policy.tool_choice = tool_port_->tool_choice();
+    }
+    if(tool_port_) tool_port_->begin_turn(lease.turn_id);
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
     active_->boundary = std::monostate{};
     auto turn = lease.turn_id;
     auto response = turn + "-assistant";
     consume(owner_->begin({std::move(turn), std::move(user.message_id), user.text ? std::move(*user.text) : std::string{}, std::move(*now), std::move(response),
                            "resident-human-text", std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy),
-                           recipe_->surface, recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_), std::move(user.human_body)}));
+                           std::move(surface), recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_), std::move(user.human_body),
+                           std::move(frozen_tools), tools_enabled}));
+  }
+  void finish_invoke(Ticket ticket, std::string call_id, std::string tool_name, std::size_t part_index, ToolCallOutcome outcome) {
+    if(!on_owner() || !active_ || !pending_) return;
+    auto* work = std::get_if<Request<Invoke>>(&*pending_);
+    if(!work || !same(work->ticket, ticket)) return;
+    active_->invoking_tool = false;
+    if(auto* error = std::get_if<Fault>(&outcome)) return fault_pending(std::move(*error));
+    auto result = std::get<ToolCallResult>(std::move(outcome));
+    auto batch_ticket = [&]() -> std::optional<DialogueTicket> {
+      if(auto* batch = std::get_if<DialogueAcceptedBatch>(&active_->boundary)) return batch->ticket;
+      if(auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary)) return recorded->ticket;
+      return {};
+    }();
+    if(!batch_ticket || !active_->batch) {
+      if(result.abort_delivery) result.abort_delivery();
+      return fault_pending({FaultKind::stale, Extent::applied, "missing active native tool batch"});
+    }
+    auto now = dialogue_timestamp();
+    if(!now) {
+      if(result.abort_delivery) result.abort_delivery();
+      return fault_pending({FaultKind::unavailable, Extent::applied, "native timestamp unavailable for tool result"});
+    }
+    const bool tool_ok = result.result.value.ok;
+    const bool stop_after_batch = result.stop_after_batch;
+    active_->last_tool_name = tool_name;
+    active_->last_tool_summary = result.result.value.content.size() > 200 ? result.result.value.content.substr(0, 200) : result.result.value.content;
+    std::string structured = result.stagnation_structured_json ? std::move(*result.stagnation_structured_json)
+                             : result.result.structured_json   ? *result.result.structured_json
+                             : result.result.value.structured  ? result.result.value.structured->dump()
+                                                               : std::string("{}");
+    std::string text = result.stagnation_text ? std::move(*result.stagnation_text) : result.result.value.content;
+    auto verdict = stagnation_.observe_accepted({active_->lease.turn_id, active_->batch->response, part_index, call_id, result.provider_id,
+                                                 turn_guard::ResultFields{tool_ok, {std::move(structured)}, std::move(text)}});
+    const bool stagnated = verdict.code == turn_guard::DigestCode::ok && verdict.verdict.kind != turn_guard::Kind::ok;
+    auto advice = (result.finalization_required || stagnated) ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop;
+    auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(result.commit_delivery),
+                                           std::move(result.success_hint));
+    if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
+      active_->boundary = std::move(*recorded);
+      ++active_->batch->recorded;
+      if(result.acknowledge) result.acknowledge();
+      return complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
+    }
+    if(result.abort_delivery) result.abort_delivery();
+    fail_step<Invoke>(std::move(step), Extent::applied);
+  }
+  std::string fallback_reply() const {
+    if(!active_ || active_->last_tool_name.empty()) return {};
+    return "I stopped the tool loop to avoid getting stuck. Latest observation from " + active_->last_tool_name + ": " + active_->last_tool_summary;
   }
 
 public:
@@ -699,13 +806,23 @@ public:
     auto_profile_ = std::move(port);
     return true;
   }
+  bool bind_tool_port(std::unique_ptr<ToolExecutionPort> port) {
+    if(!on_owner() || tool_port_ || !port || active_ || pending_) return false;
+    tool_port_ = std::move(port);
+    return true;
+  }
   bool supports_compaction() const noexcept { return bool(auto_profile_); }
   bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
               std::unique_ptr<DialogueTextSink> sink) noexcept {
-    if(owner_ || !owner || !sink || !generation ||
-       (recipe && (recipe->policy.generation != generation || recipe->surface.policy.tool_choice != "none" || !recipe->surface.suffix.empty())) ||
-       !std::holds_alternative<prompt::EpochObservation>(owner->epoch()))
-      return false;
+    auto valid_recipe = [&]() {
+      if(!recipe) return true;
+      if(recipe->policy.generation != generation || !recipe->surface.suffix.empty()) return false;
+      if(recipe->tools_enabled)
+        return (recipe->surface.policy.tool_choice == "auto" || recipe->surface.policy.tool_choice == "none") &&
+               (!recipe->frozen_tools || recipe->frozen_tools->unique_names);
+      return recipe->surface.policy.tool_choice == "none" && !recipe->frozen_tools;
+    };
+    if(owner_ || !owner || !sink || !generation || !valid_recipe() || !std::holds_alternative<prompt::EpochObservation>(owner->epoch())) return false;
     owner_thread_ = std::this_thread::get_id();
     poisoned_ = false;
     last_sequence_ = 0;
@@ -929,9 +1046,35 @@ public:
       if(admitted != Enqueue::queued) continue_close();
     } else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
     else if(auto* preflight = std::get_if<Request<Preflight>>(&*pending_)) {
-      auto* opened = std::get_if<DialogueOpened>(&active_->boundary);
-      if(opened && preflight->input.mode == RoundMode::ordinary) consume(owner_->preflight(opened->ticket));
-      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening"});
+      const bool finalizing = preflight->input.mode == RoundMode::finalization;
+      if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) consume(owner_->preflight(opened->ticket, finalizing));
+      else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
+      else if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) {
+        ++active_->round_index;
+        consume(owner_->preflight(settled->ticket, finalizing));
+      } else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening or sealed batch"});
+    } else if(auto* interject = std::get_if<Request<Interject>>(&*pending_)) {
+      auto ticket_opt = [&]() -> std::optional<DialogueTicket> {
+        if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) return opened->ticket;
+        if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) return prepared->ticket;
+        if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) return settled->ticket;
+        return {};
+      }();
+      auto now = dialogue_timestamp();
+      if(!ticket_opt || !now || interject->input.prefix.empty())
+        fault_pending({FaultKind::stale, Extent::not_applied, "no exact native interjection boundary"});
+      else {
+        std::vector<DialogueClarification> values;
+        values.reserve(interject->input.prefix.size());
+        for(auto const& item : interject->input.prefix) values.push_back({item.message_id, item.text ? *item.text : std::string{}, *now});
+        auto count = values.size();
+        auto clarified = owner_->clarify(*ticket_opt, std::move(values), std::move(*now));
+        if(auto* error = std::get_if<DialogueFault>(&clarified)) {
+          auto mapped = failure(*error, Extent::not_applied);
+          diagnose(*error);
+          fault_pending(std::move(mapped));
+        } else complete<Interject>(Merged{count});
+      }
     } else if(auto* compact = std::get_if<Request<Compact>>(&*pending_)) {
       auto* needed = std::get_if<DialogueNeedsCompact>(&active_->boundary);
       if(!needed || !auto_profile_ || !recipe_ || needed->target != compact->input.budget.target_input_budget ||
@@ -942,19 +1085,74 @@ public:
         auto_cancelled_ = false;
         auto_profile_step(auto_profile_(IdentityPromptRead{}));
       }
-    } else if(auto* generate = std::get_if<Request<Generate>>(&*pending_)) {
+    } else if(std::holds_alternative<Request<Generate>>(*pending_)) {
       auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary);
-      if(prepared && generate->input.mode == RoundMode::ordinary) consume(owner_->submit(prepared->ticket));
+      if(prepared) consume(owner_->submit(prepared->ticket));
       else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native preparation"});
     } else if(auto* accept = std::get_if<Request<Accept>>(&*pending_)) {
       auto* draft = std::get_if<DialogueDraft>(&active_->boundary);
-      if(draft && accept->input.mode == RoundMode::ordinary && accept->input.draft.value == draft->ticket.sequence) consume(owner_->accept(draft->ticket));
+      const bool finalizing = accept->input.mode == RoundMode::finalization;
+      if(draft && accept->input.draft.value == draft->ticket.sequence)
+        consume(owner_->accept(draft->ticket, finalizing, finalizing ? fallback_reply() : std::string{}));
       else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native draft"});
+    } else if(auto* present = std::get_if<Request<PresentUpdate>>(&*pending_)) {
+      auto const& text = present->input.text;
+      if(!active_->batch || !active_->batch->mid_text || text.value != active_->batch->mid_text->value ||
+         text.source.response != active_->batch->mid_text->source.response || text.source.bytes != active_->batch->mid_text->source.bytes)
+        fault_pending({FaultKind::stale, Extent::not_applied, "no exact native mid-text update"});
+      else {
+        std::string body;
+        body.reserve(text.source.bytes);
+        for(auto const& part : text.source.response->message.parts)
+          if(auto* segment = std::get_if<ir::Text>(&part)) body += segment->text;
+        active_->batch->mid_text.reset();
+        if(body.size() != text.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native mid-text extent changed"});
+        else {
+          sink_->preview({active_->binding, active_->message, std::move(body)});
+          complete<PresentUpdate>(UpdatePresented{});
+        }
+      }
+    } else if(auto* invoke = std::get_if<Request<Invoke>>(&*pending_)) {
+      auto const& pos = invoke->input.position;
+      if(!tool_port_ || !active_->batch || invoke->input.batch.value != active_->batch->batch_id || pos.index != active_->batch->recorded ||
+         pos.count != active_->batch->calls.size() || pos.index >= active_->batch->calls.size() ||
+         active_->batch->calls[pos.index].call_id != invoke->input.id.value)
+        fault_pending({FaultKind::stale, Extent::not_applied, "no exact native tool call"});
+      else {
+        auto const& locator = active_->batch->calls[pos.index];
+        if(locator.part_index >= active_->batch->response->message.parts.size() ||
+           !std::holds_alternative<ir::ToolCall>(active_->batch->response->message.parts[locator.part_index]))
+          fault_pending({FaultKind::schema, Extent::not_applied, "native tool call locator invalid"});
+        else {
+          auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[locator.part_index]);
+          auto ticket_copy = invoke->ticket;
+          auto call_id = call.call_id;
+          auto tool_name = call.name;
+          auto part_index = locator.part_index;
+          active_->invoking_tool = true;
+          auto admitted = tool_port_->submit_call({active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, pos, true},
+                                                  [this, ticket_copy, call_id, tool_name, part_index](ToolCallOutcome outcome) {
+                                                    finish_invoke(ticket_copy, std::move(call_id), std::move(tool_name), part_index, std::move(outcome));
+                                                  });
+          if(admitted != Enqueue::queued) {
+            active_->invoking_tool = false;
+            fault_pending({FaultKind::unavailable, Extent::not_applied, "native tool execution port rejected call"});
+          }
+        }
+      }
     } else if(auto* seal = std::get_if<Request<SealRound>>(&*pending_)) {
-      auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
-      if(closing && closing->accepted && !closing->round_point && std::holds_alternative<AnswerRound>(seal->input.round))
-        consume(owner_->seal_round(closing->ticket));
-      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact accepted native round"});
+      if(std::holds_alternative<AnswerRound>(seal->input.round)) {
+        auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
+        if(closing && closing->accepted && !closing->round_point && !closing->batch_round) consume(owner_->seal_round(closing->ticket));
+        else fault_pending({FaultKind::stale, Extent::not_applied, "no exact accepted native answer round"});
+      } else {
+        auto ref = std::get<BatchRef>(seal->input.round);
+        auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary);
+        if(recorded && recorded->remaining == 0 && active_->batch && ref.value == active_->batch->batch_id &&
+           active_->batch->recorded == active_->batch->calls.size())
+          consume(owner_->seal_round(recorded->ticket));
+        else fault_pending({FaultKind::stale, Extent::not_applied, "no exact completed native tool batch"});
+      }
     } else if(auto* reply = std::get_if<Request<Reply>>(&*pending_)) {
       auto* closing = std::get_if<DialogueCloseReady>(&active_->boundary);
       auto& text = reply->input.text;
@@ -980,9 +1178,14 @@ public:
     if(work && same(work->ticket, ticket))
       if(auto error = owner_->stop(waiting_->ticket)) diagnose(std::move(*error));
   }
+  void stop_latched(Lease const& lease) noexcept {
+    if(!on_owner() || !active_ || !same(active_->lease, lease)) return;
+    active_->stop_latched = true;
+    if(tool_port_) tool_port_->interrupt_turn(lease.turn_id);
+  }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || paid_cancel_ ||
+    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || paid_cancel_ || (active_ && active_->invoking_tool) ||
        (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
       return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
@@ -1056,7 +1259,9 @@ void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 bool DialogueTextEffects::bind_auto_profile(AutoProfilePort port) { return impl_->bind_auto_profile(std::move(port)); }
+bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(std::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }
 void DialogueTextEffects::cancel_generation(Ticket const& ticket) noexcept { impl_->cancel_generation(ticket); }
+void DialogueTextEffects::stop_latched(Lease const& lease) noexcept { impl_->stop_latched(lease); }
 }

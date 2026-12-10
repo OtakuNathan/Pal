@@ -19,6 +19,7 @@ struct ModelPreparationInput {
   model::HostGenerationPolicyQuery policy;
   model::budget::Surface surface;
   model::budget::Limits limits;
+  ir::ToolBatch frozen_tools{};
 };
 class ModelProjection {
   ModelProjectionInput selection_;
@@ -89,6 +90,7 @@ public:
     model::budget::Input budget{
         {policy.endpoint, input.surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", projected.stable, ""};
     budget.active_input = projected.right;
+    budget.frozen_tools = std::move(input.frozen_tools);
     budget.surface = std::move(input.surface);
     model::HostCataloguePreparation preparation{std::move(input.policy), {std::move(budget), input.limits}, false, true, true, true};
     return ModelProjection(std::move(input.history), std::move(projected), std::move(stamp), std::move(preparation));

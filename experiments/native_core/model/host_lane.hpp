@@ -2072,8 +2072,11 @@ public:
     std::optional<HumanUsageEvidence> human;
     if(input.accounting == GenerationAccounting::human) {
       auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
-      if(!identity || identity->endpoint != input.input.endpoint || !retained || !ir::tool_definitions(retained->tools).empty() ||
-         retained->policy.tool_choice != "none" || input.retry.limit != 1 || input.recovery.capture || input.recovery.continuation || input.cache_scope) {
+      const bool conversation = input.context.purpose == GenerationPurpose::conversation;
+      const bool valid_tools = retained && (conversation ? (retained->policy.tool_choice == "none" || retained->policy.tool_choice == "auto")
+                                                         : (ir::tool_definitions(retained->tools).empty() && retained->policy.tool_choice == "none"));
+      if(!identity || identity->endpoint != input.input.endpoint || !valid_tools || input.retry.limit != 1 || input.recovery.capture ||
+         input.recovery.continuation || input.cache_scope) {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting admission")));
         return;
       }
@@ -5095,9 +5098,11 @@ private:
 
   template <class Done> static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
     auto const& seed = value.input.opening.seed;
+    const bool ordinary = value.kind == HumanGenerateKind::ordinary;
+    const bool valid_tools = ordinary ? (seed.right->policy.tool_choice == "none" || seed.right->policy.tool_choice == "auto")
+                                      : (ir::tool_definitions(seed.right->tools).empty() && seed.right->policy.tool_choice == "none");
     if(!seed.catalog || bool(seed.semantic_prefix) != (value.kind == HumanGenerateKind::semantic_compact) || seed.opaque_prefix || seed.opaque_successor ||
-       (seed.semantic_handoff && !seed.semantic_prefix) || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||
-       seed.right->policy.tool_choice != "none") {
+       (seed.semantic_handoff && !seed.semantic_prefix) || !seed.right || !valid_tools) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting route")));
       return;
     }
@@ -5316,7 +5321,7 @@ private:
     auto& seed = input.seed;
     if(!seed.catalog || !seed.right || seed.catalog->endpoint != seed.endpoint || seed.generation_call || !input.timeout_ms ||
        !state.catalog_current(seed.catalog, seed.endpoint) || !valid_measured_prefix(input.projection, {}, seed.active_input) ||
-       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
+       (seed.right->policy.tool_choice != "none" && seed.right->policy.tool_choice != "auto")) {
       done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native ordinary count binding changed")));
       return;
     }

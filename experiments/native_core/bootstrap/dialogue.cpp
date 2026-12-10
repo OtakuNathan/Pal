@@ -77,6 +77,40 @@ bool text_only(ir::ResponseRef const& response) noexcept {
   }
   return text;
 }
+std::optional<std::vector<ir::ToolCallLocator>> extract_tool_calls(ir::ResponseRef const& response) {
+  if(!response || response->message.role != ir::Role::assistant || response->message.state != ir::State::complete) return {};
+  std::vector<ir::ToolCallLocator> calls;
+  std::set<std::string_view> seen;
+  for(std::size_t i = 0; i < response->message.parts.size(); ++i) {
+    auto const& part = response->message.parts[i];
+    if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+      if(!valid_identity(call->call_id) || !valid_identity(call->name) || !call->arguments.is_object() || !seen.insert(call->call_id).second) return {};
+      calls.push_back({call->call_id, i});
+    } else if(!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::Reasoning>(part)) return {};
+  }
+  return calls;
+}
+bool valid_tool_or_text_response(ir::ResponseRef const& response) {
+  if(!response || response->message.role != ir::Role::assistant || response->message.state != ir::State::complete) return false;
+  auto calls = extract_tool_calls(response);
+  if(!calls) return false;
+  if(!calls->empty()) return response->finish_reason == ir::Finish::tool_calls || response->finish_reason == ir::Finish::stop;
+  return text_only(response);
+}
+constexpr char finalization_directive_text[] = "Tool execution has been terminated. Use existing observations only and produce a pure text final reply.";
+constexpr char default_finalization_fallback[] = "I stopped the tool loop to avoid getting stuck and can only provide a text-only final reply.";
+ir::ResponseRef make_fallback_answer(std::string message_id, std::string text) {
+  ir::Response response{};
+  response.message.role = ir::Role::assistant;
+  response.message.message_id = std::move(message_id);
+  response.message.state = ir::State::complete;
+  response.message.semantic_kind = "assistant_reply";
+  response.message.parts.emplace_back(ir::Text{std::move(text)});
+  response.finish_reason = ir::Finish::stop;
+  auto sealed = ir::NativeValues::seal_response(std::move(response));
+  if(auto* value = std::get_if<ir::ResponseRef>(&sealed)) return std::move(*value);
+  return {};
+}
 bool text_contributions(std::vector<pr::EpochContribution> const& sources) noexcept {
   for(auto const& source : sources)
     if(source.context) {
@@ -93,7 +127,7 @@ struct TextWave {
   bool more;
   std::optional<m::TextDelta> delta{};
 };
-TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, m::Observed value) {
+TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, m::Observed value, bool tools_enabled = false) {
   auto* observation = std::get_if<m::HostObservation>(&value);
   if(!observation) {
     report.failure = fault(DialogueCode::unsupported_response);
@@ -102,7 +136,8 @@ TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, 
   auto& semantic = observation->value;
   if(auto* result = std::get_if<m::Completed>(&semantic)) {
     report.extent = m::Extent::submitted;
-    if(text_only(result->response)) staged = std::move(result->response);
+    bool valid = tools_enabled ? valid_tool_or_text_response(result->response) : text_only(result->response);
+    if(valid) staged = std::move(result->response);
     else report.failure = fault(DialogueCode::unsupported_response);
     return {false};
   }
@@ -127,7 +162,12 @@ TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, 
     report.extent = m::Extent::submitted;
     return {true};
   }
-  if(auto* item = std::get_if<m::ItemCommitted>(&semantic); item && (item->kind == m::ItemKind::message || item->kind == m::ItemKind::reasoning)) {
+  if(tools_enabled && std::holds_alternative<m::ToolDelta>(semantic)) {
+    report.extent = m::Extent::submitted;
+    return {true};
+  }
+  if(auto* item = std::get_if<m::ItemCommitted>(&semantic);
+     item && (item->kind == m::ItemKind::message || item->kind == m::ItemKind::reasoning || (tools_enabled && item->kind == m::ItemKind::tool_call))) {
     report.extent = m::Extent::submitted;
     return {true};
   }
@@ -376,8 +416,15 @@ class DialogueOwner::Impl {
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged, accepted;
     bool prompt_debug = false;
-    // The generated phase distinguishes Draft from ClosingRecord.
+    std::uint64_t round = 0;
+    bool batch_round = false, finalization_only = false;
+    std::uint64_t batch_id = 0;
+    std::vector<ir::ToolCallLocator> expected_calls;
+    std::size_t recorded_calls = 0;
+    std::string base_instructions;
+    // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
     std::optional<DialogueTicket> completion;
+    std::string round_response_id() const { return round == 0 ? input.response_id : input.response_id + "-r" + std::to_string(round); }
   };
   std::optional<Current> turn_;
   struct CompactCurrent {
@@ -480,7 +527,7 @@ class DialogueOwner::Impl {
     return DialogueCloseReady{ticket,           turn.accepted, {}, turn.report.failure, turn.report.cleanup, turn.report.extent, turn.report.cancelled,
                               turn.prompt_debug};
   }
-  DialogueStep accept_ready(DialogueTicket ticket) {
+  DialogueStep accept_ready(DialogueTicket ticket, bool finalization, std::string fallback_reply) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact_completion(ticket, S::Draft)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
@@ -493,26 +540,120 @@ class DialogueOwner::Impl {
       turn.report.cleanup = fault(DialogueCode::invariant);
       return request_close();
     }
-    // Do not publish an answer if the owner cannot issue its exact
-    // subsequent close receipt.
-    if(!available_ticket()) {
+    // Do not publish an answer or batch if the owner cannot issue its exact
+    // subsequent completion receipt.
+    if(!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1) {
       turn.report.cleanup = fault(DialogueCode::exhausted);
       return request_close();
     }
-    auto published = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
-      auto& table = *state.records;
-      auto current = turn.projection->current(table, *state.cut);
-      if(!current) return current;
-      return table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp).outcome;
-    });
-    if(!published) {
-      turn.report.failure = history_fault(published);
+    turn.finalization_only |= finalization;
+    auto calls =
+        turn.input.tools_enabled ? extract_tool_calls(turn.staged) : std::optional<std::vector<ir::ToolCallLocator>>(std::vector<ir::ToolCallLocator>{});
+    if(!calls) {
+      turn.report.failure = fault(DialogueCode::unsupported_response);
       turn.staged = {};
       return request_close();
     }
+    const bool has_calls = !calls->empty();
+    if(turn.finalization_only && (has_calls || !text_only(turn.staged))) {
+      // Finalization revokes tool authority without altering the prompt-cache
+      // wire surface. Replace unexecuted calls or empty output with fallback text.
+      auto text = fallback_reply.empty() ? std::string(default_finalization_fallback) : std::move(fallback_reply);
+      turn.staged = make_fallback_answer(turn.round_response_id(), std::move(text));
+      calls->clear();
+    }
+    auto published = memory_->write([&](ColdMemory& state) -> h::TableLookup {
+      auto& table = *state.records;
+      auto current = turn.projection->current(table, *state.cut);
+      if(!current) return {current, {}};
+      return table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp);
+    });
+    if(!published.outcome) {
+      turn.report.failure = history_fault(published.outcome);
+      turn.staged = {};
+      return request_close();
+    }
+    turn.active = published.token;
     turn.accepted = std::move(turn.staged);
     turn.report.history_accepted = true;
+    if(!calls->empty()) {
+      if(!phase_.dispatch<E::AcceptBatch>()) {
+        turn.report.cleanup = fault(DialogueCode::invariant);
+        return report_terminal(false);
+      }
+      turn.batch_round = true;
+      turn.expected_calls = std::move(*calls);
+      turn.recorded_calls = 0;
+      turn.batch_id = next_++;
+      DialogueTicket next_ticket{session_, next_++, DialogueOperation::record_tool};
+      turn.completion = next_ticket;
+      return DialogueAcceptedBatch{next_ticket, turn.batch_id, turn.accepted, turn.expected_calls, turn.prompt_debug};
+    }
+    turn.batch_round = false;
     return request_close<E::AcceptDraft>();
+  }
+  DialogueStep record_tool_ready(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
+                                 std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::ToolBatch)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    if(!turn.batch_round || turn.recorded_calls >= turn.expected_calls.size() || turn.expected_calls[turn.recorded_calls].call_id != call_id ||
+       result.value.call_id != call_id || !ir::valid_utf8(timestamp))
+      return fault(DialogueCode::invalid);
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    auto msg_id = turn.input.turn + "-tool-" + std::to_string(turn.round) + "-" + std::to_string(turn.recorded_calls) + "-" + call_id;
+    bool delivery_failed = false;
+    auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
+      auto& table = *state.records;
+      auto prepared = table.prepare_typed_tool_result(turn.input.turn, std::move(msg_id), std::move(result), std::move(timestamp), bool(commit_delivery), false,
+                                                      std::move(hint));
+      if(!prepared.outcome) return {prepared.outcome, {}};
+      auto published = table.publish(prepared.ticket);
+      if(!published) {
+        auto aborted = table.abort(prepared.ticket);
+        if(!aborted) turn.report.cleanup = history_fault(aborted);
+        return {published, {}};
+      }
+      if(commit_delivery && !commit_delivery()) {
+        delivery_failed = true;
+        auto rollback = table.prepare_tool_rollback(turn.input.turn, call_id, std::move(prepared.rollback), false);
+        if(!rollback.outcome) {
+          turn.report.cleanup = history_fault(rollback.outcome);
+          return {rollback.outcome, {}};
+        }
+        auto undone = table.publish(rollback.ticket);
+        if(!undone) {
+          auto aborted = table.abort(rollback.ticket);
+          if(!aborted) turn.report.cleanup = history_fault(aborted);
+          return {undone, {}};
+        }
+        return {{h::TableCode::stale, "tool delivery commit refused; L1 rolled back"}, rollback.token};
+      }
+      return {{}, prepared.token};
+    });
+    if(!outcome.outcome) {
+      if(delivery_failed && outcome.token.value) turn.active = outcome.token;
+      return delivery_failed ? fault(DialogueCode::storage) : history_fault(outcome.outcome);
+    }
+    turn.completion.reset();
+    turn.active = outcome.token;
+    ++turn.recorded_calls;
+    if(!phase_.dispatch<E::RecordTool>()) {
+      turn.report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    DialogueTicket next_ticket{session_, next_++, DialogueOperation::record_tool};
+    turn.completion = next_ticket;
+    return DialogueToolRecorded{next_ticket, turn.expected_calls.size() - turn.recorded_calls};
+  }
+  DialogueStep abort_batch_ready(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::ToolBatch)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    turn.completion.reset();
+    turn.batch_round = false;
+    turn.stop = true;
+    return request_close();
   }
   DialogueStep settle_ready(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -577,8 +718,8 @@ class DialogueOwner::Impl {
   DialogueStep schedule_measure() {
     auto& turn = *turn_;
     auto projection = memory_->write([&](ColdMemory& state) {
-      return pr::ModelProjection::capture(*state.records, *state.cut,
-                                          {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits});
+      return pr::ModelProjection::capture(
+          *state.records, *state.cut, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits, turn.input.frozen_tools});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
     turn.projection = std::get<pr::ModelProjection>(std::move(projection));
@@ -615,7 +756,7 @@ class DialogueOwner::Impl {
                                                                                           turn.prompt_debug,
                                                                                           turn.prompt_debug ? turn.staged : ir::ResponseRef{},
                                                                                           turn.report.extent,
-                                                                                          turn.prompt_debug ? turn.input.response_id : std::string{},
+                                                                                          turn.prompt_debug ? turn.round_response_id() : std::string{},
                                                                                           {},
                                                                                           !turn.stop && !turn.report.failure && bool(turn.staged)});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
@@ -787,7 +928,7 @@ class DialogueOwner::Impl {
     auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records, *state.cut); });
     if(!current) return fail_before_stream(history_fault(current));
     auto operation =
-        model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream},
+        model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.round_response_id(), turn.input.stream},
                                                                                 m::HumanGenerateKind::ordinary,
                                                                                 turn.prompt_debug,
                                                                                 turn.input.transient ? std::string{} : turn.input.turn});
@@ -816,7 +957,7 @@ class DialogueOwner::Impl {
   }
   DialogueStep observed(m::Observed value) {
     auto& turn = *turn_;
-    auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value));
+    auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value), turn.input.tools_enabled);
     return wave.more ? observe(std::move(wave.delta)) : join_stream();
   }
   template <class Report> void observe_accounting(Report& report, m::usage::Reply value) {
@@ -1498,7 +1639,8 @@ class DialogueOwner::Impl {
                               turn_->report.cleanup,
                               turn_->report.extent,
                               turn_->report.cancelled,
-                              turn_->prompt_debug};
+                              turn_->prompt_debug,
+                              turn_->batch_round};
   }
   DialogueStep round_saved(MemorySaveJoin value) { return round_point<E::RoundSaveJoined>(persistence_point(std::move(value))); }
   DialogueStep saved(MemorySaveJoin value) {
@@ -1863,14 +2005,18 @@ public:
     return model_ && memory_ && !paid_cancel_ && !side_.faulted() &&
            (phase == S::Ready || phase == S::OpenedRecord || phase == S::SavingOpening || phase == S::OpeningSettled || phase == S::Preparing ||
             phase == S::CountOpening || phase == S::CountObserving || phase == S::CountJoining || phase == S::Prepared || phase == S::Opening ||
-            phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ClosingRecord || phase == S::SealingRound ||
-            phase == S::RoundSettled || phase == S::Saving);
+            phase == S::Observing || phase == S::Joining || phase == S::Draft || phase == S::ToolBatch || phase == S::ClosingRecord ||
+            phase == S::SealingRound || phase == S::RoundSettled || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
+    const bool valid_tools = input.tools_enabled
+                                 ? (!input.transient && (input.surface.policy.tool_choice == "auto" || input.surface.policy.tool_choice == "none") &&
+                                    (!input.frozen_tools || input.frozen_tools->unique_names))
+                                 : (input.surface.policy.tool_choice == "none" && !input.frozen_tools);
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
            (!input.human_body || (!input.transient && input.text.empty() && h::human_body_code(*input.human_body) != h::HumanBodyCode::invalid)) &&
-           ir::valid_utf8(input.timestamp) && input.timeout_ms && input.surface.policy.tool_choice == "none" && input.surface.suffix.empty() &&
-           input.surface.request_instructions.empty() && !input.policy.persist && text_contributions(input.contributions);
+           ir::valid_utf8(input.timestamp) && input.timeout_ms && valid_tools && input.surface.suffix.empty() && input.surface.request_instructions.empty() &&
+           !input.policy.persist && text_contributions(input.contributions);
   }
   DialogueStep side_result(SideStep result) {
     if(result.accounting) {
@@ -1974,53 +2120,101 @@ public:
     }
     return std::get<DialogueWait>(std::move(operation));
   }
-  DialogueStep preflight(DialogueTicket ticket) {
+  DialogueStep preflight(DialogueTicket ticket, bool finalization) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(!exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled)) return fault(DialogueCode::stale);
+    const bool next_round = exact_completion(ticket, S::RoundSettled) && turn_->batch_round;
+    const bool re_measure = exact_preparation(ticket);
+    if(!exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled) && !next_round && !re_measure)
+      return fault(DialogueCode::stale);
     auto& turn = *turn_;
-    turn.completion.reset();
-    if(turn.stop || turn.report.cleanup) return request_close();
-    if(!phase_.dispatch<E::PrepareRecord>()) return fail_before_stream(fault(DialogueCode::invariant));
-    if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
-    auto observed = passive_modules_->checklist_facts();
-    if(auto* failed = std::get_if<PassiveModuleFault>(&observed)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
-    auto checklist = std::get<std::optional<ChecklistFacts>>(std::move(observed));
-    auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
-      pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
-      if(checklist) {
-        auto evidence = state.records->ordinary_checklist_evidence();
-        if(auto* error = std::get_if<h::TableOutcome>(&evidence)) return pr::EpochFailure{pr::EpochCode::history, *error};
-        input.settled = std::get<std::vector<h::TableSelectionPin>>(std::move(evidence));
-        input.checklist.emplace(h::prompt_context::Checklist{checklist->active, std::move(checklist->remaining)});
+    if(re_measure) {
+      turn.ready.reset();
+      turn.projection.reset();
+      if(turn.stop || turn.report.cleanup) return request_close();
+    } else {
+      turn.completion.reset();
+      if(next_round) {
+        if(!phase_.dispatch<E::NextRound>()) return fail_before_stream(fault(DialogueCode::invariant));
+        ++turn.round;
+        turn.batch_round = false;
+        turn.expected_calls.clear();
+        turn.recorded_calls = 0;
+        turn.staged = {};
+        turn.accepted = {};
+        turn.report.extent = m::Extent::not_submitted;
+        turn.report.joined.reset();
+        turn.report.history_accepted = false;
       }
-      auto value = pr::prepare_epoch(*state.records, *state.cut, std::move(input), false);
-      if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
-        if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {
-          auto aborted = state.records->abort(accepted->mutation.ticket);
-          if(!aborted) turn.report.cleanup = history_fault(aborted);
-          return *error;
+      if(turn.stop || turn.report.cleanup) return request_close();
+      if(!phase_.dispatch<E::PrepareRecord>()) return fail_before_stream(fault(DialogueCode::invariant));
+    }
+    turn.finalization_only |= finalization;
+    if(!re_measure && turn.round == 0) {
+      if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
+      auto observed = passive_modules_->checklist_facts();
+      if(auto* failed = std::get_if<PassiveModuleFault>(&observed)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
+      auto checklist = std::get<std::optional<ChecklistFacts>>(std::move(observed));
+      auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
+        pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
+        if(checklist) {
+          auto evidence = state.records->ordinary_checklist_evidence();
+          if(auto* error = std::get_if<h::TableOutcome>(&evidence)) return pr::EpochFailure{pr::EpochCode::history, *error};
+          input.settled = std::get<std::vector<h::TableSelectionPin>>(std::move(evidence));
+          input.checklist.emplace(h::prompt_context::Checklist{checklist->active, std::move(checklist->remaining)});
         }
-        auto published = state.records->publish(accepted->mutation.ticket);
-        if(!published) {
-          auto aborted = state.records->abort(accepted->mutation.ticket);
-          if(!aborted) turn.report.cleanup = history_fault(aborted);
-          return pr::EpochFailure{pr::EpochCode::history, published};
+        auto value = pr::prepare_epoch(*state.records, *state.cut, std::move(input), false);
+        if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
+          if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {
+            auto aborted = state.records->abort(accepted->mutation.ticket);
+            if(!aborted) turn.report.cleanup = history_fault(aborted);
+            return *error;
+          }
+          auto published = state.records->publish(accepted->mutation.ticket);
+          if(!published) {
+            auto aborted = state.records->abort(accepted->mutation.ticket);
+            if(!aborted) turn.report.cleanup = history_fault(aborted);
+            return pr::EpochFailure{pr::EpochCode::history, published};
+          }
         }
-      }
-      return value;
-    });
-    if(auto* error = std::get_if<pr::EpochFailure>(&prepared)) return fail_before_stream(fault(DialogueCode::prompt, *error));
-    auto prompt = std::get<pr::EpochPrepared>(std::move(prepared));
-    turn.active = prompt.mutation.token;
-    turn.input.surface.request_instructions = std::move(prompt.reminder);
+        return value;
+      });
+      if(auto* error = std::get_if<pr::EpochFailure>(&prepared)) return fail_before_stream(fault(DialogueCode::prompt, *error));
+      auto prompt = std::get<pr::EpochPrepared>(std::move(prepared));
+      turn.active = prompt.mutation.token;
+      turn.base_instructions = std::move(prompt.reminder);
+    }
+    turn.input.surface.request_instructions = turn.base_instructions;
+    if(turn.finalization_only) {
+      ir::Message directive{};
+      directive.role = ir::Role::user;
+      directive.message_id = turn.input.turn + "-finalization";
+      directive.state = ir::State::complete;
+      directive.semantic_kind = "runtime_context";
+      directive.prompt_region = ir::Region::active_dynamic;
+      directive.parts.emplace_back(ir::Text{finalization_directive_text});
+      auto encoded = ir::encode_message(directive);
+      if(auto* error = std::get_if<ir::Error>(&encoded)) return fail_before_stream(fault(DialogueCode::prompt));
+      turn.input.surface.suffix = ir::Json::array({std::get<ir::Json>(std::move(encoded))}).dump();
+    } else {
+      turn.input.surface.suffix.clear();
+    }
     return schedule_measure();
   }
   DialogueStep submit(DialogueTicket ticket) { return submit_ready(ticket); }
-  DialogueStep accept(DialogueTicket ticket) { return accept_ready(ticket); }
+  DialogueStep accept(DialogueTicket ticket, bool finalization, std::string fallback_reply) {
+    return accept_ready(ticket, finalization, std::move(fallback_reply));
+  }
+  DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
+                                  std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
+    return record_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint));
+  }
+  DialogueStep abort_batch(DialogueTicket ticket) { return abort_batch_ready(ticket); }
   DialogueStep seal_round(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(!exact_completion(ticket, S::ClosingRecord)) return fault(DialogueCode::stale);
-    // Failed/cancelled rounds have no accepted answer to seal.
+    const bool answer_ready = exact_completion(ticket, S::ClosingRecord) && !turn_->batch_round;
+    const bool batch_ready = exact_completion(ticket, S::ToolBatch) && turn_->batch_round && turn_->recorded_calls == turn_->expected_calls.size();
+    if(!answer_ready && !batch_ready) return fault(DialogueCode::stale);
+    // Failed/cancelled rounds have no accepted answer or complete batch to seal.
     if(!turn_->accepted || !turn_->report.history_accepted) return fault(DialogueCode::invalid);
     if(!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1) return fault(DialogueCode::exhausted);
     turn_->completion.reset();
@@ -2039,10 +2233,12 @@ public:
   DialogueStep close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return settle_ready(ticket, intent); }
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
-    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled))
+    const bool round_settled = exact_completion(ticket, S::RoundSettled) && turn_->batch_round;
+    if(!exact(ticket) && !exact_preparation(ticket) && !exact_completion(ticket, S::OpenedRecord) && !exact_completion(ticket, S::OpeningSettled) &&
+       !round_settled)
       return fault(DialogueCode::stale);
     if((phase_.state() != S::OpenedRecord && phase_.state() != S::OpeningSettled && phase_.state() != S::Preparing && phase_.state() != S::CountOpening &&
-        phase_.state() != S::CountObserving && phase_.state() != S::CountJoining && phase_.state() != S::Prepared) ||
+        phase_.state() != S::CountObserving && phase_.state() != S::CountJoining && phase_.state() != S::Prepared && !round_settled) ||
        !turn_ || turn_->stop)
       return fault(DialogueCode::busy);
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
@@ -2618,9 +2814,16 @@ DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->rese
 std::optional<bool> DialogueOwner::prompt_log(std::optional<bool> setting) { return impl_->prompt_log(setting); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return impl_->checkpoint_opening(ticket); }
-DialogueStep DialogueOwner::preflight(DialogueTicket ticket) { return impl_->preflight(ticket); }
+DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization) { return impl_->preflight(ticket, finalization); }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
-DialogueStep DialogueOwner::accept(DialogueTicket ticket) { return impl_->accept(ticket); }
+DialogueStep DialogueOwner::accept(DialogueTicket ticket, bool finalization, std::string fallback_reply) {
+  return impl_->accept(ticket, finalization, std::move(fallback_reply));
+}
+DialogueStep DialogueOwner::record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
+                                               std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
+  return impl_->record_tool_result(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint));
+}
+DialogueStep DialogueOwner::abort_batch(DialogueTicket ticket) { return impl_->abort_batch(ticket); }
 DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }
 bool DialogueOwner::observe_reply_debug(DialogueTicket ticket, m::PromptDebugCode code) noexcept { return impl_->observe_reply_debug(ticket, code); }
 DialogueStep DialogueOwner::close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return impl_->close_turn(ticket, intent); }

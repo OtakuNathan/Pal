@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ToolBatch", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "AcceptBatch", "RecordTool", "NextRound", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -55,6 +55,11 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Joining" /\ event' = "Join"
   \/ /\ state = "Joining" /\ state' = "Draft" /\ event' = "DraftReady"
   \/ /\ state = "Draft" /\ state' = "ClosingRecord" /\ event' = "AcceptDraft"
+  \/ /\ state = "Draft" /\ state' = "ToolBatch" /\ event' = "AcceptBatch"
+  \/ /\ state = "ToolBatch" /\ state' = "ToolBatch" /\ event' = "RecordTool"
+  \/ /\ state = "ToolBatch" /\ state' = "SealingRound" /\ event' = "SaveRound"
+  \/ /\ state = "ToolBatch" /\ state' = "RoundSettled" /\ event' = "RoundSaveRefused"
+  \/ /\ state = "ToolBatch" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "OpeningRecord" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "OpenedRecord" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "OpeningSettled" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
@@ -66,6 +71,7 @@ Next ==
   \/ /\ state = "ClosingRecord" /\ state' = "SealingRound" /\ event' = "SaveRound"
   \/ /\ state = "ClosingRecord" /\ state' = "RoundSettled" /\ event' = "RoundSaveRefused"
   \/ /\ state = "SealingRound" /\ state' = "RoundSettled" /\ event' = "RoundSaveJoined"
+  \/ /\ state = "RoundSettled" /\ state' = "OpeningSettled" /\ event' = "NextRound"
   \/ /\ state = "ClosingRecord" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "RoundSettled" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "OpeningRecord" /\ state' = "Ready" /\ event' = "Finish"
@@ -86,6 +92,7 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Joining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Draft" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "ToolBatch" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "ClosingRecord" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "SealingRound" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "RoundSettled" /\ state' = "Faulted" /\ event' = "Fault"

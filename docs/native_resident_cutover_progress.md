@@ -18674,3 +18674,46 @@ composition, Bunshin role composition, and final cutover acceptance)
 under `experiments/native_core/AGENTS.md` rules. No production activation,
 external provider traffic or push.
 
+### Native multi-round Active Tool loop in DialogueOwner and DialogueTextEffects
+
+Implemented the pure C++ (`-fno-exceptions`, `PAL_NATIVE_LEASE_CHECKING=ON`)
+multi-round active tool loop inside the independent `DialogueOwner` and
+`DialogueTextEffects` owners, preserving prompt-cache prefix stability during
+finalization and full formal verification:
+
+- Added `bootstrap/tool_execution_port.hpp` (`ToolCallRequest`,
+  `ToolCallResult`, `ToolExecutionPort`) and `ir::ToolBatch frozen_tools`
+  plumbing in `prompt/model_projection.hpp`.
+- Extended `bootstrap/dialogue_phase.inc` (regenerated `spec/DialoguePhase.tla`,
+  added `spec/DialogueToolBatchSafety.{tla,cfg}`, and `--tool-batch-only` in
+  `spec/check_dialogue.py`) with `ToolBatch`, `AcceptBatch`, `RecordTool`, and
+  `NextRound`. Verified by real TLC (`/home/nathan/Documents/coding/Pal/tla2tools.jar`)
+  including all 4 intentional mutant counterexamples (`batch_without_tools_enabled`,
+  `batch_during_finalization`, `seal_incomplete_batch`, `next_round_after_answer`).
+- Extended `DialogueOwner` (`bootstrap/dialogue.{hpp,cpp}`) with multi-round
+  `preflight` (round-0 opening, next-round from `RoundSettled`, re-measure from
+  `Prepared` after between-round `Interject`, and chronological `active_dynamic`
+  finalization directive preserving wire tool schema), `accept` (tool batch,
+  text answer, and finalization fallback), `record_tool_result` (joint
+  `commit_delivery` / exact L1 rollback), `abort_batch`, and `seal_round`.
+- Extended `DialogueTextEffects` (`bootstrap/dialogue_effects.{hpp,cpp}`) with
+  `bind_tool_port`, `stop_latched`, native `turn_guard::Guard` stagnation
+  detection, and all active-tool `Resident` effects (`Preflight`, `Interject`,
+  `Accept` batch/answer, `PresentUpdate`, async `Invoke`, `SealRound`,
+  `CloseTurn`).
+- Relaxed ordinary conversation tool guards in `model/host_lane.hpp` to admit
+  `tool_choice == "auto"` + `frozen_tools` while keeping `side_question` and
+  all compaction paths strictly `tool_choice == "none"`.
+- Verified with standalone C++ driver
+  `tests/isolated_demo/developer/dialogue_tool_loop_driver.cpp`
+  (`native_dialogue_tool_loop_test`, 6/6 scenarios including cold restore,
+  between-round interjection, stagnation finalization/fallback, commit rollback,
+  interrupt batch drain, and text-only refusal):
+  - Native CTest: **130/130 passed** in 0.36s.
+  - Unsuppressed Valgrind Memcheck on `native_dialogue_tool_loop_driver`:
+    **6/6 passed**, **0 errors**, **0 definitely/indirectly/possibly lost**,
+    0 leaked FDs.
+  - Focused Python dialogue/side-question/hot-compact regressions:
+    **80 passed, 2 skipped, 0 failed** in 124.95s.
+
+

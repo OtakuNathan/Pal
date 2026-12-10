@@ -1,0 +1,54 @@
+#pragma once
+#include "../history/turn_table.hpp"
+#include "pal_native/effects.hpp"
+#include "pal_native/prompt_ir.hpp"
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <variant>
+
+namespace pal::native_v1::bootstrap {
+// Single authorized tool invocation emitted only after L1 has accepted
+// the assistant tool-call batch. Never constructed from streaming deltas.
+struct ToolCallRequest {
+  std::string turn_id, call_id, tool_name;
+  ir::Json arguments = ir::Json::object();
+  std::uint64_t round_index = 0;
+  CallPosition position{0, 1, 0};
+  bool allow_tools = true;
+};
+// Owning domain outcome of one completed tool invocation.
+// commit_delivery (when present) runs synchronously on the owner loop
+// immediately after TurnTable publishes the ToolResult; returning false
+// triggers exact L1 rollback via TurnTable::prepare_tool_rollback.
+struct ToolCallResult {
+  ir::AuthoredToolResult result;
+  std::string provider_id;
+  std::optional<std::string> stagnation_structured_json;
+  std::optional<std::string> stagnation_text;
+  std::optional<history::ToolSuccessHint> success_hint;
+  bool stop_after_batch = false;
+  bool finalization_required = false;
+  std::function<bool()> commit_delivery;
+  std::function<void()> abort_delivery;
+  std::function<void()> acknowledge;
+};
+using ToolCallOutcome = std::variant<ToolCallResult, Fault>;
+
+// Resident-affine asynchronous tool execution boundary.
+// submit_call must never block the FF/libuv loop; completion delivers
+// exactly once on the owner loop.
+class ToolExecutionPort {
+public:
+  virtual ir::ToolBatch frozen_tools() const noexcept = 0;
+  virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
+  virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
+  virtual void begin_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
+  virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }
+  virtual void interrupt_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  virtual void end_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  virtual ~ToolExecutionPort() = default;
+};
+}

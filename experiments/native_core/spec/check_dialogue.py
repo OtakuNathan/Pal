@@ -26,6 +26,7 @@ def main() -> int:
     parser.add_argument("--auto-compact-only", action="store_true", help="Check the generated automatic compact lifecycle and receipt guards")
     parser.add_argument("--compact-proposal-only", action="store_true", help="Check actual compact proposal publication and retry guards")
     parser.add_argument("--reference-retirement-only", action="store_true", help="Check Compact reference admission and retirement guards")
+    parser.add_argument("--tool-batch-only", action="store_true", help="Check multi-round tool batch acceptance, sequential recording, sealing and finalization guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -113,6 +114,41 @@ def main() -> int:
             mutant.write_text(source.replace(old, new, 1))
             mutant.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(mutant, name, True, invariant)
+
+    def check_tool_batch(work):
+        model = SPEC / "DialogueToolBatchSafety.tla"
+        check(model, "dialogue_tool_batch", True)
+        source = model.read_text()
+        for name, before, after, invariant in (
+            ("batch_without_tools_enabled", r'/\ state="Draft" /\ toolsEnabled /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"",
+             r'/\ state="Draft" /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"", "BatchNeedsTools"),
+            ("batch_during_finalization", r'/\ state="Draft" /\ toolsEnabled /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"",
+             r'/\ state="Draft" /\ toolsEnabled /\ Next /\ event' + "'=\"AcceptBatch\"", "NoBatchInFinalization"),
+            ("seal_incomplete_batch", r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event' + "'=\"SaveRound\"",
+             r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ Next /\ event' + "'=\"SaveRound\"", "SealNeedsCompleteBatch"),
+            ("next_round_after_answer", r'/\ state="RoundSettled" /\ batchRound /\ round < MaxRounds /\ Next /\ event' + "'=\"NextRound\"",
+             r'/\ state="RoundSettled" /\ round < MaxRounds /\ Next /\ event' + "'=\"NextRound\"", "NextRoundNeedsSettledBatch"),
+        ):
+            assert source.count(before) == 1, name
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / model.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION ToolSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
+
+    if args.tool_batch_only:
+        with tempfile.TemporaryDirectory(prefix="pal-tool-batch-") as directory:
+            work = Path(directory)
+            emitter = work / "phase"
+            run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+                '-DSM_DEF="dialogue_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+            run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+                "--check", "--terminals", '{"Closed"}')
+            check(phase, "phase")
+            check_tool_batch(work)
+        return 0
 
     if args.reference_retirement_only:
         with tempfile.TemporaryDirectory(prefix="pal-reference-retirement-") as directory:
