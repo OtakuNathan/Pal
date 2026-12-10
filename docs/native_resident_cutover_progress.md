@@ -16955,3 +16955,51 @@ Evidence: build/native-resident-cutover-direct/role-pinned-binding-evidence/.
 This is the selected data-builder seam, not complete independent
 Bunshin worker acceptance. The original source gate still refuses 18
 legacy construction/effect sites; no deployment, push or provider calls.
+
+### Selected role private Memory data owners and existing snapshot codec
+
+The actual explicitly selected Manager-proxy composition now cold-binds
+one private role Memory data graph even for roles without a pinned L3
+generation. It consumes the existing Native L1 payload/round table,
+History cut/root owner, metadata ledger, L3 directory and selector,
+Recall projection policy and candidate normalizer. The existing
+MemoryService language facade receives these exact objects. The
+Memory runtime-snapshot port receives the Native checkpoint codec.
+Construction reuses the existing strict table/version checks and
+validates the actual initial root before database/runtime composition.
+Missing Native contracts refuse without choosing a portable backend.
+
+The role's L1 is private, not a borrowed common-resident owner. The
+existing pinned read-only provider/repository remains a separate
+physical plugin facade; the Native L3 directory can select that
+retained provider without assuming the latest common Memory head.
+The native metadata checkpoint codec retains the role-specific recall
+reference ledger (it does not retire that domain fact as resident
+L2); no L2 store was introduced. Existing worker sealing, parked
+interaction authorization, role execution, scheduling, tools and
+language boundaries are unchanged. The portable role path remains
+explicit legacy. This is data-owner composition, not independent
+native role execution or a completed native role runtime.
+
+Private data-only integration verifies legacy ordinary-text
+checkpoint restoration directly into Native records without portable
+root/metadata reconstruction, a subsequent native turn, and restore
+into fresh Native and portable readers under the existing schema.
+A Native snapshot passes the original v8 role envelope and Native
+Manager authentication with its recall ledger intact. Actual read-only
+current/retained-generation provider cases compare Native Recall
+against the portable projection of one physical receipt and keep the
+reference ledger; candidate normalization matches the portable oracle.
+The actual cold composition refuses an absent history contract before
+database construction even without any L3 binding.
+
+151 related Native history/metadata/Recall/directory cases and 109
+combined role checkpoint/source-data cases passed (overlap is not
+summed). 22 architecture checks, mypy (138 files), and formal
+inventory passed. No native algorithm or generated topology changed;
+the preceding checked image was reused, and no new Memcheck claim
+was made. Evidence:
+build/native-resident-cutover-direct/role-memory-owners-evidence/.
+The original 18 legacy construction/effect sites and full production
+acceptance remain open. No worker process was launched, no external
+provider request, activation or push.

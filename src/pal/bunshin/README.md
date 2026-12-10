@@ -21,6 +21,15 @@ Provider queries for that generation reuse the admitted receipt rather
 than reselecting a provider. A missing Native contract does not fall
 back to the portable selector.
 
+The selected role also binds its actual private Native L1 table, frozen
+History root, metadata ledger, L3 directory, Recall policy and candidate
+normalizer before runtime composition. The Memory snapshot port uses
+the existing Native checkpoint codec without retiring role recall
+references. The role's local History continues to use its own table,
+not the common resident's table, and its pinned L3 repository remains
+the read-only plugin facade. No execution or worker authorization is
+owned by this data composition.
+
 A role with a memory generation records the identities of recalled facts and
 cases for its terminal `memory_refs`. Its checkpoint saves this mapping.
 Older checkpoints recover the identities from saved L2 entries. Lookup at

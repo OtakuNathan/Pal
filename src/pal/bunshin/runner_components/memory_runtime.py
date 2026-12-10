@@ -1,15 +1,63 @@
-"""Build a role's read-only, generation-pinned L3 runtime."""
+"""Build a role's private Memory owners and read-only pinned L3 facade."""
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from pal.memory import MemoryService
+from pal.foundation.native_contracts import require_native_version
+from pal.memory.history_owner import native_history_owner_factory
+from pal.memory.metadata_state import NativeMemoryMetadataState
+from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+from pal.memory.native_providers import NativeL3PluginRegistry
+from pal.memory.native_recall import NativeRecallPolicy
+from pal.memory.native_turn_storage import NativeTableModule, native_turn_table_factory
+from pal.memory.service import InMemoryL1Store
+from pal.memory.turn_ir import L1TurnStore
 from pal.memory.embedding_config import embedding_from_configuration
 from pal.memory.storage import MemoryStorage
 from pal.memory.native_generation_retention import NativeRoleMemoryBinding, RoleBindingReceipt
 from pal.plugins.l3 import SQLiteVecL3Plugin
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRoleMemoryOwners:
+    service: MemoryService
+    checkpoint_metadata: NativeMemoryCheckpointMetadata
+    binding: NativeRoleMemoryBinding | None
+
+    @classmethod
+    def bind(cls, module: object, *, pinned: bool) -> NativeRoleMemoryOwners:
+        # Admission is cold and complete. A role has its own table, root
+        # and metadata owner; the shared read-only L3 facade is separate.
+        binding = NativeRoleMemoryBinding(module) if pinned else None
+        declared = cast(NativeTableModule, module)
+        require_native_version(lambda: declared.HISTORY_CONVERSATION_STAMPS_ENABLED, 1,
+                               "native conversation stamp owner contract unavailable")
+        table = native_turn_table_factory(module, require_passive_contract=True)
+        root = native_history_owner_factory(module)
+        metadata = NativeMemoryMetadataState(module)
+        # A role's recalled-source ledger is a real domain fact. Do not
+        # apply the resident's retired-projection contract to the worker.
+        checkpoint = NativeMemoryCheckpointMetadata(module, retire_legacy_projection=False)
+        recall = NativeRecallPolicy(module)
+        candidates = NativeMemoryCandidateNormalizer(module)
+        providers = NativeL3PluginRegistry(module)
+        service = MemoryService(
+            l1_store=InMemoryL1Store(L1TurnStore(table_factory=table)),
+            l2_store=None,
+            providers=providers,
+            history_owner_factory=root,
+            metadata_state=metadata,
+            role_recall_refs={} if pinned else None,
+            recall_policy=recall,
+            memory_candidate_normalizer=candidates,
+        )
+        _ = service.history_root  # Bind the actual initial owning root.
+        return cls(service, checkpoint, binding)
 
 
 @dataclass

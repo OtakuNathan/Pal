@@ -34,7 +34,7 @@ from pal.web_search import WebSearchProviderRepository, WebSearchService, regist
 from pal.wizard.runtime import ALL_MODELS, DEFAULT_LLM_ENDPOINTS, DEFAULT_WEB_SEARCH_PROVIDERS
 from pal.bunshin.runner_components.models import BunshinRuntimeBundle
 from pal.bunshin.runner_components.models import _BunshinFailureResult
-from pal.bunshin.runner_components.memory_runtime import RoleMemoryRuntime, build_role_memory
+from pal.bunshin.runner_components.memory_runtime import NativeRoleMemoryOwners, RoleMemoryRuntime, build_role_memory
 
 
 def build_slim_bunshin_runtime(
@@ -68,11 +68,10 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
         raise PermissionError("sandboxed bunshin roles cannot construct a host LLM runtime")
     if llm_authority == "manager_proxy" and not str(run_id or "").strip():
         raise ValueError("manager-proxy bunshin runtime requires run_id")
-    native_binding = None
-    if memory_workflow_id and llm_authority == "manager_proxy" and os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1":
+    native_memory = None
+    if llm_authority == "manager_proxy" and os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1":
         from pal.core.native_backend import load_native_extension
-        from pal.memory.native_generation_retention import NativeRoleMemoryBinding
-        native_binding = NativeRoleMemoryBinding(load_native_extension())
+        native_memory = NativeRoleMemoryOwners.bind(load_native_extension(), pinned=bool(memory_workflow_id))
     read_only_database = llm_authority == "manager_proxy"
     configured_db_path = str(os.environ.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or "").strip()
     database = PalV2Database(
@@ -125,8 +124,10 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     from pal.execution.worker_extensions import activate_worker_extension
     activate_worker_extension(context, Path(runtime_root), database_path=configured_db_path or None)
     register_artifact_with_core(context, artifact_service)
-    memory_service = MemoryService(l2_store=None, role_recall_refs={} if memory_workflow_id else None)
-    register_memory_with_core(context, memory_service)
+    memory_service = (native_memory.service if native_memory is not None else
+                      MemoryService(l2_store=None, role_recall_refs={} if memory_workflow_id else None))
+    register_memory_with_core(context, memory_service,
+                              native_checkpoint_metadata=native_memory.checkpoint_metadata if native_memory is not None else None)
     register_skill_with_core(
         context,
         SkillService(
@@ -137,7 +138,7 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     role_memory = None
     if memory_workflow_id:
         role_memory = build_role_memory(Path(runtime_root), service=memory_service, workflow_id=memory_workflow_id,
-                                        native_binding=native_binding)
+                                        native_binding=native_memory.binding if native_memory is not None else None)
         cleanup.callback(role_memory.close)
         register_l3_with_core(context, role_memory.provider)
     broker_web = (
