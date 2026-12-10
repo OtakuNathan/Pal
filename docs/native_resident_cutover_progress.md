@@ -16232,3 +16232,28 @@ were added here. Active Artifact ingestion, complete extension graph,
 Bunshin and full release gates remain open. Source gate refuses the 18
 old construction/effect sites. No production activation, external
 provider calls or push.
+
+#### Physical retirement effect: exact managed-file identity
+
+The private persistence effect now has a separate strict removal contract
+for the durable Reset debt consumer. It accepts only the declared runtime's
+`data/result-snapshots/<32 lowercase hex>.txt` identity, opens directory
+components without following symlinks, refuses nonregular or unexpected
+size/digest objects, and synchronizes the containing directory after unlink.
+A missing managed name is a replayable success only after synchronizing
+the existing containing directory (or existing parent of an absent managed
+directory). Missing runtime root is an error. An error after removal
+retains the removed flag and is not a successful retirement receipt.
+The effect assumes the same cooperative/private runtime storage ownership
+as the journal; it is not a defense against unrestricted concurrent
+same-user filesystem changes.
+
+The direct exception-disabled snapshot file driver now verifies exact
+removal, same-size wrong bytes, symlink, directory, mismatched path,
+intermediate symlink, absent runtime and idempotent replay. An unrelated
+managed-looking record and an unrelated file remain unchanged. The
+focused CTest passed; unsuppressed Valgrind reports zero allocated bytes
+at exit, zero errors and three standard descriptors. No production effect
+has been mounted: the authenticated-debt batch, FF lane receipt join
+and durable acknowledgement still need to be connected to the actual
+resident before this lifecycle can be counted complete.

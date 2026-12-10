@@ -1,4 +1,5 @@
 #include "snapshot_file_io.hpp"
+#include "../../../experiments/native_core/persistence/snapshot_retirement_io.hpp"
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -24,7 +25,10 @@ int main() {
   std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-snapshot-XXXXXX");
   auto base = ::mkdtemp(scratch.data());
   check(base != nullptr);
-  auto root = std::string(base) + "/data/result-snapshots";
+  std::error_code canonical_error;
+  auto runtime_root = std::filesystem::canonical(base, canonical_error).string();
+  check(!canonical_error);
+  auto root = runtime_root + "/data/result-snapshots";
   auto id = std::string(32, 'a');
   auto writer = OpenWriter::open({root, id, "call", "full"});
   check(writer.failure.ok() && writer.value);
@@ -62,6 +66,55 @@ int main() {
   check(::symlink(target.c_str(), result.value.path.c_str()) == 0);
   check(remove_snapshot(root, result.value).code == FileCode::invalid);
   check(read(target) == "keep");
+  // The durable-debt consumer's private effect validates the exact
+  // physical identity, not only the snapshot filename.
+  namespace retired = pal::native_v1::persistence::snapshot_retirement;
+  check(!retired::retire(runtime_root, result.value).failure.ok());
+  check(read(target) == "keep");
+  check(::unlink(result.value.path.c_str()) == 0);
+  std::ofstream(result.value.path, std::ios::binary) << "wrong";
+  auto wrong = retired::retire(runtime_root, result.value);
+  check(!wrong.failure.ok() && !wrong.removed && read(result.value.path) == "wrong");
+  check(::unlink(result.value.path.c_str()) == 0);
+  check(::mkdir(result.value.path.c_str(), 0700) == 0);
+  check(!retired::retire(runtime_root, result.value).failure.ok());
+  check(::rmdir(result.value.path.c_str()) == 0);
+  auto captured = OpenWriter::open({root, id, "call", "full"});
+  check(captured.failure.ok());
+  captured = OpenWriter::append(std::move(captured.value), std::string("abc\0\xff", 5));
+  check(captured.failure.ok());
+  auto exact = OpenWriter::finish(std::move(captured.value));
+  check(exact.failure.ok());
+  auto foreign = exact.value;
+  foreign.path = target;
+  check(!retired::retire(runtime_root, std::move(foreign)).failure.ok());
+  auto linked_root = runtime_root + "/linked";
+  check(::symlink(runtime_root.c_str(), linked_root.c_str()) == 0);
+  auto linked = exact.value;
+  linked.path = linked_root + "/data/result-snapshots/" + id + ".txt";
+  check(!retired::retire(linked_root, std::move(linked)).failure.ok());
+  check(read(exact.value.path) == std::string("abc\0\xff", 5));
+  auto unbound = root + "/" + std::string(32, 'b') + ".txt";
+  std::ofstream(unbound) << "unbound";
+  auto removed = retired::retire(runtime_root, exact.value);
+  check(removed.failure.ok() && removed.removed && !std::filesystem::exists(exact.value.path));
+  auto replay = retired::retire(runtime_root, exact.value);
+  check(replay.failure.ok() && !replay.removed);
+  check(read(unbound) == "unbound" && read(target) == "keep");
+  // Missing managed directory is an idempotent absence only if its
+  // actual parent exists and can be synchronized. An intermediate
+  // symlink or a missing runtime root is not accepted as absence.
+  auto isolated = runtime_root + "/isolated";
+  check(::mkdir(isolated.c_str(), 0700) == 0);
+  auto absent = exact.value;
+  absent.path = isolated + "/data/result-snapshots/" + id + ".txt";
+  check(retired::retire(isolated, absent).failure.ok());
+  check(::symlink((runtime_root + "/data").c_str(), (isolated + "/data").c_str()) == 0);
+  check(!retired::retire(isolated, absent).failure.ok());
+  auto missing = isolated + "/missing";
+  absent.path = missing + "/data/result-snapshots/" + id + ".txt";
+  check(!retired::retire(missing, absent).failure.ok());
+
   std::error_code error;
   std::filesystem::remove_all(base, error);
   check(!error);
