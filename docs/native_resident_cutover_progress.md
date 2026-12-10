@@ -18648,3 +18648,29 @@ The comparison exercises real compact, model selection, restore
 and subsequent dialogue; it does not establish complete tool
 round or installed production graph acceptance. Evidence:
 build/native-resident-cutover-direct/mixed-seed-evidence/legacy-dialogue.log.
+
+### Handover baseline audit (7dee5142)
+
+Recorded clean continuation baseline on `experiment/native-core-slices`
+at `7dee5142fbb51e22d5909bd9c495cef9c3d3ed8a` (legacy oracle `27874658`).
+Direct native build `build/native-resident-cutover-direct/pal-native`
+(`CMAKE_BUILD_TYPE=Release`, `PAL_NATIVE_LEASE_CHECKING=ON`,
+`PAL_NATIVE_MODEL_NOEXCEPT=ON`, SHA-256
+`2e974658353b58b9deff5c46956aa038b50dfa9b53ca5cd0b8c658aebaea9843`)
+matches the handover audit: `source_gate: refused`, `release_ready: false`,
+`resident_run_advertised: false`, with **17** remaining production owner
+sites (`src/pal/main.py` [1], `src/pal/bootstrap/service.py` [10],
+`src/pal/core/native_host.py` [3],
+`src/pal/bunshin/runner_components/runtime_build.py` [3]).
+
+Formal inventory (`scripts/run_tlc.py --inventory-only`) passed:
+81 positive, 82 negative, 10 witness, 7 retired, 7 generated
+reducers/topologies checked. Pre-existing unrelated working-tree items
+(`scripts/export_file_core.py`, `experiments/native_core/rust_transport/`,
+`tests/isolated_demo/developer/test_rust_http_pilot.py`) remain untouched.
+Next work targets closing the remaining 17 production owner sites
+(active tool/turn execution effects, installed plugin/control/channel
+composition, Bunshin role composition, and final cutover acceptance)
+under `experiments/native_core/AGENTS.md` rules. No production activation,
+external provider traffic or push.
+
