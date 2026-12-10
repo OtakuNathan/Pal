@@ -3,6 +3,7 @@
 #include "manager_replay_ledger.hpp"
 #include "role_replay_proof.hpp"
 #include "role_model_identity.hpp"
+#include "role_endpoint_admission.hpp"
 #include "role_semantic_metadata.hpp"
 #include <cassert>
 #include <thread>
@@ -122,4 +123,18 @@ int main() {
   auto scope = identity::scope({true, U"run\x7f中文😀" + std::u32string(1, 0xdc00), std::u32string(U"\"\\\t\0", 4)});
   assert(scope.code == identity::Code::ok && scope.digest == "bunshin:4e43b8da31f66bde90808cb3dcdab4e537c34f29b5798e507894b995503c09ed");
   assert(identity::scope({false}).code == identity::Code::invalid);
+  namespace admission = pal::native_v1::model::role_endpoint_admission;
+  using EC = admission::Code;
+  std::vector<std::optional<std::u32string>> origin{U"模型", U"openai_response", U"https://example.invalid/v1///", U"api_key_ref", U"fixture", U""};
+  auto origin_digest = admission::origin(origin);
+  assert(origin_digest.code == proof::Code::ok);
+  assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}}}).code == EC::ok);
+  assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}, {"old"}}}).code == EC::not_allowed);
+  assert(admission::select({true, "new", "old", "", true, {{"new", origin_digest.digest, origin}, {"another", origin_digest.digest, origin}}}).code ==
+         EC::ambiguous_alias);
+  assert(admission::select({true, "new", "", "other", true}).code == EC::active_stale);
+  assert(admission::select({true, "new", "new", "", false}).code == EC::unavailable);
+  assert(admission::verify({true, "shape", "shape", origin_digest.digest, origin_digest.digest}).code == EC::ok);
+  assert(admission::verify({true, "wrong", "shape", "", origin_digest.digest}).code == EC::shape_stale);
+  assert(admission::verify({true, "shape", "shape", "", origin_digest.digest}).code == EC::fingerprint_stale);
 }

@@ -125,7 +125,7 @@ class NativeSemanticBroker:
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
                 metadata_policy=metadata_policy, identity_policy=data.identity_policy, authorize=partial(authorize_role_semantic_request,
-                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy, project_output=data.project_output, identity_policy=data.identity_policy))
+                    endpoint_authorizer=data.endpoint_admission, metadata_policy=metadata_policy, identity_policy=data.identity_policy))
             cleanup.pop_all()
             return broker
 

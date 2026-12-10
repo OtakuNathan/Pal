@@ -10,6 +10,7 @@ from typing import Any, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory, require_native_version
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
+from pal.bunshin.native_role_endpoint_admission import NativeRoleEndpointAdmission
 from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection, bind_role_endpoint_view
 from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
 from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
@@ -177,6 +178,8 @@ class NativeManagerModelData(_NativeModelData):
             lambda: ((native.ROLE_MODEL_OBSERVE_ENABLED,), self._reader.observe_endpoint),
             (1,), "native manager model observation contract unavailable",
         )
+        self.endpoint_admission = NativeRoleEndpointAdmission(module, observe=self.observe_endpoint,
+            project_output=self.project_output, identity=self.identity_policy)
 
     def observe_endpoint(self, identity: str, *, include_aliases: bool, read_active: bool
                         ) -> tuple[LLMEndpointSpec | None, str | None, tuple[LLMEndpointSpec, ...]]:

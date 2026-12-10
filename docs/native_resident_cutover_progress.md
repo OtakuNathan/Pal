@@ -17729,3 +17729,39 @@ Evidence: build/native-resident-cutover-direct/role-model-identity-evidence/.
 
 The full independent Resident gate remains at 18 legacy sites; no
 activation or push.
+
+### Selected Manager native endpoint assignment admission
+
+The selected Manager no longer invokes the legacy
+`_authorize_role_endpoint` for semantic request admission. Cold
+composition binds a separate Native endpoint assignment policy to its
+existing read-only, transactionally observed configured endpoint, active
+setting and optional alias catalogue. The facade normalizes the existing
+input spelling, transfers detached observed facts and materializes the
+already-native output override. Native selection owns current endpoint
+precedence (including disabled identities), historic alias origin
+verification and ambiguous-alias refusal, active stale and unavailable
+decisions. Native uses the shared ASCII JSON digest writer for historic
+origin bytes, including comma-space separators, URL trailing-slash
+normalization and optional replay contract. A second typed receipt owns
+the exact expected shape and projected endpoint fingerprint comparison.
+Refusals map to the existing public error kind and pre-submission extent.
+No change to assignment authentication, endpoint permission, provider
+access or execution authority. Portable endpoint admission remains an
+independent old-profile implementation, not a fallback.
+
+Both the full Portal image and fresh exception-disabled direct receipt
+driver passed. Memcheck on the new direct binary reported zero heap
+bytes at exit and zero errors. 73 focused role/Manager and legacy
+semantic/transport cases passed, including actual selected Manager
+current configuration and alias tests with portable origin and lookup
+forbidden, exact detached legacy parity for stale/ambiguous/disabled
+aliases, current-name precedence, active stale, projected budget,
+shape/fingerprint errors, malformed receipts, and non-ASCII historic
+origin. 22 architecture checks, domain mypy (144 files), strict
+three-file mypy and formal inventory passed. No new state machine,
+external provider request, activation or push.
+Evidence: build/native-resident-cutover-direct/role-endpoint-admission-evidence/.
+
+The higher-level role/Manager Python LLMRuntime facade, RPC operation
+envelope and independent Resident composition remain unretired.

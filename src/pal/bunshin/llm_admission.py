@@ -4,8 +4,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from collections.abc import Callable, Mapping
-from typing import Any, Protocol, overload
+from collections.abc import Mapping
+from typing import Any, Protocol
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.llm_proxy import LLMProxyError
@@ -119,63 +119,43 @@ def _validate_auxiliary_operation(endpoint: LLMEndpointSpec, operation: str,
     raise LLMProxyError("unsupported LLM transport operation")
 
 
-class RoleEndpointObserver(Protocol):
-    def __call__(self, identity: str, *, include_aliases: bool, read_active: bool
-                 ) -> tuple[LLMEndpointSpec | None, str | None, tuple[LLMEndpointSpec, ...]]: ...
-
-
-@overload
-def _authorize_role_endpoint(
-    pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: None = None,
-    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
-    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
-) -> tuple[LLMEndpointModel, LLMEndpointSpec]: ...
-
-
-@overload
-def _authorize_role_endpoint(
-    pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: RoleEndpointObserver | None,
-    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
-    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
-) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]: ...
+class SemanticEndpointAuthorizer(Protocol):
+    def __call__(self, pack_metadata: Mapping[str, Any], params: Mapping[str, Any], /
+                 ) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]: ...
 
 
 def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any],
     params: Mapping[str, Any],
-    *, observe_endpoint: RoleEndpointObserver | None = None,
-    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
-    identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
-) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]:
+) -> tuple[LLMEndpointModel, LLMEndpointSpec]:
+    """Independent legacy endpoint admission; selected Native Manager binds its own policy."""
     endpoint_id = str(params.get("endpoint_id") or "").strip()
     if not endpoint_id:
         raise LLMProxyError("LLM transport endpoint_id is required")
     preferred = str(pack_metadata.get("preferred_endpoint_id") or "").strip()
-    observation = (observe_endpoint(endpoint_id, include_aliases=bool(preferred and endpoint_id != preferred),
-                                    read_active=not preferred) if observe_endpoint is not None else None)
     if preferred and endpoint_id != preferred:
         from pal.llm.replay_compatibility import historical_endpoint_id
-        preferred = historical_endpoint_id(preferred, observation[2] if observation is not None else LLMEndpointRepository().list_all())
+        preferred = historical_endpoint_id(preferred, LLMEndpointRepository().list_all())
     if preferred and endpoint_id != preferred:
         raise PermissionError(
             f"role assignment does not allow LLM endpoint {endpoint_id}"
         )
     if not preferred:
         active = str(
-            (observation[1] if observation is not None else RuntimeSettingRepository().get_active_llm_endpoint_id()) or ""
+            RuntimeSettingRepository().get_active_llm_endpoint_id() or ""
         ).strip()
         if active and endpoint_id != active:
             raise LLMProxyError(
                 "active LLM endpoint changed before provider start",
                 kind="endpoint_spec_stale",
             )
-    configured_endpoint = observation[0] if observation is not None else LLMEndpointRepository().get(endpoint_id)
+    configured_endpoint = LLMEndpointRepository().get(endpoint_id)
     if configured_endpoint is None or not configured_endpoint.enabled:
         raise LLMProxyError(
             f"LLM endpoint is unavailable: {endpoint_id}",
             kind="endpoint_spec_stale",
         )
-    endpoint = LLMEndpointSpec.from_value(project_output(configured_endpoint, pack_metadata.get("max_output_tokens")))
+    endpoint = LLMEndpointSpec.from_value(with_role_output_budget(configured_endpoint, pack_metadata.get("max_output_tokens")))
     requested_shape = str(params.get("wire_shape") or "").strip()
     if requested_shape != str(endpoint.wire_shape):
         raise LLMProxyError(
@@ -185,7 +165,7 @@ def _authorize_role_endpoint(
     requested_fingerprint = str(
         params.get("endpoint_spec_fingerprint") or ""
     ).strip()
-    if requested_fingerprint != identity_policy.fingerprint(endpoint):
+    if requested_fingerprint != PORTABLE_IDENTITY_POLICY.fingerprint(endpoint):
         raise LLMProxyError(
             "LLM endpoint specification changed before provider start",
             kind="endpoint_spec_stale",
@@ -259,9 +239,8 @@ def authorize_role_semantic_request(
     *,
     run_id: str,
     attempt_id: str,
-    observe_endpoint: RoleEndpointObserver | None = None,
+    endpoint_authorizer: SemanticEndpointAuthorizer = _authorize_role_endpoint,
     metadata_policy: SemanticMetadataPolicy = PORTABLE_METADATA_POLICY,
-    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
     identity_policy: SemanticIdentityPolicy = PORTABLE_IDENTITY_POLICY,
 ) -> RoleSemanticRequest:
     """Bind to the already authenticated run/attempt and immutable endpoint.
@@ -282,7 +261,7 @@ def authorize_role_semantic_request(
         raise PermissionError("semantic RPC does not own the active run")
     if params.get("_broker_attempt_id", attempt_id) != attempt_id:
         raise PermissionError("semantic RPC attempt changed before admission")
-    configured, endpoint = _authorize_role_endpoint(pack_metadata, params, observe_endpoint=observe_endpoint, project_output=project_output, identity_policy=identity_policy)
+    configured, endpoint = endpoint_authorizer(pack_metadata, params)
     request_id = params.get("request_id")
     if (type(request_id) is not str or not 1 <= len(request_id) <= 128
             or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in request_id)):

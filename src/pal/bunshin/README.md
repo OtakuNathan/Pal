@@ -130,6 +130,17 @@ compact ASCII JSON for the run/attempt scope. The old digests remain
 independent portable oracles; no provider access, replay authorization
 or model selection is added by this codec.
 
+The selected Manager cold-binds a Native endpoint assignment policy
+instead of calling the portable endpoint admission function. The existing
+read-only transaction supplies the exact configured endpoint, current
+active setting or alternate historical alias roster as needed. Native
+selection preserves current-ID precedence (including disabled endpoints),
+verifies the historic origin digest and rejects ambiguous aliases, stale
+active selection and unavailable endpoints. A second typed receipt
+checks the projected configuration's shape and fingerprint. The facade
+marshals detached facts and maps existing public errors; it neither
+grants provider access nor retries after refusal.
+
 The selected Manager binds the versioned semantic metadata projection at
 cold composition and uses the same policy at authenticated assignment binding
 and request preparation. Its C++ field declaration is specific to the
