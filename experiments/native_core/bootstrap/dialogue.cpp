@@ -501,7 +501,7 @@ class DialogueOwner::Impl {
     }
     auto published = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
       auto& table = *state.records;
-      auto current = turn.projection->current(table);
+      auto current = turn.projection->current(table, *state.cut);
       if(!current) return current;
       return table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp).outcome;
     });
@@ -577,7 +577,8 @@ class DialogueOwner::Impl {
   DialogueStep schedule_measure() {
     auto& turn = *turn_;
     auto projection = memory_->write([&](ColdMemory& state) {
-      return pr::ModelProjection::capture(*state.records, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits});
+      return pr::ModelProjection::capture(*state.records, *state.cut,
+                                          {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
     turn.projection = std::get<pr::ModelProjection>(std::move(projection));
@@ -739,7 +740,7 @@ class DialogueOwner::Impl {
        value.admission.result.decision.code == m::policy::Code::ok && !value.failure && value.prepared) {
       auto const& plan = value.prepared->budget.count.plan;
       if(plan.measured && plan.policy.count != m::budget::CountAction::local) {
-        auto input = memory_->write([&](ColdMemory& state) { return turn.projection->bind_count(*state.records, value, turn.input.timeout_ms); });
+        auto input = memory_->write([&](ColdMemory& state) { return turn.projection->bind_count(*state.records, *state.cut, value, turn.input.timeout_ms); });
         if(!input) return fail_before_stream(fault(DialogueCode::model, std::move(value)));
         auto operation = model_operation<E::OpenCount>(DialogueOperation::count_open, std::move(*input));
         if(auto* error = std::get_if<DialogueFault>(&operation)) return fail_before_stream(std::move(*error));
@@ -747,7 +748,7 @@ class DialogueOwner::Impl {
         return std::get<DialogueWait>(std::move(operation));
       }
       if(plan.measured && plan.policy.count == m::budget::CountAction::local && plan.policy.admission && plan.policy.admission->compact_required) {
-        auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
+        auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records, *state.cut); });
         if(!current) return fail_before_stream(history_fault(current));
         if(!available_ticket() || !phase_.dispatch<E::BudgetCompact>()) return fail_before_stream(fault(DialogueCode::exhausted));
         DialogueTicket ticket{session_, next_++, DialogueOperation::auto_compact};
@@ -755,8 +756,9 @@ class DialogueOwner::Impl {
         return DialogueNeedsCompact{ticket, plan.policy.admission->basis.generation_target, plan.policy.admission->basis.reserved_output};
       }
     }
-    auto bound = memory_->write(
-        [&](ColdMemory& state) { return turn.projection->bind_catalogue(*state.records, std::move(value), turn.input.timeout_ms, turn.input.stream); });
+    auto bound = memory_->write([&](ColdMemory& state) {
+      return turn.projection->bind_catalogue(*state.records, *state.cut, std::move(value), turn.input.timeout_ms, turn.input.stream);
+    });
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
@@ -782,7 +784,7 @@ class DialogueOwner::Impl {
     // do not reuse its old bound opening or submit a generation.
     if(turn.clarified) return schedule_measure();
     if(!turn.projection) return fail_before_stream(fault(DialogueCode::invariant));
-    auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records); });
+    auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records, *state.cut); });
     if(!current) return fail_before_stream(history_fault(current));
     auto operation =
         model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.input.response_id, turn.input.stream},

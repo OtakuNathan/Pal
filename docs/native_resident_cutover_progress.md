@@ -18575,3 +18575,37 @@ No new state machine, external provider traffic, deployment or push.
 Formal inventory passed. The remaining 17 independent production
 Owner sites are not retired.
 Evidence: build/native-resident-cutover-direct/continuity-anchor-evidence/.
+
+### Independent ordinary legacy text anchor integration
+
+The actual independent model-history projection now observes the
+current History cut and distinguishes canonical L-owned/opaque
+standalone continuity from an unowned legacy text seed. The latter
+uses its existing anchor or binds one exactly once through the
+native prepared metadata transaction, then recaptures the selected
+pins. Closed selection retains the exact anchor coordinate on cold
+selection. An anchored L batch is adjusted once and reused across
+R-only publication; an R anchor replaces only the selected message
+range with preserved region and provenance. An absent visible
+anchor target uses standalone placement without rebinding the
+persisted identity. The retained measurement now also checks the
+exact cut stamp at its existing data validation boundaries.
+No change to tool execution or authorization.
+
+Rebuilt the independent artifact and matching Portal extension.
+Eleven focused standalone CTest cases and 419 live native/portable
+history, compact, prompt, memory and model fixtures passed. Nine
+actual private local dialogue fixtures passed, including three
+independent pinned legacy-oracle switch/handoff/cold-migration cases.
+The new pure standalone fixture covers first durable L/R anchor
+binding, prebound R, missing anchor target, no eligible durable user,
+exact text placement, one publication, warm L identity reuse and
+stale cut refusal. Unsuppressed Memcheck: zero errors and zero
+definite/indirect/possible losses, 200 reachable bytes. Existing
+Jacquard publication topology unchanged; formal inventory passed.
+The normal canonical single-record summary seal contract remains;
+noncanonical multiple-message summary records are not certified by
+this fixture. Source/binary audit still refuses release with 17
+production Owner sites. No external provider traffic, deployment or
+push.
+Evidence: build/native-resident-cutover-direct/legacy-model-continuity-evidence/.

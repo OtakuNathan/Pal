@@ -288,3 +288,15 @@ and other batch pins unchanged. Duplicate continuity or a changed
 summary/selection is a typed refusal. This operation does not bind or
 persist a legacy unowned text-summary anchor; that migration remains
 separate.
+
+The independent ordinary projection now reads the actual cut before
+placing a canonical closed summary seal. A cut-owned or opaque seed
+uses standalone placement; an unowned text seed uses its persisted
+legacy anchor. An absent anchor is bound once through the existing
+native prepared metadata transaction against exact visible IDs, then
+the data selection is recaptured. A selected L anchor changes only one
+cold batch and reuses that series; a selected R anchor changes one
+message range. A missing persisted anchor target uses the standalone
+view without rewriting its stored identity. The retained preparation
+revalidates the exact cut stamp as well as table/selection/active token.
+This does not change tool or generation authority.

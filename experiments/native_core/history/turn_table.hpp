@@ -275,6 +275,12 @@ struct TableSummaryIdentity {
   TableOutcome outcome;
   SummaryIdentity value;
 };
+struct ModelContinuityState {
+  TableOutcome outcome{};
+  SummaryIdentity identity{};
+  bool standalone = false;
+  std::string anchor;
+};
 struct TableColdPrepared {
   TableOutcome outcome;
   TableNumber ticket;
@@ -1184,6 +1190,10 @@ class TurnTable final {
     std::optional<std::pair<std::size_t, std::size_t>> first_model_history{};
     ir::MessageBatch placed_model_seed{};
     ir::BatchSeries placed_model_series{};
+    std::string placed_model_anchor;
+    std::string model_anchor;
+    std::optional<std::pair<std::size_t, std::size_t>> model_anchor_location{};
+    bool model_anchor_ambiguous = false;
     SummaryIdentity seed_identity{};
     bool seed_selected = false;
     ProjectionFacts control_facts;
@@ -1609,6 +1619,29 @@ public:
     // a table node. Re-read that exact record only, never the settled range.
     if(record->second->token != result.token) result = summary_in(*record->second);
     return {{}, std::move(result)};
+  }
+  [[nodiscard]] ModelContinuityState model_continuity_state(SubmissionPosition cut) const {
+    auto summary = summary_identity();
+    if(!summary.outcome) return {summary.outcome};
+    auto identity = std::move(summary.value);
+    if(identity.source_id.empty()) return {{}, std::move(identity)};
+    auto found = current_.index.find(identity.turn_id);
+    if(found == current_.index.end() || found->second->draft || found->second->turn.state == TurnState::active ||
+       identity.position >= found->second->turn.messages->size())
+      return {{TableCode::schema, "missing closed model continuity source"}};
+    auto const& record = *found->second;
+    auto const& seed = (*record.turn.messages)[identity.position];
+    if(seed.replay && seed.replay->payload.contains("_pal_compaction")) return {{}, std::move(identity), true};
+    if(cut.whole > current_.records.size()) return {{TableCode::invalid, "model continuity cut outside history"}};
+    auto included = prefix_contains_turn(identity.turn_id, cut);
+    if(!included.outcome) return {included.outcome};
+    if(included.seen) return {{}, std::move(identity), true};
+    std::string anchor;
+    if(auto found = record.turn.metadata.find("continuity_anchor"); found != record.turn.metadata.end() && !found->is_null()) {
+      if(!found->is_string()) return {{TableCode::unsupported, "noncanonical model continuity anchor"}};
+      anchor = found->get<std::string>();
+    }
+    return {{}, std::move(identity), false, std::move(anchor)};
   }
   [[nodiscard]] SummaryPresentation read_summary(std::string turn, std::string source, TableNumber expected) const {
     auto identity = summary_identity();
@@ -2439,14 +2472,20 @@ public:
     // same owner observation as the selected series.
     const bool inspect_control = input.empty();
     std::vector<TurnKey> control_keys;
-    if(inspect_control) control_keys.reserve(current_.records.size());
+    control_keys.reserve(current_.records.size());
     auto summary = summary_identity();
     if(!summary.outcome) return {summary.outcome};
     auto identity = std::move(summary.value);
     std::string seed_id = identity.source_id.empty() ? std::string{} : "continuity:" + identity.source_id;
     bool seed_duplicate = false, seed_selected = false;
     ir::MessageBatch seed_head;
-    std::optional<std::pair<std::size_t, std::size_t>> first_model_history;
+    std::optional<std::pair<std::size_t, std::size_t>> first_model_history, model_anchor_location;
+    std::string model_anchor;
+    bool model_anchor_ambiguous = false;
+    if(!identity.source_id.empty()) {
+      auto const& metadata = current_.index.find(identity.turn_id)->second->turn.metadata;
+      if(auto anchor = metadata.find("continuity_anchor"); anchor != metadata.end() && anchor->is_string()) model_anchor = anchor->get<std::string>();
+    }
     for(auto& record : current_.records) {
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
@@ -2473,6 +2512,12 @@ public:
         }
       seed_selected |= record.turn.id == identity.turn_id && record.token == identity.token;
       if(!seed_id.empty() && !seed_duplicate) seed_duplicate = std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
+      if(!model_anchor.empty())
+        for(std::size_t i = 0; i < batch.ids.size(); ++i)
+          if(batch.ids[i] == model_anchor) {
+            if(model_anchor_location) model_anchor_ambiguous = true;
+            else model_anchor_location = std::pair{selected_batches.size(), i};
+          }
       selected_batches.push_back(batch.messages);
       auto const& f = batch.facts;
       result.summary.image |= f.image;
@@ -2487,7 +2532,7 @@ public:
       // Retain only the indexed evidence used by checklist projection.
       // The actual message bodies stay in their existing immutable pins.
       if(scope == ProjectionScope::ordinary && !record.selected_raw.checklist->empty()) checklist_evidence.push_back(record.selected_raw);
-      if(inspect_control) control_keys.push_back({record.turn.id, record.token});
+      control_keys.push_back({record.turn.id, record.token});
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
     }
     auto sealed = ir::BatchSeries::seal(std::move(selected_batches));
@@ -2507,6 +2552,10 @@ public:
     cache.first_model_history = first_model_history;
     cache.placed_model_seed = {};
     cache.placed_model_series = {};
+    cache.placed_model_anchor.clear();
+    cache.model_anchor = std::move(model_anchor);
+    cache.model_anchor_location = model_anchor_location;
+    cache.model_anchor_ambiguous = model_anchor_ambiguous;
     cache.seed_identity = std::move(identity);
     cache.seed_selected = seed_selected;
     cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
@@ -2590,7 +2639,7 @@ public:
       projected.stable.append_leading(std::move(seed));
       return projected;
     }
-    if(!cache.placed_model_series || cache.placed_model_seed != seed) {
+    if(!cache.placed_model_series || cache.placed_model_seed != seed || !cache.placed_model_anchor.empty()) {
       if(cache.series.size() == std::numeric_limits<std::size_t>::max()) return {{TableCode::limit, "model continuity series extent overflow"}};
       auto location = cache.first_model_history.value_or(std::pair{cache.series.size(), std::size_t{0}});
       std::vector<ir::MessageBatch> batches;
@@ -2619,8 +2668,118 @@ public:
       if(!sealed) return {{TableCode::schema, "missing placed model continuity batch"}};
       cache.placed_model_seed = std::move(seed);
       cache.placed_model_series = std::move(*sealed);
+      cache.placed_model_anchor.clear();
     }
     if(!projected.stable.replace_series(cache.series, cache.placed_model_series)) return {{TableCode::stale, "model continuity series changed"}};
+    return projected;
+  }
+  // Exact legacy text attachment to a selected durable user. Unaffected
+  // L/R pins retain their ownership; only one wire message changes.
+  [[nodiscard]] TableModelProjection place_model_anchored_seed(TableModelProjection projected, ProjectionScope scope, std::string active_id, std::string anchor,
+                                                               ir::MessageBatch seed) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!projected.outcome) return projected;
+    auto& cache = selections_[projection_index(scope)];
+    if(projected.table != table_id_ || !projected.selection.value || projected.selection.value != cache.token || cache.epoch != settled_epoch_ ||
+       !cache.series || !projected.stable.matches_series(cache.series) || !projected.right)
+      return {{TableCode::stale, "anchored model selection changed"}};
+    auto summary = summary_identity();
+    if(!summary.outcome) return {summary.outcome};
+    auto const& identity = summary.value;
+    if(anchor.empty() || !seed || seed->size() != 1 || identity.source_id.empty() || seed->front().parts.size() != 1 ||
+       !std::holds_alternative<ir::Text>(seed->front().parts.front()) || seed->front().message_id != "continuity:" + identity.source_id)
+      return {{TableCode::invalid, "invalid anchored continuity seal"}};
+    if(!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id || cache.seed_identity.source_id != identity.source_id ||
+       cache.seed_identity.token != identity.token || cache.model_anchor != anchor)
+      return {{TableCode::stale, "anchored model source changed"}};
+    if(cache.seed_duplicate || cache.model_anchor_ambiguous) return {{TableCode::unsupported, "ambiguous settled model continuity"}};
+    std::optional<std::pair<std::size_t, ir::Region>> active_location;
+    std::size_t position = 0;
+    for(auto const& slice : projected.right->slices())
+      for(auto const& message : slice.messages()) {
+        if(message.message_id == seed->front().message_id) return {{TableCode::unsupported, "duplicate active model continuity"}};
+        if(message.message_id == anchor) {
+          if(active_location || cache.model_anchor_location) return {{TableCode::unsupported, "ambiguous active model anchor"}};
+          active_location = std::pair{position, message.prompt_region};
+        }
+        ++position;
+      }
+    if(!cache.model_anchor_location && !active_location) return place_model_standalone_seed(std::move(projected), scope, std::move(seed));
+
+    using Adjusted = std::variant<std::optional<ir::Message>, TableOutcome>;
+    auto attach = [&](TurnKey key, ir::Region region, bool active) -> Adjusted {
+      auto found = current_.index.find(key.id);
+      if(found == current_.index.end() || found->second->token != key.token || (found->second->turn.state == TurnState::active) != active)
+        return TableOutcome{TableCode::stale, "continuity anchor record changed"};
+      auto const& record = *found->second;
+      std::optional<ir::Message> raw;
+      for(std::size_t i = 0; i < visible_extent(record); ++i) {
+        auto const& message = visible_at(record, i);
+        if(message.message_id == anchor) {
+          if(raw) return TableOutcome{TableCode::unsupported, "ambiguous raw model anchor"};
+          raw = message;
+        }
+      }
+      if(!raw || raw->role != ir::Role::user || raw->replay || raw->semantic_kind == "pal_prompt_context" || raw->semantic_kind == "runtime_context_summary")
+        return TableOutcome{TableCode::unsupported, "model continuity requires a durable user anchor"};
+      auto* prior = std::get_if<std::string>(&raw->owner.conversation.continuity_id);
+      if(prior && *prior == identity.source_id) return std::optional<ir::Message>{};
+      if(raw->owner.conversation.continuity_id.index() != 0) return TableOutcome{TableCode::unsupported, "foreign model continuity anchor"};
+      raw->parts.insert(raw->parts.begin(), seed->front().parts.front());
+      raw->owner.conversation.continuity_id = identity.source_id;
+      raw->owner.legacy_continuity_record.reset();
+      raw->controls.cache_boundary = ir::CacheBoundary::continuity_start;
+      ProjectionFacts facts;
+      auto wire = wire_projection(*raw, region, facts, active, artifact_projection_);
+      if(auto* error = std::get_if<TableOutcome>(&wire)) return *error;
+      return std::optional<ir::Message>{std::get<ir::Message>(std::move(wire))};
+    };
+    if(cache.model_anchor_location) {
+      auto [batch_index, within] = *cache.model_anchor_location;
+      if(batch_index >= cache.series.size() || batch_index >= cache.control_keys.size() || within >= cache.series.local(batch_index)->size())
+        return {{TableCode::schema, "invalid selected model anchor coordinate"}};
+      if(!cache.placed_model_series || cache.placed_model_seed != seed || cache.placed_model_anchor != anchor) {
+        auto adjusted = attach(cache.control_keys[batch_index], ir::Region::settled_history, false);
+        if(auto* error = std::get_if<TableOutcome>(&adjusted)) return {*error};
+        auto message = std::get<std::optional<ir::Message>>(std::move(adjusted));
+        if(!message) return projected;
+        auto original = cache.series.local(batch_index);
+        std::vector<ir::Message> messages;
+        messages.reserve(original->size());
+        for(std::size_t i = 0; i < original->size(); ++i) messages.push_back(i == within ? std::move(*message) : (*original)[i]);
+        auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+        auto changed = std::get<ir::MessageBatch>(std::move(sealed));
+        std::vector<ir::MessageBatch> batches;
+        batches.reserve(cache.series.size());
+        for(std::size_t i = 0; i < cache.series.size(); ++i) batches.push_back(i == batch_index ? changed : cache.series.local(i));
+        auto series = ir::BatchSeries::seal(std::move(batches));
+        if(!series) return {{TableCode::schema, "missing anchored model series"}};
+        cache.placed_model_seed = std::move(seed);
+        cache.placed_model_anchor = std::move(anchor);
+        cache.placed_model_series = std::move(*series);
+      }
+      if(!projected.stable.replace_series(cache.series, cache.placed_model_series)) return {{TableCode::stale, "anchored model series changed"}};
+      return projected;
+    }
+    auto [at, region] = *active_location;
+    if(at >= projected.right->count) return {{TableCode::schema, "invalid active model anchor coordinate"}};
+    auto adjusted = attach({std::move(active_id), projected.active.value}, region, true);
+    if(auto* error = std::get_if<TableOutcome>(&adjusted)) return {*error};
+    auto message = std::get<std::optional<ir::Message>>(std::move(adjusted));
+    if(!message) return projected;
+    auto sealed = ir::NativeValues::seal_messages({std::move(*message)});
+    if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+    std::vector<ir::InputRange> ranges;
+    if(at) ranges.push_back({projected.right.pin(), 0, at, {}});
+    ranges.push_back({std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, {}});
+    auto remaining = projected.right->count - at - 1;
+    if(remaining) ranges.push_back({projected.right.pin(), at + 1, remaining, {}});
+    auto composed = ir::NativeValues::compose_input(std::move(ranges));
+    if(auto* error = std::get_if<ir::Error>(&composed)) return {table_error(*error)};
+    auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(composed)));
+    if(auto* error = std::get_if<ir::Error>(&active)) return {table_error(*error)};
+    projected.right = std::get<ir::ActiveInput>(std::move(active));
     return projected;
   }
   [[nodiscard]] TableOutcome validate_model_projection(std::uint64_t table, TableNumber selection, std::string const& input, std::string const& id,
@@ -4985,6 +5144,10 @@ public:
         selection.first_model_history.reset();
         selection.placed_model_seed = {};
         selection.placed_model_series = {};
+        selection.placed_model_anchor.clear();
+        selection.model_anchor.clear();
+        selection.model_anchor_location.reset();
+        selection.model_anchor_ambiguous = false;
         selection.seed_identity = {};
         selection.seed_selected = false;
         selection.control_facts = {};

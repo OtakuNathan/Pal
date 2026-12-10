@@ -171,7 +171,7 @@ pr::ModelPreparationInput request(std::string id, h::TableNumber token, std::uin
 }
 pr::ModelProjection capture(e::OwnerCell<b::ColdMemory>& memory, std::string id, h::TableNumber token, std::uint64_t generation) {
   return take<pr::ModelProjection>(
-      memory.write([&](b::ColdMemory& state) { return pr::ModelProjection::capture(*state.records, request(id, token, generation)); }));
+      memory.write([&](b::ColdMemory& state) { return pr::ModelProjection::capture(*state.records, *state.cut, request(id, token, generation)); }));
 }
 void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMemory>& memory, m::MountInput config, std::string id, std::string question,
           bool stream, bool interject) {
@@ -190,7 +190,7 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   check(!projected.reused_settled());
   auto warm = capture(memory, id, token, gen);
   h::TurnTable foreign;
-  check(warm.current(foreign).code == h::TableCode::stale);
+  check(memory.write([&](b::ColdMemory& state) { return warm.current(foreign, *state.cut); }).code == h::TableCode::stale);
   check(warm.reused_settled() && warm.layout().leading.same_seals(projected.layout().leading) && warm.layout().active_input == projected.layout().active_input);
   // Selecting a different history view supersedes the projection even
   // when this active record and its semantic messages are unchanged.
@@ -199,7 +199,7 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
     check(bool(another.outcome));
     return true;
   });
-  check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records); }).code == h::TableCode::stale);
+  check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records, *state.cut); }).code == h::TableCode::stale);
   projected = capture(memory, id, token, gen);
   check(!projected.reused_settled());
   auto prepared = consumer.call<m::HostCataloguePrepared>(host, projected.preparation());
@@ -215,8 +215,8 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
       check(appended.changed && bool(appended.outcome) && bool(state.records->publish(appended.ticket)));
       return appended.token;
     });
-    check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records); }).code == h::TableCode::stale);
-    auto not_opened = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(prepared), config, 3000, stream); });
+    check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records, *state.cut); }).code == h::TableCode::stale);
+    auto not_opened = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), config, 3000, stream); });
     check(std::get<h::TableOutcome>(not_opened).code == h::TableCode::stale);
     auto revised = capture(memory, id, token, gen);
     check(revised.reused_settled() && revised.layout().leading.same_seals(projected.layout().leading) &&
@@ -227,15 +227,17 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   }
   auto stale_catalogue = prepared;
   stale_catalogue.admission.code = m::HostCatalogCode::stale;
-  auto model_refusal = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(stale_catalogue), config, 3000, stream); });
+  auto model_refusal =
+      memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(stale_catalogue), config, 3000, stream); });
   check(std::get<m::HostCataloguePrepared>(model_refusal).admission.code == m::HostCatalogCode::stale);
   // The model receipt's exact active pin cannot be replaced by another
   // measurement, even if its catalogue and output policy are equal.
   auto unrelated = prepared;
   unrelated.prepared->input->active_input = {};
-  auto refused = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(unrelated), config, 3000, stream); });
+  auto refused = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(unrelated), config, 3000, stream); });
   check(std::get<m::Failure>(refused).extent == m::Extent::not_submitted);
-  auto binding = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(prepared), std::move(config), 3000, stream); });
+  auto binding =
+      memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), std::move(config), 3000, stream); });
   auto result = consumer.call<m::HostGenerateResult>(host, m::RetainedGenerate{take<m::GenerateOpening>(std::move(binding)), id + "-assistant", stream});
   if(auto* failure = std::get_if<m::Failure>(&result)) std::cerr << failure->diagnostic << '\n';
   auto opened = take<m::HostOpened>(std::move(result));
@@ -260,12 +262,12 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   // Only an actual terminal ordinary-text receipt is published. No tool,
   // continuation, or automatic retry path is part of this fixture.
   memory.write([&](b::ColdMemory& state) {
-    check(bool(projected.current(*state.records)));
+    check(bool(projected.current(*state.records, *state.cut)));
     auto accepted = state.records->stream_response(id, std::move(answer), false, "2026-12-07T00:00:01+00:00");
     check(bool(accepted.outcome));
     auto closed = state.records->prepare_record_action(id, h::CloseAction{h::CloseKind::settle}, false);
     check(closed.changed && bool(closed.outcome) && bool(state.records->publish(closed.ticket)));
-    check(projected.current(*state.records).code == h::TableCode::stale);
+    check(projected.current(*state.records, *state.cut).code == h::TableCode::stale);
     return true;
   });
   check(bool(host.shutdown()));
@@ -486,6 +488,7 @@ void switch_continuity_only(bool borrowed = false) {
 void ordinary_continuity_only() {
   for(int shape = 0; shape < 4; ++shape) {
     h::TurnTable table;
+    h::CutAuthority cut(h::OwnerStamp{"ordinary-private", "ordinary-cut", 1, 0, 0, 0});
     auto text = [](std::string id, ir::Role role, std::string body, std::string kind = {}) {
       ir::Message value;
       value.message_id = std::move(id);
@@ -514,7 +517,9 @@ void ordinary_continuity_only() {
     if(shape == 2) active.push_back(text("another-header", ir::Role::developer, "another instruction"));
     if(shape != 2) active.push_back(text("active", ir::Role::user, "current question"));
     auto token = h::TableNumber{append(row("active-turn", "active", active))};
-    auto capture = [&](h::TableNumber revision) { return take<pr::ModelProjection>(pr::ModelProjection::capture(table, request("active-turn", revision, 1))); };
+    auto capture = [&](h::TableNumber revision) {
+      return take<pr::ModelProjection>(pr::ModelProjection::capture(table, cut, request("active-turn", revision, 1)));
+    };
     auto before = capture(token).preparation().budget.request;
     auto again = capture(token).preparation().budget.request;
     check(before.stable.same_seals(again.stable));
@@ -547,11 +552,101 @@ void ordinary_continuity_only() {
     active.push_back(text("continuity:seed", ir::Role::user, "duplicate"));
     changed = table.prepare(h::TableChange::replace, {{row("active-turn", "active", active, 2)}});
     check(bool(changed.outcome) && bool(table.publish(changed.ticket)));
-    auto invalid = pr::ModelProjection::capture(table, request("active-turn", {changed.tokens.front()}, 1));
+    auto invalid = pr::ModelProjection::capture(table, cut, request("active-turn", {changed.tokens.front()}, 1));
     check(std::holds_alternative<h::TableOutcome>(invalid) && std::get<h::TableOutcome>(invalid).code == h::TableCode::unsupported);
   }
 }
+void legacy_model_continuity_only() {
+  for(int mode = 0; mode < 5; ++mode) {
+    h::TurnTable table;
+    h::CutAuthority cut(h::OwnerStamp{"legacy-private", "legacy-cut", 0, 0, 0, 0});
+    auto message = [](std::string id, ir::Role role, std::string text, std::string kind = {}) {
+      ir::Message m;
+      m.message_id = std::move(id);
+      m.role = role;
+      m.semantic_kind = std::move(kind);
+      m.parts.emplace_back(ir::Text{std::move(text)});
+      return m;
+    };
+    auto row = [](std::string id, std::string phase, std::vector<ir::Message> messages, ir::Json metadata = ir::Json::object(), std::uint64_t revision = 0) {
+      ir::Json values = ir::Json::array();
+      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(m)));
+      return ir::Json{
+          {"turn_id", std::move(id)}, {"state", std::move(phase)}, {"revision", revision}, {"metadata", std::move(metadata)}, {"messages", std::move(values)}}
+          .dump();
+    };
+    auto append = [&](std::string value) {
+      auto item = table.prepare(h::TableChange::append, {{std::move(value)}});
+      check(bool(item.outcome) && bool(table.publish(item.ticket)));
+      return h::TableNumber{item.tokens.front()};
+    };
+    const bool prebound = mode == 2 || mode == 3;
+    bool closed_user = mode == 0 || mode == 2;
+    const std::string expected_anchor = mode == 0 ? "closed-user" : mode == 3 ? "missing" : mode == 4 ? "continuity:seed" : "active-user";
+    auto seed = message("seed", ir::Role::assistant, "legacy summary", "runtime_context_summary");
+    append(row("summary", "settled", {seed}, prebound ? ir::Json{{"continuity_anchor", expected_anchor}} : ir::Json::object()));
+    std::vector<ir::Message> closed{message("header", ir::Role::developer, "old header")};
+    if(closed_user) closed.push_back(message("closed-user", ir::Role::user, "old question"));
+    append(row("closed", "settled", std::move(closed)));
+    std::vector<ir::Message> active{message("active-header", ir::Role::developer, "active header")};
+    if(mode != 4) active.push_back(message("active-user", ir::Role::user, "current question"));
+    auto active_token = append(row("active", "active", active));
+    auto before = table.summary_identity().value;
+    auto capture = [&](h::TableNumber token) { return take<pr::ModelProjection>(pr::ModelProjection::capture(table, cut, request("active", token, 1))); };
+    auto first = capture(active_token);
+    auto wire = first.preparation().budget.request;
+    auto after = table.summary_identity().value;
+    check(after.source_id == "seed" && (prebound ? after.token == before.token : after.token != before.token));
+    auto stored = ir::Json::parse(table.read("summary", {after.token}).payload, nullptr, false);
+    check(stored["metadata"]["continuity_anchor"] == expected_anchor && stored["revision"] == (prebound ? 0 : 1));
+    auto observe = [&](m::budget::Input input) {
+      std::vector<std::pair<std::string, std::vector<std::string>>> rows;
+      auto collect = [&](auto value) {
+        std::vector<std::string> parts;
+        for(auto const& part : value.parts) parts.push_back(std::get<ir::Text>(part).text);
+        rows.emplace_back(std::string(value.message_id), std::move(parts));
+      };
+      for(std::size_t i = 0; i < input.stable.size(); ++i)
+        for(auto const& value : *input.stable[i]) collect(value);
+      for(auto const& slice : input.active_input->slices())
+        for(auto const& value : slice.messages()) collect(value);
+      return rows;
+    };
+    auto rows = observe(wire);
+    std::vector<std::string> ids;
+    for(auto const& r : rows) ids.push_back(r.first);
+    if(mode == 0) check(ids == std::vector<std::string>{"header", "closed-user", "active-header", "active-user"});
+    else if(mode == 1) check(ids == std::vector<std::string>{"header", "active-header", "active-user"});
+    else if(mode == 2) check(ids == std::vector<std::string>{"header", "closed-user", "active-header", "active-user"});
+    else if(mode == 3) check(ids == std::vector<std::string>{"header", "active-header", "continuity:seed", "active-user"});
+    else check(ids == std::vector<std::string>{"header", "active-header", "continuity:seed"});
+    auto identity = mode >= 3 ? "continuity:seed" : expected_anchor;
+    std::size_t hits = 0;
+    for(auto const& r : rows)
+      if(r.first == identity) {
+        ++hits;
+        check(r.second.front() == h::continuity_reference_text("legacy summary"));
+        check(r.second.size() == (mode >= 3 ? 1u : 2u));
+      }
+    check(hits == 1);
+    auto repeated = capture(active_token).preparation().budget.request;
+    check(wire.stable.same_seals(repeated.stable) && observe(repeated) == rows && table.summary_identity().value.token == after.token);
+    // A changed cut invalidates the exact retained data observation.
+    h::CutAuthority changed(h::OwnerStamp{"legacy-private", "legacy-cut", 1, 0, 1, 0});
+    check(first.current(table, changed).code == h::TableCode::stale);
+    active.push_back(message("followup", ir::Role::user, "new input"));
+    auto pending = table.prepare(h::TableChange::replace, {{row("active", "active", active, ir::Json::object(), 1)}});
+    check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+    auto fresh = capture({pending.tokens.front()}).preparation().budget.request;
+    rows.emplace_back("followup", std::vector<std::string>{"new input"});
+    check(wire.stable.same_seals(fresh.stable) && observe(fresh) == rows && table.summary_identity().value.token == after.token);
+  }
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--legacy-model-continuity") {
+    legacy_model_continuity_only();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--ordinary-continuity") {
     ordinary_continuity_only();
     return 0;
