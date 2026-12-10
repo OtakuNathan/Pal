@@ -41,6 +41,9 @@ from pal.bunshin.ipc import (
 from pal.bunshin.harnesses import builtin_harness_generation
 from pal.bunshin.web_broker import web_result_to_payload
 from pal.bunshin.contracts import AggregateType
+from pal.bunshin.memory_source import (
+    MemoryProposalSourceGuard, NativeMemoryProposalSourceGuard, PortableMemoryProposalSourceGuard,
+)
 from pal.bunshin.coroutine_runtime import CoroutineRunSemaphore
 from pal.bunshin.dag_scheduling import NodeScheduler
 from pal.bunshin.effect_dispatcher import WorkflowEffectDispatcher
@@ -77,6 +80,7 @@ class BunshinManager:
     catalog_bootstrap: dict[str, Any] = field(init=False, default_factory=dict)
     events: BunshinEventDelivery = field(init=False)
     workflow_service: BunshinWorkflowService = field(init=False)
+    memory_source_guard: MemoryProposalSourceGuard = field(init=False, repr=False)
     capacity_pool: CoroutineRunSemaphore = field(init=False)
     workflow_outbox: WorkflowEffectDispatcher = field(init=False)
     semantic_orchestrator: SemanticOrchestrator = field(init=False)
@@ -106,10 +110,13 @@ class BunshinManager:
             self.runtime_db_path = Path(self.runtime_db_path)
         from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
         checkpoint_opener: RoleCheckpointOpener = PortableRoleCheckpointOpener()
+        native_source_guard: NativeMemoryProposalSourceGuard | None = None
         if self.native_model_service:
             from pal.core.native_backend import load_native_extension
             from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
-            checkpoint_opener = NativeRoleCheckpointOpener(load_native_extension())
+            extension = load_native_extension()
+            checkpoint_opener = NativeRoleCheckpointOpener(extension)
+            native_source_guard = NativeMemoryProposalSourceGuard(extension, self.runtime_root, self.logger)
         self.run_ledger = RunLedger(self.runs)
         self.llm_proxy = LLMProxy(self.runtime_root)
         self.catalog = BunshinCatalogService(Path(self.runtime_root))
@@ -118,6 +125,8 @@ class BunshinManager:
         configured = config.get("max_parallel_llm_nodes", config.get("max_parallel_modules", _DEFAULT_MAX_PARALLEL_NODES))
         self.max_parallel_modules = max(1, int(self.max_parallel_modules or configured or _DEFAULT_MAX_PARALLEL_NODES))
         self.workflow_service = BunshinWorkflowService(Path(self.runtime_root), checkpoint_opener=checkpoint_opener)
+        self.memory_source_guard = (native_source_guard if native_source_guard is not None
+                                    else PortableMemoryProposalSourceGuard(self.workflow_service.repository.snapshots))
         try:
             self.workflow_service.repository.role_maintenance.reconcile_terminal_role_runtime()
             self.workflow_service.repository.role_maintenance.reconcile_role_session_checkpoints()
@@ -793,27 +802,8 @@ class BunshinManager:
         else:
             self.events.queue_event(item)
 
-    def _validate_memory_proposal_source(self, source):
-        dependency = source.get("source_dependencies")
-        if not isinstance(dependency, dict):
-            return False
-        repository = self.workflow_service.repository
-        workflow = repository.snapshots.read_snapshot(AggregateType.WORKFLOW, str(source.get("workflow_id") or ""))
-        if workflow is None or str(workflow.payload.get("task_id") or "") != str(source.get("task_id") or ""):
-            return False
-        epoch_id = str(dependency.get("epoch_id") or "")
-        if epoch_id and str(workflow.payload.get("execution_epoch_id") or "") != epoch_id:
-            return False
-        node_id = str(dependency.get("node_run_id") or "")
-        if node_id:
-            node = repository.snapshots.read_snapshot(AggregateType.DAG_NODE_RUN, node_id)
-            if node is None or node.workflow_id != workflow.aggregate_id or node.state in {"STALE", "SUPERSEDED", "CANCELLED"}:
-                return False
-            if epoch_id and str(node.payload.get("epoch_id") or "") != epoch_id:
-                return False
-            if dependency.get("requires_accepted") and node.state != "ACCEPTED":
-                return False
-        return True
+    def _validate_memory_proposal_source(self, source: Mapping[str, Any]) -> bool:
+        return self.memory_source_guard.validate(source)
 
     def _queue_task_delivery_event(
         self,

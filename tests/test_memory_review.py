@@ -451,7 +451,8 @@ def test_manager_rejects_stale_or_superseded_proposal_sources():
     repository = SimpleNamespace(snapshots=SimpleNamespace(
         read_snapshot=lambda kind, identity: workflow if kind == AggregateType.WORKFLOW else node,
     ))
-    manager = SimpleNamespace(workflow_service=SimpleNamespace(repository=repository))
+    from pal.bunshin.memory_source import PortableMemoryProposalSourceGuard
+    manager = SimpleNamespace(memory_source_guard=PortableMemoryProposalSourceGuard(repository.snapshots))
     source = {"task_id": "task", "workflow_id": "workflow",
               "source_dependencies": {"epoch_id": "epoch", "node_run_id": "node", "requires_accepted": True}}
     assert BunshinManager._validate_memory_proposal_source(manager, source)

@@ -16657,3 +16657,51 @@ This removes the selected Manager opening path's redundant Python
 domain validation, not its entire repository or execution owner.
 Source gate still refuses 18 legacy sites. No activation, push or
 production traffic.
+
+### Selected Native Manager Memory proposal source observer
+
+The actual selected Manager now binds the versioned source-verification
+contract before catalog/bootstrap, alongside the checkpoint reader. The
+existing producer-verification RPC goes to this owner without reopening
+the portable repository snapshot reader or choosing per-operation
+compatibility. The explicit portable Manager retains its previous
+predicate in a separate guard.
+
+The Native owner observes exact workflow/task, optional epoch/node and
+accepted-node facts from the fixed local schema-32 aggregate snapshot
+store. Both observations are made within the same read-only SQLite
+transaction. Unknown unrelated JSON members are opaque; only canonical
+typed source fields participate. Noncanonical identifiers, missing or
+malformed rows, stale/superseded/cancelled nodes, task/workflow/epoch
+mismatches and unaccepted required nodes fail closed. The existing
+archive-cutover marker, schema roster and exact physical directory/file
+identity are checked before and after the observation. Missing storage
+is not provisioned; a busy snapshot returns typed storage refusal
+without retry. The cold root is bound once; no source-provided path or
+execution operation is admitted. The RPC preserves its boolean result
+and the facade logs typed storage/contract failure evidence without
+private source contents.
+
+Actual selected Manager RPC fixtures forbid the old Python snapshot
+reader and verify changed committed state. Independent legacy canonical
+source parity uses a separately backed-up private store. Additional
+fixtures cover exact typed refusal, malformed input/row, missing store,
+substituted symlink, pending and dangling cutover marker, unsupported
+or ambiguous schema, busy rollback-journal storage and concurrent WAL
+commits in which neither committed pair can validly authorize a source.
+This is a read-only point-in-time observation, not commit authorization,
+a change to role execution, or a replacement of the common resident's
+unbound-producer refusal.
+
+Checked direct no-exceptions and full Portal Release builds passed.
+The final 28 dedicated source cases, 83 combined Native source/checkpoint
+cases, 106 related Memory-review/checkpoint cases (one intentionally
+portable-only skip of a Native assertion), 22 import/ownership/port
+checks and direct CTest passed. The new source contract participates
+in domain mypy, now 133 files. Five actual standalone Memcheck processes
+(valid, mismatch, missing node, pending cutover, malformed row) show
+zero definite/indirect/possible loss, zero errors and only three standard
+FDs. No new lifecycle machine was introduced; formal inventory passed.
+Evidence: build/native-resident-cutover-direct/role-memory-source-evidence/.
+Source gate still refuses 18 legacy sites. No activation, push or
+external traffic.

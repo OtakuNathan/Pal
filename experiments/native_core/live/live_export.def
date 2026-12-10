@@ -881,6 +881,13 @@ BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, RoleMemorySourceValidation)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_memory_source::Receipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleCheckpointAuthentication)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(authenticate)

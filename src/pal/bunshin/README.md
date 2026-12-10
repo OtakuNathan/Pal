@@ -534,3 +534,26 @@ to role scheduling, execution, replay authorization or sandbox
 permissions. Worker sealing and the explicitly portable Manager
 retain their existing implementation; native admission failure never
 falls back to it.
+
+
+### Native Manager Memory proposal source observation
+
+The selected Manager also binds the native source validator before
+catalog/bootstrap work, without a per-operation portable fallback.
+The source is limited to the existing workflow/task, optional epoch
+and node identities and the accepted-node predicate. The C++ owner
+observes the current canonical schema-32 Bunshin aggregate snapshots
+in a single read-only SQLite transaction; it refuses missing or
+malformed rows, stale/superseded/cancelled nodes, mismatched ownership,
+epoch or task, and unconfirmed storage. The existing archive-cutover
+marker and physical data/database identity are checked before and
+after the observation. The owner never creates a schema, opens a
+source-provided path, writes a row or replays a request. Opaque
+unrelated JSON values do not participate in its decision.
+
+The explicit portable Manager retains its existing predicate. The
+human Memory-review producer-verification RPC continues to return
+its existing boolean; native storage and contract failures retain
+typed diagnostic evidence. This is an observation of one committed
+snapshot, not a new commit/approval authorization or a change to
+the common resident's unbound-source refusal.
