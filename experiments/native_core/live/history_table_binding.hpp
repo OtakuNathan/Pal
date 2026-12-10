@@ -98,9 +98,11 @@ using ::pal::native_v1::history::read_diagnostic_right;
 struct HistorySelectionIdentity {
   ::pal::native_v1::history::TableSelection selection;
   ::pal::native_v1::history::TableSummaryIdentity identity;
+  std::optional<::pal::native_v1::history::SelectedSeedFacts> seed_facts;
   explicit HistorySelectionIdentity(::pal::native_v1::history::TableOutcome failure) : selection{failure}, identity{std::move(failure)} {}
-  HistorySelectionIdentity(::pal::native_v1::history::TableSelection result, ::pal::native_v1::history::TableSummaryIdentity summary)
-      : selection(std::move(result)), identity(std::move(summary)) {}
+  HistorySelectionIdentity(::pal::native_v1::history::TableSelection result, ::pal::native_v1::history::TableSummaryIdentity summary,
+                           std::optional<::pal::native_v1::history::SelectedSeedFacts> facts)
+      : selection(std::move(result)), identity(std::move(summary)), seed_facts(std::move(facts)) {}
 };
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
@@ -219,6 +221,13 @@ public:
     if(cached) return std::move(*cached);
     return write_owner([&id, token, &head](Table& table) {
       return table.project_request_seed(id, token, head, [](auto const& seed) {
+        return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
+      });
+    });
+  }
+  auto project_selected_request_seed(::pal::native_v1::history::SelectedSeedRequest input) {
+    return write_owner([input = std::move(input)](Table& table) mutable {
+      return table.project_selected_request_seed(std::move(input), [](auto const& seed) {
         return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
       });
     });
@@ -348,12 +357,13 @@ public:
     auto cached = table_.read([&input, known, scope](Table const& table) -> std::optional<HistorySelectionIdentity> {
       auto selection = table.cached_selection(input, known, scope);
       if(!selection) return {};
-      return HistorySelectionIdentity{std::move(*selection), table.summary_identity()};
+      return HistorySelectionIdentity{std::move(*selection), table.summary_identity(), {}};
     });
     if(cached) return std::move(*cached);
     return write_owner([&input, scope](Table& table) {
       auto selection = table.select_history(input, scope);
-      return HistorySelectionIdentity{std::move(selection), table.summary_identity()};
+      auto facts = table.selected_seed_facts(selection.token, scope);
+      return HistorySelectionIdentity{std::move(selection), table.summary_identity(), std::move(facts)};
     });
   }
   auto control_selection(TableNumber token) const {

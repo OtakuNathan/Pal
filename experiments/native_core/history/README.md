@@ -798,3 +798,20 @@ operation; explicitly portable histories use the comparison oracle.
 The passive contract binds the planner at composition
 (`HISTORY_WARM_SUFFIX_ENABLED=2`); it does not inspect model or tool
 metadata for request admission.
+
+### Detached selected continuity seed
+
+The coherent settled selection receipt (identity version 2) includes
+an opaque native selected-seed facts pin on a cold selection. It binds
+the table, summary record identity, selection membership, duplicate
+identity evidence and the first visible immutable batch. A warm
+unchanged receipt omits the pin; the facade retains the previous one.
+A different input-specific selection cannot revoke these detached data
+facts. Seed projection revalidates the current summary identity and
+cut, checks only the independently pinned active R and authored
+boundary fragments, and returns one exact raw/wire seed pair. A replaced
+summary refuses new projection with stale evidence; an already returned
+raw pin remains readable. The ordinary public summary presentation
+contract is unchanged; only explicit compatibility reads decode the
+returned seed body. The default passive contract requires
+`HISTORY_SELECTED_SEED_ENABLED=1` and identity contract version 2.

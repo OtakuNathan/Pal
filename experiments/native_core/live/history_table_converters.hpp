@@ -229,6 +229,55 @@ template <> struct py_backend::converter<::pal::native_v1::history::ProjectionHe
     return {};
   }
 };
+namespace selected_seed_py_detail {
+using Facts = ::pal::native_v1::history::SelectedSeedFacts;
+inline constexpr char name[] = "pal.native.selected_seed_facts.v1";
+inline void destroy(PyObject* capsule) noexcept {
+  auto* value = static_cast<Facts*>(PyCapsule_GetPointer(capsule, name));
+  delete value;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::SelectedSeedFacts> {
+  using Facts = ::pal::native_v1::history::SelectedSeedFacts;
+  static optional<Facts> from(context_t&, PyObject* value) {
+    if(!PyCapsule_IsValid(value, selected_seed_py_detail::name)) return {};
+    return *static_cast<Facts const*>(PyCapsule_GetPointer(value, selected_seed_py_detail::name));
+  }
+  static PyObject* to(context_t&, Facts value) {
+    auto owned = std::unique_ptr<Facts>(new(std::nothrow) Facts(std::move(value)));
+    if(!owned) return PyErr_NoMemory();
+    auto* capsule = PyCapsule_New(owned.get(), selected_seed_py_detail::name, selected_seed_py_detail::destroy);
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::SelectedSeedRequest> {
+  using Input = ::pal::native_v1::history::SelectedSeedRequest;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    auto invalid = [] {
+      Input bad;
+      bad.valid = false;
+      return bad;
+    };
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 6) return invalid();
+    auto facts = converter<::pal::native_v1::history::SelectedSeedFacts>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto whole = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto intra = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    auto* active = PyTuple_GET_ITEM(value, 4);
+    auto* tail = PyTuple_GET_ITEM(value, 5);
+    if(!facts || !source || !whole || !intra || !PyBool_Check(tail) || *whole > std::numeric_limits<std::size_t>::max() ||
+       *intra > std::numeric_limits<std::size_t>::max())
+      return invalid();
+    Input input{true, std::move(*facts), std::move(*source), {static_cast<std::size_t>(*whole), static_cast<std::size_t>(*intra)}, {}, tail == Py_True};
+    if(active != Py_None) {
+      auto pin = converter<::pal::native_v1::history::ProjectionHead>::from(ctx, active);
+      if(!pin) return invalid();
+      input.active = std::move(*pin);
+    }
+    return input;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableSeedProjection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSeedProjection const& value) {
     py_backend::object_ref wire(table_py_detail::projection(ctx, value.wire, true), py_backend::ref_policy::owned);
@@ -1382,8 +1431,12 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSummary
 template <> struct py_backend::converter<pal_live::HistorySelectionIdentity> {
   static PyObject* to(context_t& ctx, pal_live::HistorySelectionIdentity value) {
     using namespace ::pal::native_v1::history;
-    return history_py_detail::checked(
-        Py_BuildValue("(NN)", converter<TableSelection>::to(ctx, value.selection), converter<TableSummaryIdentity>::to(ctx, std::move(value.identity))));
+    py_backend::object_ref selection(converter<TableSelection>::to(ctx, value.selection), py_backend::ref_policy::owned);
+    py_backend::object_ref identity(converter<TableSummaryIdentity>::to(ctx, std::move(value.identity)), py_backend::ref_policy::owned);
+    py_backend::object_ref facts(value.seed_facts ? converter<SelectedSeedFacts>::to(ctx, std::move(*value.seed_facts)) : Py_NewRef(Py_None),
+                                 py_backend::ref_policy::owned);
+    if(!selection.get() || !identity.get() || !facts.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(NNN)", selection.release(), identity.release(), facts.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::SummaryPresentation> {

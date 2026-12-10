@@ -83,7 +83,7 @@ class StandaloneRequestSeedOwner(ABC):
     @abstractmethod
     def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
                                 stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
-                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None: ...
+                                ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None: ...
 
 
 class OpeningPublishedError(RuntimeError):

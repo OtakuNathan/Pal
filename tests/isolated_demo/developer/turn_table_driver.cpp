@@ -1335,6 +1335,48 @@ void fixed_preamble_refuses_owner_annotations() {
   system.owner.context.fields.push_back({ir::ContextField::authored, true});
   check(validate_fixed_preamble_commit(stamp, make(system)).code == TableCode::schema);
 }
+void selected_seed_contract() {
+  auto summary_row = [](std::uint64_t revision, std::string body) {
+    auto row = ir::Json::parse(turn("seed-turn", "settled", revision), nullptr, false);
+    row["messages"].push_back(ir::Json::parse(fragment("seed", std::move(body)), nullptr, false));
+    row["messages"][0]["semantic_kind"] = "runtime_context_summary";
+    return row.dump();
+  };
+  TurnTable table;
+  auto pending = table.prepare(TableChange::append, {{summary_row(0, "original")}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  pending = table.prepare(TableChange::append, {{turn("later", "settled", 0, "later")}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  auto selected = table.select_history("");
+  check(bool(selected.outcome));
+  auto facts = table.selected_seed_facts(selected.token, ProjectionScope::ordinary);
+  check(facts && facts->selected && !facts->duplicate && facts->head);
+  auto project = [](auto const& seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
+  auto query = [&](SubmissionPosition cut, std::optional<ProjectionHead> active = {}) {
+    return table.project_selected_request_seed({true, *facts, "seed", cut, std::move(active), false}, project);
+  };
+  check(query({0, 0}).wire.outcome.code == TableCode::unsupported);
+  auto issued = query({2, 0});
+  check(bool(issued.wire.outcome) && issued.wire.ids == std::vector<std::string>{"continuity:seed"} && issued.raw);
+  auto original = ir::encode_message(issued.raw->front());
+  check(std::holds_alternative<ir::Json>(original));
+  auto other = table.select_history("other");
+  check(bool(other.outcome) && other.token.value != selected.token.value);
+  check(bool(query({2, 0}).wire.outcome));
+  TurnTable foreign;
+  check(foreign.project_selected_request_seed({true, *facts, "seed", {2, 0}, {}, false}, project).wire.outcome.code == TableCode::invalid);
+  ir::Message duplicate;
+  duplicate.role = ir::Role::user;
+  duplicate.message_id = "continuity:seed";
+  duplicate.parts.emplace_back(ir::Text{"duplicate"});
+  auto active = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(duplicate)}));
+  check(query({2, 0}, ProjectionHead(active)).wire.outcome.code == TableCode::unsupported);
+  pending = table.prepare(TableChange::replace, {{summary_row(1, "changed")}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  check(query({2, 0}).wire.outcome.code == TableCode::stale);
+  auto retained = ir::encode_message(issued.raw->front());
+  check(std::holds_alternative<ir::Json>(retained) && std::get<ir::Json>(retained) == std::get<ir::Json>(original));
+}
 void summary_index_publication_contract() {
   auto summary_turn = [](std::string id, std::string source, std::string body, std::uint64_t revision = 0) {
     auto row = ir::Json::parse(turn(std::move(id), "settled", revision), nullptr, false);
@@ -1818,6 +1860,8 @@ void conversation_stamps_owned() {
 int main(int argc, char** argv) {
   warm_coverage_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--warm-coverage") return 0;
+  selected_seed_contract();
+  if(argc == 2 && std::string_view(argv[1]) == "--selected-seed") return 0;
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
   conversation_stamps_owned();
 #endif

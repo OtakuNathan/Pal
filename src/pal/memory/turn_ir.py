@@ -382,6 +382,15 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
         return self._records.project_request_seed(turn_id, source, head)
 
+    @property
+    def supports_selected_seed(self) -> bool:
+        return self._records.supports_selected_seed
+
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
+        return self._records.project_selected_request_seed(source_id, settled, cut, active, tail_header)
+
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> "NativeSettledHistory | None":
         return self._records.select_native_history(input_id, preserve_scoped=preserve_scoped)
 
@@ -588,6 +597,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         # Native publication, not this presentation cache, selects the
         # summary source. Resolve just that exact record on a cache miss.
         identity = self._records.summary_identity()
+        return self.continuity_for_identity(identity)
+
+    def continuity_for_identity(self, identity: tuple[str, str, int] | None) -> Continuity | None:
         if identity is None or identity == self._continuity_view_key:
             return self._continuity_view
         turn_id, source_id, _ = identity

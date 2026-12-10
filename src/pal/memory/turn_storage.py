@@ -218,6 +218,11 @@ class TurnTable(Protocol):
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn, *, preserve_scoped: bool = False, dynamic_id: str = "") -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR, *, preserve_scoped: bool = False) -> NativeHistoryBatch | None: ...
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None: ...
+    @property
+    def supports_selected_seed(self) -> bool: ...
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None: ...
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
     @property
@@ -446,6 +451,15 @@ class PythonTurnTable:
         return None  # Python history has no native batch authority.
 
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
+        return None
+
+    @property
+    def supports_selected_seed(self) -> bool:
+        return False
+
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
         return None
 
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None:

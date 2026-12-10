@@ -1819,9 +1819,9 @@ class TurnExecutor:
             seed = (memory_service.standalone_request_seed(continuity_id, selected_history, stable_messages, projected_right)
                     if continuity_id and isinstance(memory_service, StandaloneRequestSeedOwner) else None)
             if seed is not None:
-                seed_batch, seed_message = seed
+                seed_batch, read_seed = seed
                 selected_batches = (seed_batch, *selected_batches)
-                read_left = partial(selected_history.projected_left, seed_message)
+                read_left = lambda: selected_history.projected_left(read_seed())
             if continuity_id and seed is None:
                 native_source = False
                 source_messages = tuple(memory_service.project_continuity(

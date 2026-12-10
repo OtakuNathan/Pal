@@ -18425,3 +18425,39 @@ legacy production owner sites and release refused. These data-domain
 acceptance results do not certify the remaining owner integration or
 change the release gate.
 Evidence: build/native-resident-cutover-direct/warm-standalone-evidence/.
+
+### Native selected continuity seed ownership
+
+Ordinary post-Compact history projection now binds immutable
+selected-seed facts alongside the exact settled selection/summary
+identity (identity contract version 2). The cold owner derives
+membership, duplicate model seed identity and leading batch once; an
+unchanged warm receipt omits the facts capsule and reuses its existing
+pin. A subsequent different selection does not revoke prior facts.
+Native seed projection proves current summary identity and cut and
+checks the independently pinned active R; Python no longer walks frozen
+batches to select the seed or eagerly builds its compatibility message.
+Raw/wire receipts are exact, and the compatibility reader uses the
+detached raw message pin only if explicitly materialized. Existing
+public MemoryPack summary presentation remains available, using the
+selected coherent identity rather than a separate initial summary
+lookup; this does not remove its presentation cache-miss cost.
+No model routing, tool invocation, or authorization behavior changed.
+
+411 focused native history, warm/cold compact, prompt, memory and model
+switch fixture regressions passed. Tests compare ordinary post-compact
+text and opaque seed projection and wire/budget against the portable
+oracle, forbid the old seed placement and body reads during native
+preparation, verify active/settled duplicate and leading-header
+refusal, old facts after another selection, stale-summary rejection,
+foreign-table refusal and detached raw-pin lifetime. Five standalone
+CTest cases including the new selected-seed contract passed on the
+no-exceptions build. 22 architecture gates, 144-file domain mypy and
+formal inventory passed. Unsuppressed Memcheck: 100 warm actual Portal
+selection/seed/read cycles and standalone selected-seed driver, both
+zero errors and zero definite/indirect/possible losses (733,437 and
+200 reachable bytes respectively). No new state topology.
+Evidence: build/native-resident-cutover-direct/selected-seed-evidence/.
+No external provider traffic, deployment or push. The 17 independent
+production owner sites remain; this is actual data/History ownership
+progress, not full resident integration acceptance.

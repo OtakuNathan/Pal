@@ -2551,9 +2551,21 @@ def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, t
         pytest.fail("ordinary request decoded settled history")
     def admit(request):
         return _admit(binding, request, None, stream=False, chain=False, split=True)[1]
+    # The public MemoryPack retains its presentation contract; the
+    # subsequent pinned seed path must not read it again.
+    assert store.continuity is not None
+    read_seed = store._records._control_seed_reader
+    seed_reads = []
+    def observe_seed(raw):
+        seed_reads.append(raw)
+        return read_seed(raw)
     with closing(NativeModelHost(native_module)) as host:
         with monkeypatch.context() as patch:
             patch.setattr(NativeSelectedTurn, "materialize", forbid)
+            if getattr(native_module, "HISTORY_SELECTED_SEED_ENABLED", 0) == 1:
+                patch.setattr(store._records, "_control_seed_reader", observe_seed)
+                patch.setattr(store._records, "summary_presentation", forbid)
+                patch.setattr(store, "project_request_seed", forbid)
             patch.setattr(memory.history_root, "left_turns", forbid)
             patch.setattr(NativeProjectedMessages, "_settled", forbid)
             request = build()
@@ -2570,6 +2582,7 @@ def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, t
             assert bridge.prepare("endpoint", admit(build()))[1] == token
             assert isinstance(right.messages, NativeRightMessages)
             measured = host.measure_budget("endpoint", "native", "comparison", request)
+            assert not seed_reads
         portable = MemoryService()
         restored = MemoryRuntimeStatePort(portable)
         checkpoint = MemoryRuntimeStatePort(memory).snapshot_state()
@@ -2616,6 +2629,73 @@ def test_request_seed_pins_preserve_header_order_and_source_token(native_module,
     with pytest.raises(NativeTurnTableError) as stale:
         store.project_request_seed("summary", source, head)
     assert stale.value.code == TableCode.STALE
+
+
+def test_selected_request_seed_uses_detached_facts_and_lazy_raw_pin(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, NativeRightMessages, TextPartIR
+    from pal.memory.contracts import MemoryPackRequest
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_SELECTED_SEED_ENABLED", 0) != 1:
+        pytest.skip("selected request seed contract required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("original summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    b = LLMMessageIR(MessageRole.USER, (TextPartIR("later"),), message_id="b")
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("later", (b,), L1TurnState.SETTLED))
+    cut = MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False,
+                            include_summary_presentation=False)
+    selected = memory.build_pack(cut).l1_turns
+    assert selected.selected_seed_facts is not None
+    # A text seed not yet owned by L retains its anchored behavior.
+    assert memory.standalone_request_seed("seed", selected, (), ()) is None
+    memory.history_root.promote()
+    expected = store.continuity.standalone_message()
+    read = store._records._control_seed_reader
+    calls = []
+    def observe(raw):
+        calls.append(raw)
+        return read(raw)
+    def forbidden(*_, **kw):
+        pytest.fail("selected seed decoded presentation or used Python legacy placement")
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        patch.setattr(store, "project_request_seed", forbidden)
+        patch.setattr(store._records, "_control_seed_reader", observe)
+        # Another input-specific selection must not revoke the old
+        # immutable facts when the summary is still the same.
+        other = store.select_native_history("different-input")
+        assert other is not selected
+        value = memory.standalone_request_seed("seed", selected, (), ())
+        assert value is not None and not calls
+        batch, reader = value
+        assert batch.message_ids == ("continuity:seed",)
+        assert reader() == expected and len(calls) == 1
+        # The same facts in a foreign native table are not accepted.
+        foreign = table_factory()._native
+        assert foreign.project_selected_request_seed((selected.selected_seed_facts, "seed", 2, 0, None, False))[0][0] == TableCode.INVALID
+    # Replacing the source does not revoke the already-issued raw seed,
+    # but cannot authorize a new projection using the old observation.
+    store.replace(replace(store.get("summary"), revision=1,
+                          messages=(replace(seed, parts=(TextPartIR("new summary"),)),)))
+    assert reader() == expected
+    with pytest.raises(NativeTurnTableError) as stale:
+        memory.standalone_request_seed("seed", selected, (), ())
+    assert stale.value.code == TableCode.STALE
+    current = memory.build_pack(cut).l1_turns
+    assert current.continuity_identity[2] != selected.continuity_identity[2]
+    assert memory.standalone_request_seed("seed", current, (), ())[1]().text != expected.text
+
+    duplicate = LLMMessageIR(MessageRole.USER, (TextPartIR("duplicate"),), message_id="continuity:seed")
+    store.append(L1TurnIR("active", (duplicate,), L1TurnState.ACTIVE))
+    active = store.native_active_projection(store.get("active"))
+    assert active is not None
+    assert memory.standalone_request_seed("seed", current, (), NativeRightMessages(active.batch, (), active.projected_right)) is None
+    store.replace(replace(store.get("active"), revision=1, state=L1TurnState.SETTLED))
+    assert memory.standalone_request_seed("seed", memory.build_pack(cut).l1_turns, (), ()) is None
 
 
 def test_many_native_right_publications_remain_portably_identical(native_module, table_factory, monkeypatch):

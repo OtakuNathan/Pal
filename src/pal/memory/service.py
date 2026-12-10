@@ -1027,7 +1027,6 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     def native_control_history(self) -> "NativeControlHistory | None":
         from pal.llm.ir import NativeControlHistory
-        from pal.llm.compaction import is_native_window
         store = self.l1_store.turns
         if store.supports_native_control_projection:
             # An unattached (or swapped) root has its original zero cut.
@@ -1047,17 +1046,32 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         seed = self.standalone_request_seed(continuity.source_id, history, (), ())
         if seed is None:
             return None  # anchored or noncanonical continuity uses original reader
-        batch, message = seed
+        batch, read_seed = seed
         return NativeControlHistory((batch, *history.batches), history.series,
-                                    lambda: history.projected_left(message), handoff or is_native_window(message), unbound_opaque)
+                                    lambda: history.projected_left(read_seed()),
+                                    handoff or bool(batch.facts and batch.facts.has_native_window), unbound_opaque)
 
     def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
                                 stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
-                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None:
+                                ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
         """Use the installed seed when it precedes the visible model history."""
-        from pal.memory.continuity import is_summary_projection
+        from pal.memory.continuity import is_summary_projection, standalone_continuity_id
 
         store = self.l1_store.turns
+        tail = right.tail if isinstance(right, NativeRightMessages) else right
+        headers = {MessageRole.SYSTEM, MessageRole.DEVELOPER}
+        if any(m.role not in headers for m in stable):
+            return None
+        standalone = standalone_continuity_id(source_id)
+        if any(m.message_id == standalone or is_summary_projection(m) for m in (*stable, *tail)):
+            return None
+        if store.supports_selected_seed:
+            return store.project_selected_request_seed(source_id, settled, self.history_root.cut,
+                right.batch if isinstance(right, NativeRightMessages) else None, bool(tail and tail[0].role in headers))
+
+        # Older explicit comparison bindings use the former presentation
+        # path. No new per-request compatibility route exists in the default.
+
         continuity = store.continuity
         if continuity is None or continuity.source_id != source_id:
             raise L1TurnProtocolError("request continuity changed during assembly")
@@ -1066,14 +1080,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         seed = next((r for r in settled.records if r.turn_id == store.summary_turn_id), None)
         if seed is None:
             return None
-        tail = right.tail if isinstance(right, NativeRightMessages) else right
-        headers = {MessageRole.SYSTEM, MessageRole.DEVELOPER}
-        if any(m.role not in headers for m in stable):
-            return None
         batches = (*settled.batches, right.batch) if isinstance(right, NativeRightMessages) else settled.batches
-        standalone = continuity.standalone_id
-        if (any(standalone in batch.message_ids for batch in batches)
-                or any(m.message_id == standalone or is_summary_projection(m) for m in (*stable, *tail))):
+        if any(standalone in batch.message_ids for batch in batches):
             return None
         head = next((batch for batch in batches if batch.message_ids), None)
         if head is None and tail and tail[0].role in headers:
@@ -1085,7 +1093,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             return None
         if batch.message_ids != (standalone,):
             raise L1TurnProtocolError("continuity projection changed its source identity")
-        return batch, continuity.standalone_message()
+        return batch, continuity.standalone_message
 
     def project_continuity(self, messages: list[LLMMessageIR]) -> list[LLMMessageIR]:
         # v3 N11 (review NEXT_STEPS §3.2): when the cut already owns the
@@ -1497,7 +1505,9 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                     if request.native_history_projection and not request.include_l1_recent_context
                     else None)
         if request.include_summary_presentation:
-            continuity = self.l1_store.turns.continuity
+            continuity = (self.l1_store.turns.continuity_for_identity(selected.continuity_identity)
+                          if selected is not None and selected.continuity_identity is not None
+                          else self.l1_store.turns.continuity)
             current_summary = continuity.entry if continuity is not None else None
             continuity_id = continuity.source_id if continuity is not None else ""
         else:

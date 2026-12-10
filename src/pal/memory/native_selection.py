@@ -224,6 +224,7 @@ class NativeSettledHistory(Sequence["L1TurnIR"]):
     # The table's coherent selection observation includes this published
     # identity. None denotes an explicitly older comparison binding.
     continuity_identity: tuple[str, str, int] | None = None
+    selected_seed_facts: object | None = field(default=None, compare=False, repr=False)
     batches: tuple[NativeHistoryBatch, ...] = field(init=False)
 
     @property

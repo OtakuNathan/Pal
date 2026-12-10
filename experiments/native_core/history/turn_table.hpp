@@ -228,6 +228,24 @@ struct TableProjectionWithFacts {
   TableProjectionBatch batch;
 };
 using ProjectionHead = std::variant<ir::MessageBatch, ir::ActiveInput>;
+// Detached data facts issued with exactly one settled selection. They
+// retain only the necessary immutable leading pins, never a mutable table
+// borrow; another selection cannot invalidate them.
+struct SelectedSeedFacts {
+  std::uint64_t table{}, token{};
+  std::string turn, source;
+  std::uint64_t summary_token{};
+  bool selected = false, duplicate = false;
+  ir::MessageBatch head{}, empty_head{};
+};
+struct SelectedSeedRequest {
+  bool valid = true;
+  SelectedSeedFacts facts{};
+  std::string source;
+  SubmissionPosition cut{};
+  std::optional<ProjectionHead> active{};
+  bool tail_header = false;
+};
 struct TableSeedProjection {
   TableProjectionBatch wire{};
   ir::MessageBatch raw{};
@@ -1148,10 +1166,12 @@ class TurnTable final {
     std::uint64_t epoch = 0, token = 0;
     std::string input;
     std::size_t record_count = 0;
-    bool control_exact = false, control_handoff = false, control_unbound = false, control_seed_duplicate = false;
+    bool control_exact = false, control_handoff = false, control_unbound = false, seed_duplicate = false;
     ir::BatchSeries series;
     std::vector<TableSelectionPin> checklist_evidence;
-    ir::MessageBatch control_head{};
+    ir::MessageBatch seed_head{};
+    SummaryIdentity seed_identity{};
+    bool seed_selected = false;
     ProjectionFacts control_facts;
     std::size_t control_count{};
     SubmissionPosition control_cut{};
@@ -2078,6 +2098,50 @@ public:
     record.seed_projection = std::make_unique<TableSeedProjection>(result);
     return result;
   }
+  template <class Project> [[nodiscard]] TableSeedProjection project_selected_request_seed(SelectedSeedRequest input, Project project) {
+    if(!on_owner()) return {{{TableCode::wrong_owner, "foreign turn owner"}}};
+    if(!input.valid || !input.facts.token || input.facts.table != table_id_ || input.source.empty())
+      return {{{TableCode::invalid, "invalid selected seed query"}}};
+    auto summary = summary_identity();
+    if(!summary.outcome) return {{summary.outcome}};
+    auto const& identity = summary.value;
+    if(identity.source_id != input.source) return {{{TableCode::stale, "request continuity changed"}}};
+    auto& facts = input.facts;
+    if(!facts.selected || facts.turn != identity.turn_id || facts.source != identity.source_id)
+      return {{{TableCode::unsupported, "continuity not in settled selection"}}};
+    if(facts.summary_token != identity.token) return {{{TableCode::stale, "selected continuity record changed"}}};
+    if(facts.duplicate) return {{{TableCode::unsupported, "duplicate selected continuity"}}};
+    auto const& record = *current_.index.find(identity.turn_id)->second;
+    if(identity.position >= record.turn.messages->size()) return {{{TableCode::schema, "missing selected continuity source"}}};
+    auto const& source = (*record.turn.messages)[identity.position];
+    bool opaque = source.replay && source.replay->payload.contains("_pal_compaction");
+    if(!opaque) {
+      if(input.cut.whole > current_.records.size()) return {{{TableCode::invalid, "request seed cut outside history"}}};
+      auto included = prefix_contains_turn(identity.turn_id, input.cut);
+      if(!included.outcome) return {{included.outcome}};
+      if(!included.seen) return {{{TableCode::unsupported, "continuity requires anchored placement"}}};
+    }
+    if(!facts.empty_head) return {{{TableCode::schema, "missing selected seed series"}}};
+    // Scan only the independently pinned R, never the frozen settled L.
+    bool active_nonempty = false, duplicate = false;
+    auto const model_seed = "continuity:" + identity.source_id;
+    if(input.active) {
+      auto observe = [&](auto messages) {
+        for(auto const& message : messages) {
+          active_nonempty = true;
+          duplicate |= message.message_id == model_seed;
+        }
+      };
+      if(auto batch = std::get_if<ir::MessageBatch>(&*input.active); batch && *batch) observe(ir::MessageRange(*batch));
+      else if(auto active = std::get_if<ir::ActiveInput>(&*input.active); active && *active)
+        for(auto const& slice : (*active)->slices()) observe(slice.messages());
+      else return {{{TableCode::invalid, "missing active seed projection"}}};
+    }
+    if(duplicate) return {{{TableCode::unsupported, "duplicate active continuity"}}};
+    if(!facts.head && !active_nonempty && input.tail_header) return {{{TableCode::unsupported, "continuity follows authored instructions"}}};
+    ProjectionHead head = facts.head ? ProjectionHead(facts.head) : active_nonempty ? std::move(*input.active) : ProjectionHead(facts.empty_head);
+    return project_request_seed(identity.turn_id, {identity.token}, head, std::move(project));
+  }
   [[nodiscard]] TableProjectionBatch project_settled(std::string const& id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
@@ -2331,6 +2395,21 @@ public:
     if(known.value && known.value == cache.token && cache.epoch == settled_epoch_ && cache.input == input) return TableSelection{{}, known, true, {}};
     return {};
   }
+  [[nodiscard]] std::optional<SelectedSeedFacts> selected_seed_facts(TableNumber token, ProjectionScope scope) const {
+    if(!on_owner() || !token.value) return {};
+    auto const& cache = selections_[projection_index(scope)];
+    if(cache.token != token.value || cache.epoch != settled_epoch_) return {};
+    auto const& identity = cache.seed_identity;
+    return SelectedSeedFacts{table_id_,
+                             token.value,
+                             identity.turn_id,
+                             identity.source_id,
+                             identity.token,
+                             cache.seed_selected,
+                             cache.seed_duplicate,
+                             cache.seed_head,
+                             cache.series && cache.series.size() ? cache.series.local(0) : ir::MessageBatch{}};
+  }
   [[nodiscard]] TableSelection select_history(std::string const& input, ProjectionScope scope = ProjectionScope::ordinary) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(!next_selection_) return {{TableCode::exhausted, "selection identity exhausted"}};
@@ -2340,17 +2419,16 @@ public:
     std::vector<ir::MessageBatch> selected_batches;
     selected_batches.reserve(current_.records.size());
     std::vector<TableSelectionPin> checklist_evidence;
-    // Only the preserved idle control selection needs these facts.
-    // Ordinary generation selections do not scan IDs for a control seed.
+    // Derive the seed placement facts once per settled selection, not
+    // once per model round. The exact published summary is part of the
+    // same owner observation as the selected series.
     const bool inspect_control = scope == ProjectionScope::preserve && input.empty();
-    std::string seed_id;
-    if(inspect_control) {
-      auto summary = summary_identity();
-      if(!summary.outcome) return {summary.outcome};
-      if(!summary.value.source_id.empty()) seed_id = "continuity:" + summary.value.source_id;
-    }
-    bool control_seed_duplicate = false;
-    ir::MessageBatch control_head;
+    auto summary = summary_identity();
+    if(!summary.outcome) return {summary.outcome};
+    auto identity = std::move(summary.value);
+    std::string seed_id = identity.source_id.empty() ? std::string{} : "continuity:" + identity.source_id;
+    bool seed_duplicate = false, seed_selected = false;
+    ir::MessageBatch seed_head;
     for(auto& record : current_.records) {
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
@@ -2366,8 +2444,9 @@ public:
       }
       if(batch.ids.size() > std::numeric_limits<std::size_t>::max() - result.message_count) return {{TableCode::limit, "selected series extent overflow"}};
       result.message_count += batch.ids.size();
-      if(inspect_control && !control_head && !batch.ids.empty()) control_head = batch.messages;
-      if(!seed_id.empty() && !control_seed_duplicate) control_seed_duplicate = std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
+      if(!seed_head && !batch.ids.empty()) seed_head = batch.messages;
+      seed_selected |= record.turn.id == identity.turn_id && record.token == identity.token;
+      if(!seed_id.empty() && !seed_duplicate) seed_duplicate = std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
       selected_batches.push_back(batch.messages);
       auto const& f = batch.facts;
       result.summary.image |= f.image;
@@ -2396,8 +2475,10 @@ public:
     cache.control_exact = result.summary.control_exact;
     cache.control_handoff = result.summary.control_handoff;
     cache.control_unbound = result.summary.control_unbound_opaque;
-    cache.control_seed_duplicate = control_seed_duplicate;
-    cache.control_head = std::move(control_head);
+    cache.seed_duplicate = seed_duplicate;
+    cache.seed_head = std::move(seed_head);
+    cache.seed_identity = std::move(identity);
+    cache.seed_selected = seed_selected;
     cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
     cache.control_count = inspect_control ? result.message_count : 0;
     cache.control_adjustment.reset();
@@ -2498,7 +2579,7 @@ public:
     if(!summary.outcome) return {summary.outcome};
     auto& identity = summary.value;
     if(identity.source_id.empty()) return {{}, control.handoff, control.unbound_opaque};
-    if(cache.control_seed_duplicate) return {{TableCode::unsupported, "duplicate continuity in control projection"}};
+    if(cache.seed_duplicate) return {{TableCode::unsupported, "duplicate continuity in control projection"}};
     auto const& record = *current_.index.find(identity.turn_id)->second;
     if(identity.position >= record.turn.messages->size()) return {{TableCode::schema, "missing control continuity source"}};
     auto const& source = (*record.turn.messages)[identity.position];
@@ -2511,7 +2592,7 @@ public:
       standalone = included.seen;
     }
     if(!cache.series || !cache.series.size() || cache.series.size() != cache.record_count) return {{TableCode::schema, "missing control selection head"}};
-    auto head = cache.control_head ? cache.control_head : cache.series.local(0);
+    auto head = cache.seed_head ? cache.seed_head : cache.series.local(0);
     auto header = [](ir::Message const& value) { return value.role == ir::Role::system || value.role == ir::Role::developer; };
     if(standalone && identity.position == 0 && record.turn.messages->size() == 1 && (head->empty() || !header(head->front()))) {
       auto seed = project_request_seed(identity.turn_id, {identity.token}, std::move(head), std::move(project));
@@ -4726,7 +4807,9 @@ public:
       for(auto& selection : selections_) {
         selection.series = {};
         selection.checklist_evidence.clear();
-        selection.control_head = {};
+        selection.seed_head = {};
+        selection.seed_identity = {};
+        selection.seed_selected = false;
         selection.control_facts = {};
         selection.control_count = 0;
         selection.control_adjustment.reset();
