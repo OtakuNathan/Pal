@@ -1077,6 +1077,53 @@ template <> struct py_backend::converter<::pal::native_v1::history::CompactInput
     return {};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix::Input> {
+  using Input = ::pal::native_v1::history::warm_suffix::Input;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    Input input;
+    auto invalid = [] {
+      Input bad;
+      bad.valid = false;
+      return bad;
+    };
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4) return invalid();
+    auto* batches = PyTuple_GET_ITEM(value, 0);
+    if(!PyTuple_CheckExact(batches)) return invalid();
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(batches); ++i) {
+      auto batch = converter<::pal::native_v1::history::CompactInputView>::from(ctx, PyTuple_GET_ITEM(batches, i));
+      if(!batch) return invalid();
+      input.batches.push_back(std::move(*batch));
+    }
+    auto* left = PyTuple_GET_ITEM(value, 1);
+    auto* expected = PyTuple_GET_ITEM(value, 2);
+    if(left != Py_None) {
+      auto parsed = table_py_detail::route_strings(ctx, left);
+      if(!parsed) return invalid();
+      input.left = std::move(*parsed);
+    }
+    if(expected != Py_None) {
+      auto parsed = table_py_detail::route_strings(ctx, expected);
+      if(!parsed) return invalid();
+      input.expected = std::move(*parsed);
+    }
+    auto anchor = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    if(!anchor) return invalid();
+    input.anchor = std::move(*anchor);
+    return input;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix::Receipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::history::warm_suffix::Receipt value) {
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.ranges.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.ranges.size(); ++i) {
+      auto row = value.ranges[i];
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(
+                           Py_BuildValue("(NNN)", table_py_detail::number(row.batch), table_py_detail::number(row.first), table_py_detail::number(row.count))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), rows.release()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::HistoryRanges> {
   static optional<::pal::native_v1::history::HistoryRanges> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::history;

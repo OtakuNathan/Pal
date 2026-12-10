@@ -779,3 +779,20 @@ identity is an explicit new detached observation even if the settled
 pins themselves remain reusable. Native default composition requires
 the new declaration and actual bound method. The prior selection
 method remains for explicit older comparison fixtures.
+
+### Warm Compact suffix coverage
+
+`warm_suffix.hpp` accepts immutable settled batches and active/frozen
+input pins through one Portal contract. It checks eligible unique live
+identities, the confirmed anchor, and exact ordered suffix coverage
+against the caller's raw cut, returning only batch ordinal/offset/count
+ranges. A coverage refusal is distinct from an invalid input; neither
+returns partial ranges. Adjacent messages in one pin can form a single
+range even across internal slices. The ordinary native facade uses this
+receipt without materializing selected bodies or walking all batch IDs
+in Python. The existing native range composer then verifies the composed
+receipt and applies the dynamic region overlay. Model-view anchor prefix
+equality and explicitly portable histories retain their existing rules.
+The passive contract binds the planner at composition
+(`HISTORY_WARM_SUFFIX_ENABLED=1`); it does not inspect model or tool
+metadata for request admission.

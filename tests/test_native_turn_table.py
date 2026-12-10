@@ -2811,6 +2811,46 @@ def test_native_history_range_keeps_owner_pins_across_anchor_cut(native_module, 
     assert tuple(cut.messages) == (*expected[:count], control)
 
 
+def test_native_warm_suffix_coverage(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+        pytest.skip("native warm suffix planner required")
+    store = L1TurnStore(table_factory=table_factory)
+    def m(ident):
+        return LLMMessageIR(MessageRole.USER, (TextPartIR(ident),), message_id=ident)
+    store.append(L1TurnIR("one", tuple(m(c) for c in "abcd"), L1TurnState.SETTLED))
+    store.append(L1TurnIR("two", tuple(m(c) for c in "ef"), L1TurnState.SETTLED))
+    selection = store.select_native_history("")
+    assert selection is not None
+    handles = tuple(batch.handle for batch in selection.batches)
+    plan = native_module.plan_warm_suffix
+    assert plan((handles, ("a", "b", "d", "e"), ("d", "e"), "b")) == (0, ((0, 3, 1), (1, 0, 1)))
+    assert plan((handles, None, None, "b")) == (0, ((0, 2, 2), (1, 0, 2)))
+    assert plan((handles, None, None, "f")) == (0, ())
+    assert plan((handles, None, None, "missing")) == (1, ())
+    assert plan((handles * 2, None, None, "b")) == (1, ())
+    assert plan((handles, ("a", "b", "d", "e"), ("e", "d"), "b")) == (1, ())
+    assert plan((handles, ("a", "b", "d", "e"), ("d",), "b")) == (1, ())
+    assert plan((handles, ("b", "d"), ("d", "e"), "b")) == (1, ())
+    assert plan((handles, None, (), "b")) == (2, ())
+    assert plan(((None,), None, None, "b")) == (2, ())
+    # Exhaustive parity for these six message coordinates; gaps and empty
+    # suffixes are ordinary coverage cases, not parse or decoding errors.
+    for mask in range(64):
+        left = tuple(c for i, c in enumerate("abcdef") if mask & (1 << i))
+        for anchor in "abcdef":
+            if anchor not in left:
+                assert plan((handles, left, (), anchor)) == (1, ())
+                continue
+            expected = left[left.index(anchor) + 1:]
+            code, ranges = plan((handles, left, expected, anchor))
+            assert code == 0
+            flattened = tuple(c for batch, first, count in ranges
+                              for c in selection.batches[batch].message_ids[first:first + count])
+            assert flattened == expected
+
+
 def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_reads(native_module, table_factory, monkeypatch):
     from pal.llm.history_projection import HistoryProjection
     from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
@@ -2848,6 +2888,15 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
         return build_pack(request)
     with monkeypatch.context() as patch:
         patch.setattr(memory, "build_pack", observe_pack)
+        planned_ranges = []
+        composer_type = type(selection.batches[0].compose_ranges)
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+            original_plan = composer_type.plan_warm_suffix
+            def observe_plan(self, batches, left, expected, anchor_id):
+                result = original_plan(self, batches, left, expected, anchor_id)
+                planned_ranges.append(result)
+                return result
+            patch.setattr(composer_type, "plan_warm_suffix", observe_plan)
         patch.setattr(store._records, "summary_presentation", forbidden)
         patch.setattr(store._records, "summary_identity", forbidden)
         patch.setattr(NativeSelectedTurn, "message_at", forbidden)
@@ -2860,6 +2909,8 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
             active_turn_id="active", left_message_ids=("a", "b", "c", "d", "e"))
         assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
         assert replay.message_ids() == ("system", "a", "b", "c", "d", "e")
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", False):
+            assert planned_ranges == [((1, 1, 1), (2, 0, 2))]
         assert replay.native_history_projection.batches[0] is selection.batches[0]
         assert isinstance(replay.messages.right, NativeRightMessages)
         receipt = replay.messages.right.batch

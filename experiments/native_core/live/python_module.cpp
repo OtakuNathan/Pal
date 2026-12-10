@@ -1855,6 +1855,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_frozen_compact_refs(*state->context, module, portal::pal_live::read_frozen_compact_refs);
     portal::export_compact_conversation_ids(*state->context, module, portal::pal_live::compact_input_conversation_ids);
     portal::export_compose_history_ranges(*state->context, module, portal::pal_live::compose_history_ranges);
+    portal::export_plan_warm_suffix(*state->context, module, portal::pal_live::plan_warm_suffix);
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
     portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
@@ -2065,6 +2066,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RANGE_COMPOSITION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_WARM_SUFFIX_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED", model_enabled && payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||

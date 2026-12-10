@@ -3,9 +3,12 @@
 #include "../history/checkpoint_recovery.hpp"
 #include "../persistence/journal.hpp"
 #include "../history/frozen_archive.hpp"
+#include "../history/warm_suffix.hpp"
 #include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
+inline auto plan_warm_suffix(::pal::native_v1::history::warm_suffix::Input input) { return ::pal::native_v1::history::warm_suffix::plan(std::move(input)); }
+
 inline ::pal::native_v1::history::cold_record::RecoveryReferences read_cold_recovery_references(::pal::native_v1::persistence::PackedValue input) {
   return ::pal::native_v1::history::read_packed_recovery_references(std::move(input.bytes));
 }

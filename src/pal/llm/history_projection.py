@@ -946,12 +946,13 @@ class HistoryProjection:
             emit(first, previous)
 
         settled = memory_pack.l1_turns
+        pins: list[tuple[NativeHistoryBatch, Callable[[int, int], tuple[LLMMessageIR, ...]]]] = []
         if use_batches and isinstance(settled, NativeSettledHistory):
             for record in settled.records:
                 def read(first: int, count: int, record: NativeSelectedTurn = record) -> tuple[LLMMessageIR, ...]:
                     visible = SelectedMessages(record)
                     return tuple(visible[identity] for identity in record.batch.message_ids[first:first + count])
-                append_pin(record.batch, read)
+                pins.append((record.batch, read))
         else:
             for turn in settled:
                 append_projected(self.project_messages(list(projected_messages(turn, settled=True)),
@@ -966,16 +967,38 @@ class HistoryProjection:
                     active_pin = memory_service.history.native_active_projection(record,
                         preserve_scoped=bool(capabilities.get("supports_turn_scoped_instructions")))
             if active_pin is not None:
-                append_pin(active_pin.batch, lambda first, count: active_pin.projected_right()[first:first + count])
+                pins.append((active_pin.batch, lambda first, count: active_pin.projected_right()[first:first + count]))
             else:
                 active_turn_reader = (memory_service.active_l1_turn if memory_service is not None else None)
                 active_turn = active_turn_reader(str(active_turn_id)) if active_turn_reader is not None else None
                 if active_turn is not None:
+                    for batch, read in pins:
+                        append_pin(batch, read)
+                    pins.clear()
                     projected_active = self.project_messages(
                         list(projected_messages(active_turn, settled=False)),
                         turn_id=str(active_turn_id), artifact_scope_key=logical_scope_id, capabilities=capabilities,
                     )
                     append_projected(projected_active)
+        if pins:
+            composer = pins[0][0].compose_ranges
+            if composer is not None and composer.supports_warm_suffix:
+                expected = (left_ids[model_left_ids.index(anchor_message_id) + 1:]
+                            if left_ids is not None and model_left_ids is not None else None)
+                planned = composer.plan_warm_suffix(tuple(batch for batch, _ in pins), left_ids, expected, anchor_message_id)
+                if planned is None:
+                    return None, "", ""
+                for ordinal, first, count in planned:
+                    batch, read = pins[ordinal]
+                    ranges.append((NativeHistoryRange(batch, first, count, PromptRegionIR.ACTIVE_DYNAMIC),
+                                   lambda read=read, first=first, count=count: dynamic(read(first, count))))
+                if ranges:
+                    composed = self._attach_native_suffix(anchor_request, ranges, ())
+                    if composed is not None:
+                        return composed, dialect, wire_shape
+                return anchor_request.with_message_suffix(tuple(m for _, read in ranges for m in read())), dialect, wire_shape
+            for batch, read in pins:
+                append_pin(batch, read)
         if not anchor_found:
             return None, "", ""
         if left_ids is not None and model_left_ids is not None:

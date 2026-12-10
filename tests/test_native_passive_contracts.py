@@ -101,6 +101,8 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
     ("HISTORY_PAYLOAD_ENABLED", 0, "requires the complete history cut and payload contract"),
     ("HISTORY_CONTROL_PROJECTION_ENABLED", 0, "passive history contract unavailable: control_projection"),
     ("HISTORY_SELECTION_IDENTITY_ENABLED", 0, "passive history contract unavailable: selection_identity"),
+    ("HISTORY_WARM_SUFFIX_ENABLED", 0, "passive history contract unavailable: warm_suffix"),
+    ("plan_warm_suffix", None, "passive history contract unavailable: warm_suffix"),
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", 0, "conversation stamp owner contract unavailable"),
     ("PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0, "typed memory checkpoint metadata"),
     ("MEMORY_REVIEW_STORE_ENABLED", 0, "review storage contract unavailable"),
@@ -148,11 +150,12 @@ def test_bound_history_and_memory_factories_do_not_reinspect_mutable_module(nati
     read_payload = native_module.read_checkpoint_payload
     read_recovery = native_module.read_reset_recovery
     read_control_seed = native_module.read_control_seed
-    for field in ("HistoryTable", "read_checkpoint_payload", "read_reset_recovery", "read_control_seed",
+    for field in ("HistoryTable", "read_checkpoint_payload", "read_reset_recovery", "read_control_seed", "plan_warm_suffix",
                   "decode_retired_memory_checkpoint_metadata", "L3CatalogIdentity", "MemoryReviewStore"):
         monkeypatch.setattr(native_module, field, None)
     monkeypatch.setattr(native_module, "HISTORY_CONVERSATION_STAMPS_ENABLED", 0)
     monkeypatch.setattr(native_module, "HISTORY_CONTROL_PROJECTION_ENABLED", 0)
+    monkeypatch.setattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0)
 
     fresh = factory()
     assert fresh is not old and fresh._native is not old._native

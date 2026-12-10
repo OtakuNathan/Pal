@@ -150,6 +150,9 @@ PinnedHistoryWire = tuple[str, str, MessageBodyPins]
 HistoryRangeWire = tuple[object, object, int, int, str | None] | tuple[str, str] | PinnedHistoryWire
 HistoryRangesWire = tuple[HistoryRangeWire, ...]
 ComposeHistoryRanges = Callable[[HistoryRangesWire], CompactInputWire]
+WarmSuffixCommand = tuple[tuple[object, ...], tuple[str, ...] | None, tuple[str, ...] | None, str]
+WarmSuffixReceipt = tuple[int, tuple[tuple[int, int, int], ...]]
+WarmSuffixPlanner = Callable[[WarmSuffixCommand], WarmSuffixReceipt]
 
 
 SelectionFacts = ProjectionFactsWire
@@ -297,6 +300,8 @@ class NativeTableModule(Protocol):
     HISTORY_SUBMISSION_ENABLED: int
     compact_conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
+    HISTORY_WARM_SUFFIX_ENABLED: int
+    plan_warm_suffix: WarmSuffixPlanner
     HISTORY_RANGE_COMPOSITION_ENABLED: int
     HISTORY_PINNED_RANGE_ENABLED: int
     compose_history_ranges: ComposeHistoryRanges
@@ -533,11 +538,44 @@ def _pinned_history_wire(raw: LLMMessageIR, wire: LLMMessageIR) -> PinnedHistory
 
 class _NativeRangeComposer:
     def __init__(self, compose: ComposeHistoryRanges, read: ReadCompactInput,
-                 conversation_ids: Callable[[object], tuple[str, ...]] | None, *, pinned_messages: bool) -> None:
+                 conversation_ids: Callable[[object], tuple[str, ...]] | None, *, pinned_messages: bool,
+                 warm_suffix: WarmSuffixPlanner | None = None) -> None:
         self.compose = compose
         self.read = read
         self.conversation_ids = conversation_ids
         self.supports_pinned_messages = pinned_messages
+        self._warm_suffix = warm_suffix
+
+    @property
+    def supports_warm_suffix(self) -> bool:
+        return callable(self._warm_suffix)
+
+    def plan_warm_suffix(self, batches: tuple[NativeHistoryBatch, ...], left: tuple[str, ...] | None,
+                         expected: tuple[str, ...] | None, anchor: str) -> tuple[tuple[int, int, int], ...] | None:
+        if self._warm_suffix is None:
+            raise L1TurnProtocolError("native warm suffix planner unavailable")
+        receipt = self._warm_suffix((tuple(batch.handle for batch in batches), left, expected, anchor))
+        if not isinstance(receipt, tuple) or len(receipt) != 2:
+            raise L1TurnProtocolError("invalid native warm suffix receipt")
+        code, ranges = receipt
+        if type(code) is not int or not isinstance(ranges, tuple):
+            raise L1TurnProtocolError("invalid native warm suffix receipt")
+        if code == 1 and not ranges:
+            return None
+        if code != 0:
+            raise L1TurnProtocolError("invalid native warm suffix input or receipt")
+        previous_batch, previous_end = -1, 0
+        for row in ranges:
+            if not isinstance(row, tuple) or len(row) != 3:
+                raise L1TurnProtocolError("invalid native warm suffix range")
+            ordinal, first, count = row
+            if (any(type(value) is not int for value in row)
+                    or not 0 <= ordinal < len(batches)
+                    or first < 0 or count <= 0 or first + count > len(batches[ordinal].message_ids)
+                    or ordinal < previous_batch or (ordinal == previous_batch and first < previous_end)):
+                raise L1TurnProtocolError("invalid native warm suffix range")
+            previous_batch, previous_end = ordinal, first + count
+        return ranges
 
     def __call__(self, ranges: tuple[NativeRangeInput, ...],
                  reader: Callable[[], tuple[LLMMessageIR, ...]]) -> NativeRightMessages:
@@ -2225,8 +2263,12 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
     except AttributeError:
         pinned_ranges = False
     try:
+        warm_suffix = binding.plan_warm_suffix if binding.HISTORY_WARM_SUFFIX_ENABLED == 1 else None
+    except AttributeError:
+        warm_suffix = None
+    try:
         range_composer = (_NativeRangeComposer(binding.compose_history_ranges, binding.read_compact_input, compact_id_reader,
-                                               pinned_messages=pinned_ranges)
+                                               pinned_messages=pinned_ranges, warm_suffix=warm_suffix)
                           if binding.HISTORY_RANGE_COMPOSITION_ENABLED == 1 else None)
     except AttributeError:
         range_composer = None
@@ -2318,6 +2360,7 @@ def native_turn_table_factory(module: object, *, require_passive_contract: bool 
                      frozen_readers.turn, frozen_readers.ids, frozen_readers.archive, frozen_readers.archive_reference))),
                  ("range_composition", range_composer is not None and pinned_ranges and
                   callable(range_composer.compose) and callable(range_composer.read)),
+                 ("warm_suffix", range_composer is not None and range_composer.supports_warm_suffix),
                  ("compact_input", compact_input is not None and all(callable(reader) for reader in compact_input)
                   and callable(compact_id_reader)),
                  ("compact_source", callable(complete_source) and has_frozen_source),

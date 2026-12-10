@@ -18347,3 +18347,31 @@ zero definite, indirect or possible losses; 733,437 reachable bytes.
 passed. Evidence:
 build/native-resident-cutover-direct/history-selection-identity-evidence/.
 No provider traffic, runtime activation or push.
+
+### Native pinned Warm Compact suffix range planning
+
+The pure history coverage operation now consumes native settled
+MessageBatch and active/frozen InputPin leases through a typed Portal
+command. It checks anchor membership, eligible identity uniqueness and
+exact ordered suffix coverage, and emits contiguous ranges or a typed
+refusal with no partial ranges. The fully pinned path no longer walks
+each batch's full identity list in Python or reads the selected message
+bodies. Model-view prefix equality, external/portable history behavior,
+and final composed range-identity verification are unchanged. The
+default passive capability contract rejects missing planner binding
+before storage migration; no provider request eligibility checks were
+added.
+
+The full Portal extension rebuilt. 278 focused history, compact,
+checkpoint, passive contract and legacy warm-handoff regressions
+passed, including exhaustive six-message cut/anchor parity, wrong-order
+and incomplete coverage, duplicates, empty suffixes and a real settled
+plus active input stitch with all body reads forbidden. 22 architecture
+gates, 144-file domain mypy and formal inventory passed. Unsuppressed
+Memcheck of 500 real Portal planner calls (settled plus active input,
+accepted and refused receipts) found zero errors and zero definite,
+indirect or possible losses; 733,437 reachable bytes. This is a
+stateless range calculation, not a new state machine. The 17 remaining
+independent production owner sites are not retired by this change.
+Evidence: build/native-resident-cutover-direct/warm-suffix-native-evidence/.
+No external provider traffic, runtime activation or push.
