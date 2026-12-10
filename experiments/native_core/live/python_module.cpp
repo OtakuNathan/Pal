@@ -67,6 +67,7 @@
 #include "role_settings_binding.hpp"
 #include "role_semantic_binding.hpp"
 #include "role_semantic_aux_binding.hpp"
+#include "manager_replay_binding.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_binding.hpp"
@@ -1094,6 +1095,7 @@ namespace portal::pal_live {
 #include "role_settings_converters.hpp"
 #include "role_semantic_converters.hpp"
 #include "role_semantic_aux_converters.hpp"
+#include "manager_replay_converters.hpp"
 #include "model_usage_converters.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1734,7 +1736,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::RoleSettings::register_all(*state->context, module);
     portal::exports::RoleSemanticReceipt::register_all(*state->context, module);
     portal::exports::RoleSemanticAuxiliary::register_all(*state->context, module);
+    portal::exports::ManagerReplayLedger::register_all(*state->context, module);
     constexpr int role_semantic_aux_version = ::pal::native_v1::model::role_semantic_aux::contract_version;
+    constexpr int manager_replay_version = ::pal::native_v1::model::manager_replay::contract_version;
     constexpr int role_semantic_version = ::pal::native_v1::model::role_semantic::contract_version;
     constexpr int role_settings_version = ::pal::native_v1::model::role_settings::contract_version;
     constexpr int role_usage_version = ::pal::native_v1::model::role_data::usage_contract_version;
@@ -1749,6 +1753,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_usage_version = 0;
     constexpr int role_semantic_version = 0;
     constexpr int role_semantic_aux_version = 0;
+    constexpr int manager_replay_version = 0;
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
@@ -1866,6 +1871,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "ROLE_USAGE_LEDGER_ENABLED", role_usage_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_RECEIPT_ENABLED", role_semantic_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SEMANTIC_AUX_ENABLED", role_semantic_aux_version) != 0 ||
+       PyModule_AddIntConstant(object, "MANAGER_REPLAY_LEDGER_ENABLED", manager_replay_version) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||

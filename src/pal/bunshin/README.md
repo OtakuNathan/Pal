@@ -88,6 +88,17 @@ Broker joins its operations and closes successfully; failed cleanup remains
 retryable and does not publish terminal evidence. Legacy accounting remains
 an independent portable profile.
 
+The selected Manager binds a versioned Native replay receipt ledger on its
+event-loop owner thread. It owns proof membership and capacity, one-time
+trusted restart seeds, request identity reservation and exact join/retirement.
+Live request receipts pin their scope even when the desired scope roster
+changes. The existing semantic converter supplies canonical proof digests
+and the transport facade retains only its physical stream controls. Neither
+a rejected seed nor a capacity refusal publishes a partial receipt; a
+receipt failure after physical submission preserves that submission fact.
+The independent portable reference is explicitly constructed in tests,
+never a fallback after Native refusal.
+
 The selected role's semantic generation stream also binds a versioned Native
 receipt guard before constructing its LLM facade. The guard owns only stream
 admission, retry/physical-attempt identity, update sequence, terminal and

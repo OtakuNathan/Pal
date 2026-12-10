@@ -17474,3 +17474,46 @@ build/native-resident-cutover-direct/manager-model-observe-evidence/.
 The Python LLMRuntime business facade and complete independent Resident
 composition remain outstanding. No real provider traffic, activation
 or push.
+
+### Selected Manager native replay and request identity receipt custody
+
+The selected semantic Broker now cold-binds one versioned C++ replay
+ledger on the existing Manager event-loop thread. The native owner
+contains the scoped proof membership/capacity, one-time trusted seed
+markers, request identity records and exact active/joined retention.
+The existing Python Broker no longer owns its proof sets, request identity
+map, seeded set or proof counter. It retains the physical stream controls
+and canonical proof-digest converter; no actual request, provider,
+assignment or tool execution authority changes. The constructor requires
+an explicit ledger: the old independent Python reference is selected
+only by explicit fixtures, not by an absent native contract.
+
+The Jacquard ManagerReplayPhase relation controls reservation, physical
+join and retirement of each record. Retention keeps the exact scope of
+every live record independently of the desired scope roster; retiring
+a joined record releases its identity for future reuse. Seed capacity
+and duplicate proof checks prepare before publication. Native thread
+ownership and explicit refusal are enforced. Ledger observation failures
+after physical submission preserve that submission fact; shutdown
+clears only after physical controls and receipt records have joined.
+
+The pinned Jacquard generated relation check and actual TLC passed both
+the phase and bounded safety model, plus three expected negative
+counterexamples (retiring a kept scope, reserving at proof capacity,
+duplicate seed). The direct exception-disabled receipt/ledger driver
+passed, and Memcheck reports all heap blocks freed, three standard FDs
+and zero errors. The coherent Portal extension rebuilt. 44 focused
+native ledger, actual local semantic Broker, role receipt, role data and
+usage regressions passed, including 350 independent portable/native
+operation comparisons, active retention with a paused local text
+stream, duplicate request and cross-scope proof refusal, receipt error
+after physical join, and actual selected Manager/role construction.
+143 additional existing source/checkpoint/portable wire and architecture
+checks passed; domain mypy (144 files), strict new ledger facade check,
+and formal inventory passed. Evidence:
+build/native-resident-cutover-direct/manager-replay-evidence/.
+No real provider traffic, production activation or push.
+
+This retires the selected Manager's replay receipt data owner, not the
+remaining Python LLMRuntime, provider-independent turn effects or
+complete Resident composition.

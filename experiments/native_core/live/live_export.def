@@ -1991,6 +1991,37 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CLASS(pal_live, ManagerReplayLedger)
+    DECL_CONSTRUCTOR(unsigned, unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(stats)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::manager_replay::Stats)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(seeded)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::manager_replay::Seeded, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(seed)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remember)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(verify)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reserve)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(join)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retain)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, RoleSemanticAuxiliary)
     DECL_CONSTRUCTOR(unsigned, unsigned, std::string, std::string, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(observe)

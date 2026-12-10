@@ -1,0 +1,15 @@
+// One request identity retained by the Manager until its joined scope retires.
+BEGIN_MACHINE(ManagerReplayPhase)
+  STATE(Free)
+  STATE(Live)
+  STATE(Joined)
+  STATE(Retired)
+  EVENT(Reserve)
+  EVENT(Join)
+  EVENT(Retire)
+  INIT(Free)
+  TERMINAL(Retired)
+  ON(Free, Reserve, Live)
+  ON(Live, Join, Joined)
+  ON(Joined, Retire, Retired)
+END_MACHINE

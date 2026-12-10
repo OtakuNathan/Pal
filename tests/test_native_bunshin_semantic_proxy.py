@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pal.bunshin.manager_replay_ledger import ReplayLedger
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
@@ -19,7 +20,8 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_native_vision_projection import LocalImageProvider
 
 
-def test_semantic_broker_native_generation_receipts_and_scope(native_module, monkeypatch, tmp_path):
+@pytest.mark.parametrize("join_refusal", [False, True])
+def test_semantic_broker_native_generation_receipts_and_scope(native_module, monkeypatch, tmp_path, join_refusal):
     import pal.bunshin.llm_admission as admission
     from pal.bunshin.llm_admission import authorize_role_semantic_request
     from pal.bunshin.llm_proxy import LLMProxyError
@@ -52,14 +54,41 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
     try:
         host.configure_secrets(tmp_path)
         from pal.llm.native_usage import NativeUsageLedger
-        broker = NativeSemanticBroker(invoker, usage=NativeUsageLedger(host, scope="bunshin_manager_transport"))
+        broker = NativeSemanticBroker(invoker, usage=NativeUsageLedger(host, scope="bunshin_manager_transport"),
+                                      replay_ledger=ReplayLedger.native(native_module))
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
 
-        async def run(command):
-            return [event async for event in broker.stream(command)]
+        async def run(command, *, retain_live=False):
+            if not retain_live:
+                return [event async for event in broker.stream(command)]
+            import contextlib
+            async with contextlib.aclosing(broker.stream(command)) as stream:
+                first_event = await anext(stream)
+                broker.retain_scopes(set())
+                assert broker.health()["llm_semantic_active_count"] == 1
+                assert broker.health()["llm_semantic_request_count"] == 1
+                with pytest.raises(LLMProxyError, match="already used"):
+                    await anext(broker.stream(command))
+                return [first_event, *[event async for event in stream]]
 
-        first = asyncio.run(run(command(base, "first")))
+        if join_refusal:
+            joined = broker.replay_ledger.join
+
+            def refuse_after_join(identity):
+                joined(identity)
+                raise LLMProxyError("fixture receipt observation refused", kind="local_state")
+
+            monkeypatch.setattr(broker.replay_ledger, "join", refuse_after_join)
+            with pytest.raises(LLMProxyError, match="fixture receipt observation refused") as failure:
+                asyncio.run(run(command(base, "first"), retain_live=True))
+            assert failure.value.provider_started
+            assert failure.value.kind == "local_state" and len(fixture.requests) == 1
+            assert broker.health()["llm_semantic_active_count"] == 0
+            return
+
+        first = asyncio.run(run(command(base, "first"), retain_live=True))
+        assert broker.health()["llm_semantic_active_count"] == 0
         assert first[0] == {"event": "provider_started"}
         assert first[-1]["delta_kind"] == "state"
         assert first[-1]["sequence"] == 0
@@ -84,7 +113,7 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
         broker.seed_scope(restored.request.logical_scope_id, (response.message,))
         assert asyncio.run(run(restored))[-1]["response"]["message"]["parts"] == first[-1]["response"]["message"]["parts"]
         broker.retain_scopes({restored.request.logical_scope_id})
-        assert broker._proof_count == 2  # restored proof and new accepted reply
+        assert broker.health()["llm_semantic_replay_proof_count"] == 2  # restored proof and new accepted reply
         assert not broker.has_seeded_scope(command(base, "unused").request.logical_scope_id)
         assert len(fixture.requests) == 3
         usage = broker.usage.snapshot()
@@ -139,7 +168,7 @@ def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module,
 
     async def run():
         host.configure_secrets(tmp_path)
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, replay_ledger=ReplayLedger.portable())
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         client = BunshinRoleGatewayClient(tmp_path, "synthetic-role-token", request_timeout_seconds=5)
         denied = BunshinRoleGatewayClient(tmp_path, "invalid-token", request_timeout_seconds=5)
@@ -265,7 +294,7 @@ def test_semantic_broker_native_count_and_compact(native_module, monkeypatch, tm
             lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
-        broker = NativeSemanticBroker(invoker)
+        broker = NativeSemanticBroker(invoker, replay_ledger=ReplayLedger.portable())
         count = asyncio.run(call(command("count", "input_tokens")))
         assert count[-1] == {"event": "semantic_count", "input_tokens": 31}
         compact = asyncio.run(call(command("compact", "compact", compact_target=1024)))
@@ -362,7 +391,7 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
         native_runtime = (LLMRuntime(EndpointResolver(endpoints=(configured,)), RuntimeSettingRepository(),
             endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
             if owned_retry else None)
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable())
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         try:
             worker.configure_attempt_sink(attempts.append)
@@ -503,7 +532,7 @@ def test_semantic_worker_complete_compact_transaction_and_successor(native_modul
         message_id="next", prompt_region=PromptRegionIR.ACTIVE_INPUT)))
 
     async def run():
-        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime, replay_ledger=ReplayLedger.portable())
         server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
         monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
@@ -670,6 +699,7 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
     from pal.llm.ir import LLMUsageIR
     from pal.llm.native_usage import NativeUsageLedger
     from pal.llm.usage import LLMUsageLedger
+    from pal.bunshin.manager_replay_ledger import _PortableOwner
     from tests.test_bunshin_llm_transport import ALL_MODELS
 
     db = PalV2Database(tmp_path / "pal.sqlite3")
@@ -681,6 +711,7 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
         pytest.fail("selected Manager constructed the portable usage owner")
 
     monkeypatch.setattr(LLMUsageLedger, "__init__", forbidden)
+    monkeypatch.setattr(_PortableOwner, "__init__", forbidden)
     manager = None
     try:
         manager = BunshinManager(tmp_path, native_model_service=True)
@@ -690,6 +721,8 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
         assert isinstance(ledger, NativeUsageLedger)
         assert ledger is manager.llm_proxy.usage is broker.runtime.usage_ledger
         assert ledger.belongs_to(broker.invoker.native_model_host)
+        broker.replay_ledger.seed("fixture-scope", ("observed",))
+        assert broker.health()["llm_semantic_replay_proof_count"] == 1
         # Feed an already observed detached usage fact, not a provider request.
         identity = dict(endpoint_id="e", model_id="m", provider="fixture")
         usage = LLMUsageIR(input_tokens=8, output_tokens=2, reported=True)
@@ -727,6 +760,7 @@ def test_selected_manager_shares_native_usage_owner_and_keeps_final_status(nativ
         manager.health()["llm_usage"]["by_endpoint"].clear()
         assert manager.health()["llm_usage"] == before
         assert broker.terminal_usage_snapshot() == before
+        assert broker.replay_ledger.stats() == (0, 0, 0)
         broker.close()
     finally:
         if manager is not None and manager.native_semantic_broker is not None:

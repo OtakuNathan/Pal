@@ -1,5 +1,6 @@
 #include "role_semantic_receipt.hpp"
 #include "role_semantic_auxiliary.hpp"
+#include "manager_replay_ledger.hpp"
 #include <cassert>
 #include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -55,4 +56,36 @@ int main() {
   assert(compact.observe({A::transaction, true, "other", "model", "shape"}).code == AC::changed_endpoint);
   assert(compact.observe({A::transaction, true, "endpoint", "model", "shape"}).received);
   assert(compact.finish().received);
+  namespace ledger = pal::native_v1::model::manager_replay;
+  using LC = ledger::Code;
+  ledger::Owner manager(1, 2);
+  assert(manager.seed("a", {{"proof", "proof"}}) == LC::ok);
+  assert(manager.seeded("a").value);
+  assert(manager.seed("a", {{}}) == LC::duplicate_seed);
+  assert(manager.verify("a", {{"proof"}}) == LC::ok);
+  assert(manager.verify("b", {{"proof"}}) == LC::missing_proof);
+  assert(manager.reserve("request", "a") == LC::ok);
+  assert(manager.reserve("request", "b") == LC::duplicate_request);
+  assert(manager.retain({{}}) == LC::ok);
+  assert(manager.seeded("a").value && manager.stats().active == 1 && manager.stats().requests == 1);
+  assert(manager.clear() == LC::active);
+  assert(manager.seed("b", {{"another", "third"}}) == LC::capacity);
+  assert(!manager.seeded("b").value && manager.stats().proofs == 1);
+  assert(manager.remember("b", "another") == LC::ok);
+  assert(manager.remember("b", "another") == LC::ok);
+  assert(manager.reserve("other", "b") == LC::capacity);
+  assert(manager.remember("b", "third") == LC::capacity);
+  assert(manager.join("request") == LC::ok);
+  assert(manager.join("request") == LC::invalid_join);
+  assert(manager.retain({{"a"}}) == LC::ok);
+  assert(manager.stats().proofs == 1 && manager.stats().requests == 1 && manager.stats().active == 0);
+  assert(manager.reserve("request", "a") == LC::duplicate_request);
+  assert(manager.retain({{}}) == LC::ok);
+  assert(manager.reserve("request", "b") == LC::ok);
+  assert(manager.join("request") == LC::ok);
+  auto wrong = LC::ok;
+  std::thread outsider([&] { wrong = manager.remember("b", "other"); });
+  outsider.join();
+  assert(wrong == LC::wrong_thread && manager.stats().proofs == 0);
+  assert(manager.clear() == LC::ok && manager.stats().requests == 0);
 }

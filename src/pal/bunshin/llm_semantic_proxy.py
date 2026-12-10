@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation, authorize_role_semantic_request
 from pal.bunshin.native_role_model_data import NativeManagerModelData
 from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
+from pal.bunshin.manager_replay_ledger import ReplayLedger
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.attempts import LLMAttemptResult
@@ -120,18 +121,12 @@ class NativeSemanticBroker:
     runtime: LLMRuntime | None = None
     authorize: SemanticRequestAuthorizer = field(default=authorize_role_semantic_request, repr=False)
     local_settings: NativeRoleSettingsSnapshot | None = field(default=None, repr=False)
-    _replay: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
-    _requests: dict[str, str] = field(default_factory=dict, init=False, repr=False)
-    _seeded: set[str] = field(default_factory=set, init=False, repr=False)
-    _proof_count: int = field(default=0, init=False, repr=False)
+    replay_ledger: ReplayLedger = field(kw_only=True, repr=False)
     _active: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _idle: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
     _closing_usage: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _terminal_usage: dict[str, Any] | None = field(default=None, init=False, repr=False)
-    # Scope books are seeded only from the exact Manager-selected restart
-    # snapshot. No worker-supplied replay metadata can authorize itself.
-    _receipt_limit: int = 32768
 
     @classmethod
     def from_runtime_root(cls, runtime_root: Path, *, database_path: Path) -> NativeSemanticBroker:
@@ -143,6 +138,7 @@ class NativeSemanticBroker:
         from pal.llm.transport import DirectEndpointTransport
 
         extension = load_native_extension()
+        replay_ledger = ReplayLedger.native(extension)
         data = NativeManagerModelData(extension, database_path)
         capture = data.capture()
         with contextlib.ExitStack() as cleanup:
@@ -160,15 +156,18 @@ class NativeSemanticBroker:
             endpoints = BunshinEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints)
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
-            broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings,
+            broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
                 authorize=partial(authorize_role_semantic_request, observe_endpoint=data.observe_endpoint))
             cleanup.pop_all()
             return broker
 
     def health(self) -> dict[str, Any]:
-        return {"llm_semantic_request_count": len(self._requests),
-                "llm_semantic_active_count": len(self._active),
-                "llm_semantic_replay_proof_count": self._proof_count}
+        requests, active, proofs = self.replay_ledger.stats()
+        if active != len(self._active):
+            raise LLMProxyError("semantic replay receipt and physical control counts differ", kind="local_state")
+        return {"llm_semantic_request_count": requests,
+                "llm_semantic_active_count": active,
+                "llm_semantic_replay_proof_count": proofs}
 
     def refresh_endpoints(self) -> dict[str, Any]:
         if self._closed or self.runtime is None:
@@ -198,28 +197,14 @@ class NativeSemanticBroker:
         return accepted
 
     def has_seeded_scope(self, scope: str) -> bool:
-        return scope in self._seeded
+        return self.replay_ledger.seeded(scope)
 
     def seed_scope(self, scope: str, messages: Iterable[LLMMessageIR]) -> None:
-        if scope in self._seeded:
-            raise LLMProxyError("semantic checkpoint scope was already seeded")
-        proofs = {proof for message in messages if (proof := _message_proof(message)) is not None}
-        accepted = self._replay.setdefault(scope, set())
-        new = proofs - accepted
-        if self._proof_count + len(new) > self._receipt_limit:
-            raise LLMProxyError("semantic replay receipt capacity exhausted")
-        accepted.update(new)
-        self._proof_count += len(new)
-        self._seeded.add(scope)
+        # Only the existing Manager-selected restart snapshot supplies seeds.
+        self.replay_ledger.seed(scope, (proof for message in messages if (proof := _message_proof(message)) is not None))
 
     def retain_scopes(self, scopes: set[str]) -> None:
-        # Active streams retain their scope until their exact join.
-        retained = scopes | {self._requests[identity] for identity in self._active}
-        for scope in tuple(self._replay):
-            if scope not in retained:
-                self._proof_count -= len(self._replay.pop(scope))
-        self._seeded.intersection_update(retained)
-        self._requests = {identity: scope for identity, scope in self._requests.items() if scope in retained}
+        self.replay_ledger.retain(scopes)
 
     def _prepare(self, command: RoleSemanticRequest, request: LLMRequestIR | None = None) -> LLMRequestIR:
         request = command.request if request is None else request
@@ -228,14 +213,15 @@ class NativeSemanticBroker:
             raise LLMProxyError("unbound semantic broker scope")
         if set(request.metadata) - NATIVE_LOCAL_REQUEST_FIELDS - _ROLE_LOCAL_REQUEST:
             raise LLMProxyError("unsupported semantic broker request metadata")
-        accepted = self._replay.get(scope, set())
+        proofs = []
         messages = []
         for message in request.messages:
             proof = _message_proof(message)
-            if proof is not None and proof not in accepted:
-                raise LLMProxyError("semantic replay has no Manager-owned receipt")
+            if proof is not None:
+                proofs.append(proof)
             metadata = {name: value for name, value in message.metadata.items() if name not in _ROLE_LOCAL_MESSAGE}
             messages.append(replace(message, metadata=metadata))
+        self.replay_ledger.verify(scope, proofs)
         metadata = {name: value for name, value in request.metadata.items() if name not in _ROLE_LOCAL_REQUEST}
         # Never let a worker choose another ledger's cache turn or its
         # keepalive claim. Endpoint replay aliases require separate authority.
@@ -264,22 +250,13 @@ class NativeSemanticBroker:
             self._record_proof(scope, proof)
 
     def _record_proof(self, scope: str, proof: str) -> None:
-        accepted = self._replay.setdefault(scope, set())
-        if proof not in accepted:
-            if self._proof_count >= self._receipt_limit:
-                raise LLMProxyError("semantic replay receipt capacity exhausted", provider_started=True, kind="local_state")
-            accepted.add(proof)
-            self._proof_count += 1
+        self.replay_ledger.remember(scope, proof)
 
     def _reserve(self, command: RoleSemanticRequest) -> LLMStreamControl:
         if self._closed:
             raise LLMProxyError("semantic broker is closed")
-        if command.request_id in self._requests:
-            raise LLMProxyError("semantic RPC request identity already used", kind="request_replay")
-        if len(self._requests) >= self._receipt_limit or self._proof_count >= self._receipt_limit:
-            raise LLMProxyError("semantic RPC receipt capacity exhausted")
-        self._requests[command.request_id] = command.request.logical_scope_id
         control = LLMStreamControl()
+        self.replay_ledger.reserve(command.request_id, command.request.logical_scope_id)
         self._idle.clear()
         self._active[command.request_id] = control
         return control
@@ -307,9 +284,15 @@ class NativeSemanticBroker:
         except Exception as exc:
             raise LLMProxyError.from_transport(exc, control) from exc
         finally:
-            self._active.pop(command.request_id, None)
-            if not self._active:
-                self._idle.set()
+            try:
+                self.replay_ledger.join(command.request_id)
+            except LLMProxyError as exc:
+                # A local receipt failure cannot erase physical submission evidence.
+                raise LLMProxyError(str(exc), kind=exc.kind, provider_started=control.provider_started) from exc
+            finally:
+                self._active.pop(command.request_id, None)
+                if not self._active:
+                    self._idle.set()
 
     async def _generate(self, command, endpoint, request, control, receipts: list[LLMAttemptResult]) -> AsyncGenerator[dict[str, Any], None]:
         sequence = 0
@@ -494,6 +477,8 @@ class NativeSemanticBroker:
             raise RuntimeError("semantic broker must join its active operations before close")
         if self._terminal_usage is not None:
             return
+        if self.replay_ledger.stats()[1]:
+            raise RuntimeError("semantic broker replay receipts have not joined")
         # The physical operations have joined. Preserve only their final
         # detached observation for status while the IPC endpoints drain.
         if isinstance(self.usage, NativeUsageLedger) and self._closing_usage is None:
@@ -504,12 +489,9 @@ class NativeSemanticBroker:
             self.invoker.close()
         if self.local_settings is not None:
             self.local_settings.close()
+        self.replay_ledger.clear()
         self._terminal_usage = self._closing_usage
         self._closing_usage = None
-        self._replay.clear()
-        self._requests.clear()
-        self._seeded.clear()
-        self._proof_count = 0
 
     def terminal_usage_snapshot(self) -> dict[str, Any]:
         if self._terminal_usage is None:
