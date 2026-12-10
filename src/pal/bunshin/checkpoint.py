@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 from uuid import uuid4
@@ -194,10 +194,21 @@ def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
 
 
 class RoleCheckpointOpener(Protocol):
+    def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]: ...
+    def decode(self, raw: str) -> dict[str, Any]: ...
     def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]: ...
 
 
 class PortableRoleCheckpointOpener:
+    def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+        return normalize_agent_session_checkpoint(checkpoint)
+
+    def decode(self, raw: str) -> dict[str, Any]:
+        value = json.loads(raw)
+        if not isinstance(value, Mapping):
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is not an object")
+        return self.normalize(value)
+
     def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
         return open_agent_session_checkpoint(runtime_root, checkpoint, read_only=read_only)
 
@@ -207,6 +218,7 @@ class LogicalCoroutineCheckpointStore:
     """Read the SQLite-selected interaction checkpoint or the legacy safe point."""
 
     runtime_root: Path
+    checkpoint_opener: RoleCheckpointOpener = field(default_factory=PortableRoleCheckpointOpener)
 
     @property
     def root(self) -> Path:
@@ -233,7 +245,7 @@ class LogicalCoroutineCheckpointStore:
         if row is None:
             return self._read_legacy(logical_coroutine_id)
         try:
-            value = normalize_agent_session_checkpoint(json.loads(row[0]))
+            value = self.checkpoint_opener.decode(row[0])
         except (TypeError, json.JSONDecodeError) as exc:
             raise AgentSessionCheckpointError("selected interaction checkpoint is unreadable") from exc
         if value["logical_coroutine_id"] != logical_coroutine_id:
@@ -247,16 +259,11 @@ class LogicalCoroutineCheckpointStore:
                 raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
             return None
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
+            normalized = self.checkpoint_opener.decode(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise AgentSessionCheckpointError(
                 "logical-coroutine checkpoint is unreadable"
             ) from exc
-        if not isinstance(value, Mapping):
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint is not an object"
-            )
-        normalized = normalize_agent_session_checkpoint(value)
         if str(normalized["logical_coroutine_id"]) != str(logical_coroutine_id):
             raise AgentSessionCheckpointError(
                 "logical-coroutine checkpoint has the wrong identity"
@@ -270,7 +277,7 @@ class LogicalCoroutineCheckpointStore:
         expected_logical_coroutine_id: str,
         current_fencing_token: int,
     ) -> Path:
-        value = normalize_agent_session_checkpoint(checkpoint)
+        value = self.checkpoint_opener.normalize(checkpoint)
         coroutine_id = str(expected_logical_coroutine_id)
         if str(value["logical_coroutine_id"]) != coroutine_id:
             raise AgentSessionCheckpointError(

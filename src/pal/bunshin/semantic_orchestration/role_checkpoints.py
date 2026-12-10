@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from pal.bunshin.skill_context import normalized_skill_injection
 from pal.bunshin.checkpoint import (
-    AgentSessionCheckpointError, LogicalCoroutineCheckpointStore, normalize_agent_session_checkpoint,
+    AgentSessionCheckpointError, LogicalCoroutineCheckpointStore,
 )
 from pal.bunshin.artifacts import ArtifactRef, ContentAddressedArtifactStore
 from pal.bunshin.harnesses import PAL_HARNESS_ID
@@ -197,7 +197,7 @@ class RoleCheckpoints:
         attempt_dir.mkdir(parents=True, exist_ok=True)
         restore_path = attempt_dir / "continuation-input.json"
         checkpoint_path = attempt_dir / "continuation-output.json"
-        store = LogicalCoroutineCheckpointStore(self.runtime_root)
+        store = LogicalCoroutineCheckpointStore(self.runtime_root, self.repository.role_sessions.checkpoint_opener)
         checkpoint = store.read(session_id)
         if checkpoint is None:
             if str(session.get("status") or "") != RoleSessionState.UNINITIALIZED.value:
@@ -207,7 +207,7 @@ class RoleCheckpoints:
             for path in (restore_path, checkpoint_path):
                 path.unlink(missing_ok=True)
             return None, checkpoint_path
-        restored = normalize_agent_session_checkpoint(checkpoint)
+        restored = checkpoint  # Already admitted by the selected store.
         if str(restored.get("logical_coroutine_id") or "") != session_id:
             raise AgentSessionCheckpointError(
                 "role session continuation has the wrong session identity"
@@ -292,15 +292,17 @@ class RoleCheckpoints:
         if not checkpoint_path.is_file():
             return None
         try:
-            payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw = checkpoint_path.read_text(encoding="utf-8")
+        except OSError as exc:
             raise RuntimeError("worker checkpoint output is unreadable") from exc
-        if not isinstance(payload, dict) or str(payload.get("logical_coroutine_id") or "") != invocation_id:
-            raise RuntimeError("worker checkpoint output has the wrong session identity")
         try:
-            payload = normalize_agent_session_checkpoint(payload)
+            payload = self.repository.role_sessions.checkpoint_opener.decode(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("worker checkpoint output is unreadable") from exc
         except AgentSessionCheckpointError as exc:
             raise RuntimeError("worker checkpoint output has an invalid envelope") from exc
+        if str(payload.get("logical_coroutine_id") or "") != invocation_id:
+            raise RuntimeError("worker checkpoint output has the wrong session identity")
         if int(payload.get("producer_fencing_token") or 0) != int(fencing_token):
             raise RuntimeError("worker checkpoint output has a stale fencing token")
         session = self.repository.role_sessions.read_role_session(invocation_id)

@@ -22,7 +22,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 @pytest.fixture
 def opener(native_module):
-    if getattr(native_module, "ROLE_CHECKPOINT_AUTH_ENABLED", 0) != 2:
+    if getattr(native_module, "ROLE_CHECKPOINT_AUTH_ENABLED", 0) != 3:
         pytest.skip("full role checkpoint validation image not supplied")
     return NativeRoleCheckpointOpener(native_module)
 
@@ -96,7 +96,7 @@ def test_native_releases_no_plaintext_for_mismatched_runtime_snapshot(tmp_path, 
     envelope = seal_agent_session_checkpoint(tmp_path, private)
     private["runtime_snapshot"][field] = 2 if field in {"sequence", "producer_fencing_token"} else "different"
     envelope["ciphertext"] = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE).encrypt(private)
-    owner = native_module.RoleCheckpointAuthentication(2)
+    owner = native_module.RoleCheckpointAuthentication(3)
     assert owner.authenticate(str(tmp_path), json.dumps(envelope)) == (9, "", field)
     with pytest.raises(AgentSessionCheckpointError, match=f"runtime snapshot identity does not match coroutine {field}"):
         opener.open(tmp_path, envelope)
@@ -113,7 +113,7 @@ def test_native_rejects_invalid_runtime_snapshot_before_release(tmp_path, native
     envelope = seal_agent_session_checkpoint(tmp_path, private)
     private["runtime_snapshot"][field] = value
     envelope["ciphertext"] = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE).encrypt(private)
-    code, plaintext, _ = native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope))
+    code, plaintext, _ = native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope))
     assert code == 8 and plaintext == ""
     with pytest.raises(AgentSessionCheckpointError, match="invalid runtime snapshot"):
         opener.open(tmp_path, envelope)
@@ -125,7 +125,7 @@ def test_native_rejects_missing_runtime_snapshot_header_fields(tmp_path, native_
     envelope = seal_agent_session_checkpoint(tmp_path, private)
     private["runtime_snapshot"].pop(field)
     envelope["ciphertext"] = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE).encrypt(private)
-    code, plaintext, _ = native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope))
+    code, plaintext, _ = native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope))
     assert code == 8 and plaintext == ""
 
 
@@ -135,14 +135,14 @@ def test_native_snapshot_shape_failure_takes_precedence_over_identity_difference
     private["runtime_snapshot"]["logical_coroutine_id"] = "other"
     private["runtime_snapshot"]["producer_fencing_token"] = 0
     envelope["ciphertext"] = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE).encrypt(private)
-    assert native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope)) == (
+    assert native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope)) == (
         8, "", "producer_fencing_token")
 
     private["runtime_snapshot"]["logical_coroutine_id"] = private["logical_coroutine_id"]
     private["runtime_snapshot"]["producer_fencing_token"] = private["producer_fencing_token"]
     private["runtime_snapshot"]["sequence"] = 0
     envelope["ciphertext"] = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE).encrypt(private)
-    assert native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope)) == (
+    assert native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope)) == (
         9, "", "sequence")
 
 
@@ -154,7 +154,7 @@ def test_native_rejects_duplicate_runtime_snapshot_members_before_release(tmp_pa
     codec = EncryptedJsonEnvelopeCodec(tmp_path, AGENT_SESSION_CHECKPOINT_KEY_PURPOSE)
     raw = json.dumps(private).replace('"modules": {', '"modules": {}, "modules": {', 1)
     envelope["ciphertext"] = Fernet(codec._key()).encrypt(raw.encode()).decode("ascii")
-    code, plaintext, _ = native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope))
+    code, plaintext, _ = native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope))
     assert code != 0 and plaintext == ""
     with pytest.raises(AgentSessionCheckpointError):
         opener.open(tmp_path, envelope)
@@ -168,7 +168,7 @@ def test_native_validated_snapshot_preserves_opaque_module_values_and_numeric_sc
     envelope = seal_agent_session_checkpoint(tmp_path, private)
     expected = open_agent_session_checkpoint(tmp_path, envelope)
     assert opener.open(tmp_path, envelope) == expected
-    code, plaintext, field = native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope))
+    code, plaintext, field = native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope))
     assert code == 0 and field == "" and json.loads(plaintext) == expected
 
 
@@ -179,7 +179,7 @@ def test_native_validated_snapshot_preserves_opaque_module_values_and_numeric_sc
 def test_native_opener_owns_public_envelope_validation(tmp_path, native_module, opener, field, value):
     envelope = seal_agent_session_checkpoint(tmp_path, _private_checkpoint())
     envelope[field] = value
-    code, plaintext, _ = native_module.RoleCheckpointAuthentication(2).authenticate(str(tmp_path), json.dumps(envelope))
+    code, plaintext, _ = native_module.RoleCheckpointAuthentication(3).authenticate(str(tmp_path), json.dumps(envelope))
     assert code == 2 and plaintext == ""
     with pytest.raises(AgentSessionCheckpointError, match="invalid public envelope"):
         opener.open(tmp_path, envelope)
@@ -191,7 +191,7 @@ def test_native_validation_version_fences_authentication_only_image(tmp_path, na
 
 
 def test_native_role_checkpoint_does_not_return_plaintext_on_failure(tmp_path, native_module, opener):
-    owner = native_module.RoleCheckpointAuthentication(2)
+    owner = native_module.RoleCheckpointAuthentication(3)
     envelope = seal_agent_session_checkpoint(tmp_path, _private_checkpoint())
     envelope["metrics"]["opaque"] = 10**85
     code, private, _ = owner.authenticate(str(tmp_path), json.dumps(envelope))
@@ -298,14 +298,14 @@ def test_actual_manager_binds_native_authenticator_without_starting_a_role(tmp_p
     assert selected.open(tmp_path, envelope)["logical_coroutine_id"] == "session-1"
 
 
-@pytest.mark.parametrize("old_image", [False, True])
+@pytest.mark.parametrize("old_image", [0, 1, 2])
 def test_manager_refuses_missing_or_old_authentication_abi_before_catalogue_bootstrap(tmp_path, monkeypatch, old_image):
     from types import SimpleNamespace
     from pal.bunshin.manager import BunshinManager, BunshinCatalogService
 
     def forbidden(*args):
         pytest.fail("authentication-only constructor entered before validation ABI admission")
-    module = SimpleNamespace(ROLE_CHECKPOINT_AUTH_ENABLED=1, RoleCheckpointAuthentication=forbidden) if old_image else object()
+    module = SimpleNamespace(ROLE_CHECKPOINT_AUTH_ENABLED=old_image, RoleCheckpointAuthentication=forbidden) if old_image else object()
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: module)
     monkeypatch.setattr(BunshinCatalogService, "bootstrap", lambda *args: pytest.fail("bootstrap entered before ABI admission"))
     with pytest.raises(RuntimeError, match="native role checkpoint authentication unavailable"):
@@ -354,6 +354,7 @@ def test_actual_manager_storage_refuses_unauthenticated_checkpoint_before_public
             pytest.fail("native-selected storage entered the portable authentication owner")
 
         monkeypatch.setattr(legacy, "open_agent_session_checkpoint", forbidden)
+        monkeypatch.setattr(legacy, "normalize_agent_session_checkpoint", forbidden)
         with pytest.raises(AgentSessionCheckpointError, match=reason):
             with repo.database.write_connection() as connection:
                 repo.role_sessions.publish_role_session_checkpoint_locked(
@@ -362,4 +363,125 @@ def test_actual_manager_storage_refuses_unauthenticated_checkpoint_before_public
         assert repo.role_sessions.read_role_session("session-router") == before
         assert not store.current_path("session-router").exists()
     finally:
+        rmtree(fixture.runtime_root)
+
+
+def test_native_public_admission_is_keyless_and_returns_no_plaintext(tmp_path, native_module, opener):
+    origin = tmp_path / "origin"
+    detached = tmp_path / "detached"
+    envelope = seal_agent_session_checkpoint(origin, _private_checkpoint())
+    envelope["metrics"]["wide"] = 10**1000
+    raw = json.dumps(envelope, ensure_ascii=False)
+    owner = native_module.RoleCheckpointAuthentication(3)
+    assert owner.admit_public(raw) == (0, "", "")
+    assert opener.decode(raw) == envelope and opener.normalize(envelope) == envelope
+    assert native_module.RoleCheckpointAuthentication(2).admit_public(raw) == (1, "", "")
+    # Header admission is not proof of the ciphertext: the detached
+    # runtime has no key, and the authenticated opener must still refuse.
+    with pytest.raises(AgentSessionCheckpointError, match="cannot be authenticated"):
+        opener.open(detached, envelope, read_only=True)
+    assert not detached.exists()
+
+
+@pytest.mark.parametrize("storage", ["file", "sqlite"])
+@pytest.mark.parametrize("case", ["valid", "duplicate", "nested-duplicate", "coerced-sequence"])
+def test_selected_native_store_admits_original_public_record(opener, monkeypatch, storage, case):
+    from pal.bunshin import checkpoint as legacy
+    from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
+    from tests.test_bunshin_checkpoint_lifecycle import checkpoint
+
+    fixture = BunshinRoleProtocolTests()
+    fixture.setUp()
+    try:
+        repo = BunshinRepository(fixture.runtime_root, checkpoint_opener=opener)
+        envelope = checkpoint(fixture)
+        envelope["metrics"]["opaque"] = 10**1000
+        raw = json.dumps(envelope)
+        if case == "duplicate":
+            raw = raw.replace('"sequence": 1', '"sequence": 1, "sequence": 1', 1)
+        elif case == "nested-duplicate":
+            raw = raw.replace('"llm_round_count": 0', '"llm_round_count": 0, "llm_round_count": 0', 1)
+        elif case == "coerced-sequence":
+            raw = raw.replace('"sequence": 1', '"sequence": true', 1)
+
+        store = legacy.LogicalCoroutineCheckpointStore(fixture.runtime_root, repo.checkpoint_opener)
+        target = store.current_path("session-router")
+        if storage == "file":
+            target.parent.mkdir(parents=True)
+            target.write_text(raw)
+        else:
+            with repo.database.write_connection() as connection:
+                connection.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)", ("session-router", raw))
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("Native selected store entered the portable public validator")
+
+        monkeypatch.setattr(legacy, "normalize_agent_session_checkpoint", forbidden)
+        monkeypatch.setattr(legacy, "open_agent_session_checkpoint", forbidden)
+        before = repo.role_sessions.read_role_session("session-router")
+        if case == "valid":
+            assert store.read("session-router") == envelope
+            with repo.database.read_connection() as connection:
+                assert store.read_locked(connection, "session-router") == envelope
+        else:
+            with pytest.raises(AgentSessionCheckpointError, match="invalid public envelope"):
+                store.read("session-router")
+            with repo.database.read_connection() as connection:
+                with pytest.raises(AgentSessionCheckpointError, match="invalid public envelope"):
+                    store.read_locked(connection, "session-router")
+        if storage == "file":
+            assert target.read_text() == raw
+        else:
+            with repo.database.read_connection() as connection:
+                assert connection.execute("SELECT envelope_json FROM bunshin_role_checkpoint_heads WHERE session_id=?", ("session-router",)).fetchone()[0] == raw
+        assert repo.role_sessions.read_role_session("session-router") == before
+    finally:
+        from shutil import rmtree
+        rmtree(fixture.runtime_root)
+
+
+def test_actual_selected_manager_checkpoint_storage_uses_public_owner(opener, monkeypatch):
+    from pal.bunshin import checkpoint as legacy
+    from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
+    from tests.test_bunshin_checkpoint_lifecycle import checkpoint
+
+    fixture = BunshinRoleProtocolTests()
+    fixture.setUp()
+    try:
+        repo = BunshinRepository(fixture.runtime_root, checkpoint_opener=opener)
+        first = checkpoint(fixture)
+        envelope = checkpoint(fixture, sequence=2)
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("Native selected Manager entered the portable checkpoint codec")
+
+        monkeypatch.setattr(legacy, "normalize_agent_session_checkpoint", forbidden)
+        monkeypatch.setattr(legacy, "open_agent_session_checkpoint", forbidden)
+        with repo.database.write_connection() as connection:
+            assert repo.role_sessions.publish_role_session_checkpoint_locked(
+                connection, session_id="session-router", fencing_token=1, checkpoint=first,
+            ) == first
+        store = legacy.LogicalCoroutineCheckpointStore(fixture.runtime_root, repo.checkpoint_opener)
+        assert store.read("session-router") == first
+        from pal.bunshin.semantic_orchestration.role_checkpoints import RoleCheckpoints
+        incoming = fixture.runtime_root / "private-checkpoint.json"
+        raw = json.dumps(envelope)
+        invalid = raw.replace('"sequence": 2', '"sequence": 2, "sequence": 2', 1)
+        incoming.write_text(invalid)
+        owner = RoleCheckpoints(fixture.artifacts, None, repo, fixture.runtime_root)
+        with pytest.raises(RuntimeError, match="invalid envelope"):
+            owner.publish_agent_session_checkpoint("session-router", 1, incoming)
+        assert incoming.read_text() == invalid and store.read("session-router") == first
+        incoming.write_text(raw)
+        assert owner.publish_agent_session_checkpoint("session-router", 1, incoming) == envelope
+        assert not incoming.exists() and store.read("session-router") == envelope
+        with repo.database.write_connection() as connection:
+            assert repo.role_sessions.publish_role_session_checkpoint_locked(
+                connection, session_id="session-router", fencing_token=1, checkpoint=envelope,
+            ) == envelope
+        assert store.read("session-router") == envelope
+        assert store.current_path("session-router").is_file()
+        assert repo.role_sessions.read_role_session("session-router")["status"] == "active"
+    finally:
+        from shutil import rmtree
         rmtree(fixture.runtime_root)

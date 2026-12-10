@@ -197,7 +197,7 @@ class RoleAttemptsStore:
                 (workflow_id, workflow_id, aggregate_type, aggregate_id),
             ).fetchall()
             for wait_id, wait_state, session_id, attempt_id, fence, status, metadata_json in rows:
-                store = LogicalCoroutineCheckpointStore(self.database.runtime_root)
+                store = LogicalCoroutineCheckpointStore(self.database.runtime_root, self.role_sessions.checkpoint_opener)
                 try:
                     current = store.read_locked(connection, session_id)
                     parked = (self.role_sessions.checkpoint_opener.open(self.database.runtime_root, current)

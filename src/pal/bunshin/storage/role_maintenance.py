@@ -3,7 +3,6 @@ import json
 from dataclasses import dataclass
 from pal.bunshin.checkpoint import (
     AgentSessionCheckpointError, LogicalCoroutineCheckpointStore,
-    normalize_agent_session_checkpoint,
 )
 from pal.bunshin.contracts import AggregateType
 from pal.bunshin.paths import invocation_root, reconcile_role_runtime_spool
@@ -88,14 +87,14 @@ class RoleMaintenanceStore:
             path = invocation_root(root) / session_id / "session-attempts" / attempt_id / "continuation-output.json"
             if not path.is_file():
                 return False
-            store = LogicalCoroutineCheckpointStore(root)
+            store = LogicalCoroutineCheckpointStore(root, self.role_sessions.checkpoint_opener)
             current = store.read_locked(connection, session_id)
             if current is None:
                 # Never use a retirement candidate to disguise the loss of
                 # an already acknowledged continuation.
                 return False
             try:
-                candidate = normalize_agent_session_checkpoint(json.loads(path.read_text(encoding="utf-8")))
+                candidate = self.role_sessions.checkpoint_opener.decode(path.read_text(encoding="utf-8"))
             except (ValueError, OSError) as exc:
                 raise AgentSessionCheckpointError("retired attempt checkpoint is unreadable") from exc
             if int(candidate["sequence"]) <= int(current["sequence"]):
@@ -122,7 +121,7 @@ class RoleMaintenanceStore:
         """Delete derived checkpoints whose durable role session is terminal."""
 
         self.database.ensure_schema()
-        store = LogicalCoroutineCheckpointStore(self.database.runtime_root)
+        store = LogicalCoroutineCheckpointStore(self.database.runtime_root, self.role_sessions.checkpoint_opener)
         checkpoint_ids = store.list_logical_coroutine_ids()
         if not checkpoint_ids:
             return ()

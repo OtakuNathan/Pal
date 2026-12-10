@@ -532,10 +532,15 @@ validation reads an existing key only, checks the canonical v8
 public header and authenticated identity fields, and also validates
 the runtime-snapshot schema/header, exact matching coroutine identity
 and object-shaped module envelope before releasing plaintext. The
-version-2 native contract refuses the older authentication-only ABI.
-The selected Python opening facade only converts the detached JSON
-receipt and typed diagnostics; it no longer repeats the legacy public
-or private domain validators. Opaque private/module values retain
+version-3 native contract also exposes keyless public-header admission
+and refuses both earlier ABI versions. The selected Manager passes the
+same owner to its checkpoint store, so raw SQLite heads and current-file
+records are admitted before Python JSON materialization. Duplicate member
+lexemes and noncanonical identities are refused; a public admission
+receipt is not authentication of the ciphertext. The selected Python
+facade only converts the detached JSON receipt and typed diagnostics;
+it no longer calls the legacy public or private domain validators.
+Opaque private/module values retain
 their original JSON numeric domain and are never normalized to a
 binary64 representation. Fencing, interaction authorization and
 durable checkpoint-selection rules are unchanged.

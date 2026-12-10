@@ -16783,3 +16783,44 @@ both rebuilt successfully. The newly rebuilt producer/Manager image
 passed 93 focused authentication, source and legacy checkpoint cases.
 The original source gate still refuses 18 legacy construction/effect
 sites; no activation, push or external provider requests.
+
+### Selected Manager public checkpoint validation uses the same Native owner
+
+The version-3 checkpoint Portal contract adds a keyless public-header
+admission operation to the existing authenticated opener. It returns
+only a typed status/field and no plaintext. Both older images are
+rejected before Manager catalog/bootstrap. The existing v8 file format,
+authenticated snapshot validation, purpose-separated key and Portal
+authentication receipt are unchanged.
+
+The cold-selected Manager now passes one checkpoint owner through its
+repository/store and transaction views. SQLite selected-head reads and
+legacy current-file reads submit original JSON lexemes before Python
+materialization, with no portable public validator or per-operation
+backend selection. The same public admission handles input envelopes
+at existing publication and retired-checkpoint data boundaries. This
+refuses duplicate keys at any depth, noncanonical routing identities
+and malformed headers before any checkpoint publication; unknown
+public metrics remain opaque and retain their original numeric domain.
+Public admission is not evidence of authenticated ciphertext. The
+already-existing private authentication, durable sequence/fencing and
+human interaction checks retain their original responsibilities and
+ordering. Existing file/SQLite persistence custody, worker code, role
+execution and authorization were not converted. The explicit portable
+codec is retained for legacy callers.
+
+The actual v3 full Portal image and standalone no-exceptions Release
+executable both rebuilt successfully. 104 related Native and portable
+checkpoint/source tests passed, including a keyless detached-header
+fixture, eight original-record cases across both storage sources, and
+actual private selected Manager publication with an ambiguous incoming
+record refused, a valid successor selected and an exact replay retained
+while the portable validators are forbidden. Additionally 16 focused
+portable lifecycle, five installed physical human review, 23 stopped
+role history and 22 ownership/port/import cases passed; three direct
+CTest cases passed. Domain mypy now covers 136 files including both
+checkpoint facade contracts, and formal inventory passed. No state
+topology or execution permissions changed. Evidence:
+build/native-resident-cutover-direct/role-header-owner-evidence/.
+The complete production cutover gate remains refused at 18 old
+construction/effect sites. No deployment, push or external traffic.
