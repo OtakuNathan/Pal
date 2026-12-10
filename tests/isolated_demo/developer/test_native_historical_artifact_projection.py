@@ -69,7 +69,7 @@ print(json.dumps({"raw": message_to_payload(source), "projected": wire}, ensure_
     return json.loads(result.stdout)
 
 
-async def _resident(root, executable, commands, *, extra=()):
+async def _resident(root, executable, commands, *, extra=(), before_command=None, expected_exit=0):
     from itertools import count
     from pal.channel.endpoints.socket_protocol import read_socket_message
     from pal.tty.session import SocketSession
@@ -97,6 +97,8 @@ async def _resident(root, executable, commands, *, extra=()):
 
         replies = []
         for line in (*commands, "/quit"):
+            if before_command is not None:
+                before_command(line)
             if line == "/reset-confirmed":
                 offer = await send("/reset")
                 assert offer[-1]["type"] == "done", offer
@@ -105,7 +107,7 @@ async def _resident(root, executable, commands, *, extra=()):
             replies.append(await send(line))
         assert replies[-1][-1]["type"] == "done"
         await asyncio.wait_for(proc.wait(), 30)
-        assert proc.returncode == 0, (await errors).decode()
+        assert proc.returncode == expected_exit, (await errors).decode()
         return ready, replies[:-1]
     finally:
         if writer is not None:

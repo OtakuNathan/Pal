@@ -49,6 +49,29 @@ def main() -> int:
             "--check", "--terminals", '{"Done", "Failed"}')
         check(topology, topology.stem)
         check(safety, safety.stem, support=True)
+        debt = SPEC / "ResidentSnapshotResetDebtSafety.tla"
+        check(debt, debt.stem, support=True)
+        debt_source = debt.read_text()
+        for name, before, after, invariant in (
+            ("snapshot_debt_wrong_source", r"/\ prepared /\ sourceExact /\ successorExact",
+             r"/\ prepared /\ successorExact", "CommitNeedsProof"),
+            ("snapshot_debt_wrong_successor", r"/\ prepared /\ sourceExact /\ successorExact",
+             r"/\ prepared /\ sourceExact", "CommitNeedsProof"),
+            ("snapshot_debt_drop_record", "candidateRefs'=Original", "candidateRefs'=Historical", "RecordConservation"),
+            ("snapshot_debt_unbound", "candidateDebt'=Historical", "candidateDebt'=Original", "DebtExact"),
+            ("snapshot_debt_wrong_logical", "durableLogical'=FALSE", "durableLogical'=TRUE", "DurableTogether"),
+            ("snapshot_debt_early_publish", r'/\ committed /\ state \in {"Done","Failed"} /\ ~published',
+             r'/\ state \in {"Done","Failed"} /\ ~published', "NoEarlyPublication"),
+            ("snapshot_debt_lost_publication", "visibleDebt'=durableDebt", "visibleDebt'={}", "VisibleDebtExact"),
+        ):
+            if debt_source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            directory = work / name
+            directory.mkdir()
+            mutant = directory / debt.name
+            mutant.write_text(debt_source.replace(before, after, 1))
+            mutant.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(mutant, name, support=True, invariant=invariant)
         source = safety.read_text()
         for name, before, after, invariant in (
             ("reset_early_stage", r"/\ receipt /\ evidence'=[evidence EXCEPT !.stage=receipt]",

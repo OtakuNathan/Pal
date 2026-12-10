@@ -16174,3 +16174,61 @@ or Artifact ingestion. Generic extension lifecycle, Bunshin and the
 full release gates also remain open. Source admission still refuses
 18 legacy construction/effect sites; no activation, external provider
 traffic or push.
+
+### Confirmed native Reset transfers physical snapshot ownership to durable debt
+
+An explicitly confirmed Reset can now retire physical-reference-bearing
+History without losing the old Execution records. Its detached passive
+successor clears logical state and checklist as before, conserves every
+physical reference, and marks only IDs proven to belong to the retiring
+resident History for pending reclamation. Unbound records remain
+conserved and are not promoted into cleanup authority. The backward-
+readable Execution v2 nested result-snapshot state retains its exact
+`refs` array with an optional nonempty `pending_retirements` ID array.
+Cold decode explicitly validates the subset, uniqueness and disjointness
+from current History ownership. No physical cleanup effect is mounted.
+
+The actual Reset transaction consumes a separately minted SnapshotResetProof
+from the passive owner. It binds the exact source table and reference-
+bearing turn tokens, physical identities, and the exact successor Execution
+contribution digest, checked against the same native archive capture and
+original durable checkpoint. The existing logical retirement receipt is
+also required. Legacy reference and terminal Artifact guards remain.
+Memory and the successor Execution contribution (including debt) publish
+in the same durable reset commit; refusal does not mutate either owner.
+Reset and /status conditionally present the pending count, including after
+restart. Successful Reset means the dialogue and archive are committed;
+the physical cleanup remains an explicit outstanding obligation. Compact
+still refuses physical-reference retirement.
+
+Actual historical snapshot fixtures now cover 15 cases: four Shapes,
+shared, missing, module-only and history-only refs, malformed/conflicting
+debt, invalid physical identity, symlink, and private archive storage
+faults both prior to durable reset and after durable save. The precommit
+fault preserves the original authenticated checkpoint byte-level logical
+state, with no debt. The postcommit archive fault publishes the exact
+new checkpoint with debt but refuses readiness; after repairing the private
+calendar obstruction, cold reconciliation and subsequent ordinary turn
+preserve the correct debt and files. All successful cases assert the
+exact sequence, archive, cleared L1/logical owners, next ordinary
+provider request, unchanged files and debt across restart.
+
+Checked Release/no-exceptions build completed. 50 historical regression
+cases, eight actual reset/configuration dialogue cases and 12 Native
+CTest cases passed. The direct owner driver checks a detached reset's
+exact proofs, old-owner preservation, unrelated unbound reference,
+reintroduced debt owner and invalid ID refusal. Formal inventory and
+mypy 132 files passed. Generated ResidentResetCommit relation conformance
+and TLC: three positive cases and 13 expected mutants, including seven
+new payload-guard mutants. Unsuppressed Memcheck of both actual shared
+and postcommit-failure fixtures: seven logged common resident lifetimes,
+all zero definite/indirect/possible loss, zero access errors and three
+standard FDs at exit. Direct driver zero errors and 200 reachable bytes.
+Evidence: `build/native-resident-cutover-direct/snapshot-reset-debt-evidence/`.
+
+The next requirement for this lifecycle is an exact durable-debt consumer
+and joined reclamation receipt; no file reads/deletes or active tool routes
+were added here. Active Artifact ingestion, complete extension graph,
+Bunshin and full release gates remain open. Source gate refuses the 18
+old construction/effect sites. No production activation, external
+provider calls or push.

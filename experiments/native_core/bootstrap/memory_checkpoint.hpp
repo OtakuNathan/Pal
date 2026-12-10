@@ -186,8 +186,8 @@ public:
   // may use this operation. New module contributions must come from the
   // enclosing graph's prepared fresh owners. The old graph is not mutated.
   [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory& source, std::string operation, std::string timezone,
-                                                      std::vector<persistence::ModuleContribution> fresh,
-                                                      std::optional<LogicalRetirementProof> proof = {}) noexcept;
+                                                      std::vector<persistence::ModuleContribution> fresh, std::optional<LogicalRetirementProof> proof = {},
+                                                      std::optional<SnapshotResetProof> snapshots = {}) noexcept;
   [[nodiscard]] MemoryResetJoin take_reset(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,

@@ -146,6 +146,7 @@ struct DialogueStatus {
   std::optional<std::string> endpoint, effort;
   std::optional<std::size_t> queued_messages;
   std::optional<model::usage::Snapshot> usage;
+  std::size_t pending_snapshot_retirements{};
 };
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();
 struct DialogueStarted {
@@ -269,6 +270,7 @@ struct DialogueResetReport {
   std::optional<std::uint64_t> checkpoint;
   std::optional<DialogueFault> failure;
   std::optional<persistence::ResetStorageReceipt> storage;
+  std::size_t pending_snapshot_retirements{};
 };
 struct DialogueActiveCompact {
   DialogueCompactReport report;

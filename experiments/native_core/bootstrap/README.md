@@ -113,10 +113,20 @@ turns, and disables reclamation before releasing the restore pin.
 Ordinary saves must join the current table/turn stamps, physical
 reference inventory and exact Execution contribution proof. Duplicate
 references to one physical snapshot are allowed; conflicting content
-identities or an unmanaged path are refused. Compact and Reset still
-refuse when physical snapshot retirement is required. This composition
-grants no tool, file-content access, capture or deletion authority.
-Omitting a persisted module remains a refusal.
+identities or an unmanaged path are refused. Explicitly confirmed Reset
+can now atomically retire the history and logical state while preserving
+every physical reference. The Execution v2 nested result-snapshot payload
+retains its existing `refs` array and, only when nonempty, adds the typed
+`pending_retirements` array of IDs proven to belong to the retired resident
+history. Unbound records are not marked for cleanup. The source table,
+turn tokens and exact detached successor contribution are checked against
+the reset archive before storage admission. A cold restore refuses debt
+that overlaps a live History owner or lacks its physical record. Reset
+and Status report any pending cleanup explicitly across restart.
+Compact still refuses unresolved physical retirement. The reclamation
+effect is not yet mounted; this composition grants no tool, file-content
+access, capture or deletion authority. Omitting a persisted module
+remains a refusal.
 The installed bundle now declares this exact three-module roster too,
 without a private deployment override. Its explicit cold introduction
 policy recognizes only the authenticated predecessor Memory-only and

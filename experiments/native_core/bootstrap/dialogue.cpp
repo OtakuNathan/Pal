@@ -1508,7 +1508,8 @@ public:
                           settings_observed_ ? observed_active_ : std::nullopt,
                           settings_observed_ ? observed_effort_ : std::nullopt,
                           {},
-                          usage_observed_.view()};
+                          usage_observed_.view(),
+                          passive_modules_ ? passive_modules_->pending_snapshot_retirements() : 0};
   }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -1641,14 +1642,22 @@ public:
     }
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(!passive_plan_ || !passive_modules_) return fault(DialogueCode::invariant);
-    if(passive_modules_->has_snapshot_records()) return fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner});
     auto plan = memory_->read([](ColdMemory const& state) { return state.records->logical_result_cut(); });
     if(auto* failed = std::get_if<h::TableOutcome>(&plan)) return history_fault(std::move(*failed));
     std::unique_ptr<PassiveCheckpointModules> fresh;
     PassiveContributions contributions;
     std::optional<LogicalRetirementProof> proof;
+    std::optional<SnapshotResetProof> snapshot_proof;
     auto cut = std::get<h::LogicalResultCut>(std::move(plan));
-    if(!cut.before.empty()) {
+    if(passive_modules_->has_snapshot_records()) {
+      auto prepared = passive_plan_->prepare_snapshot_reset(*passive_modules_, std::move(cut));
+      if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+      auto result = std::get<PassiveSnapshotResetCandidate>(std::move(prepared));
+      fresh = std::move(result.modules);
+      contributions = std::move(result.contributions);
+      proof = std::move(result.logical);
+      snapshot_proof = std::move(result.snapshots);
+    } else if(!cut.before.empty()) {
       auto prepared = passive_plan_->prepare_result_retirement(*passive_modules_, std::move(cut));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       auto result = std::get<PassiveRetirementCandidate>(std::move(prepared));
@@ -1664,7 +1673,8 @@ public:
       contributions = std::get<PassiveContributions>(std::move(captured));
     }
     auto offered = memory_->write([&](ColdMemory& state) {
-      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof));
+      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof),
+                                   std::move(snapshot_proof));
     });
     auto submitted = storage_operation<E::Reset>(DialogueOperation::reset_commit, offered);
     if(auto* failed = std::get_if<DialogueFault>(&submitted)) return std::move(*failed);
@@ -1682,6 +1692,7 @@ public:
       // owning values in the same resident callback, with no reentry.
       memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*joined.replacement));
       passive_modules_ = std::move(reset_candidate_);
+      report.pending_snapshot_retirements = passive_modules_->pending_snapshot_retirements();
       report.published = true;
       report.ready =
           report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled && p::reset_archive_complete(*report.storage->reconciled);

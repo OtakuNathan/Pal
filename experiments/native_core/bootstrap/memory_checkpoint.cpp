@@ -15,8 +15,9 @@ using namespace history;
 namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {MemoryCheckpointCode::storage, failure}; }
 }
-MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory, std::optional<std::uint64_t> cut,
-                                                         std::optional<LogicalRetirementProof> const& proof) noexcept {
+namespace {
+MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory, std::optional<std::uint64_t> cut, std::optional<LogicalRetirementProof> const& proof,
+                                               bool snapshot_reset) noexcept {
   if(!memory.records) return {MemoryCheckpointCode::unavailable};
   auto snapshots = memory.records->initial_snapshot_references();
   auto results = memory.records->compact_references<ir::ToolResult>();
@@ -24,7 +25,10 @@ MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memor
   if(!snapshots.outcome) return {MemoryCheckpointCode::history, {}, snapshots.outcome};
   if(!results.outcome) return {MemoryCheckpointCode::history, {}, results.outcome};
   if(!artifacts.outcome) return {MemoryCheckpointCode::history, {}, artifacts.outcome};
-  if(!snapshots.rows.empty() || !results.legacy.empty() || !artifacts.legacy.empty() || !memory.references.references.empty() || memory.references.legacy)
+  if(!results.legacy.empty() || !artifacts.legacy.empty() || memory.references.legacy ||
+     (!snapshot_reset && (!snapshots.rows.empty() || !memory.references.references.empty())))
+    return {MemoryCheckpointCode::reference_owner};
+  if(snapshot_reset && std::ranges::any_of(snapshots.rows, [](auto const& row) { return std::holds_alternative<std::string>(row); }))
     return {MemoryCheckpointCode::reference_owner};
   if(proof || !results.ids.empty()) {
     auto plan = memory.records->logical_result_cut(cut);
@@ -39,6 +43,11 @@ MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memor
     return {MemoryCheckpointCode::reference_owner, {}, {TableCode::unsupported, std::move(diagnostic)}};
   }
   return {};
+}
+}
+MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const& memory, std::optional<std::uint64_t> cut,
+                                                         std::optional<LogicalRetirementProof> const& proof) noexcept {
+  return reference_retirement(memory, cut, proof, false);
 }
 MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)
     : restore_(std::move(descriptors)), archive_directory_(runtime_root + (runtime_root.ends_with('/') ? "" : "/") + "data/conversation-history") {
@@ -282,7 +291,7 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   return {value.transport, true, std::move(value.reply)};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone, std::vector<ModuleContribution> fresh,
-                                                        std::optional<LogicalRetirementProof> proof) noexcept {
+                                                        std::optional<LogicalRetirementProof> proof, std::optional<SnapshotResetProof> snapshots) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   if(!*sequence_ || !bound_table_ || !durable_cut_) return {MemoryCheckpointCode::unobserved};
@@ -300,11 +309,6 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
   auto observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
   auto membership = source.records->archive_membership(observed);
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
-  // No reference protection authority may be fabricated by reset.
-  if(auto references = reference_retirement_admission(source, {}, proof); references.code != MemoryCheckpointCode::ok) return references;
-  if(proof && !proof->matches_contributions(fresh)) return {MemoryCheckpointCode::reference_owner};
-  auto modules = prepare_modules(std::move(fresh), true);
-  if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
   auto archive = source.records->checkpoint_reset_archive({operation, facts.stamp->incarnation, std::move(timezone)});
   if(!archive.checkpoint.outcome) return {MemoryCheckpointCode::history, {}, archive.checkpoint.outcome};
   if(!archive.archive_outcome) return {MemoryCheckpointCode::history, {}, archive.archive_outcome};
@@ -312,6 +316,19 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
     return {MemoryCheckpointCode::archive, {}, {TableCode::unsupported, "reset archive requires current calendar format"}};
   if(archive.checkpoint.cursor.table != observed.table || archive.checkpoint.cursor.keys != observed.keys)
     return {MemoryCheckpointCode::history, {}, {TableCode::stale, "reset archive source differs from checkpoint"}};
+  // No physical reference can be detached merely by presenting a fresh
+  // module. It must come from the actual owner, and its exact successor
+  // preserves every record while transferring the retired history subset.
+  if(snapshots) {
+    auto parsed = ir::parse_json(archive.checkpoint.references);
+    auto* rows = std::get_if<ir::Json>(&parsed);
+    if(!proof || !rows || !snapshots->matches(*rows, fresh, archive.checkpoint.cursor.table, archive.checkpoint.cursor.keys))
+      return {MemoryCheckpointCode::reference_owner};
+  }
+  if(auto references = reference_retirement(source, {}, proof, snapshots.has_value()); references.code != MemoryCheckpointCode::ok) return references;
+  if(proof && !proof->matches_contributions(fresh)) return {MemoryCheckpointCode::reference_owner};
+  auto modules = prepare_modules(std::move(fresh), true);
+  if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::move(*refused);
   auto empty = empty_memory();
   if(std::holds_alternative<ColdRestoreCode>(empty)) return {MemoryCheckpointCode::cut, {}, {}, Status::invalid};
   auto replacement = std::get<std::unique_ptr<ColdMemory>>(std::move(empty));

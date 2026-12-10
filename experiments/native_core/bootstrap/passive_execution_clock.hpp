@@ -15,6 +15,7 @@ enum class Code { invalid, requires_result_owner };
 struct Restored {
   l::StateBundle logical;
   std::vector<ir::SnapshotRef> references;
+  std::set<std::string, std::less<>> pending_retirements;
 };
 using Decode = std::variant<Restored, Code>;
 inline bool exact(p::Json const& value, std::initializer_list<std::string_view> fields) {
@@ -121,7 +122,8 @@ inline Decode decode(p::Json value) {
   auto& logical = value["logical_execution"];
   auto& contexts = value["turn_contexts"];
   auto& results = value["result_snapshots"];
-  if(!exact(logical, {"sessions"}) || !logical["sessions"].is_object() || !contexts.is_object() || !exact(results, {"refs"}) || !results["refs"].is_array())
+  if(!exact(logical, {"sessions"}) || !logical["sessions"].is_object() || !contexts.is_object() ||
+     (!exact(results, {"refs"}) && !exact(results, {"refs", "pending_retirements"})) || !results["refs"].is_array())
     return Code::invalid;
   std::vector<ir::SnapshotRef> references;
   references.reserve(results["refs"].size());
@@ -130,6 +132,15 @@ inline Decode decode(p::Json value) {
     auto* ref = std::get_if<ir::SnapshotRef>(&decoded);
     if(!ref) return Code::invalid;
     references.push_back(std::move(*ref));
+  }
+  std::set<std::string, std::less<>> pending;
+  if(auto rows = results.find("pending_retirements"); rows != results.end()) {
+    if(!rows->is_array() || rows->empty()) return Code::invalid;
+    for(auto const& row : *rows) {
+      if(!row.is_string()) return Code::invalid;
+      auto id = row.get<std::string>();
+      if(!pending.insert(id).second || std::ranges::find(references, id, &ir::SnapshotRef::snapshot_id) == references.end()) return Code::invalid;
+    }
   }
   l::StateBundle bundle;
   auto& sessions = logical["sessions"];
@@ -176,7 +187,7 @@ inline Decode decode(p::Json value) {
     if(!identity(lifetime) || !identity(input) || !turn || !retention || !*retention) return Code::invalid;
     bundle.contexts.emplace(i.key(), l::Context{std::move(lifetime), std::move(input), *turn, *retention});
   }
-  return Restored{std::move(bundle), std::move(references)};
+  return Restored{std::move(bundle), std::move(references), std::move(pending)};
 }
 inline p::Json encode_snapshots(l::Snapshots records) {
   p::Json out = p::Json::object();
@@ -208,7 +219,7 @@ inline p::Json encode_leases(l::Leases records) {
                              {"line_fragments", std::move(item.fragments)}});
   return out;
 }
-inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references = {}) {
+inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references = {}, std::set<std::string, std::less<>> pending = {}) {
   p::Json sessions = p::Json::object(), contexts = p::Json::object();
   for(auto& session : bundle.sessions) {
     sessions.emplace(std::move(session.id), p::Json{{"current_user_turn", session.turn},
@@ -225,7 +236,8 @@ inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> refere
                                  {"retention_user_turns", context.retention}});
   auto rows = p::Json::array();
   for(auto const& ref : references) rows.push_back(snapshot_row(ref));
-  return {
-      {"logical_execution", {{"sessions", std::move(sessions)}}}, {"turn_contexts", std::move(contexts)}, {"result_snapshots", {{"refs", std::move(rows)}}}};
+  p::Json snapshots{{"refs", std::move(rows)}};
+  if(!pending.empty()) snapshots["pending_retirements"] = std::move(pending);
+  return {{"logical_execution", {{"sessions", std::move(sessions)}}}, {"turn_contexts", std::move(contexts)}, {"result_snapshots", std::move(snapshots)}};
 }
 }

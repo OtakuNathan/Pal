@@ -1794,6 +1794,36 @@ void passive_snapshot_custody() {
     auto advanced = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
     check(advanced.snapshots && advanced.snapshots->matches(refs, advanced.values, 123, keys));
     check(!captured.snapshots->matches(refs, advanced.values, 123, keys));
+    // A reset transfers only exact history-owned references into debt.
+    // All unrelated unbound references remain conserved in the successor.
+    auto unrelated = reference('c');
+    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(unrelated));
+    auto reset_source = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {second}}}));
+    check(!reset_source->record_user("old-turn"));
+    auto live_before = take<b::PassiveContributions>(reset_source->capture());
+    h::LogicalResultCut cut{123, 17, {}, {"old-result"}, {"old-result"}};
+    auto reset = take<b::PassiveSnapshotResetCandidate>(plan->prepare_snapshot_reset(*reset_source, cut));
+    check(reset.logical.matches(cut) && reset.logical.matches_contributions(reset.contributions));
+    check(reset.snapshots.pending() == 2 && reset.snapshots.matches(refs, reset.contributions, 123, keys));
+    check(!reset.snapshots.matches(missing, reset.contributions, 123, keys));
+    check(!reset.snapshots.matches(refs, reset.contributions, 124, keys));
+    check(!reset.snapshots.matches(refs, changed, 123, keys));
+    check(reset.modules->pending_snapshot_retirements() == 2);
+    auto next = p::decode_value(reset.contributions[1].payload.bytes);
+    check(next.failure.ok() && next.value["logical_execution"]["sessions"].empty() && next.value["turn_contexts"].empty());
+    auto& saved_refs = next.value["result_snapshots"];
+    check(saved_refs["refs"].size() == 3 && saved_refs["pending_retirements"] == p::Json::array({first.snapshot_id, second.snapshot_id}));
+    check(std::ranges::find(saved_refs["refs"], b::snapshot_row(unrelated)) != saved_refs["refs"].end());
+    auto unchanged = take<b::PassiveContributions>(reset_source->capture());
+    check(unchanged[1].payload.bytes == live_before[1].payload.bytes);
+    auto previous = modules["execution"]["payload"];
+    modules["execution"]["payload"] = next.value;
+    auto debt = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
+    check(debt->pending_snapshot_retirements() == 2);
+    check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {first}}})).stage == b::PassiveStage::install);
+    modules["execution"]["payload"]["result_snapshots"]["pending_retirements"].push_back(std::string(32, 'd'));
+    check(take<b::PassiveModuleFault>(restore({}, {})).stage == b::PassiveStage::prepare);
+    modules["execution"]["payload"] = std::move(previous);
     ir::SnapshotRef conflicting = first;
     conflicting.digest = std::string(64, 'c');
     check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {conflicting}}})).stage == b::PassiveStage::install);

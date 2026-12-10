@@ -128,15 +128,17 @@ Json usage_json(std::optional<m::usage::Snapshot> value) {
 }
 Json status_json(DialogueStatus value) {
   auto available = value.usage.has_value();
-  return {{"event", "status"},
-          {"activity", std::move(value.activity)},
-          {"active_turns", value.active_turns},
-          {"endpoint", value.endpoint ? Json(std::move(*value.endpoint)) : Json(nullptr)},
-          {"effort", value.effort ? Json(std::move(*value.effort)) : Json(nullptr)},
-          {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
-          {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
-          {"usage", usage_json(std::move(value.usage))},
-          {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
+  Json event{{"event", "status"},
+             {"activity", std::move(value.activity)},
+             {"active_turns", value.active_turns},
+             {"endpoint", value.endpoint ? Json(std::move(*value.endpoint)) : Json(nullptr)},
+             {"effort", value.effort ? Json(std::move(*value.effort)) : Json(nullptr)},
+             {"queued_messages", value.queued_messages ? Json(*value.queued_messages) : Json(nullptr)},
+             {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
+             {"usage", usage_json(std::move(value.usage))},
+             {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
+  if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
+  return event;
 }
 // The projection consumes only events constructed by this owner, never
 // model text or provider data. Keep human text alongside the original
@@ -172,6 +174,8 @@ channel::HumanFrame control_text(Json event) {
     human = "Context compacted.";
   } else if(name == "reset") {
     human = "Working dialogue reset. Searchable history is preserved in the archive.";
+    if(event.contains("pending_snapshot_retirements"))
+      human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements") + ". Files remain preserved.";
   } else if(name == "reset_cancelled") {
     human = "Reset cancelled.";
   } else if(name == "effort_view") {
@@ -212,6 +216,7 @@ channel::HumanFrame control_text(Json event) {
     human = "Pal status\nActivity: " + display_field(event, "activity") + "\nActive turns: " + display_field(event, "active_turns") +
             "\nQueued messages: " + display_field(event, "queued_messages") + "\nActive model: " + display_field(event, "endpoint") +
             "\nThinking level: " + display_field(event, "effort");
+    if(event.contains("pending_snapshot_retirements")) human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements");
     if(!event["usage"].is_object()) human += "\nUsage: unavailable";
     else {
       auto const& total = event["usage"]["total"];
@@ -646,6 +651,7 @@ bool reset_result(EventSink const& output, DialogueResetReport value) {
              {"published", value.published},
              {"already_empty", value.already_empty},
              {"checkpoint", value.checkpoint ? Json(*value.checkpoint) : Json(nullptr)}};
+  if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
   if(!value.ready) {
     event["fault"] = fault_json(value.failure);
     if(value.storage) {

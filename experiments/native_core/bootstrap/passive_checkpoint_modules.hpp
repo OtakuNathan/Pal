@@ -48,6 +48,7 @@ public:
   [[nodiscard]] PassiveOutcome<PassiveContributions> capture();
   [[nodiscard]] PassiveOutcome<PassiveCheckpointCapture> capture_checkpoint();
   [[nodiscard]] bool has_snapshot_records() const noexcept;
+  [[nodiscard]] std::size_t pending_snapshot_retirements() const noexcept;
   [[nodiscard]] PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const;
   [[nodiscard]] std::optional<PassiveModuleFault> record_user(std::string turn);
 };
@@ -66,6 +67,12 @@ struct PassiveRetirementCandidate {
         return false;
     return true;
   }
+};
+struct PassiveSnapshotResetCandidate {
+  std::unique_ptr<PassiveCheckpointModules> modules;
+  PassiveContributions contributions;
+  LogicalRetirementProof logical;
+  SnapshotResetProof snapshots;
 };
 // Startup declares actual module factories once. Unknown declarations are
 // refused, rather than treating the recovered shell as a module owner.
@@ -89,5 +96,6 @@ public:
   // transaction; never mutate the live logical owner while a Compact is
   // being assessed or submitted. Reset prepares a fresh graph.
   [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules&, history::LogicalResultCut);
+  [[nodiscard]] PassiveOutcome<PassiveSnapshotResetCandidate> prepare_snapshot_reset(PassiveCheckpointModules&, history::LogicalResultCut);
 };
 }

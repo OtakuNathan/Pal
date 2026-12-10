@@ -286,7 +286,9 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
     [("openai_response", "custody-missing"), ("openai_completion", "custody-module-only"),
      ("openai_completion", "custody-history-only"), ("openai_completion", "custody-conflict"),
      ("openai_completion", "custody-history-conflict"), ("openai_completion", "custody-shared"),
-     ("openai_completion", "custody-symlink")])
+     ("openai_completion", "custody-symlink"), ("openai_completion", "custody-debt-conflict"),
+     ("openai_completion", "custody-unknown-debt"), ("openai_completion", "custody-reset-failed"),
+     ("openai_completion", "custody-reset-published-failed")])
 def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_provider, shape, operation):
     """Preserve real legacy-shaped snapshot metadata without opening its contents."""
     root = tmp_path / "r"
@@ -301,9 +303,14 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
                            (shape, json.dumps(capabilities)))
     executable = _build() / "pal-native"
     shared = operation == "custody-shared"
-    initial = 2 if shared else 1
+    postcommit_failure = operation == "custody-reset-published-failed"
     started = _run(executable, root, "private initial history\n" + ("private second history\n" if shared else "") + "/quit\n")
     assert started[1]["event"] == "reply"
+    if postcommit_failure:
+        # Establish the real current calendar layout before the fault.
+        _, warm = asyncio.run(_resident(root, executable, ["/compact", "private after initial archive"]))
+        assert [frames[-1]["type"] for frames in warm] == ["done", "llm_done"], warm
+    initial_requests = len(seen)
     directory = root / "data/result-snapshots"
     directory.mkdir(parents=True, exist_ok=True)
     content = b"private snapshot body must never be read into wire"
@@ -319,6 +326,8 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
                  "size_bytes": len(content), "origin_call_id": "closed-result", "coverage": "unknown"}
     journal = open_resident_journal(root)
     checkpoint = journal.read()
+    initial_sequence = checkpoint["sequence"]
+    initial_turns = len(checkpoint["modules"]["memory"]["payload"]["l1_turns"])
     execution = checkpoint["modules"]["execution"]["payload"]
     oracle = _legacy_fixture(tmp_path, execution["logical_execution"], shape,
                              snapshot=False if operation == "custody-module-only" else reference)
@@ -328,7 +337,11 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
         if operation == "custody-conflict":
             module_ref["digest"] = "b" * 64
         execution["result_snapshots"]["refs"] = [module_ref]
-    turn = checkpoint["modules"]["memory"]["payload"]["l1_turns"][0]
+        if operation == "custody-debt-conflict":
+            execution["result_snapshots"]["pending_retirements"] = [identity]
+        if operation == "custody-unknown-debt":
+            execution["result_snapshots"]["pending_retirements"] = ["c" * 32]
+    turn = checkpoint["modules"]["memory"]["payload"]["l1_turns"][-1 if postcommit_failure else 0]
     original = turn["messages"]
     turn["messages"] = [*original[:-1], *oracle["raw"], original[-1]]
     if operation == "custody-history-conflict":
@@ -343,38 +356,99 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
             message["parts"][0]["call_id"] = "second-closed-result"
         other["messages"] = [*other["messages"][:-1], *duplicate, other["messages"][-1]]
     original_rows = [json.loads(json.dumps(row["messages"])) for row in checkpoint["modules"]["memory"]["payload"]["l1_turns"]]
-    assert journal.save(checkpoint) and journal.sequence == initial + 1
+    assert journal.save(checkpoint) and journal.sequence == initial_sequence + 1
     journal.close()
-    if operation in {"custody-conflict", "custody-history-conflict", "custody-symlink"}:
+    if operation in {"custody-conflict", "custody-history-conflict", "custody-symlink", "custody-debt-conflict", "custody-unknown-debt"}:
         result = subprocess.run(_command(executable, root), env=_environment(), input="", capture_output=True,
                                 text=True, timeout=30)
         assert result.returncode != 0 and "restore" in result.stdout + result.stderr, result.stdout
-        assert len(seen) == initial and open_resident_journal(root, read_only=True).read()["sequence"] == initial + 1
+        assert len(seen) == initial_requests and open_resident_journal(root, read_only=True).read()["sequence"] == initial_sequence + 1
         assert (outside if operation == "custody-symlink" else path).read_bytes() == content
         return
 
     ready, replies = asyncio.run(_resident(root, executable, ["private after snapshot restore"]))
-    assert ready["checkpoint"] == initial + 1 and replies[0][-1]["type"] == "llm_done", replies
+    assert ready["checkpoint"] == initial_sequence + 1 and replies[0][-1]["type"] == "llm_done", replies
     field = "messages" if shape in ("openai_completion", "anthropic_messages") else "input"
     assert any(seen[-1][field][i:i + len(oracle["wire"])] == oracle["wire"] for i in range(len(seen[-1][field])))
     before = open_resident_journal(root, read_only=True).read()
-    assert before["sequence"] == initial + 4
+    assert before["sequence"] == initial_sequence + 4
     assert before["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference]}
-    assert [row["messages"] for row in before["modules"]["memory"]["payload"]["l1_turns"][:initial]] == original_rows
+    assert [row["messages"] for row in before["modules"]["memory"]["payload"]["l1_turns"][:initial_turns]] == original_rows
 
-    # Snapshot reclamation is not mounted. Compact and Reset must refuse
-    # before any model submission, then an ordinary turn still works.
-    ready, replies = asyncio.run(_resident(root, executable, ["/compact", "/reset-confirmed", "private after refused retirement"]))
+    if operation in {"custody-reset-failed", "custody-reset-published-failed"}:
+        calendar = root / "data/conversation-history"
+        calendar.mkdir(parents=True, exist_ok=True)
+        backup = tmp_path / "private-calendar-backup"
+        def obstruct(line):
+            if line == "/reset-confirmed":
+                calendar.rename(backup)
+                calendar.write_text("private fixture obstruction")
+        try:
+            _, replies = asyncio.run(_resident(root, executable, ["/reset-confirmed"],
+                                                 before_command=obstruct, expected_exit=1))
+            assert replies[0][-1]["type"] == "error", replies
+            failure = json.loads(replies[0][-1]["error_text"])[-1]
+            assert failure["event"] == "reset_failed" and not failure["ready"]
+            durable = open_resident_journal(root, read_only=True).read()
+            assert failure["published"] == postcommit_failure, failure
+            if failure["published"]:
+                assert durable["sequence"] == before["sequence"] + 1
+                assert durable["modules"]["memory"]["payload"]["l1_turns"] == []
+                assert durable["modules"]["execution"]["payload"]["result_snapshots"] == {
+                    "refs": [reference], "pending_retirements": [identity]}
+            else:
+                assert durable == before
+            assert path.read_bytes() == content and len(seen) == initial_requests + 1
+        finally:
+            if backup.exists():
+                calendar.unlink()
+                backup.rename(calendar)
+        ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after reset storage recovery"]))
+        assert ready["checkpoint"] == durable["sequence"] and replies[-1][-1]["type"] == "llm_done", replies
+        restored = open_resident_journal(root, read_only=True).read()
+        assert restored["modules"]["execution"]["payload"]["result_snapshots"] == durable["modules"]["execution"]["payload"]["result_snapshots"]
+        assert path.read_bytes() == content
+        return
+
+    # Reset retires history and logical state atomically while preserving
+    # physical records as durable cleanup debt. Compact still refuses the
+    # unresolved reference lifecycle. No control submits a model request.
+    ready, replies = asyncio.run(_resident(root, executable, ["/compact", "/reset-confirmed", "/status"]))
     assert ready["checkpoint"] == before["sequence"]
-    assert [frames[-1]["type"] for frames in replies] == ["error", "error", "llm_done"], replies
-    assert len(seen) == initial + 2 and all(not body.get("tools") for body in seen)
-    assert content.decode() not in json.dumps(seen)
+    assert [frames[-1]["type"] for frames in replies] == ["error", "done", "done"], replies
+    expected_pending = [] if operation == "custody-module-only" else [identity]
+    def event(frames, name):
+        return next(json.loads(frame["text"].splitlines()[0]) for frame in frames
+                    if frame.get("text", "").startswith("{") and json.loads(frame["text"].splitlines()[0])["event"] == name)
+    reset, status = event(replies[1], "reset"), event(replies[2], "status")
+    assert reset["published"] and reset["ready"] and reset["checkpoint"] == before["sequence"] + 1
+    assert reset.get("pending_snapshot_retirements", 0) == status.get("pending_snapshot_retirements", 0) == len(expected_pending)
+    reset_state = open_resident_journal(root, read_only=True).read()
+    assert reset_state["sequence"] == before["sequence"] + 1
+    assert reset_state["modules"]["memory"]["payload"]["l1_turns"] == []
+    execution = reset_state["modules"]["execution"]["payload"]
+    expected_snapshots = {"refs": [reference]}
+    if expected_pending:
+        expected_snapshots["pending_retirements"] = expected_pending
+    assert execution["result_snapshots"] == expected_snapshots
+    assert execution["logical_execution"] == {"sessions": {}} and execution["turn_contexts"] == {}
+    assert len(seen) == initial_requests + 1 and all(not body.get("tools") for body in seen)
+    archive = list((root / "data/conversation-history").glob("*.jsonl"))
+    assert archive and "private initial history" in "".join(path.read_text() for path in archive)
+    # The next independent resident must retain the exact debt and not
+    # resurrect the old L1. Ordinary generation continues through all
+    # three durable points without opening the managed snapshot.
+    ready, replies = asyncio.run(_resident(root, executable, ["/status", "private after reset with debt"]))
+    assert ready["checkpoint"] == reset_state["sequence"]
+    assert replies[0][-1]["type"] == "done" and replies[1][-1]["type"] == "llm_done"
+    assert event(replies[0], "status").get("pending_snapshot_retirements", 0) == len(expected_pending)
+    assert len(seen) == initial_requests + 2 and all(not body.get("tools") for body in seen)
+    assert content.decode() not in json.dumps(seen) and "closed-result" not in json.dumps(seen[-1])
     after = open_resident_journal(root, read_only=True).read()
-    assert after["sequence"] == before["sequence"] + 3
-    assert [row["messages"] for row in after["modules"]["memory"]["payload"]["l1_turns"][:initial]] == original_rows
-    assert after["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": [reference]}
+    assert after["sequence"] == reset_state["sequence"] + 3
+    assert len(after["modules"]["memory"]["payload"]["l1_turns"]) == 1
+    assert after["modules"]["execution"]["payload"]["result_snapshots"] == expected_snapshots
     if operation == "custody-missing":
         assert not path.exists()
     else:
         assert path.read_bytes() == content
-    assert not list((root / "data/conversation-history").glob("*.jsonl"))
