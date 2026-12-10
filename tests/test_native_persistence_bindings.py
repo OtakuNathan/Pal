@@ -150,6 +150,37 @@ def test_native_startup_rejects_non_native_profile(native_module, tmp_path, monk
         NativeStartupSelection.bind(tmp_path, native_module, NativeCompositionProfile(mode=mode))
 
 
+@pytest.mark.parametrize("value", ["0", "1", ""])
+def test_default_startup_refuses_ambient_pilot_before_loading_native_image(tmp_path, monkeypatch, value):
+    from pal.bootstrap import native_startup
+    from pal.core.native_profile import _PILOTS
+    clear_pilots(monkeypatch)
+    variable = _PILOTS["http"]
+    monkeypatch.setenv(variable, value)
+    root = tmp_path / "absent"
+    def forbidden(*args, **kwargs):
+        pytest.fail("ambient pilot reached the native image loader")
+    monkeypatch.setattr(native_startup, "load_native_extension", forbidden)
+    with pytest.raises(RuntimeError, match=f"refuses ambient pilot overrides: {variable}"):
+        NativeStartupSelection.select(root)
+    assert not root.exists()
+
+
+def test_explicit_pilot_binding_does_not_replace_default_selection(native_module, tmp_path, monkeypatch):
+    from pal.core.native_profile import _PILOTS, select_native_profile
+    clear_pilots(monkeypatch)
+    root = tmp_path / "absent"
+    profile = select_native_profile(native_module, root, {_PILOTS["http"]: "1"})
+    selected = NativeStartupSelection.bind(root, native_module, profile)
+    assert selected.profile is profile and selected.profile.mode == "pilot"
+    assert not selected.profile.model and not selected.profile.persistence
+    assert selected.profile.http
+    ordinary = NativeStartupSelection.select(root)
+    assert ordinary.profile.mode == "default" and ordinary.profile.model_required
+    assert ordinary.profile.persistence and ordinary.profile.http
+    assert not root.exists()
+
+
 def test_binding_does_not_construct_journal_or_create_storage(native_module, tmp_path, monkeypatch):
     clear_pilots(monkeypatch)
     def unexpected(*args):
@@ -304,7 +335,7 @@ def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp
         selection = original(root)
         selected.append(selection)
         assert not root.exists()
-        monkeypatch.setattr(native_startup, "select_native_profile", unexpected)
+        monkeypatch.setattr(native_startup, "observe_native_default", unexpected)
         monkeypatch.setattr(NativeHistoryBindings, "bind", staticmethod(unexpected))
         monkeypatch.setattr(NativeModelDataContract, "bind", staticmethod(unexpected))
         monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(unexpected))

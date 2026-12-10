@@ -1,5 +1,9 @@
 # Common native model service and external shape images
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 **Current architecture and secondary-development guide:** [Native Model module: design, extension and acceptance](../../../docs/native_model_development.md). It describes the ABI 79 / IR 21 baseline, composition, type erasure, projection/DFA, Jacquard, hot replacement and test gates. The remaining sections of this README record the historical migration and earlier ABI milestones; use the guide and current code for new work.
 
 The four shape images and their offline codec/image regressions can be built

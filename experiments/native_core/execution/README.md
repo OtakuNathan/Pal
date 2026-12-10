@@ -1,5 +1,9 @@
 # Native Execution routing and lifecycle admission
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 The immutable `DispatchIndex` owns generation-scoped alias and
 canonical/target lookup. It compiles one typed manifest with alias,
 invocation mode, provider visibility, canonical identity and opaque

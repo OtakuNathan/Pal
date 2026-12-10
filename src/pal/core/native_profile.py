@@ -1,9 +1,9 @@
 """Freeze the resident composition before creating its domain owners.
 
-The normal native wheel uses the verified resident/transport/history/execution
-owners it declares. Explicit pilot variables still select the differential
-matrix (including intentional zeroes). A legacy on-disk journal is never
-silently migrated by composition.
+The default startup observes one complete native declaration set. The
+differential pilot matrix is an explicit detached test input, not ambient
+startup selection. A legacy on-disk journal is never silently migrated by
+composition.
 """
 from __future__ import annotations
 
@@ -92,7 +92,15 @@ def _native_flag(declarations: Mapping[str, object], name: str) -> bool:
     return declarations.get(name, 0) == 1
 
 
+def require_default_environment(environment: Mapping[str, str]) -> None:
+    """Ambient experimental overrides cannot choose the default graph."""
+    present = tuple(variable for variable in _PILOTS.values() if variable in environment)
+    if present:
+        raise RuntimeError("native startup refuses ambient pilot overrides: " + ", ".join(present))
+
+
 def select_native_profile(module: object | None, root: Path, environment: Mapping[str, str]) -> NativeCompositionProfile:
+    """Detached comparison helper; the caller supplies an explicit matrix."""
     if module is None:
         return NativeCompositionProfile()
     if any(variable in environment for variable in _PILOTS.values()):
@@ -104,7 +112,10 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
         pilot["projection"] = pilot["projection"] or pilot["direct"]
         pilot["model"] = pilot["model"] or pilot["projection"]
         return NativeCompositionProfile(mode="pilot", persistence_reason="explicit_pilot", **pilot)
+    return observe_native_default(module, root)
 
+
+def observe_native_default(module: object, root: Path) -> NativeCompositionProfile:
     # Capture the declared ABI inventory once. Composition requires the
     # complete admitted default History, model data, Prompt and persistence
     # contracts; the startup binder also refuses a partial default set of

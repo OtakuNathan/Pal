@@ -1,5 +1,9 @@
 # execution
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 Owns:
 - capability forest
 - immutable, generation-scoped tool registry

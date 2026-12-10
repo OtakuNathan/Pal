@@ -10,7 +10,7 @@ from pal.bootstrap.native_history import NativeHistoryBindings
 from pal.bootstrap.native_passive import NativePassiveOwners
 from pal.bootstrap.native_persistence import NativePersistenceBindings
 from pal.core.native_backend import load_native_extension
-from pal.core.native_profile import NativeCompositionProfile, select_native_profile
+from pal.core.native_profile import NativeCompositionProfile, observe_native_default, require_default_environment
 from pal.core.native_prompt_layout import NativePromptLayout
 from pal.llm.native_model_service import NativeModelDataContract
 
@@ -47,6 +47,6 @@ class NativeStartupSelection:
 
     @classmethod
     def select(cls, root: Path) -> NativeStartupSelection:
+        require_default_environment(os.environ)
         module = load_native_extension()
-        profile = select_native_profile(module, root, os.environ)
-        return cls.bind(root, module, profile)
+        return cls.bind(root, module, observe_native_default(module, root))

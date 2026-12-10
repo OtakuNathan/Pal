@@ -88,7 +88,9 @@ passive owners. Missing native execution-plane, frozen-surface, HTTP or
 WebSocket declarations refuse explicitly; they cannot implicitly select
 Python implementations. The model direct/auto/projection/required flags
 must agree even for a manually supplied default profile. The detached
-profile observer still describes partial artifacts for diagnostics and
-the explicitly selected experimental pilot remains a differential fixture.
-This startup guard grants no new execution, provider or plugin authority;
+profile observer still describes partial artifacts for diagnostics.
+Default startup rejects ambient pilot variables (even a value of zero)
+before loading the native image. Only an explicitly supplied, prebound
+test profile can select the differential fixture; normal startup never
+runs the matrix selector. This guard grants no new execution, provider or plugin authority;
 it does not publish an independent production Native resident.

@@ -18231,3 +18231,29 @@ source/binary gate still lists 18 legacy owner sites and the binary does
 not advertise production resident run. Evidence:
 build/native-resident-cutover-direct/strict-default-subsystems-evidence/.
 No deployment or push.
+
+### Retire ambient startup profile selection
+
+The default transitional Native startup no longer calls the compatibility
+matrix selector. It rejects any ambient pilot variable, including an
+explicit zero or empty value, before loading the extension or touching
+storage. It directly observes the complete default declaration set and
+uses the existing fail-closed admission. Explicit differential tests
+supply a detached pilot profile to the existing bound startup injection;
+they are not runtime environment switches. The native HTTP and WebSocket
+fixtures were updated to use that explicit test boundary; no transport,
+tool authority, lifecycle effect or sidecar implementation changed.
+
+144 focused startup/profile/persistence/model data tests passed, including
+ambient refusal before image loading/absent-root creation and independent
+explicit pilot versus default observation. Twelve additional actual
+private HTTP/WebSocket/model fixtures passed on the existing native build.
+22 architecture gates, strict two-file profile/startup mypy,
+144-file domain mypy and formal inventory passed. This retires one
+actual known compatibility-selector source gate without editing the audit:
+the source/binary gate now reports 17 legacy Owner construction/effect
+sites (previously 18), and still refuses production release. The
+independent artifact does not advertise a production resident run.
+Evidence:
+build/native-resident-cutover-direct/explicit-pilot-boundary-evidence/.
+No external provider traffic, deployment or push.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import os
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -165,8 +166,16 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     input_modalities_blob=["text"], output_modalities_blob=["text"],
                     priority=0, enabled=True, capabilities_blob={})
         RuntimeSettingRepository().set_active_llm_endpoint_id(f"{default_provider}-local")
+        startup = None
+        if not default_profile:
+            from pal.bootstrap.native_startup import NativeStartupSelection
+            from pal.core.native_profile import select_native_profile
+            root = provisioned.registration.runtime.runtime_root
+            profile = select_native_profile(native_module, root, os.environ)
+            assert profile.mode == "pilot"
+            startup = NativeStartupSelection.bind(root, native_module, profile)
         handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
-                                 database=provisioned.database, native_core=True)
+                                 database=provisioned.database, native_core=True, _native_startup=startup)
         if default_profile:
             assert handle.native_profile.mode == "default" and handle.native_profile.persistence
         from pal.memory.history_owner import NativeHistoryOwner
