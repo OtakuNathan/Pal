@@ -138,6 +138,14 @@ int main() {
     return 73;
   view::Owner duplicate(1, {{{"text", false, {}, {}}, {"text", true, {}, {}}}});
   if(duplicate.status() != view::Code::invalid || duplicate.lookup("text", false).code != view::Code::invalid) return 74;
+  using OS = view::OverrideSource;
+  if(view::select_override({true, "", "64"}).source != OS::unchanged ||
+     view::select_override({true, "10000000000000000000000001", "10000000000000000000000000"}).source != OS::context ||
+     view::select_override({true, "10000000000000000000000001", ""}).source != OS::requested ||
+     view::select_override({true, "a", "a"}).source != OS::requested || view::select_override({true, "ff", "100"}).source != OS::requested ||
+     view::select_override({true, "01", ""}).code != view::Code::invalid || view::select_override({true, "xyz", ""}).code != view::Code::invalid ||
+     view::select_override({false}).code != view::Code::invalid)
+    return 75;
   namespace local = pal::native_v1::model::role_settings;
   using Op = local::Operation;
   local::Owner settings;

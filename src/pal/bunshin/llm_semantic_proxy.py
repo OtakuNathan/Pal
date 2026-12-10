@@ -118,12 +118,12 @@ class NativeSemanticBroker:
                 response_hooks=hooks, native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
                 native_model_auto=True, native_model_required=True)
             endpoints = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
-                view_factory=data.endpoint_view_factory)
+                view_factory=data.endpoint_view_factory, project_output=data.project_output)
             runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
                 endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
             broker = cls(invoker, usage=usage, runtime=runtime, local_settings=settings, replay_ledger=replay_ledger,
                 metadata_policy=metadata_policy, authorize=partial(authorize_role_semantic_request,
-                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy))
+                    observe_endpoint=data.observe_endpoint, metadata_policy=metadata_policy, project_output=data.project_output))
             cleanup.pop_all()
             return broker
 

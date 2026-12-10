@@ -431,7 +431,7 @@ def test_native_local_model_view_matches_portable_lookup_budget_and_publication(
         portable = BunshinEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
             max_output_tokens_override=override)
         selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
-            max_output_tokens_override=override, view_factory=data.endpoint_view_factory)
+            max_output_tokens_override=override, view_factory=data.endpoint_view_factory, project_output=data.project_output)
         for identity in ("", "missing", text.endpoint_id, vision.endpoint_id, unbounded.endpoint_id):
             for requires_vision in (False, True):
                 assert selected.lookup(identity, requires_vision=requires_vision) == portable.lookup(identity, requires_vision=requires_vision)
@@ -455,7 +455,7 @@ def test_native_local_model_view_matches_portable_lookup_budget_and_publication(
 
     # Explicit refresh admits the whole replacement, including its role cap.
     selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
-        max_output_tokens_override=400, view_factory=data.endpoint_view_factory)
+        max_output_tokens_override=400, view_factory=data.endpoint_view_factory, project_output=data.project_output)
     changed = LLMEndpointSpec.from_value(text).to_payload()
     repository.upsert(**{**changed, "enabled": False})
     new = fixture_endpoint(repository, "later", context_window=300)
@@ -472,13 +472,38 @@ def test_native_local_model_view_empty_capture_and_cold_contract(native_module, 
     assert capture.endpoints == ()
     fixture_endpoint(LLMEndpointRepository(), "added-after-capture")
     selected = NativeRoleEndpointResolver(repository=data.endpoint_repository, initial_capture=capture.endpoints,
-        view_factory=data.endpoint_view_factory)
+        view_factory=data.endpoint_view_factory, project_output=data.project_output)
     assert selected.endpoints == ()
     assert selected.output_budget("missing", None, 4096) == 4096
     selected.refresh()
     assert len(selected.endpoints) == 1
     monkeypatch.setattr(native_module, "ROLE_ENDPOINT_VIEW_ENABLED", 0)
     with pytest.raises(RuntimeError, match="native local model catalogue view unavailable"):
+        NativeRoleModelData(native_module, role_db.db_path)
+
+
+def test_role_output_projection_exact_portable_parity(native_module, role_db, monkeypatch):
+    from pal.bunshin.llm_output_budget import with_role_output_budget
+    from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection
+
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    original = LLMEndpointSpec.from_value(fixture_endpoint(LLMEndpointRepository(), "projection"))
+    for capacity in (None, 800, 2**100 + 4, 2**20000):
+        spec = LLMEndpointSpec.from_value({**original.to_payload(), "context_window": capacity,
+                                          "max_output_tokens": 128})
+        for requested in (None, 0, -1, True, False, " 360 ", "no", 5.9, 792, 800,
+                          2**100 + 3, 2**100 + 5, 2**20001):
+            expected = with_role_output_budget(spec, requested)
+            actual = data.project_output(spec, requested)
+            assert actual.to_payload() == expected.to_payload()
+            assert spec.max_output_tokens == 128
+    assert native_module.select_role_output_override(("a", "a")) == (0, 1)
+    assert native_module.select_role_output_override(("01", "")) == (1, 0)
+    assert native_module.select_role_output_override(("abcd", 1)) == (1, 0)
+    with pytest.raises(RuntimeError, match="override unavailable"):
+        NativeRoleOutputProjection(object())
+    monkeypatch.setattr(native_module, "ROLE_OUTPUT_OVERRIDE_ENABLED", 0)
+    with pytest.raises(RuntimeError, match="override unavailable"):
         NativeRoleModelData(native_module, role_db.db_path)
 
 
@@ -495,6 +520,10 @@ def test_selected_role_runtime_uses_native_local_model_view_for_selection_and_bu
     def forbidden(*args, **kwargs):
         pytest.fail("selected role entered portable endpoint lookup or output policy")
 
+    monkeypatch.setattr("pal.bunshin.llm_output_budget._optional_positive_int", forbidden)
+    from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+    monkeypatch.setattr(BunshinEndpointResolver, "__post_init__", forbidden)
+    monkeypatch.setattr(BunshinEndpointResolver, "candidate", forbidden)
     for name in ("lookup", "output_limit", "output_budget"):
         monkeypatch.setattr(EndpointResolver, name, forbidden)
     runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,

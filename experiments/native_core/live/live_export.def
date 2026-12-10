@@ -2078,6 +2078,10 @@ BEGIN_CLASS(pal_live, RoleEndpointView)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(select_role_output_override)
+    DECL_CALLABLE(::pal::native_v1::model::role_endpoint_view::OverrideReceipt, ::pal::native_v1::model::role_endpoint_view::OverrideInput)
+END_CALLABLE_GROUP
+
 BEGIN_CLASS(pal_live, RoleModelRead)
     DECL_CONSTRUCTOR(unsigned, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

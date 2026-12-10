@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol, overload
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
@@ -128,12 +128,14 @@ class RoleEndpointObserver(Protocol):
 @overload
 def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: None = None,
+    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
 ) -> tuple[LLMEndpointModel, LLMEndpointSpec]: ...
 
 
 @overload
 def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any], params: Mapping[str, Any], *, observe_endpoint: RoleEndpointObserver | None,
+    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
 ) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]: ...
 
 
@@ -141,6 +143,7 @@ def _authorize_role_endpoint(
     pack_metadata: Mapping[str, Any],
     params: Mapping[str, Any],
     *, observe_endpoint: RoleEndpointObserver | None = None,
+    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
 ) -> tuple[LLMEndpointModel | LLMEndpointSpec, LLMEndpointSpec]:
     endpoint_id = str(params.get("endpoint_id") or "").strip()
     if not endpoint_id:
@@ -170,7 +173,7 @@ def _authorize_role_endpoint(
             f"LLM endpoint is unavailable: {endpoint_id}",
             kind="endpoint_spec_stale",
         )
-    endpoint = LLMEndpointSpec.from_value(with_role_output_budget(configured_endpoint, pack_metadata.get("max_output_tokens")))
+    endpoint = LLMEndpointSpec.from_value(project_output(configured_endpoint, pack_metadata.get("max_output_tokens")))
     requested_shape = str(params.get("wire_shape") or "").strip()
     if requested_shape != str(endpoint.wire_shape):
         raise LLMProxyError(
@@ -260,6 +263,7 @@ def authorize_role_semantic_request(
     attempt_id: str,
     observe_endpoint: RoleEndpointObserver | None = None,
     metadata_policy: SemanticMetadataPolicy = PORTABLE_METADATA_POLICY,
+    project_output: Callable[[LLMEndpointModel | LLMEndpointSpec, Any], LLMEndpointModel | LLMEndpointSpec] = with_role_output_budget,
 ) -> RoleSemanticRequest:
     """Bind to the already authenticated run/attempt and immutable endpoint.
 
@@ -279,7 +283,7 @@ def authorize_role_semantic_request(
         raise PermissionError("semantic RPC does not own the active run")
     if params.get("_broker_attempt_id", attempt_id) != attempt_id:
         raise PermissionError("semantic RPC attempt changed before admission")
-    configured, endpoint = _authorize_role_endpoint(pack_metadata, params, observe_endpoint=observe_endpoint)
+    configured, endpoint = _authorize_role_endpoint(pack_metadata, params, observe_endpoint=observe_endpoint, project_output=project_output)
     request_id = params.get("request_id")
     if (type(request_id) is not str or not 1 <= len(request_id) <= 128
             or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in request_id)):

@@ -17664,3 +17664,35 @@ build/native-resident-cutover-direct/role-metadata-evidence/.
 
 Independent resident composition is still refused by the 18 legacy
 construction/effect sites; this is not a completed Resident migration.
+
+### Exact assignment output override in selected role and Manager
+
+The selected role catalogue constructor and refresh no longer call the
+portable assignment-budget projector inherited from the legacy resolver.
+The selected Manager's current configured-endpoint observation and
+authenticated assignment preparation also consume the same cold-bound
+native projection. Normalized positive integer magnitudes cross the
+Portal as canonical hexadecimal; the typed native receipt selects
+unchanged/requested/context source, without rounding the configured
+value. The ABI facade materializes the detached endpoint with the exact
+selected integer. This retains the legacy distinction between a role's
+assignment override (capped only by the configured context watermark)
+and the ordinary generation budget. No endpoint fingerprint, policy
+validation, provider access or execution authorization is relaxed.
+
+Both the full Portal image and exception-disabled direct settings
+driver built. CTest passed; Memcheck had zero errors and zero
+definite/indirect/possible loss (200 reachable bytes). 57 focused
+role/Manager, semantic metadata, legacy transport and catalogue
+tests passed, including exact detached parity beyond uint64 and the
+Python decimal string conversion limit, malformed native receipts,
+cold capability absence, selected role construction and catalogue
+refresh with the legacy projector forbidden, and selected Manager
+admission of the projected fingerprint versus rejection of the old one.
+22 architecture gates, domain mypy (144 files), strict focused mypy
+(3 files), and formal inventory passed. No new state machine or
+provider traffic. Evidence:
+build/native-resident-cutover-direct/role-output-override-evidence/.
+
+The existing Python model runtime facade and 18 independent Resident
+source-gate sites remain; no production activation or push.

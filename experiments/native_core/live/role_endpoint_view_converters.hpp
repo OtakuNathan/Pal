@@ -54,4 +54,23 @@ template <> struct py_backend::converter<role_view_py::Budget> {
     return history_py_detail::checked(Py_BuildValue("(iK)", static_cast<int>(value.code), static_cast<unsigned long long>(value.value)));
   }
 };
+template <> struct py_backend::converter<role_view_py::OverrideInput> {
+  static optional<role_view_py::OverrideInput> from(context_t& ctx, PyObject* raw) {
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 2 || !PyUnicode_CheckExact(PyTuple_GET_ITEM(raw, 0)) ||
+       !PyUnicode_CheckExact(PyTuple_GET_ITEM(raw, 1)))
+      return role_view_py::OverrideInput{false};
+    auto requested = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto capacity = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!requested || !capacity) {
+      if(PyErr_Occurred()) PyErr_Clear();
+      return role_view_py::OverrideInput{false};
+    }
+    return role_view_py::OverrideInput{true, std::move(*requested), std::move(*capacity)};
+  }
+};
+template <> struct py_backend::converter<role_view_py::OverrideReceipt> {
+  static PyObject* to(context_t&, role_view_py::OverrideReceipt value) {
+    return history_py_detail::checked(Py_BuildValue("(ii)", static_cast<int>(value.code), static_cast<int>(value.source)));
+  }
+};
 }

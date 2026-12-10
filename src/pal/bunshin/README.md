@@ -112,6 +112,14 @@ receipt failure after physical submission preserves that submission fact.
 The independent portable reference is explicitly constructed in tests,
 never a fallback after Native refusal.
 
+Role and Manager catalogue snapshots and Manager assignment-specific
+model configuration use the same cold-bound Native output override
+projection. It selects the requested value or the context-window ceiling,
+not the ordinary generation-budget ceiling. Canonical hexadecimal
+magnitudes cross the Portal and the receipt selects the original exact
+integer; there is no uint64 truncation or new Python budget policy.
+The independent portable rule remains available for the legacy profile.
+
 The selected Manager binds the versioned semantic metadata projection at
 cold composition and uses the same policy at authenticated assignment binding
 and request preparation. Its C++ field declaration is specific to the

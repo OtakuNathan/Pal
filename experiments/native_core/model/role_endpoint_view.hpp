@@ -29,6 +29,35 @@ struct Budget {
   std::uint64_t value{};
 };
 
+// Assignment overrides differ from generation budgets: they may exceed
+// uint64 and are capped only by context_window, not the old output limit.
+// Canonical hexadecimal magnitudes keep the exact integer in the facade.
+inline constexpr unsigned override_contract_version = 1;
+enum class OverrideSource { unchanged, requested, context };
+struct OverrideInput {
+  bool valid = true;
+  std::string requested, context;
+};
+struct OverrideReceipt {
+  Code code = Code::ok;
+  OverrideSource source = OverrideSource::unchanged;
+};
+inline bool valid_magnitude(std::string_view value) noexcept {
+  if(value.empty()) return true;
+  if(value.front() == '0') return false;
+  for(auto digit : value)
+    if(!((digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f'))) return false;
+  return true;
+}
+inline OverrideReceipt select_override(OverrideInput value) noexcept {
+  if(!value.valid || !valid_magnitude(value.requested) || !valid_magnitude(value.context)) return {Code::invalid};
+  if(value.requested.empty()) return {};
+  if(!value.context.empty() &&
+     (value.context.size() < value.requested.size() || (value.context.size() == value.requested.size() && value.context < value.requested)))
+    return {Code::ok, OverrideSource::context};
+  return {Code::ok, OverrideSource::requested};
+}
+
 // The role/Manager's detached, immutable enabled catalogue projection.
 // Neither model selection mutation nor provider submission lives here.
 class Owner final {

@@ -4,9 +4,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+from pal.bunshin.runner_components.numeric_values import _optional_positive_int
+from pal.llm import EndpointResolver
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.context_budget import OUTPUT_LIMIT
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -31,6 +33,8 @@ class _View(Protocol):
 
 class _Module(Protocol):
     ROLE_ENDPOINT_VIEW_ENABLED: int
+    ROLE_OUTPUT_OVERRIDE_ENABLED: int
+    def select_role_output_override(self, value: tuple[str, str]) -> tuple[int, int]: ...
     def RoleEndpointView(self, version: int, rows: _Rows) -> _View: ...
 
 
@@ -40,6 +44,46 @@ def bind_role_endpoint_view(module: object) -> Callable[[int, _Rows], _View]:
                                (1,), "native local model catalogue view unavailable")
 
 
+class _OverrideSource(IntEnum):
+    UNCHANGED = 0
+    REQUESTED = 1
+    CONTEXT = 2
+
+
+class NativeRoleOutputProjection:
+    """A detached model configuration, no transport or credential access."""
+
+    def __init__(self, module: object) -> None:
+        native = cast(_Module, module)
+        self._select = bind_native_factory(
+            lambda: ((native.ROLE_OUTPUT_OVERRIDE_ENABLED,), native.select_role_output_override),
+            (1,), "native role output override unavailable",
+        )
+
+    def __call__(self, endpoint: LLMEndpointModel | LLMEndpointSpec, value: Any) -> LLMEndpointSpec:
+        spec = LLMEndpointSpec.from_value(endpoint)
+        requested = _optional_positive_int(value)
+        # Normalize the legacy input spelling at the boundary. Hex avoids
+        # decimal conversion limits and does not round arbitrary-width ints.
+        def encode(number: int | None) -> str:
+            return "" if number is None else hex(number)[2:]
+
+        code, raw = self._select((encode(requested), encode(spec.context_window)))
+        if code != 0:
+            raise RuntimeError("native role output override refused")
+        source = _OverrideSource(raw)
+        if source is _OverrideSource.UNCHANGED:
+            if requested is not None:
+                raise RuntimeError("native role output override omitted requested value")
+            return spec
+        budget = requested if source is _OverrideSource.REQUESTED else spec.context_window
+        if requested is None or budget is None:
+            raise RuntimeError("native role output override receipt mismatch")
+        payload = spec.to_payload()
+        payload["max_output_tokens"] = budget
+        return LLMEndpointSpec.from_value(payload)
+
+
 def _cap(value: int | None) -> int | None:
     return None if value is None else min(int(value), _CEILING)
 
@@ -47,13 +91,21 @@ def _cap(value: int | None) -> int | None:
 @dataclass
 class NativeRoleEndpointResolver(BunshinEndpointResolver):
     view_factory: Callable[[int, _Rows], _View] = field(kw_only=True, repr=False)
+    project_output: NativeRoleOutputProjection = field(kw_only=True, repr=False)
     _view: _View = field(init=False, repr=False)
     _bound: tuple[LLMEndpointSpec, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.initial_capture is None:
             raise RuntimeError("native local model view requires an exact captured catalogue")
-        super().__post_init__()
+        self.publish(tuple(self.project_output(item, self.max_output_tokens_override)
+                           for item in self.initial_capture))
+        self.initial_capture = None
+        self._validate()
+
+    def candidate(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        return tuple(self.project_output(item, self.max_output_tokens_override)
+                     for item in EndpointResolver.candidate(self))
 
     def publish(self, candidate: tuple[LLMEndpointModel | LLMEndpointSpec, ...]) -> None:
         # Install a complete view only after all detached specs and the

@@ -824,6 +824,7 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
                 patch.setattr(LLMEndpointRepository, name, forbidden)
             patch.setattr(RuntimeSettingRepository, "get", forbidden)
             patch.setattr(RuntimeSettingSnapshot, "__post_init__", forbidden)
+            patch.setattr("pal.bunshin.llm_output_budget._optional_positive_int", forbidden)
             for name in ("lookup", "output_limit", "output_budget"):
                 patch.setattr(EndpointResolver, name, forbidden)
             manager = BunshinManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
@@ -842,6 +843,13 @@ def test_selected_manager_uses_native_model_data_on_configured_database(native_m
             def observe(meta, item, **changes):
                 return broker.authorize(meta, params(item, **changes), run_id="fixture", attempt_id="attempt")
 
+            projected = LLMEndpointSpec.from_value({**LLMEndpointSpec.from_value(first).to_payload(),
+                                                   "max_output_tokens": 32})
+            admitted = observe({"max_output_tokens": 32}, projected)
+            assert admitted.endpoint.max_output_tokens == 32
+            assert admitted.configured_endpoint.max_output_tokens == 256
+            with pytest.raises(LLMProxyError, match="specification changed"):
+                observe({"max_output_tokens": 32}, first)
             assert observe({}, first).configured_endpoint.endpoint_id == first.endpoint_id
             assert observe({"preferred_endpoint_id": "historical"}, first).configured_endpoint.endpoint_id == first.endpoint_id
             with pytest.raises(PermissionError, match="does not allow"):

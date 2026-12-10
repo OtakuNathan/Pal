@@ -1742,6 +1742,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ModelHost::register_all(*state->context, module);
     portal::exports::RoleModelRead::register_all(*state->context, module);
     portal::exports::RoleEndpointView::register_all(*state->context, module);
+    portal::export_select_role_output_override(*state->context, module, ::pal::native_v1::model::role_endpoint_view::select_override);
     portal::exports::RoleSettings::register_all(*state->context, module);
     portal::exports::RoleSemanticReceipt::register_all(*state->context, module);
     portal::exports::RoleSemanticAuxiliary::register_all(*state->context, module);
@@ -1758,12 +1759,14 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     constexpr int role_usage_version = ::pal::native_v1::model::role_data::usage_contract_version;
     constexpr int role_model_read_version = ::pal::native_v1::model::role_read::contract_version;
     constexpr int role_endpoint_view_version = ::pal::native_v1::model::role_endpoint_view::contract_version;
+    constexpr int role_output_override_version = ::pal::native_v1::model::role_endpoint_view::override_contract_version;
     constexpr int role_model_observe_version = ::pal::native_v1::model::role_read::observation_contract_version;
     constexpr int model_enabled = 1;
 #else
     constexpr int model_enabled = 0;
     constexpr int role_model_read_version = 0;
     constexpr int role_endpoint_view_version = 0;
+    constexpr int role_output_override_version = 0;
     constexpr int role_model_observe_version = 0;
     constexpr int role_settings_version = 0;
     constexpr int role_usage_version = 0;
@@ -1888,6 +1891,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_READ_ENABLED", role_model_read_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_ENDPOINT_VIEW_ENABLED", role_endpoint_view_version) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_OUTPUT_OVERRIDE_ENABLED", role_output_override_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_MODEL_OBSERVE_ENABLED", role_model_observe_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_SETTINGS_ENABLED", role_settings_version) != 0 ||
        PyModule_AddIntConstant(object, "ROLE_USAGE_LEDGER_ENABLED", role_usage_version) != 0 ||

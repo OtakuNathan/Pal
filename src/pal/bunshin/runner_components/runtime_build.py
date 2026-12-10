@@ -294,6 +294,7 @@ def build_role_llm(
             endpoint_resolver = NativeRoleEndpointResolver(
                 repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
                 initial_capture=role_model_capture.endpoints, view_factory=native_role_model.endpoint_view_factory,
+                project_output=native_role_model.project_output,
             )
             selected_settings = native_role_model.local_settings(role_model_capture)
             try:
