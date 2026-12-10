@@ -1,4 +1,4 @@
-#include "read_repository.hpp"
+#include "write_repository.hpp"
 #include <cassert>
 #include <cstdlib>
 #include <unistd.h>
@@ -35,6 +35,32 @@ int main() {
   auto missing = owner.query(static_cast<unsigned>(ar::Query::missing_hot), "", "");
   assert(missing.code == ar::Code::ok && missing.rows.empty());
   assert(owner.query(100, "", "").code == ar::Code::invalid);
+  const ar::WriteOwner write(1, name);
+  assert(write.status().code == ar::Code::ok);
+  auto row = receipt.rows.front();
+  row[12] = std::string("new summary");
+  row[16] = std::string("");
+  row[17] = std::string("");
+  auto saved = write.mutate(0, {row}, "3");
+  assert(saved.code == ar::Code::ok && saved.extent == ar::Extent::committed && saved.count == 1);
+  assert(std::get<std::string>(saved.rows[0][12]) == "new summary");
+  assert(std::get<std::string>(saved.rows[0][16]) == "1");
+  assert(std::get<std::string>(saved.rows[0][17]) == "3");
+  row[15] = std::string("[]");
+  auto invalid = write.mutate(0, {row}, "4");
+  assert(invalid.code == ar::Code::invalid && invalid.extent == ar::Extent::not_applied);
+  assert(sqlite3_open_v2(name, &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  assert(sqlite3_exec(raw, "CREATE TRIGGER reject_record BEFORE INSERT ON artifact_records BEGIN SELECT RAISE(ABORT,'fixture refusal'); END", nullptr, nullptr,
+                      nullptr) == SQLITE_OK);
+  assert(sqlite3_close(raw) == SQLITE_OK);
+  row[15] = std::string("{}");
+  auto failed = write.mutate(0, {row}, "4");
+  assert(failed.code != ar::Code::ok && failed.extent == ar::Extent::rolled_back);
+  assert(owner.query(0, "a", "").rows == saved.rows);
+  auto deleted = write.mutate(5, {{std::string("a")}}, "");
+  assert(deleted.code == ar::Code::ok && deleted.extent == ar::Extent::committed && deleted.count == 1);
+  assert(owner.query(6, "h", "").rows.empty());
+
   assert(unlink(name) == 0);
   assert(owner.query(0, "a", "").code == ar::Code::storage);
 }

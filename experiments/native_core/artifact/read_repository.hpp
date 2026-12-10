@@ -86,7 +86,9 @@ inline Select selection(Query query, std::string a, std::string b) {
   }
   return value;
 }
+class WriteOwner;
 class Owner final {
+  friend class WriteOwner;
   std::string path_;
   Receipt ready_{Code::invalid};
   using Connection = std::variant<sqlite::Database, Receipt>;

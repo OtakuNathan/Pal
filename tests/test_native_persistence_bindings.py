@@ -174,6 +174,8 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("MODEL_SETTINGS_STORE_ENABLED", "model data contract unavailable: settings_store"),
     ("MODEL_CACHE_CONFIGURATION_ENABLED", "model data contract unavailable: cache_configuration"),
     ("RESIDENT_IDENTITY_ENABLED", "native resident identity owner unavailable"),
+    ("ARTIFACT_READ_REPOSITORY_ENABLED", "native artifact metadata read contract unavailable"),
+    ("ARTIFACT_WRITE_REPOSITORY_ENABLED", "native artifact metadata mutation contract unavailable"),
     ("RUNTIME_CONFIG_OWNER_ENABLED", "native runtime configuration owner contract unavailable"),
     ("CONTROL_LEXER_ENABLED", "native human-control lexer unavailable"),
     ("CONTROL_ROUTES_ENABLED", "native human-control routes unavailable"),
@@ -246,6 +248,8 @@ def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp
         monkeypatch.setattr(native_module, "ResidentIdentity", None)
         monkeypatch.setattr(native_module, "RESIDENT_IDENTITY_ENABLED", 0)
         monkeypatch.setattr(native_module, "RuntimeConfiguration", None)
+        monkeypatch.setattr(native_module, "ArtifactReadRepository", None)
+        monkeypatch.setattr(native_module, "ArtifactWriteRepository", None)
         for field in ("is_control_candidate", "lex_control_text", "lex_explicit_control", "HumanControlRoutes"):
             monkeypatch.setattr(native_module, field, None)
         return selection
@@ -266,6 +270,10 @@ def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp
             assert handle.native_persistence is selection.persistence
             assert handle.core.context.prompt_layout is selection.prompt_layout
             assert handle.native_configuration is selection.passive.configuration
+            assert handle.plugin_host.services["artifact_repository_factory"] is selection.passive.artifact_repository_factory
+            assert handle.core.context.port_registry.get("artifact:artifact") is not None, handle.plugin_host._record("artifact").last_error
+            artifact_repo = handle.core.context.require_port("artifact:artifact").repository
+            assert artifact_repo._owner.status()[0] == 0 and artifact_repo._writer.status()[0] == 0
             assert handle.core.context.port_registry is selection.passive.ports
             assert handle.core.context.module_registry is selection.passive.modules
             assert handle.channel_runtime.native_user_route is selection.passive.user_route

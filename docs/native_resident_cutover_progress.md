@@ -17112,3 +17112,44 @@ live Native human attachment ingestion/protection, mutable Artifact
 storage or the final Resident execution composition. Production source
 acceptance still refuses the 18 legacy construction/effect sites; no
 activation, external provider request, remote CI or push.
+
+### Actual selected resident Artifact plugin uses Native metadata mutations
+
+The remaining six fixed metadata mutations (record/representation/hot
+upsert, legacy pending-cleanup migration and the two metadata deletion
+operations) now have a distinct C++ write owner. Storage uses the existing
+SQLite tables, never creates a missing database, validates the fixed
+typed row and JSON object inputs, and returns explicit not-applied,
+committed, rolled-back or unknown extent. A successful upsert returns
+the exact row observed in its transaction with preserved creation-time
+and explicit update-time semantics. A rejected insert does not publish
+a successful receipt or change the previous record. No managed file,
+tool execution or external network authority moved.
+
+The actual Native startup admits both repository factories before
+provisioning and passes the bound callable into its built-in Artifact
+plugin; actual startup verifies the mounted service uses the two native
+owners even after the language-image constructor declarations are
+replaced. Plugin import generation changes are handled via the existing
+factory contract, not a generation-local Python class identity. Explicit
+portable runtime and the selected role's read-only repository remain
+separate. The existing private attachment facade fixture creates a benign
+text attachment and observes its scope/metadata lifecycle with portable
+ORM methods forbidden; no model invocation or autonomous dispatch is
+performed.
+
+Full Portal image and direct no-exception target compiled. 83 focused
+native repository/startup/role cases passed, including early refusal
+before provisioning, actual runtime-mounted Artifact owner, schema
+parity, rollback and lifecycle receipts. 80 portable Artifact and
+architecture checks passed, domain mypy (141 files) and formal
+inventory passed. The direct CTest and standalone Valgrind verified
+zero errors, all heap blocks freed, and three standard FDs. Private
+startup fixtures are not full production dogfood. Evidence:
+build/native-resident-cutover-direct/artifact-write-evidence/.
+
+This completes the Artifact metadata repository for the selected
+composition, not the actual standalone Native human artifact ingestion
+and protection owner. The final source gate remains refused at 18
+legacy construction/effect sites. No production activation, external
+provider request or push.

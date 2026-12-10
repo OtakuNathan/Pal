@@ -358,6 +358,7 @@ def compose_runtime(
     }
     if passive is not None:
         plugin_services["checklist_state_factory"] = passive.checklist_factory
+        plugin_services["artifact_repository_factory"] = passive.artifact_repository_factory
         plugin_services["memory_fence_recovery"] = passive.memory_fence
         plugin_services["memory_catalogue_initializer"] = passive.memory_catalogue
         plugin_services["memory_generation_owner"] = passive.memory_generation

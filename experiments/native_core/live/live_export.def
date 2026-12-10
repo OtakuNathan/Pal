@@ -881,6 +881,16 @@ BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, ArtifactWriteRepository)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::artifact::read_repository::WriteReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(mutate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::artifact::read_repository::WriteReceipt, unsigned, ::pal::native_v1::artifact::read_repository::Mutation, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, ArtifactReadRepository)
     DECL_CONSTRUCTOR(unsigned, std::string)
     BEGIN_MEMBER_CALLABLE_GROUP(status)

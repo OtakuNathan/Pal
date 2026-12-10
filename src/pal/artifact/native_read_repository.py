@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import IntEnum
 import json
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Callable, Protocol, cast
 
 from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation
 from pal.artifact.repository import ArtifactRepository
@@ -76,13 +76,18 @@ def _representation(row: _Row) -> ArtifactRepresentation:
     )
 
 
+def _bind_reader(module: object) -> Callable[[int, str], _Owner]:
+    native = cast(_Module, module)
+    return bind_native_factory(
+        lambda: ((native.ARTIFACT_READ_REPOSITORY_ENABLED,), native.ArtifactReadRepository),
+        (1,), "native artifact metadata read contract unavailable",
+    )
+
+
 class NativeReadOnlyArtifactRepository(ArtifactRepository):
-    def __init__(self, module: object, database_path: Path) -> None:
-        native = cast(_Module, module)
-        factory = bind_native_factory(
-            lambda: ((native.ARTIFACT_READ_REPOSITORY_ENABLED,), native.ArtifactReadRepository),
-            (1,), "native artifact metadata read contract unavailable",
-        )
+    def __init__(self, module: object, database_path: Path,
+                 *, _reader: Callable[[int, str], _Owner] | None = None) -> None:
+        factory = _reader if _reader is not None else _bind_reader(module)
         self._owner = factory(1, str(database_path))
         _check(self._owner.status())
 
