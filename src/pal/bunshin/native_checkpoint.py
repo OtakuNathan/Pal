@@ -12,6 +12,8 @@ from pal.foundation.native_contracts import bind_native_factory
 
 
 class _Owner(Protocol):
+    def inventory_current(self, root: str) -> tuple[tuple[int, int, int, int, int, str], tuple[str, ...]]: ...
+    def retire_current(self, root: str, session: str) -> tuple[int, int, int, int, int, str]: ...
     def read_current(self, root: str, session: str) -> tuple[int, int, int, int, int, str]: ...
     def publish_current(self, root: str, session: str, raw: str) -> tuple[int, int, int, int, int, str]: ...
     def admit_public(self, envelope: str) -> tuple[int, str, str]: ...
@@ -41,10 +43,10 @@ class FileExtent(IntEnum):
 
 
 class RoleCheckpointIOError(OSError):
-    """Physical publication failure with the exact known effect extent."""
+    """Physical checkpoint effect failure with the exact known extent."""
 
-    def __init__(self, system: int, stage: int, extent: FileExtent, cleanup: int) -> None:
-        super().__init__(system or errno.EIO, "Native current-checkpoint publication failed")
+    def __init__(self, system: int, stage: int, extent: FileExtent, cleanup: int, operation: str = "publication") -> None:
+        super().__init__(system or errno.EIO, f"Native current-checkpoint {operation} failed")
         self.stage = stage
         self.extent = extent
         self.cleanup = cleanup
@@ -55,9 +57,9 @@ class NativeRoleCheckpointOpener:
         native = cast(_Module, module)
         factory = bind_native_factory(
             lambda: ((native.ROLE_CHECKPOINT_AUTH_ENABLED,), native.RoleCheckpointAuthentication),
-            (4,), "native role checkpoint authentication unavailable",
+            (5,), "native role checkpoint authentication unavailable",
         )
-        self._owner = factory(4)
+        self._owner = factory(5)
 
     @staticmethod
     def _encode(checkpoint: Mapping[str, Any]) -> str:
@@ -80,6 +82,34 @@ class NativeRoleCheckpointOpener:
         value = dict(checkpoint)
         self._admit_public(self._encode(value))
         return value
+
+    def inventory_current(self, runtime_root: Path) -> tuple[str, ...]:
+        receipt, sessions = self._owner.inventory_current(str(runtime_root))
+        code, stage, system, extent, cleanup, raw = receipt
+        if extent != FileExtent.NOT_APPLIED or raw or (code != FileCode.OK and sessions):
+            raise AgentSessionCheckpointError("native role checkpoint inventory receipt is invalid")
+        if code == FileCode.ABSENT and not system and not cleanup:
+            return ()
+        if code == FileCode.OK and not system and not cleanup and tuple(sorted(set(sessions))) == sessions:
+            return sessions
+        if code == FileCode.INVALID_VERSION:
+            raise AgentSessionCheckpointError("native role checkpoint validation ABI unavailable")
+        raise RoleCheckpointIOError(system, stage, FileExtent.NOT_APPLIED, cleanup, "inventory")
+
+    def retire_current(self, runtime_root: Path, session: str) -> None:
+        code, stage, system, extent, cleanup, raw = self._owner.retire_current(str(runtime_root), session)
+        if not raw and not system and not cleanup and (
+            (code == FileCode.OK and extent == FileExtent.COMMITTED)
+            or (code == FileCode.ABSENT and extent == FileExtent.NOT_APPLIED)
+        ):
+            return
+        if code == FileCode.INVALID_VERSION:
+            raise AgentSessionCheckpointError("native role checkpoint validation ABI unavailable")
+        try:
+            effect = FileExtent(extent)
+        except ValueError:
+            effect = FileExtent.UNKNOWN
+        raise RoleCheckpointIOError(system, stage, effect, cleanup, "retirement")
 
     def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None:
         code, stage, system, extent, cleanup, raw = self._owner.read_current(str(runtime_root), session)

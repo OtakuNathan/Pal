@@ -194,6 +194,8 @@ def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
 
 
 class RoleCheckpointOpener(Protocol):
+    def inventory_current(self, runtime_root: Path) -> tuple[str, ...]: ...
+    def retire_current(self, runtime_root: Path, session: str) -> None: ...
     def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None: ...
     def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None: ...
     def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]: ...
@@ -202,6 +204,33 @@ class RoleCheckpointOpener(Protocol):
 
 
 class PortableRoleCheckpointOpener:
+    def inventory_current(self, runtime_root: Path) -> tuple[str, ...]:
+        root = bunshin_runtime_dir(runtime_root) / "checkpoints"
+        try:
+            directories = tuple(root.iterdir())
+        except FileNotFoundError:
+            return ()
+        result: list[str] = []
+        for directory in directories:
+            if not directory.is_dir() or not (directory / "current.json").is_file():
+                continue
+            try:
+                result.append(_safe_component(directory.name))
+            except AgentSessionCheckpointError:
+                continue
+        return tuple(sorted(result))
+
+    def retire_current(self, runtime_root: Path, session: str) -> None:
+        directory = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session)
+        try:
+            (directory / "current.json").unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            directory.rmdir()
+        except (FileNotFoundError, OSError):
+            pass
+
     def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None:
         path = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session) / "current.json"
         if not path.is_file():
@@ -360,32 +389,11 @@ class LogicalCoroutineCheckpointStore:
         return target
 
     def delete(self, logical_coroutine_id: str) -> None:
-        directory = self.current_path(logical_coroutine_id).parent
-        try:
-            (directory / "current.json").unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            directory.rmdir()
-        except (FileNotFoundError, OSError):
-            pass
+        self.checkpoint_opener.retire_current(self.runtime_root, logical_coroutine_id)
 
     def list_logical_coroutine_ids(self) -> tuple[str, ...]:
         """Return checkpoint identities without interpreting their lifecycle."""
-
-        try:
-            directories = tuple(self.root.iterdir())
-        except FileNotFoundError:
-            return ()
-        result: list[str] = []
-        for directory in directories:
-            if not directory.is_dir() or not (directory / "current.json").is_file():
-                continue
-            try:
-                result.append(_safe_component(directory.name))
-            except AgentSessionCheckpointError:
-                continue
-        return tuple(sorted(result))
+        return self.checkpoint_opener.inventory_current(self.runtime_root)
 
 
 def _safe_component(value: str) -> str:

@@ -532,15 +532,20 @@ validation reads an existing key only, checks the canonical v8
 public header and authenticated identity fields, and also validates
 the runtime-snapshot schema/header, exact matching coroutine identity
 and object-shaped module envelope before releasing plaintext. The
-version-4 native contract also exposes keyless public-header admission
-and fixed current-file custody, and refuses earlier ABI versions.
+version-5 native contract includes keyless public-header admission
+and fixed current-file custody (read, publication, inventory and terminal
+retirement), and refuses earlier ABI versions.
 The selected Manager passes the same owner to its checkpoint store,
 so raw SQLite heads and current-file records are admitted before Python
 JSON materialization. The Native current-file reader and atomic publisher
 operate only on the exact session-bound `current.json` under the runtime
 root. They do not choose an arbitrary destination or change the Manager's
-session/sequence/fencing rules. Publication failure carries explicit
-not-applied, committed, or unknown extent; no retry or fallback is hidden. Duplicate member
+session/sequence/fencing rules. Publication or retirement failure carries explicit
+not-applied, committed, or unknown extent; no retry or fallback is hidden.
+Inventory is a detached ordered observation, not lifecycle authority:
+the existing Manager still selects non-resumable sessions from SQLite.
+Retirement does not recursively remove directories or delete an
+unrelated file, and a substituted physical entry refuses the operation. Duplicate member
 lexemes and noncanonical identities are refused; a public admission
 receipt is not authentication of the ciphertext. The selected Python
 facade only converts the detached JSON receipt and typed diagnostics;

@@ -9,7 +9,7 @@ namespace auth = role_checkpoint_auth;
 // file port owns only the exact encrypted current.json record beneath the
 // declared runtime root, never a caller-selected destination or plaintext.
 enum class Code { ok, absent, invalid_path, invalid_record, identity_mismatch, io, changed, invalid_version };
-enum class Stage { input, root, directory, open, stat, read, close, temporary, write, file_sync, replace, directory_sync };
+enum class Stage { input, root, directory, open, stat, read, close, temporary, write, file_sync, replace, directory_sync, inventory, retire };
 struct Receipt {
   Code code = Code::ok;
   Stage stage = Stage::input;
@@ -27,17 +27,27 @@ inline bool component(std::string_view id) noexcept {
 }
 inline Receipt io(Stage stage, int system = errno, p::Extent extent = p::Extent::not_applied) noexcept { return {Code::io, stage, system, extent}; }
 using Directory = std::variant<Receipt, p::Descriptor>;
-inline Directory session_directory(std::string root, std::string session, bool create) {
-  if(root.empty() || root.find('\0') != root.npos || !component(session)) return Receipt{Code::invalid_path};
+inline Directory checkpoint_directory(std::string root, bool create) {
+  if(root.empty() || root.find('\0') != root.npos) return Receipt{Code::invalid_path};
   p::Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return errno == ENOENT && !create ? Receipt{Code::absent, Stage::root} : io(Stage::root);
-  for(auto name : {"data", "bunshin", "checkpoints", session.c_str()}) {
+  for(auto name : {"data", "bunshin", "checkpoints"}) {
     auto child = p::open_child(parent.get(), name, create);
     if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
     if(!child.value.valid()) return Receipt{Code::absent, Stage::directory};
     parent = std::move(child.value);
   }
   return parent;
+}
+inline Directory session_directory(std::string root, std::string session, bool create) {
+  if(!component(session)) return Receipt{Code::invalid_path};
+  auto opened = checkpoint_directory(std::move(root), create);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
+  auto parent = std::get<p::Descriptor>(std::move(opened));
+  auto child = p::open_child(parent.get(), session.c_str(), create);
+  if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
+  if(!child.value.valid()) return Receipt{Code::absent, Stage::directory};
+  return std::move(child.value);
 }
 inline Receipt admitted_record(std::string_view raw, std::string_view session) {
   auto admitted = auth::decode_envelope(raw);
@@ -106,5 +116,107 @@ inline Receipt publish(std::string root, std::string session, std::string raw) {
   if(::fsync(directory.get()) != 0) return io(Stage::directory_sync, errno, p::Extent::unknown);
   if(auto error = directory.close()) return io(Stage::close, error, p::Extent::committed);
   return {Code::ok, Stage::directory_sync, 0, p::Extent::committed};
+}
+struct InventoryReceipt {
+  Receipt status;
+  std::vector<std::string> sessions;
+};
+struct Stream {
+  DIR* value;
+  explicit Stream(DIR* input) noexcept : value(input) {}
+  Stream(Stream const&) = delete;
+  Stream& operator=(Stream const&) = delete;
+  ~Stream() {
+    if(value) (void)::closedir(value);
+  }
+  int close() noexcept {
+    if(!value) return 0;
+    return ::closedir(std::exchange(value, nullptr)) == 0 ? 0 : errno;
+  }
+};
+inline bool same_inode(struct stat a, struct stat b) noexcept { return a.st_dev == b.st_dev && a.st_ino == b.st_ino; }
+inline InventoryReceipt inventory(std::string root) {
+  auto opened = checkpoint_directory(std::move(root), false);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return {std::move(*failed), {}};
+  auto directory = std::get<p::Descriptor>(std::move(opened));
+  int duplicate = ::fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
+  if(duplicate < 0) return {io(Stage::inventory), {}};
+  Stream stream{::fdopendir(duplicate)};
+  if(!stream.value) {
+    auto result = io(Stage::inventory);
+    if(::close(duplicate)) result.cleanup = errno;
+    return {std::move(result), {}};
+  }
+  std::vector<std::string> sessions;
+  while(true) {
+    errno = 0;
+    auto* entry = ::readdir(stream.value);
+    if(!entry) {
+      if(errno) return {io(Stage::inventory), {}};
+      break;
+    }
+    std::string session(entry->d_name);
+    if(!component(session)) continue;
+    struct stat named{};
+    if(::fstatat(directory.get(), session.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) return {io(Stage::inventory), {}};
+    if(S_ISLNK(named.st_mode)) return {{Code::invalid_path, Stage::inventory}, {}};
+    if(!S_ISDIR(named.st_mode)) continue; // unrelated ordinary file
+    p::Descriptor child(::openat(directory.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if(!child.valid()) return {io(Stage::inventory), {}};
+    struct stat held{};
+    if(::fstat(child.get(), &held) != 0) return {io(Stage::stat), {}};
+    if(!same_inode(named, held)) return {{Code::changed, Stage::inventory}, {}};
+    struct stat current{};
+    if(::fstatat(child.get(), current_name, &current, AT_SYMLINK_NOFOLLOW) == 0) {
+      if(!S_ISREG(current.st_mode)) return {{Code::invalid_path, Stage::inventory}, {}};
+      sessions.push_back(std::move(session));
+    } else if(errno != ENOENT) return {io(Stage::inventory), {}};
+    if(auto error = child.close()) return {io(Stage::close, error), {}};
+  }
+  if(auto error = stream.close()) return {io(Stage::close, error), {}};
+  if(auto error = directory.close()) return {io(Stage::close, error), {}};
+  std::ranges::sort(sessions);
+  return {{Code::ok, Stage::inventory}, std::move(sessions)};
+}
+// Terminal authority is established by the existing Manager transaction.
+// This effect removes only the fixed file and, optionally, its empty
+// directory. It never interprets lifecycle or recursively deletes data.
+inline Receipt retire(std::string root, std::string session) {
+  if(!component(session)) return {Code::invalid_path};
+  auto opened = checkpoint_directory(std::move(root), false);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
+  auto parent = std::get<p::Descriptor>(std::move(opened));
+  p::Descriptor child(::openat(parent.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!child.valid()) return errno == ENOENT ? Receipt{Code::absent, Stage::directory} : io(Stage::directory);
+  struct stat held{}, named{};
+  if(::fstat(child.get(), &held) != 0 || ::fstatat(parent.get(), session.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) return io(Stage::stat);
+  if(!same_inode(held, named)) return {Code::changed, Stage::stat};
+  auto extent = p::Extent::not_applied;
+  struct stat current{};
+  if(::fstatat(child.get(), current_name, &current, AT_SYMLINK_NOFOLLOW) == 0) {
+    if(!S_ISREG(current.st_mode)) return {Code::invalid_path, Stage::stat};
+    if(::unlinkat(child.get(), current_name, 0) != 0) return io(Stage::retire);
+    if(::fsync(child.get()) != 0) return io(Stage::directory_sync, errno, p::Extent::unknown);
+    extent = p::Extent::committed;
+  } else if(errno != ENOENT) return io(Stage::stat);
+  // Recheck custody before optional empty-directory cleanup. A recreated
+  // current file is not a successful retirement, even if an old unlink
+  // was committed. Never remove a replacement session directory.
+  if(::fstatat(child.get(), current_name, &current, AT_SYMLINK_NOFOLLOW) == 0) return {Code::changed, Stage::retire, 0, extent};
+  if(errno != ENOENT) return io(Stage::stat, errno, extent);
+  if(::fstatat(parent.get(), session.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0) return io(Stage::stat, errno, extent);
+  if(!same_inode(held, named)) return {Code::changed, Stage::stat, 0, extent};
+  if(::unlinkat(parent.get(), session.c_str(), AT_REMOVEDIR) == 0) {
+    if(::fsync(parent.get()) != 0) return io(Stage::directory_sync, errno, p::Extent::unknown);
+    extent = p::Extent::committed;
+  } else {
+    if(errno != ENOTEMPTY && errno != EEXIST) return io(Stage::retire, errno, extent);
+    if(::fstatat(child.get(), current_name, &current, AT_SYMLINK_NOFOLLOW) == 0) return {Code::changed, Stage::retire, 0, extent};
+    if(errno != ENOENT) return io(Stage::stat, errno, extent);
+  }
+  // If the directory was nonempty, unrelated files were left untouched.
+  if(auto error = child.close()) return io(Stage::close, error, extent);
+  if(auto error = parent.close()) return io(Stage::close, error, extent);
+  return {extent == p::Extent::committed ? Code::ok : Code::absent, Stage::retire, 0, extent};
 }
 }

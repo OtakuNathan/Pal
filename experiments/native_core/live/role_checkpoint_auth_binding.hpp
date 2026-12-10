@@ -7,6 +7,16 @@ class RoleCheckpointAuthentication {
 
 public:
   explicit RoleCheckpointAuthentication(unsigned version) : valid_(version == ::pal::native_v1::history::role_checkpoint_auth::contract_version) {}
+  ::pal::native_v1::history::role_checkpoint_file::InventoryReceipt inventory_current(std::string root) const {
+    namespace f = ::pal::native_v1::history::role_checkpoint_file;
+    if(!valid_) return {{f::Code::invalid_version}, {}};
+    return f::inventory(std::move(root));
+  }
+  ::pal::native_v1::history::role_checkpoint_file::Receipt retire_current(std::string root, std::string session) const {
+    namespace f = ::pal::native_v1::history::role_checkpoint_file;
+    if(!valid_) return {f::Code::invalid_version};
+    return f::retire(std::move(root), std::move(session));
+  }
   ::pal::native_v1::history::role_checkpoint_file::Receipt read_current(std::string root, std::string session) const {
     namespace f = ::pal::native_v1::history::role_checkpoint_file;
     if(!valid_) return {f::Code::invalid_version};

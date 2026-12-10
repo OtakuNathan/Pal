@@ -11,10 +11,25 @@ int main(int argc, char** argv) {
     assert(refused.code == auth::Code::invalid_envelope && refused.plaintext.empty());
     return 0;
   }
+  if(argc == 3 && std::string_view(argv[1]) == "inventory") {
+    namespace file = pal::native_v1::history::role_checkpoint_file;
+    auto observed = file::inventory(argv[2]);
+    auto status = observed.status;
+    std::cout << Json{{"code", static_cast<unsigned>(status.code)},
+                      {"stage", static_cast<unsigned>(status.stage)},
+                      {"system", status.system},
+                      {"extent", static_cast<unsigned>(status.extent)},
+                      {"cleanup", status.cleanup},
+                      {"sessions", std::move(observed.sessions)}}
+                     .dump()
+              << '\n';
+    return 0;
+  }
   if(argc == 4) {
     namespace file = pal::native_v1::history::role_checkpoint_file;
     file::Receipt result;
     if(std::string_view(argv[1]) == "read") result = file::read(argv[2], argv[3]);
+    else if(std::string_view(argv[1]) == "retire") result = file::retire(argv[2], argv[3]);
     else if(std::string_view(argv[1]) == "publish") {
       std::string record;
       if(!std::getline(std::cin, record)) return 2;

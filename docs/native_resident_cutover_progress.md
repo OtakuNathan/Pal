@@ -16873,3 +16873,44 @@ indirect or possible losses, zero errors and three standard FDs.
 Evidence: build/native-resident-cutover-direct/role-current-file-evidence/.
 Full production source acceptance remains refused at 18 legacy
 construction/effect sites. No activation, external traffic or push.
+
+### Complete fixed current-checkpoint custody in the selected Manager
+
+The version-5 Native checkpoint owner adds ordered current-file
+inventory and exact file retirement to the previously verified
+read/publication contract. The selected Manager now delegates all four
+fixed current-file operations to this owner. The explicit portable store
+still uses its old filesystem implementation. The Manager's existing
+SQLite selection of non-resumable sessions and its post-COMMIT retirement
+order are unchanged.
+
+Inventory observes only canonical session directories with a regular
+fixed `current.json`; it does not open the payload or infer terminal
+authority. Missing inventory is distinct from malformed physical entries.
+Symlink/ambiguous entries return a typed refusal with no partial list.
+Retirement receives the already selected session identity, holds
+directory descriptors, removes only its fixed current file, joins
+directory durability, and may remove only that exact empty session
+directory. It cannot recursively remove other files. Absent retirement
+is idempotent, unrelated files are retained, and replacement/failure
+returns a typed stage and effect extent instead of successful cleanup.
+No role execution or lifecycle authority was moved into the physical
+file port. SQLite selected head storage and worker input/file handling
+remain separate existing boundaries.
+
+The coherent final direct no-exceptions build and v5 Portal image passed
+122 related checkpoint/source cases. Actual selected Manager reconciliation
+fixtures forbid Python current-file inventory, unlink and rmdir, retain
+a resumable record, retire an orphan, and remove a second record only
+after the private fixture commits terminal state. Direct cases cover
+ordered inventory, absent stores, exact empty-directory cleanup, unrelated
+files, ambiguity and repeated retirement. Twenty-one actual direct
+Memcheck processes show zero definite/indirect/possible loss or access
+errors and three standard FDs; no injected post-unlink sync failure was
+claimed. Sixteen focused portable lifecycle, one legacy reconciliation,
+five installed physical review, 23 stopped-role history, 22
+ownership/import/port cases and three native CTests passed. Mypy (136
+files) and formal inventory passed; no state topology changed.
+Evidence: build/native-resident-cutover-direct/role-current-retire-evidence/.
+The full production gate still refuses 18 legacy construction/effect
+sites. No activation, external traffic or push.
