@@ -2842,7 +2842,13 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
                                    native_settled_projection=True)
     runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
         "request": anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"})
+    build_pack = memory.build_pack
+    def observe_pack(request):
+        assert request.include_summary_presentation is False
+        return build_pack(request)
     with monkeypatch.context() as patch:
+        patch.setattr(memory, "build_pack", observe_pack)
+        patch.setattr(store._records, "summary_presentation", forbidden)
         patch.setattr(NativeSelectedTurn, "message_at", forbidden)
         patch.setattr(NativeSelectedTurn, "materialize", forbidden)
         patch.setattr(NativeActiveSelection, "projected_right", forbidden)
@@ -3224,3 +3230,43 @@ def test_native_summary_presentation_matches_portable_record_without_decoding_tu
     monkeypatch.setattr(store._records, "get", forbidden)
     assert store.continuity == expected
     assert "provider_response_metadata" not in store.continuity.entry.payload
+
+
+def test_native_history_pack_observes_summary_identity_without_presentation(table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import MemoryPackRequest
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    def seed(source, revision):
+        return L1TurnIR("seed", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(source),),
+            message_id=source, semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED, revision=revision)
+
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store), l2_store=None)
+    query = MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False,
+                              include_summary_presentation=False)
+    with store._records.prepare(TurnChange.APPEND, (seed("first", 0),)) as prepared:
+        prepared.publish()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("identity-only history pack materialized the frozen summary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        first = memory.build_pack(query)
+        assert first.current_summary is None and first.metadata["continuity_id"] == "first"
+        with store._records.prepare(TurnChange.REPLACE, (seed("second", 1),)) as prepared:
+            assert memory.build_pack(query).metadata["continuity_id"] == "first"
+            prepared.publish()
+        after = memory.build_pack(query)
+        assert after.current_summary is None and after.metadata["continuity_id"] == "second"
+    # Public presentation keeps the existing exact summary contract.
+    normal = memory.build_pack(MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False))
+    assert normal.metadata["continuity_id"] == "second"
+    assert normal.current_summary is not None and normal.current_summary.rendered == "second"
+    store.replace_all(())
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        assert memory.build_pack(query).metadata["continuity_id"] == ""

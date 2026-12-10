@@ -888,7 +888,8 @@ class HistoryProjection:
         try:
             memory_pack = memory_service.build_pack(
                 MemoryPackRequest(turn_kind="chat", include_l1_recent_context=False, native_history_projection=use_batches,
-                                  preserve_scoped_instructions=bool(capabilities.get("supports_turn_scoped_instructions")))
+                                  preserve_scoped_instructions=bool(capabilities.get("supports_turn_scoped_instructions")),
+                                  include_summary_presentation=False)
             )
         except Exception:
             return None, "", ""

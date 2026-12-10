@@ -18302,3 +18302,22 @@ Seven focused approval tests with inert delegates and synthetic receipts
 and 22 existing architecture gates passed. Strict mypy for the two
 changed modules passed. No real tool was executed. Evidence:
 build/native-resident-cutover-direct/approval-receipt-evidence/.
+
+### Identity-only history pack for warm Compact selection
+
+The warm replay/Compact source selection only consumes the published
+continuity identity and the selected settled history. Its internal
+MemoryPack request now explicitly excludes summary presentation. The
+Native L1 owner supplies the exact committed summary identity without
+constructing the legacy summary DTO or re-reading frozen history.
+A staged replacement is invisible until publication; after publication
+the new identity is observed without a presentation read, and an empty
+table clears it. The ordinary public MemoryPack retains its existing
+summary presentation contract; plugin Prompt contributions are unchanged.
+
+55 focused native summary, history projection, anchor and warm/cold
+compaction parity tests passed, including an actual warm native suffix
+selection with summary-body reads forbidden. 22 architecture gates and
+144-file domain mypy passed. No new native state topology, external
+provider traffic, or activation. Evidence:
+build/native-resident-cutover-direct/history-pack-identity-evidence/.

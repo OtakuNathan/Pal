@@ -1492,8 +1492,13 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                 self.remove_projected_entries([key for key, entry in self.l2_store.items.items()
                                                if key in deleted or entry.source_ref in deleted])
             hot_entries = self.l2_store.list_hot_entries()
-        continuity = self.l1_store.turns.continuity
-        current_summary = continuity.entry if continuity is not None else None
+        if request.include_summary_presentation:
+            continuity = self.l1_store.turns.continuity
+            current_summary = continuity.entry if continuity is not None else None
+            continuity_id = continuity.source_id if continuity is not None else ""
+        else:
+            current_summary = None
+            continuity_id = self.l1_store.turns.continuity_source_id
         active_input_id = str(request.active_input_id or "").strip()
         selected = (self.l1_store.turns.select_native_history(active_input_id, preserve_scoped=request.preserve_scoped_instructions)
                     if request.native_history_projection and not request.include_l1_recent_context
@@ -1538,7 +1543,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             current_summary=current_summary,
             l2_working_memory=hot_entries,
             metadata={
-                "continuity_id": continuity.source_id if continuity is not None else "",
+                "continuity_id": continuity_id,
                 "turn_kind": request.turn_kind,
                 "task_id": request.task_id,
                 "work_order_id": request.work_order_id,

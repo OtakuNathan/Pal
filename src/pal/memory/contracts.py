@@ -293,6 +293,9 @@ class MemoryPackRequest:
     include_l1_recent_context: bool = True
     native_history_projection: bool = False
     preserve_scoped_instructions: bool = False
+    # Internal history consumers can request only the published summary
+    # identity; the ordinary public pack still includes presentation.
+    include_summary_presentation: bool = True
 
 
 @dataclass(frozen=True)
