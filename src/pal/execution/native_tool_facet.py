@@ -1,0 +1,320 @@
+"""Scoped Python language adapter for the native Active Tool execution host.
+
+NativeToolExecutionHost owns the frozen tool surface, dispatch index,
+discovery catalog, stagnation guard, and Resident turn loop in C++.
+This module only hosts optional Python plugin tool handlers, approval
+boundary checks, and delivery settlement tokens per opened runtime root.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import importlib
+import json
+from pathlib import Path
+import threading
+import uuid
+from typing import Any
+
+# Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
+# (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
+#  stop_after_batch, finalization_required, stagnation_structured_json,
+#  stagnation_text, delivery_token)
+ToolFacetReply = tuple[
+    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None
+]
+
+ToolFacetRequest = tuple[str, str, str, str, str, str, int, int, int]
+
+
+@dataclass(frozen=True)
+class FacetToolDescriptor:
+    alias: str
+    canonical: str
+    description: str
+    input_schema: dict[str, Any]
+    mode: str = "direct"  # "direct" | "indirect"
+    domain: str = ""
+    summary: str = ""
+    tags: tuple[str, ...] = ()
+    provider_id: str = "python.plugin"
+    requires_approval: bool = False
+
+
+@dataclass
+class FacetDeliveryHandle:
+    commit: Callable[[], bool] | None = None
+    abort: Callable[[], None] | None = None
+    acknowledge: Callable[[], None] | None = None
+
+
+@dataclass
+class FacetToolOutcome:
+    ok: bool
+    content: str
+    structured: dict[str, Any] | None = None
+    status: str = ""
+    provider_id: str = ""
+    stop_after_batch: bool = False
+    finalization_required: bool = False
+    stagnation_structured_json: str | None = None
+    stagnation_text: str | None = None
+    delivery: FacetDeliveryHandle | None = None
+
+
+FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
+FacetApprovalPolicy = Callable[[FacetToolDescriptor, dict[str, Any], dict[str, Any]], bool]
+
+
+@dataclass
+class _RegisteredTool:
+    descriptor: FacetToolDescriptor
+    handler: FacetToolHandler
+
+
+@dataclass
+class _RootToolSession:
+    root: Path
+    generation: int = 1
+    expose_discovery_builtins: bool = False
+    tools: dict[str, _RegisteredTool] = field(default_factory=dict)
+    approval_policy: FacetApprovalPolicy | None = None
+    lifecycle_events: list[tuple[int, str]] = field(default_factory=list)
+    deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
+    close_callbacks: list[Callable[[], None]] = field(default_factory=list)
+
+
+_LOCK = threading.Lock()
+_SESSIONS: dict[str, _RootToolSession] = {}
+
+
+def _canonical_root(root: str) -> str:
+    return str(Path(root).resolve())
+
+
+def _load_declared_providers(session: _RootToolSession) -> None:
+    """Load optional per-root declarative Python tool provider modules.
+
+    A runtime root may provide ``config/native_tool_providers.json`` listing
+    Python provider modules (each exporting ``register_native_tools(register, root)``).
+    Missing file is normal for pure-native runtimes with zero Python tools.
+    """
+    manifest_path = session.root / "config" / "native_tool_providers.json"
+    if not manifest_path.is_file():
+        return
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("native_tool_providers.json must be a JSON object")
+    if bool(raw.get("expose_discovery_builtins")):
+        session.expose_discovery_builtins = True
+    modules = raw.get("modules", [])
+    if not isinstance(modules, list):
+        raise ValueError("native_tool_providers.json 'modules' must be a list")
+
+    def register(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        if descriptor.alias in session.tools:
+            raise ValueError(f"duplicate tool alias: {descriptor.alias}")
+        session.tools[descriptor.alias] = _RegisteredTool(descriptor=descriptor, handler=handler)
+
+    def set_approval_policy(policy: FacetApprovalPolicy) -> None:
+        session.approval_policy = policy
+
+    for entry in modules:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError("invalid provider module name in native_tool_providers.json")
+        mod = importlib.import_module(entry.strip())
+        fn = getattr(mod, "register_native_tools", None)
+        if not callable(fn):
+            raise ValueError(f"tool provider module {entry!r} missing register_native_tools")
+        closer = fn(register, session.root, set_approval_policy)
+        if callable(closer):
+            session.close_callbacks.append(closer)
+
+
+def open_tool_facet(root: str) -> int:
+    key = _canonical_root(root)
+    with _LOCK:
+        if key in _SESSIONS:
+            return 0
+        session = _RootToolSession(root=Path(key))
+        try:
+            _load_declared_providers(session)
+        except Exception:
+            for closer in reversed(session.close_callbacks):
+                try:
+                    closer()
+                except Exception:
+                    pass
+            return 1
+        _SESSIONS[key] = session
+        return 0
+
+
+def describe_tool_facet(root: str) -> str:
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.get(key)
+    if session is None:
+        return json.dumps({"ok": False, "error": "tool facet not open for root"})
+    tools_list = []
+    for alias in sorted(session.tools):
+        desc = session.tools[alias].descriptor
+        tools_list.append({
+            "alias": desc.alias,
+            "canonical": desc.canonical,
+            "mode": desc.mode,
+            "domain": desc.domain,
+            "summary": desc.summary or desc.description,
+            "description": desc.description,
+            "tags": list(desc.tags),
+            "input_schema": desc.input_schema,
+        })
+    return json.dumps({
+        "ok": True,
+        "generation": session.generation,
+        "expose_discovery_builtins": session.expose_discovery_builtins or any(
+            t["mode"] == "indirect" for t in tools_list
+        ),
+        "tools": tools_list,
+    })
+
+
+def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.get(key)
+    if session is None:
+        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None)
+
+    turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request
+    registered = session.tools.get(alias)
+    if registered is None or registered.descriptor.canonical != canonical:
+        err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
+        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None)
+
+    try:
+        parsed_args = json.loads(arguments_json) if arguments_json else {}
+        if not isinstance(parsed_args, dict):
+            raise ValueError("arguments must be a JSON object")
+    except Exception as exc:
+        err = json.dumps({"ok": False, "error": {"code": "invalid_arguments", "message": str(exc), "retry": "correct_input"}})
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None)
+
+    context = {
+        "runtime_root": str(session.root),
+        "turn_id": turn_id,
+        "call_id": call_id,
+        "alias": alias,
+        "canonical": canonical,
+        "mode": mode,
+        "round_index": round_index,
+        "call_index": call_index,
+        "batch_size": batch_size,
+    }
+
+    # Preserve existing authorization & approval boundary before executing handler!
+    if registered.descriptor.requires_approval:
+        approved = False
+        if session.approval_policy is not None:
+            try:
+                approved = bool(session.approval_policy(registered.descriptor, parsed_args, context))
+            except Exception:
+                approved = False
+        if not approved:
+            rejected = json.dumps({
+                "ok": False,
+                "error": {
+                    "code": "approval_denied",
+                    "message": f"tool '{alias}' requires explicit authorization and was rejected",
+                    "retry": "do_not_retry",
+                },
+            })
+            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None)
+
+    try:
+        outcome = registered.handler(parsed_args, context)
+    except Exception as exc:
+        err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None)
+
+    structured_json = json.dumps(outcome.structured) if outcome.structured is not None else ""
+    token: str | None = None
+    if outcome.delivery is not None:
+        token = f"deliv-{uuid.uuid4().hex}"
+        with _LOCK:
+            session.deliveries[token] = outcome.delivery
+    status = outcome.status or ("ok" if outcome.ok else "error")
+    provider_id = outcome.provider_id or registered.descriptor.provider_id
+    return (
+        True,
+        bool(outcome.ok),
+        status,
+        outcome.content,
+        structured_json,
+        provider_id,
+        "",
+        bool(outcome.stop_after_batch),
+        bool(outcome.finalization_required),
+        outcome.stagnation_structured_json,
+        outcome.stagnation_text,
+        token,
+    )
+
+
+def lifecycle_tool_facet(root: str, kind: int, turn_id: str) -> int:
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.get(key)
+        if session is None:
+            return 1
+        session.lifecycle_events.append((kind, turn_id))
+    return 0
+
+
+def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.get(key)
+        if session is None:
+            return 1
+        handle = session.deliveries.get(token)
+        if handle is None:
+            return 1
+        if action in (2, 3):  # abort or acknowledge finishes custody
+            session.deliveries.pop(token, None)
+    try:
+        if action == 1:  # commit
+            return 0 if (handle.commit is None or bool(handle.commit())) else 1
+        if action == 2:  # abort
+            if handle.abort is not None:
+                handle.abort()
+            return 0
+        if action == 3:  # acknowledge
+            if handle.acknowledge is not None:
+                handle.acknowledge()
+            return 0
+        return 1
+    except Exception:
+        return 1
+
+
+def close_tool_facet(root: str) -> int:
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.pop(key, None)
+    if session is None:
+        return 0
+    ok = True
+    for handle in list(session.deliveries.values()):
+        if handle.abort is not None:
+            try:
+                handle.abort()
+            except Exception:
+                ok = False
+    session.deliveries.clear()
+    for closer in reversed(session.close_callbacks):
+        try:
+            closer()
+        except Exception:
+            ok = False
+    return 0 if ok else 1

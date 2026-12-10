@@ -1,6 +1,7 @@
 #pragma once
 #include "queued_human_transport.hpp"
 #include "review_provider.hpp"
+#include "tool_facet.hpp"
 #include "../history/embedding_facet.hpp"
 #include <lease/lease.hpp>
 
@@ -23,6 +24,7 @@ public:
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept = 0;
   virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
+  virtual ToolFacetScope create_tool_facet(std::string root) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -30,7 +32,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 24;
+inline constexpr std::uint32_t physical_language_abi = 25;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

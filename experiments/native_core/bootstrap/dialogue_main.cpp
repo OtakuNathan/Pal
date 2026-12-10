@@ -574,7 +574,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
 }
 #ifdef PAL_NATIVE_COMMON_TEXT
 int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language,
-                        std::optional<std::string> installed_python, std::vector<std::string> installed_paths) {
+                        std::optional<std::string> installed_python, std::vector<std::string> installed_paths, bool enable_tools) {
   std::optional<LanguageComposition> composition;
   std::unique_ptr<LanguagePortFactory> installed_ports;
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
@@ -598,7 +598,7 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
 #endif
   std::optional<InstalledComposition> installed;
   if(installed_ports) installed.emplace(InstalledComposition{std::move(installed_ports)});
-  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed)) ==
+  return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed), enable_tools) ==
                  ResidentBootstrapCode::clean
              ? 0
              : 1;

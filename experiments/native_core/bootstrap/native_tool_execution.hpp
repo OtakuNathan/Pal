@@ -1,0 +1,54 @@
+#pragma once
+#include "tool_execution_port.hpp"
+#include "tool_facet.hpp"
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+struct uv_loop_s;
+
+namespace pal::native_v1::bootstrap {
+
+enum class ToolHostCode { ok = 0, invalid_manifest, surface_error, dispatch_error, catalog_error, seal_error, facet_error };
+
+struct ToolHostError {
+  ToolHostCode code = ToolHostCode::invalid_manifest;
+  std::string diagnostic;
+};
+
+struct NativeToolHostOptions {
+  std::vector<NativeToolSpec> native_tools;
+  std::unique_ptr<ToolFacet> facet{};
+  bool expose_discovery_builtins = false;
+  std::size_t max_inline_chars = 65536;
+};
+
+class NativeToolExecutionHost final : public ToolExecutionPort {
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;
+
+public:
+  using CreateResult = std::variant<std::unique_ptr<NativeToolExecutionHost>, ToolHostError>;
+
+  [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
+  ~NativeToolExecutionHost() override;
+
+  NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
+  NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;
+
+  [[nodiscard]] bool has_tools() const noexcept;
+  [[nodiscard]] std::size_t direct_tool_count() const noexcept;
+  [[nodiscard]] std::size_t indirect_tool_count() const noexcept;
+  [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
+  void begin_turn(std::string const& turn_id) noexcept override;
+  void seal_batch(std::string const& turn_id) noexcept override;
+  void interrupt_turn(std::string const& turn_id) noexcept override;
+  void end_turn(std::string const& turn_id) noexcept override;
+  [[nodiscard]] Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept override;
+};
+
+} // namespace pal::native_v1::bootstrap

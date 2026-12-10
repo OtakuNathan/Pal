@@ -5,11 +5,13 @@
 #include "installed_owner_roster.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include "../history/l3_inventory.hpp"
+#include <filesystem>
 
 namespace pal::native_v1::bootstrap {
 struct InstalledLanguageReady {
   std::optional<LanguageComposition> language;
   InstalledOwnerRoster owners;
+  std::unique_ptr<LanguagePortFactory> tool_ports{};
 };
 using InstalledLanguagePlan = std::variant<InstalledLanguageReady, InstalledLanguageFailure>;
 
@@ -76,12 +78,16 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     return InstalledLanguageFailure{InstalledLanguageStage::cleanup, code};
   }
   std::optional<LanguageComposition> result;
+  std::unique_ptr<LanguagePortFactory> tool_ports;
   if(!channel_ports.empty() || !memory_ports.empty()) {
     if(!ports) return InstalledLanguageFailure{InstalledLanguageStage::language_unavailable};
     auto registry = make_registered_language_factory(std::move(channel_ports), std::move(ports), std::move(memory_ports));
     if(auto* denied = std::get_if<LanguageRegistryCode>(&registry))
       return InstalledLanguageFailure{InstalledLanguageStage::registry, static_cast<int>(*denied)};
     result.emplace(std::get<LanguageComposition>(std::move(registry)));
+  } else if(ports) {
+    std::error_code ec;
+    if(std::filesystem::is_regular_file(std::filesystem::path(root) / "config/native_tool_providers.json", ec) && !ec) { tool_ports = std::move(ports); }
   }
   // Refuse a missing/disabled declaration before creating any domain
   // owner. The host later observes the actual binding again at mount.
@@ -92,6 +98,6 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     auto* fault = std::get_if<memory::l3_inventory::Fault>(&committed);
     return InstalledLanguageFailure{InstalledLanguageStage::memory_binding, fault ? static_cast<int>(fault->stage) : -1, fault ? fault->system : 0};
   }
-  return InstalledLanguageReady{std::move(result), {{declared_passive_roster(checklist)}, cache, std::move(roster)}};
+  return InstalledLanguageReady{std::move(result), {{declared_passive_roster(checklist)}, cache, std::move(roster)}, std::move(tool_ports)};
 }
 }

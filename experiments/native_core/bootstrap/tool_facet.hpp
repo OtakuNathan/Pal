@@ -1,0 +1,95 @@
+#pragma once
+#include "tool_execution_port.hpp"
+#include "../execution/discovery_catalog.hpp"
+#include "../execution/dispatch_index.hpp"
+#include "../execution/frozen_surface.hpp"
+#include "../execution/search_rank.hpp"
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace pal::native_v1::bootstrap {
+
+enum class ToolFacetLifecycleKind : unsigned { begin_turn = 1, seal_batch = 2, interrupt_turn = 3, end_turn = 4 };
+enum class ToolFacetDeliveryAction : unsigned { commit = 1, abort = 2, acknowledge = 3 };
+
+struct ToolFacetManifest {
+  std::uint64_t generation = 1;
+  std::vector<ir::ToolDefinition> provider_tools;
+  execution::SurfaceManifest surface;
+  execution::Manifest dispatch;
+  execution::CatalogManifest catalog;
+  std::optional<execution::search::Manifest> search_rank;
+  bool expose_discovery_builtins = false;
+};
+
+struct ToolFacetInvokeRequest {
+  std::string turn_id;
+  std::string call_id;
+  std::string alias;
+  std::string canonical;
+  std::string arguments_json;
+  std::string mode; // "direct" or "indirect"
+  std::uint64_t round_index = 0;
+  std::uint64_t call_index = 0;
+  std::uint64_t batch_size = 1;
+};
+
+struct ToolFacetInvokeReply {
+  bool transport_ok = false;
+  bool ok = false;
+  std::string status; // "ok", "error", "rejected"
+  std::string content;
+  std::string structured_json;
+  std::string provider_id;
+  std::string diagnostic;
+  bool stop_after_batch = false;
+  bool finalization_required = false;
+  std::optional<std::string> stagnation_structured_json;
+  std::optional<std::string> stagnation_text;
+  std::optional<std::string> delivery_token;
+  std::optional<history::ToolSuccessHint> success_hint;
+};
+
+// Pure C++ language-neutral facet for optional external/Python plugin tools.
+// NativeToolExecutionHost owns the frozen tool surface, dispatch index,
+// discovery catalog, and async worker lane; this facet only executes physical
+// language callbacks and delivery settlement.
+class ToolFacet {
+public:
+  virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
+  virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept = 0;
+  virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id) noexcept = 0;
+  virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;
+  virtual ~ToolFacet() = default;
+};
+
+class ToolFacetRetirement {
+public:
+  virtual bool close() noexcept = 0;
+  virtual ~ToolFacetRetirement() = default;
+};
+
+struct ToolFacetScope {
+  std::unique_ptr<ToolFacet> facet;
+  std::unique_ptr<ToolFacetRetirement> retirement;
+};
+
+// Pure C++ native tool registration (works with zero Python interpreter).
+using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest const&)>;
+
+struct NativeToolSpec {
+  ir::ToolDefinition definition;
+  std::string canonical;
+  std::string domain;
+  std::string summary;
+  std::vector<std::string> tags;
+  execution::Mode mode = execution::Mode::direct;
+  NativeToolHandler handler;
+};
+
+} // namespace pal::native_v1::bootstrap

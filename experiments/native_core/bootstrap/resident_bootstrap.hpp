@@ -16,5 +16,6 @@ struct InstalledComposition {
 };
 [[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
                                                         channel::LocalMountMode mode = channel::LocalMountMode::recovery, ExternalChannelFactory factory = {},
-                                                        std::optional<LanguageComposition> language = {}, std::optional<InstalledComposition> installed = {});
+                                                        std::optional<LanguageComposition> language = {}, std::optional<InstalledComposition> installed = {},
+                                                        bool enable_tools = false);
 }

@@ -287,6 +287,13 @@ class DialogueTextEffects::Impl {
     if(publication_failure) change = UnresolvedDialogueRecipe{*publication_failure};
     if(auto* replacement = std::get_if<DialogueTextRecipe>(&change)) {
       recipe_ = std::move(*replacement);
+      if(tool_port_) {
+        if(auto tools = tool_port_->frozen_tools()) {
+          recipe_->frozen_tools = std::move(tools);
+          recipe_->tools_enabled = true;
+          recipe_->surface.policy.tool_choice = "auto";
+        }
+      }
       selection_absent_ = false;
     } else if(!std::holds_alternative<KeepDialogueRecipe>(change)) {
       recipe_.reset();
@@ -809,6 +816,13 @@ public:
   bool bind_tool_port(std::unique_ptr<ToolExecutionPort> port) {
     if(!on_owner() || tool_port_ || !port || active_ || pending_) return false;
     tool_port_ = std::move(port);
+    if(recipe_) {
+      if(auto tools = tool_port_->frozen_tools()) {
+        recipe_->frozen_tools = std::move(tools);
+        recipe_->tools_enabled = true;
+        recipe_->surface.policy.tool_choice = "auto";
+      }
+    }
     return true;
   }
   bool supports_compaction() const noexcept { return bool(auto_profile_); }
@@ -1212,6 +1226,7 @@ public:
       // export a model-owned diagnostic frame pin in the close receipt.
       receipt.failure = DialogueFault{receipt.failure->code};
     }
+    tool_port_.reset();
     recipe_.reset();
     owner_.reset();
     return {std::move(receipt), std::move(sink_), std::move(detached), unresolved_control_};

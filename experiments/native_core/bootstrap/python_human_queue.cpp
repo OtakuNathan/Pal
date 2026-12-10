@@ -2,6 +2,7 @@
 #include "portal/backends/python_api.h"
 #include <limits>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <thread>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
@@ -158,6 +159,56 @@ template <> struct py_backend::converter<gf::Reply> {
     }
     return gf::Reply{static_cast<gf::Code>(*code), std::move(fields[0]), std::move(fields[1]),
                      std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
+  }
+};
+template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
+  static PyObject* to(context_t& ctx, b::ToolFacetInvokeRequest value) {
+    return Py_BuildValue("(NNNNNNKKK)", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.call_id)), Backend::converter<std::string>::to(ctx, std::move(value.alias)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.canonical)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.arguments_json)),
+                         Backend::converter<std::string>::to(ctx, std::move(value.mode)), static_cast<unsigned long long>(value.round_index),
+                         static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size));
+  }
+};
+template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
+  static optional<b::ToolFacetInvokeReply> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 12) return {};
+    auto* t_ok = PyTuple_GET_ITEM(row, 0);
+    auto* ok = PyTuple_GET_ITEM(row, 1);
+    auto* stop_after = PyTuple_GET_ITEM(row, 7);
+    auto* final_req = PyTuple_GET_ITEM(row, 8);
+    if(!PyBool_Check(t_ok) || !PyBool_Check(ok) || !PyBool_Check(stop_after) || !PyBool_Check(final_req)) return {};
+    auto status = string_value(ctx, PyTuple_GET_ITEM(row, 2));
+    auto content = string_value(ctx, PyTuple_GET_ITEM(row, 3));
+    auto structured = string_value(ctx, PyTuple_GET_ITEM(row, 4));
+    auto provider_id = string_value(ctx, PyTuple_GET_ITEM(row, 5));
+    auto diagnostic = string_value(ctx, PyTuple_GET_ITEM(row, 6));
+    if(!status || !content || !structured || !provider_id || !diagnostic) return {};
+    if(content->size() > 16 * 1024 * 1024 || structured->size() > 16 * 1024 * 1024) return {};
+    auto opt_str = [&](Py_ssize_t idx) -> std::optional<std::optional<std::string>> {
+      auto* item = PyTuple_GET_ITEM(row, idx);
+      if(item == Py_None) return std::optional<std::string>{};
+      auto s = string_value(ctx, item);
+      if(!s || s->size() > 16 * 1024 * 1024) return std::nullopt;
+      return std::optional<std::string>{std::move(*s)};
+    };
+    auto stag_struct = opt_str(9), stag_text = opt_str(10), token = opt_str(11);
+    if(!stag_struct || !stag_text || !token) return {};
+    b::ToolFacetInvokeReply out;
+    out.transport_ok = (t_ok == Py_True);
+    out.ok = (ok == Py_True);
+    out.status = std::move(*status);
+    out.content = std::move(*content);
+    out.structured_json = std::move(*structured);
+    out.provider_id = std::move(*provider_id);
+    out.diagnostic = std::move(*diagnostic);
+    out.stop_after_batch = (stop_after == Py_True);
+    out.finalization_required = (final_req == Py_True);
+    out.stagnation_structured_json = std::move(*stag_struct);
+    out.stagnation_text = std::move(*stag_text);
+    out.delivery_token = std::move(*token);
+    return out;
   }
 };
 template <> struct py_backend::converter<c::CommandMenu> {
@@ -648,6 +699,122 @@ public:
     });
   }
 };
+constexpr char tool_facet_module[] = "pal.execution.native_tool_facet";
+std::string tool_lower_ascii(std::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for(unsigned char ch : input) out.push_back(static_cast<char>(std::tolower(ch)));
+  return out;
+}
+std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::string const& raw) {
+  auto doc = ir::Json::parse(raw, nullptr, false);
+  if(doc.is_discarded()) return std::string("invalid tool facet manifest JSON");
+  if(!doc.is_object() || !doc.contains("ok") || !doc["ok"].is_boolean() || !doc["ok"].get<bool>()) {
+    auto err =
+        doc.is_object() && doc.contains("error") && doc["error"].is_string() ? doc["error"].get<std::string>() : std::string("tool facet describe refused");
+    return err;
+  }
+  ToolFacetManifest manifest;
+  manifest.generation = doc.contains("generation") && doc["generation"].is_number_unsigned() ? doc["generation"].get<std::uint64_t>() : 1;
+  if(!manifest.generation) manifest.generation = 1;
+  manifest.dispatch.generation = manifest.generation;
+  manifest.catalog.generation = manifest.generation;
+  manifest.catalog.domains = "[]";
+  manifest.expose_discovery_builtins =
+      doc.contains("expose_discovery_builtins") && doc["expose_discovery_builtins"].is_boolean() && doc["expose_discovery_builtins"].get<bool>();
+  if(!doc.contains("tools") || !doc["tools"].is_array()) return manifest;
+  std::uint64_t alias_token = 1, binding_token = 1;
+  for(auto const& item : doc["tools"]) {
+    if(!item.is_object() || !item.contains("alias") || !item["alias"].is_string() || !item.contains("canonical") || !item["canonical"].is_string()) {
+      return std::string("tool facet entry missing alias or canonical");
+    }
+    auto alias = item["alias"].get<std::string>();
+    auto canonical = item["canonical"].get<std::string>();
+    auto mode_str = item.contains("mode") && item["mode"].is_string() ? item["mode"].get<std::string>() : std::string("direct");
+    auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
+    const bool provider_visible = (mode == execution::Mode::direct);
+    auto desc = item.contains("description") && item["description"].is_string() ? item["description"].get<std::string>() : std::string{};
+    auto domain = item.contains("domain") && item["domain"].is_string() ? item["domain"].get<std::string>() : std::string{};
+    auto summary = item.contains("summary") && item["summary"].is_string() ? item["summary"].get<std::string>() : desc;
+    auto schema = item.contains("input_schema") && item["input_schema"].is_object() ? item["input_schema"] : ir::Json{{"type", "object"}};
+    std::vector<std::string> tags;
+    if(item.contains("tags") && item["tags"].is_array()) {
+      for(auto const& t : item["tags"])
+        if(t.is_string()) tags.push_back(t.get<std::string>());
+    }
+    ir::ToolDefinition def;
+    def.name = alias;
+    def.description = desc;
+    def.input_schema = schema;
+    ir::Json sig_doc = {{"name", alias}, {"description", desc}, {"input_schema", schema}};
+    auto signature = sig_doc.dump();
+    if(provider_visible) {
+      manifest.provider_tools.push_back(std::move(def));
+      manifest.surface.rows.push_back({alias, signature, alias});
+    } else {
+      manifest.surface.rows.push_back({alias, signature, ""});
+    }
+    manifest.dispatch.bindings.push_back({canonical, std::string(execution::singleton), binding_token++});
+    manifest.dispatch.aliases.push_back({alias, canonical, mode, provider_visible, alias_token++});
+    ir::Json search_doc = {{"alias", alias}, {"domain", domain}, {"summary", summary}, {"mode", mode_str}};
+    ir::Json contract_doc = {{"alias", alias}, {"canonical", canonical}, {"description", desc}, {"input_schema", schema}};
+    manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, "", "", "python", std::move(tags), search_doc.dump(),
+                                     provider_visible ? signature : std::string{}, contract_doc.dump()});
+  }
+  return manifest;
+}
+class PythonToolFacet final : public ToolFacet {
+  const std::string root_;
+
+public:
+  explicit PythonToolFacet(std::string root) : root_(std::move(root)) {}
+  std::variant<ToolFacetManifest, std::string> describe() noexcept override {
+    auto raw = checked(std::string{}, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
+      return portal::call_describe_tool_facet(port, root_);
+    });
+    if(raw.empty()) return std::string("tool facet describe transport failed");
+    return parse_tool_facet_manifest(raw);
+  }
+  ToolFacetInvokeReply invoke(ToolFacetInvokeRequest request) noexcept override {
+    ToolFacetInvokeReply fallback;
+    fallback.transport_ok = false;
+    fallback.diagnostic = "tool facet invoke unavailable";
+    return checked(std::move(fallback), [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::invoke_tool_facet, Backend::context_t>(module);
+      return portal::call_invoke_tool_facet(port, root_, std::move(request));
+    });
+  }
+  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id) noexcept override {
+    return checked(false, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
+      return portal::call_lifecycle_tool_facet(port, root_, static_cast<unsigned>(kind), std::move(turn_id)) == 0;
+    });
+  }
+  bool settle_delivery(std::string token, ToolFacetDeliveryAction action) noexcept override {
+    return checked(false, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
+      return portal::call_settle_tool_delivery_facet(port, root_, std::move(token), static_cast<unsigned>(action)) == 0;
+    });
+  }
+};
+class PythonToolRetirement final : public ToolFacetRetirement {
+  const std::string root_;
+
+public:
+  explicit PythonToolRetirement(std::string root) : root_(std::move(root)) {}
+  bool close() noexcept override {
+    return checked(false, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);
+      return portal::call_close_tool_facet(port, root_) == 0;
+    });
+  }
+};
 // Lazy image-owned interpreter. The native physical owner lane invokes
 // both creation and retirement. The injected test host may instead borrow
 // its explicitly initialized interpreter.
@@ -729,6 +896,32 @@ public:
     if(!opened) {
       // An unconfirmed opening is not proof that this owner acquired a
       // root registration. Do not close a possibly older registration.
+      cleanup_ok_ = false;
+      return {};
+    }
+    return {std::move(facet), std::move(retirement)};
+  }
+  ToolFacetScope create_tool_facet(std::string root) noexcept override {
+    if(!initialize()) return {};
+    auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root));
+    auto retirement = std::unique_ptr<ToolFacetRetirement>(new(std::nothrow) PythonToolRetirement(root));
+    if(!facet || !retirement) return {};
+    bool opened = checked(false, [&] {
+      const char* module = tool_facet_module;
+      auto open = portal::import_from<portal::import_symbols::open_tool_facet, Backend::context_t>(module);
+      auto describe = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::invoke_tool_facet, Backend::context_t>(module);
+      auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
+      auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
+      auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);
+      (void)describe;
+      (void)invoke;
+      (void)lifecycle;
+      (void)settle;
+      (void)close;
+      return portal::call_open_tool_facet(open, std::move(root)) == 0;
+    });
+    if(!opened) {
       cleanup_ok_ = false;
       return {};
     }

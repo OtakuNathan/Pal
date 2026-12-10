@@ -1,0 +1,520 @@
+#include "native_tool_execution.hpp"
+#include "../execution/output_geometry.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <new>
+#include <pthread.h>
+#include <unordered_map>
+#include <uv.h>
+
+namespace pal::native_v1::bootstrap {
+namespace {
+
+std::string to_lower_ascii(std::string_view input) {
+  std::string out;
+  out.reserve(input.size());
+  for(unsigned char ch : input) out.push_back(static_cast<char>(std::tolower(ch)));
+  return out;
+}
+
+std::string trim_whitespace(std::string_view input) {
+  std::size_t first = 0;
+  while(first < input.size() && std::isspace(static_cast<unsigned char>(input[first]))) ++first;
+  std::size_t last = input.size();
+  while(last > first && std::isspace(static_cast<unsigned char>(input[last - 1]))) --last;
+  return std::string(input.substr(first, last - first));
+}
+
+ir::ToolDefinition builtin_search_tools_def() {
+  ir::ToolDefinition def;
+  def.name = "search_tools";
+  def.description = "Search available indirect tools by query, domain, or tags.";
+  def.input_schema = {{"type", "object"},
+                      {"properties",
+                       {{"query", {{"type", "string"}, {"description", "Keyword or tool alias query"}}},
+                        {"domain", {{"type", "string"}, {"description", "Optional domain filter"}}},
+                        {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
+                      {"additionalProperties", false}};
+  return def;
+}
+
+ir::ToolDefinition builtin_man_tool_def() {
+  ir::ToolDefinition def;
+  def.name = "man_tool";
+  def.description = "Inspect the full parameter schema and contract for a discovered tool alias.";
+  def.input_schema = {{"type", "object"},
+                      {"properties", {{"alias", {{"type", "string"}, {"description", "Tool alias to inspect"}}}}},
+                      {"required", ir::Json::array({"alias"})},
+                      {"additionalProperties", false}};
+  return def;
+}
+
+ir::ToolDefinition builtin_call_tool_def() {
+  ir::ToolDefinition def;
+  def.name = "call_tool";
+  def.description = "Invoke an indirect tool by its discovered alias with JSON object arguments.";
+  def.input_schema = {{"type", "object"},
+                      {"properties",
+                       {{"alias", {{"type", "string"}, {"description", "Discovered indirect tool alias"}}},
+                        {"arguments", {{"type", "object"}, {"description", "Arguments object for the tool"}}}}},
+                      {"required", ir::Json::array({"alias"})},
+                      {"additionalProperties", false}};
+  return def;
+}
+
+std::string make_signature(ir::ToolDefinition const& def) {
+  ir::Json doc = {{"name", def.name}, {"description", def.description}, {"input_schema", def.input_schema}};
+  return doc.dump();
+}
+
+ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, std::string message, std::string retry = "correct_input",
+                                 std::string provider_id = "native.execution") {
+  ir::Json body = {{"ok", false}, {"error", {{"code", code}, {"message", message}, {"retry", retry}}}};
+  ToolCallResult out;
+  out.result.value.call_id = req.call_id;
+  out.result.value.name = req.tool_name;
+  out.result.value.content = body.dump();
+  out.result.value.ok = false;
+  out.result.value.status = "error";
+  out.result.structured_json = out.result.value.content;
+  out.provider_id = std::move(provider_id);
+  return out;
+}
+
+ToolCallResult make_ok_result(ToolCallRequest const& req, ir::Json structured, std::string provider_id = "native.execution") {
+  auto dumped = structured.dump();
+  ToolCallResult out;
+  out.result.value.call_id = req.call_id;
+  out.result.value.name = req.tool_name;
+  out.result.value.content = dumped;
+  out.result.value.ok = true;
+  out.result.value.status = "ok";
+  out.result.structured_json = std::move(dumped);
+  out.provider_id = std::move(provider_id);
+  return out;
+}
+
+std::string clamp_inline_text(std::string text, std::size_t max_chars) {
+  if(!max_chars || text.size() <= max_chars) return text;
+  static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
+  auto plan = execution::head_tail({text.size(), max_chars, marker.size()});
+  if(plan.code != execution::OutputCode::ok || plan.kind != execution::PreviewKind::edges || plan.count != 2) { return text.substr(0, max_chars); }
+  std::string out;
+  out.reserve(max_chars);
+  out.append(text, static_cast<std::size_t>(plan.segments[0].begin), static_cast<std::size_t>(plan.segments[0].end - plan.segments[0].begin));
+  out.append(marker);
+  out.append(text, static_cast<std::size_t>(plan.segments[1].begin), static_cast<std::size_t>(plan.segments[1].end - plan.segments[1].begin));
+  return out;
+}
+
+struct SharedFacetState {
+  std::unique_ptr<ToolFacet> facet;
+  std::atomic<bool> alive{true};
+};
+
+} // namespace
+
+struct NativeToolExecutionHost::Impl {
+  uv_loop_t* loop_ = nullptr;
+  std::shared_ptr<SharedFacetState> shared_facet_;
+  std::optional<execution::FrozenSurface> surface_;
+  std::optional<execution::DispatchIndex> dispatch_;
+  std::optional<execution::DiscoveryCatalog> catalog_;
+  ir::ToolBatch frozen_tools_{};
+  std::unordered_map<std::string, NativeToolHandler> native_handlers_; // alias -> handler
+  std::size_t direct_count_ = 0;
+  std::size_t indirect_count_ = 0;
+  std::size_t max_inline_chars_ = 65536;
+  bool discovery_builtins_ = false;
+
+  struct DeferredResult {
+    uv_timer_t handle{};
+    std::shared_ptr<SharedFacetState> guard;
+    std::function<void(ToolCallOutcome)> finish;
+    ToolCallOutcome outcome;
+  };
+
+  struct FacetWorkJob {
+    uv_async_t async{};
+    pthread_t worker{};
+    bool worker_started = false;
+    std::shared_ptr<SharedFacetState> shared;
+    ToolFacetInvokeRequest invoke_req;
+    ToolCallRequest original;
+    std::size_t max_inline_chars = 65536;
+    std::function<void(ToolCallOutcome)> finish;
+    ToolFacetInvokeReply reply;
+  };
+
+  Enqueue schedule_deferred(std::function<void(ToolCallOutcome)> finish, ToolCallOutcome outcome) noexcept {
+    auto* job = new(std::nothrow) DeferredResult{};
+    if(!job) return Enqueue::full;
+    job->guard = shared_facet_;
+    job->finish = std::move(finish);
+    job->outcome = std::move(outcome);
+    if(uv_timer_init(loop_, &job->handle) != 0) {
+      delete job;
+      return Enqueue::full;
+    }
+    job->handle.data = job;
+    if(uv_timer_start(
+           &job->handle,
+           [](uv_timer_t* handle) {
+             auto* self = static_cast<DeferredResult*>(handle->data);
+             auto cb = std::move(self->finish);
+             auto res = std::move(self->outcome);
+             bool alive = !self->guard || self->guard->alive.load(std::memory_order_acquire);
+             uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<DeferredResult*>(h->data); });
+             if(alive && cb) cb(std::move(res));
+           },
+           0, 0) != 0) {
+      uv_close(reinterpret_cast<uv_handle_t*>(&job->handle), [](uv_handle_t* h) { delete static_cast<DeferredResult*>(h->data); });
+      return Enqueue::full;
+    }
+    return Enqueue::queued;
+  }
+
+  ToolCallOutcome handle_search_tools(ToolCallRequest const& req) const {
+    if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
+    execution::CatalogQuery query;
+    std::size_t limit = 10;
+    if(req.arguments.is_object()) {
+      if(req.arguments.contains("domain") && req.arguments["domain"].is_string()) query.domain = req.arguments["domain"].get<std::string>();
+      if(req.arguments.contains("query") && req.arguments["query"].is_string()) query.lower_query = to_lower_ascii(req.arguments["query"].get<std::string>());
+      if(req.arguments.contains("tags") && req.arguments["tags"].is_array()) {
+        for(auto const& item : req.arguments["tags"])
+          if(item.is_string()) query.tags.push_back(item.get<std::string>());
+      }
+      if(req.arguments.contains("limit") && req.arguments["limit"].is_number_integer()) {
+        auto raw = req.arguments["limit"].get<std::int64_t>();
+        if(raw >= 1 && raw <= 50) limit = static_cast<std::size_t>(raw);
+      }
+    }
+    auto selected = catalog_->select(query);
+    if(selected.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "discovery catalog selection failed");
+
+    struct ScoredRow {
+      int score;
+      std::string alias;
+      ir::Json payload;
+    };
+    std::vector<ScoredRow> matches;
+    matches.reserve(selected.selected.size());
+    for(auto const& alias : selected.selected) {
+      auto raw_search = catalog_->payload(alias, static_cast<int>(execution::CatalogView::search));
+      if(raw_search.code != execution::CatalogCode::ok) continue;
+      auto parsed = ir::parse_json(raw_search.value);
+      ir::Json entry = std::holds_alternative<ir::Json>(parsed) ? std::get<ir::Json>(std::move(parsed)) : ir::Json{{"alias", alias}};
+      int score = 1;
+      if(!query.lower_query.empty()) {
+        auto lower_alias = to_lower_ascii(alias);
+        auto lower_blob = to_lower_ascii(raw_search.value);
+        if(lower_alias == query.lower_query) score = 100;
+        else if(lower_alias.find(query.lower_query) != std::string::npos) score = 50;
+        else if(lower_blob.find(query.lower_query) != std::string::npos) score = 20;
+        else continue;
+      }
+      matches.push_back({score, alias, std::move(entry)});
+    }
+    std::sort(matches.begin(), matches.end(), [](auto const& a, auto const& b) {
+      if(a.score != b.score) return a.score > b.score;
+      return a.alias < b.alias;
+    });
+    if(matches.size() > limit) matches.resize(limit);
+    ir::Json tools_arr = ir::Json::array();
+    for(auto& item : matches) tools_arr.push_back(std::move(item.payload));
+    ir::Json domains_arr = ir::Json::array();
+    for(auto const& d : selected.domains) domains_arr.push_back(d);
+    return make_ok_result(req, {{"ok", true}, {"count", tools_arr.size()}, {"tools", std::move(tools_arr)}, {"domains", std::move(domains_arr)}});
+  }
+
+  ToolCallOutcome handle_man_tool(ToolCallRequest const& req) const {
+    if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
+    if(!req.arguments.is_object() || !req.arguments.contains("alias") || !req.arguments["alias"].is_string()) {
+      return make_error_result(req, "invalid_arguments", "man_tool requires string argument 'alias'");
+    }
+    auto alias = trim_whitespace(req.arguments["alias"].get<std::string>());
+    auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::contract));
+    if(raw.code != execution::CatalogCode::ok) { return make_error_result(req, "unknown_tool", "unknown tool alias: " + alias); }
+    auto parsed = ir::parse_json(raw.value);
+    if(!std::holds_alternative<ir::Json>(parsed)) return make_error_result(req, "invalid_contract", "corrupt tool contract payload");
+    return make_ok_result(req, {{"ok", true}, {"alias", alias}, {"contract", std::get<ir::Json>(std::move(parsed))}});
+  }
+
+  Enqueue dispatch_facet_call(ToolCallRequest req, std::string alias, std::string canonical, std::string args_json, std::string mode,
+                              std::function<void(ToolCallOutcome)> finish) noexcept {
+    if(!shared_facet_ || !shared_facet_->facet) {
+      return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "no tool facet attached for alias: " + alias));
+    }
+    auto* job = new(std::nothrow) FacetWorkJob{};
+    if(!job) return Enqueue::full;
+    job->shared = shared_facet_;
+    job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
+                       std::move(mode), req.round_index, req.position.index, req.position.count};
+    job->original = std::move(req);
+    job->max_inline_chars = max_inline_chars_;
+    job->finish = std::move(finish);
+    job->async.data = job;
+
+    if(uv_async_init(loop_, &job->async, [](uv_async_t* handle) {
+         auto* self = static_cast<FacetWorkJob*>(handle->data);
+         if(self->worker_started) {
+           (void)pthread_join(self->worker, nullptr);
+           self->worker_started = false;
+         }
+         auto cb = std::move(self->finish);
+         auto shared = self->shared;
+         auto original = std::move(self->original);
+         auto reply = std::move(self->reply);
+         auto max_chars = self->max_inline_chars;
+         uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
+         if(!shared || !shared->alive.load(std::memory_order_acquire) || !cb) return;
+         if(!reply.transport_ok) {
+           cb(Fault{FaultKind::transport, Extent::uncertain, reply.diagnostic.empty() ? "tool facet transport failure" : reply.diagnostic});
+           return;
+         }
+         ToolCallResult out;
+         out.result.value.call_id = original.call_id;
+         out.result.value.name = original.tool_name;
+         out.result.value.content = clamp_inline_text(std::move(reply.content), max_chars);
+         out.result.value.ok = reply.ok;
+         out.result.value.status = reply.status.empty() ? (reply.ok ? "ok" : "error") : std::move(reply.status);
+         if(!reply.structured_json.empty()) out.result.structured_json = std::move(reply.structured_json);
+         out.provider_id = reply.provider_id.empty() ? "python.tool_facet" : std::move(reply.provider_id);
+         out.stop_after_batch = reply.stop_after_batch;
+         out.finalization_required = reply.finalization_required;
+         out.stagnation_structured_json = std::move(reply.stagnation_structured_json);
+         out.stagnation_text = std::move(reply.stagnation_text);
+         out.success_hint = std::move(reply.success_hint);
+         if(reply.delivery_token && !reply.delivery_token->empty()) {
+           auto token = *reply.delivery_token;
+           out.commit_delivery = [shared, token]() noexcept {
+             return shared && shared->facet && shared->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
+           };
+           out.abort_delivery = [shared, token]() noexcept {
+             if(shared && shared->facet) (void)shared->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
+           };
+           out.acknowledge = [shared, token]() noexcept {
+             if(shared && shared->facet) (void)shared->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
+           };
+         }
+         cb(std::move(out));
+       }) != 0) {
+      delete job;
+      return Enqueue::full;
+    }
+
+    // Dedicated joinable pthread (never libuv's unjoined global threadpool)
+    // so optional CPython thread state is 100% joined before image retirement.
+    auto started = pthread_create(
+        &job->worker, nullptr,
+        [](void* raw) -> void* {
+          auto* self = static_cast<FacetWorkJob*>(raw);
+          if(self->shared && self->shared->facet) { self->reply = self->shared->facet->invoke(self->invoke_req); }
+          (void)uv_async_send(&self->async);
+          return nullptr;
+        },
+        job);
+    if(started != 0) {
+      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
+      return Enqueue::full;
+    }
+    job->worker_started = true;
+    return Enqueue::queued;
+  }
+
+  Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish) noexcept {
+    if(!loop_) return Enqueue::closed;
+    if(discovery_builtins_) {
+      if(req.tool_name == "search_tools") return schedule_deferred(std::move(finish), handle_search_tools(req));
+      if(req.tool_name == "man_tool") return schedule_deferred(std::move(finish), handle_man_tool(req));
+      if(req.tool_name == "call_tool") {
+        if(!req.arguments.is_object() || !req.arguments.contains("alias") || !req.arguments["alias"].is_string()) {
+          return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool requires string argument 'alias'"));
+        }
+        auto alias = trim_whitespace(req.arguments["alias"].get<std::string>());
+        ir::Json inner_args = req.arguments.contains("arguments") && req.arguments["arguments"].is_object() ? req.arguments["arguments"] : ir::Json::object();
+        if(!dispatch_) return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "dispatch index unavailable"));
+        auto route = dispatch_->resolve(alias, execution::Mode::indirect);
+        if(!route.outcome) {
+          return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", std::string(route.outcome.diagnostic) + ": " + alias));
+        }
+        auto canonical = dispatch_->canonical(alias);
+        if(!canonical.outcome) { return schedule_deferred(std::move(finish), make_error_result(req, "unknown_alias", "unknown indirect alias: " + alias)); }
+        if(auto found = native_handlers_.find(alias); found != native_handlers_.end()) {
+          ToolCallRequest forwarded = req;
+          forwarded.tool_name = alias;
+          forwarded.arguments = std::move(inner_args);
+          auto outcome = found->second(forwarded);
+          if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
+            ok->result.value.name = req.tool_name; // keep outer model tool_name on ToolResult!
+            ok->result.value.content = clamp_inline_text(std::move(ok->result.value.content), max_inline_chars_);
+          }
+          return schedule_deferred(std::move(finish), std::move(outcome));
+        }
+        return dispatch_facet_call(std::move(req), std::move(alias), std::move(canonical.canonical), inner_args.dump(), "indirect", std::move(finish));
+      }
+    }
+
+    // Direct tool call path: validate through DispatchIndex first!
+    auto normalized = trim_whitespace(req.tool_name);
+    if(!dispatch_) return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "no dispatch index configured"));
+    auto selected = dispatch_->select_model(req.tool_name, normalized);
+    if(!selected.route.outcome) {
+      return schedule_deferred(std::move(finish),
+                               make_error_result(req, "unknown_tool", std::string(selected.route.outcome.diagnostic) + ": " + req.tool_name));
+    }
+    auto canonical = dispatch_->canonical(normalized);
+    if(!canonical.outcome) { return schedule_deferred(std::move(finish), make_error_result(req, "unknown_tool", "unknown tool alias: " + req.tool_name)); }
+    if(auto found = native_handlers_.find(normalized); found != native_handlers_.end()) {
+      auto outcome = found->second(req);
+      if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
+        ok->result.value.content = clamp_inline_text(std::move(ok->result.value.content), max_inline_chars_);
+      }
+      return schedule_deferred(std::move(finish), std::move(outcome));
+    }
+    return dispatch_facet_call(std::move(req), std::move(normalized), std::move(canonical.canonical), req.arguments.dump(), "direct", std::move(finish));
+  }
+};
+
+NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+NativeToolExecutionHost::~NativeToolExecutionHost() {
+  if(impl_ && impl_->shared_facet_) impl_->shared_facet_->alive.store(false, std::memory_order_release);
+}
+
+NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
+  if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
+  auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
+  if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
+  impl->loop_ = loop;
+  impl->max_inline_chars_ = options.max_inline_chars;
+  impl->shared_facet_ = std::make_shared<SharedFacetState>();
+  impl->shared_facet_->facet = std::move(options.facet);
+
+  ToolFacetManifest merged;
+  if(impl->shared_facet_->facet) {
+    auto described = impl->shared_facet_->facet->describe();
+    if(auto* err = std::get_if<std::string>(&described)) { return ToolHostError{ToolHostCode::facet_error, std::move(*err)}; }
+    merged = std::get<ToolFacetManifest>(std::move(described));
+  } else {
+    merged.generation = 1;
+    merged.dispatch.generation = 1;
+    merged.catalog.generation = 1;
+    merged.catalog.domains = "[]";
+  }
+
+  // Merge pure-native C++ tool registrations deterministically.
+  std::uint64_t next_alias_token = merged.dispatch.aliases.size() + 1;
+  std::uint64_t next_binding_token = merged.dispatch.bindings.size() + 1;
+  bool any_indirect = false;
+  for(auto const& entry : merged.dispatch.aliases) {
+    if(entry.mode == execution::Mode::indirect) any_indirect = true;
+  }
+
+  for(auto& spec : options.native_tools) {
+    if(spec.definition.name.empty() || spec.canonical.empty() || !spec.handler) {
+      return ToolHostError{ToolHostCode::invalid_manifest, "invalid native tool spec"};
+    }
+    if(spec.mode == execution::Mode::indirect) any_indirect = true;
+    const bool provider_visible = (spec.mode == execution::Mode::direct);
+    if(provider_visible) {
+      merged.provider_tools.push_back(spec.definition);
+      merged.surface.rows.push_back({spec.definition.name, make_signature(spec.definition), spec.definition.name});
+    } else {
+      merged.surface.rows.push_back({spec.definition.name, make_signature(spec.definition), ""});
+    }
+    merged.dispatch.bindings.push_back({spec.canonical, std::string(execution::singleton), next_binding_token++});
+    merged.dispatch.aliases.push_back({spec.definition.name, spec.canonical, spec.mode, provider_visible, next_alias_token++});
+    ir::Json search_doc = {{"alias", spec.definition.name},
+                           {"domain", spec.domain},
+                           {"summary", spec.summary.empty() ? spec.definition.description : spec.summary},
+                           {"mode", spec.mode == execution::Mode::direct ? "direct" : "indirect"}};
+    ir::Json contract_doc = {{"alias", spec.definition.name},
+                             {"canonical", spec.canonical},
+                             {"description", spec.definition.description},
+                             {"input_schema", spec.definition.input_schema}};
+    merged.catalog.rows.push_back({spec.definition.name, to_lower_ascii(spec.definition.name), spec.domain, "", "", "native", spec.tags, search_doc.dump(),
+                                   provider_visible ? make_signature(spec.definition) : std::string{}, contract_doc.dump()});
+    impl->native_handlers_.emplace(spec.definition.name, std::move(spec.handler));
+  }
+
+  impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
+  if(impl->discovery_builtins_) {
+    auto add_if_absent = [&](ir::ToolDefinition def) {
+      bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
+      if(!exists) merged.provider_tools.push_back(std::move(def));
+    };
+    add_if_absent(builtin_search_tools_def());
+    add_if_absent(builtin_man_tool_def());
+    add_if_absent(builtin_call_tool_def());
+  }
+
+  // Deterministic sorted order of provider_tools for prompt-cache prefix stability!
+  std::sort(merged.provider_tools.begin(), merged.provider_tools.end(), [](auto const& a, auto const& b) { return a.name < b.name; });
+
+  // Validate & freeze Surface, DispatchIndex, DiscoveryCatalog, and ir::ToolBatch!
+  if(!merged.surface.rows.empty()) {
+    impl->surface_.emplace(std::move(merged.surface));
+    if(impl->surface_->status().code != execution::SurfaceCode::ok) {
+      return ToolHostError{ToolHostCode::surface_error, "frozen surface invalid: " + impl->surface_->status().alias};
+    }
+  }
+  if(!merged.dispatch.aliases.empty() || !merged.dispatch.bindings.empty()) {
+    auto compiled = execution::DispatchIndex::compile(std::move(merged.dispatch));
+    if(auto* err = std::get_if<execution::Outcome>(&compiled)) { return ToolHostError{ToolHostCode::dispatch_error, std::string(err->diagnostic)}; }
+    impl->dispatch_.emplace(std::get<execution::DispatchIndex>(std::move(compiled)));
+  }
+  if(!merged.catalog.rows.empty() || !merged.catalog.domains.empty() || merged.catalog.presentation) {
+    if(!merged.catalog.presentation && merged.catalog.domains.empty()) merged.catalog.domains = "[]";
+    impl->catalog_.emplace(std::move(merged.catalog));
+    if(impl->catalog_->build_receipt().code != execution::CatalogCode::ok) { return ToolHostError{ToolHostCode::catalog_error, "discovery catalog invalid"}; }
+  }
+
+  impl->direct_count_ = merged.provider_tools.size();
+  impl->indirect_count_ = 0;
+  for(auto const& spec : options.native_tools) {
+    if(spec.mode == execution::Mode::indirect) ++impl->indirect_count_;
+  }
+  if(impl->catalog_) {
+    // Total indirect count includes facet indirect rows.
+    auto all = impl->catalog_->select({});
+    if(all.code == execution::CatalogCode::ok && all.selected.size() >= impl->direct_count_) { impl->indirect_count_ = all.selected.size(); }
+  }
+
+  if(!merged.provider_tools.empty()) {
+    auto sealed = ir::NativeValues::seal_tools(std::move(merged.provider_tools));
+    if(auto* err = std::get_if<ir::Error>(&sealed)) { return ToolHostError{ToolHostCode::seal_error, std::string(err->diagnostic)}; }
+    impl->frozen_tools_ = std::get<ir::ToolBatch>(std::move(sealed));
+  }
+
+  return std::unique_ptr<NativeToolExecutionHost>(new(std::nothrow) NativeToolExecutionHost(std::move(impl)));
+}
+
+bool NativeToolExecutionHost::has_tools() const noexcept { return impl_ && bool(impl_->frozen_tools_); }
+std::size_t NativeToolExecutionHost::direct_tool_count() const noexcept { return impl_ ? impl_->direct_count_ : 0; }
+std::size_t NativeToolExecutionHost::indirect_tool_count() const noexcept { return impl_ ? impl_->indirect_count_ : 0; }
+ir::ToolBatch NativeToolExecutionHost::frozen_tools() const noexcept { return impl_ ? impl_->frozen_tools_ : ir::ToolBatch{}; }
+
+void NativeToolExecutionHost::begin_turn(std::string const& turn_id) noexcept {
+  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::begin_turn, turn_id);
+}
+void NativeToolExecutionHost::seal_batch(std::string const& turn_id) noexcept {
+  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, turn_id);
+}
+void NativeToolExecutionHost::interrupt_turn(std::string const& turn_id) noexcept {
+  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet)
+    (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, turn_id);
+}
+void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
+  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
+}
+
+Enqueue NativeToolExecutionHost::submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept {
+  if(!impl_) return Enqueue::closed;
+  return impl_->submit(std::move(request), std::move(finish));
+}
+
+} // namespace pal::native_v1::bootstrap

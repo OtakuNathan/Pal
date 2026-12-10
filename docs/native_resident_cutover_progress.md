@@ -18716,4 +18716,47 @@ finalization and full formal verification:
   - Focused Python dialogue/side-question/hot-compact regressions:
     **80 passed, 2 skipped, 0 failed** in 124.95s.
 
+### Native Tool Execution Host, Optional Portal Tool Facet (ABI 25), and pal-native Mount
+
+Built the pure C++ (`-fno-exceptions`, `PAL_NATIVE_LEASE_CHECKING=ON`)
+`NativeToolExecutionHost` composing existing native `execution/` owners and
+mounted active tools into `pal-native` without linking `libpython`:
+
+- Added `bootstrap/tool_facet.hpp` and `bootstrap/native_tool_execution.{hpp,cpp}`
+  implementing `ToolExecutionPort` over `execution::FrozenSurface`,
+  `execution::DispatchIndex`, `execution::DiscoveryCatalog`, and
+  `execution::output_geometry::head_tail`.
+  - Handles built-in meta-tools (`search_tools`, `man_tool`, `call_tool`) and
+    direct/indirect native C++ handlers natively in C++.
+  - Dispatches optional `ToolFacet::invoke(...)` calls on a dedicated joinable
+    worker thread + `uv_async_t` (never libuv's unjoined global threadpool) so
+    optional CPython thread state is 100% joined before image retirement.
+  - Preserves `frozen_tools` and `tool_choice = "auto"` across live `/model`
+    recipe replacements in `DialogueTextEffects`, and resets `tool_port_` in
+    `DialogueTextEffects::detach_sink()` before language image retirement.
+- Extended `PhysicalLanguageImage` (ABI 24 -> 25) in
+  `bootstrap/physical_language_image.hpp`, `bootstrap/physical_language_loader.cpp`,
+  `bootstrap/human_queue_import.def`, and `bootstrap/python_human_queue.cpp`
+  with typed Portal tool facets (`open_tool_facet`, `describe_tool_facet`,
+  `invoke_tool_facet`, `lifecycle_tool_facet`, `settle_tool_delivery_facet`,
+  `close_tool_facet`) backed by `src/pal/execution/native_tool_facet.py`
+  (preserving approval boundaries and delivery commit/abort/acknowledge custody).
+- Mounted `NativeToolExecutionHost` in `CommonTextService`
+  (`bootstrap/installed_language_plan.hpp`, `bootstrap/resident_bootstrap.{hpp,cpp}`,
+  `bootstrap/dialogue_main.cpp`, `bootstrap/main.cpp`) with `--enable-tools`,
+  leaving CPython completely unloaded when `config/native_tool_providers.json`
+  is absent.
+- Verification:
+  - Native CTest: **131/131 passed** in 0.44s (including `native_tool_execution_test`).
+  - Unsuppressed Valgrind Memcheck on `native_tool_execution_driver`:
+    **2/2 passed**, **0 errors**, **0 definitely/indirectly/possibly lost**.
+  - End-to-end `pal-native` active tools pytest (`test_native_active_tools.py`):
+    **3/3 passed** in 1.49s (`readelf -d pal-native` zero `libpython`, 5-round
+    Portal roundtrip with approval denial + native discovery + delivery
+    commit/ack + clean SIGINT shutdown, and pure-native zero-Python `/proc/maps`
+    verification).
+  - Installed-language, Python-channel, and public-launch regressions:
+    **97 passed, 0 failed**.
+
+
 

@@ -1,0 +1,479 @@
+#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
+#include "../../../experiments/native_core/bootstrap/native_tool_execution.hpp"
+#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "pal_native/resident.hpp"
+#include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <netinet/in.h>
+#include <poll.h>
+#include <source_location>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <uv.h>
+#include <vector>
+
+namespace n = pal::native_v1;
+namespace b = pal::native_v1::bootstrap;
+namespace m = pal::native_v1::model;
+namespace p = pal::native_v1::persistence;
+namespace ir = pal::native_v1::ir;
+namespace ex = pal::native_v1::execution;
+
+namespace {
+void check(bool ok, std::source_location where = std::source_location::current()) {
+  if(!ok) {
+    std::cerr << "native tool execution driver failed at line " << where.line() << '\n';
+    std::abort();
+  }
+}
+template <class T, class V> T take(V value, std::source_location where = std::source_location::current()) {
+  check(std::holds_alternative<T>(value), where);
+  return std::get<T>(std::move(value));
+}
+b::ColdRestoreInput descriptors() { return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {"openai_completion"}, ""}; }
+const std::string kDigest(64, 'c');
+
+class LoopbackModelServer {
+  int listen_fd_ = -1;
+  std::uint16_t port_ = 0;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+  std::function<std::string(std::string const&)> handler_;
+
+public:
+  explicit LoopbackModelServer(std::function<std::string(std::string const&)> handler) : handler_(std::move(handler)) {
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    check(listen_fd_ >= 0);
+    int opt = 1;
+    check(::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    check(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    socklen_t len = sizeof(addr);
+    check(::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    port_ = ntohs(addr.sin_port);
+    check(::listen(listen_fd_, 16) == 0);
+    thread_ = std::thread([this] { serve(); });
+  }
+  ~LoopbackModelServer() {
+    stop_.store(true, std::memory_order_release);
+    if(listen_fd_ >= 0) {
+      ::shutdown(listen_fd_, SHUT_RDWR);
+      ::close(listen_fd_);
+      listen_fd_ = -1;
+    }
+    if(thread_.joinable()) thread_.join();
+  }
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/v1"; }
+
+private:
+  void serve() {
+    while(!stop_.load(std::memory_order_acquire)) {
+      pollfd pfd{listen_fd_, POLLIN, 0};
+      if(::poll(&pfd, 1, 50) <= 0) continue;
+      int fd = ::accept(listen_fd_, nullptr, nullptr);
+      if(fd < 0) continue;
+      handle_connection(fd);
+      ::close(fd);
+    }
+  }
+  void handle_connection(int fd) {
+    std::string raw;
+    char buf[4096];
+    std::size_t header_end = std::string::npos, content_len = 0;
+    bool chunked = false, sent_continue = false;
+    for(;;) {
+      pollfd pfd{fd, POLLIN, 0};
+      if(::poll(&pfd, 1, 5000) <= 0) break;
+      ssize_t got = ::recv(fd, buf, sizeof(buf), 0);
+      if(got <= 0) break;
+      raw.append(buf, static_cast<std::size_t>(got));
+      if(header_end == std::string::npos) {
+        header_end = raw.find("\r\n\r\n");
+        if(header_end != std::string::npos) {
+          auto headers = raw.substr(0, header_end);
+          for(char& ch : headers)
+            if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+          if(headers.find("expect: 100-continue") != std::string::npos && !sent_continue) {
+            constexpr char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+            (void)::send(fd, cont, sizeof(cont) - 1, MSG_NOSIGNAL);
+            sent_continue = true;
+          }
+          if(headers.find("transfer-encoding: chunked") != std::string::npos) chunked = true;
+          else if(auto pos = headers.find("content-length:"); pos != std::string::npos)
+            content_len = static_cast<std::size_t>(std::strtoull(headers.c_str() + pos + 15, nullptr, 10));
+        }
+      }
+      if(header_end != std::string::npos) {
+        if(chunked) {
+          if(raw.find("0\r\n\r\n", header_end + 4) != std::string::npos) break;
+        } else if(raw.size() >= header_end + 4 + content_len) {
+          break;
+        }
+      }
+    }
+    if(header_end == std::string::npos) return;
+    std::string body;
+    if(chunked) {
+      std::size_t pos = header_end + 4;
+      while(pos < raw.size()) {
+        auto crlf = raw.find("\r\n", pos);
+        if(crlf == std::string::npos) break;
+        auto chunk_size = static_cast<std::size_t>(std::strtoull(raw.substr(pos, crlf - pos).c_str(), nullptr, 16));
+        pos = crlf + 2;
+        if(chunk_size == 0 || pos + chunk_size > raw.size()) break;
+        body.append(raw, pos, chunk_size);
+        pos += chunk_size + 2;
+      }
+    } else {
+      body = raw.substr(header_end + 4, content_len);
+    }
+    auto reply_body = handler_(body);
+    std::string response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + std::to_string(reply_body.size()) +
+                           "\r\n\r\n" + reply_body;
+    std::size_t sent = 0;
+    while(sent < response.size()) {
+      ssize_t n = ::send(fd, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
+      if(n <= 0) break;
+      sent += static_cast<std::size_t>(n);
+    }
+  }
+};
+
+struct CallSpec {
+  std::string id, name, args_json;
+};
+
+std::string completion_calls(std::string const& id, std::vector<CallSpec> const& calls) {
+  ir::Json tool_calls = ir::Json::array();
+  for(auto const& c : calls) { tool_calls.push_back({{"id", c.id}, {"type", "function"}, {"function", {{"name", c.name}, {"arguments", c.args_json}}}}); }
+  ir::Json doc = {{"id", id},
+                  {"object", "chat.completion"},
+                  {"model", "offline"},
+                  {"choices", ir::Json::array({{{"index", 0},
+                                                {"message", {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", std::move(tool_calls)}}},
+                                                {"finish_reason", "tool_calls"}}})},
+                  {"usage", {{"prompt_tokens", 16}, {"completion_tokens", 8}, {"total_tokens", 24}}}};
+  return doc.dump();
+}
+
+std::string completion_text(std::string const& id, std::string const& text) {
+  ir::Json doc = {{"id", id},
+                  {"object", "chat.completion"},
+                  {"model", "offline"},
+                  {"choices", ir::Json::array({{{"index", 0}, {"message", {{"role", "assistant"}, {"content", text}}}, {"finish_reason", "stop"}}})},
+                  {"usage", {{"prompt_tokens", 24}, {"completion_tokens", 8}, {"total_tokens", 32}}}};
+  return doc.dump();
+}
+
+m::MountInput make_mount(std::string const& dir, std::string url) {
+  auto root = std::filesystem::path(dir);
+  return {(root / "pal_model_openai_completion.so").string(),
+          "endpoint",
+          "offline",
+          std::move(url),
+          "openai_completion",
+          "scope",
+          "{}",
+          "",
+          {},
+          true,
+          (root / "pal_model_default_assembly.so").string(),
+          (root / "pal_model_common_strategies.so").string()};
+}
+
+std::uint64_t configure_owner(b::DialogueOwner& owner, m::MountInput config) {
+  m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin"};
+  endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+                                             endpoint.replay_origin,
+                                             {},
+                                             {},
+                                             {},
+                                             false,
+                                             {},
+                                             m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+  endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+  endpoint.declared_levels = {"off"};
+  endpoint.replay_policy->levels.insert("off");
+  endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off"}, "off"};
+  endpoint.budget_rules = m::HostBudgetRules{8192, 8192, 8192, 8192, false};
+  endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  endpoint.access = {config.assembly_image, {config.endpoint_id, config.model_id, config.base_url, config.shape, "local_provider_auth", "http", "", ""}};
+  endpoint.mount.emplace(std::move(config));
+  auto configured = take<m::HostCatalogReceipt>(owner.configure({0, {std::move(endpoint)}}));
+  check(configured.code == m::HostCatalogCode::ok);
+  return configured.generation;
+}
+
+int wait_fd(int fd) {
+  pollfd waiter{fd, POLLIN, 0};
+  int status;
+  do { status = ::poll(&waiter, 1, 5000); } while(status < 0 && errno == EINTR);
+  return status > 0 && (waiter.revents & (POLLIN | POLLHUP)) ? 0 : EIO;
+}
+
+std::string make_temp_dir(std::string const& suffix) {
+  auto dir = std::filesystem::temp_directory_path() / ("pal-native-tool-exec-" + suffix + "-" + std::to_string(::getpid()));
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  check(!ec);
+  return dir.string();
+}
+
+struct RunOut {
+  std::vector<b::DialogueTextDelivery> outbox;
+  std::vector<b::DialogueTextSettlement> settlements;
+  std::vector<b::DialogueTextDiagnostic> diagnostics;
+};
+
+struct Trace final : n::Observer {
+  std::atomic<unsigned> releases{0};
+  void observe(n::Trace const& value) noexcept override {
+    if(std::holds_alternative<n::TraceEvent<n::Mark::released, n::Lease>>(value.observation)) releases.fetch_add(1, std::memory_order_release);
+  }
+};
+
+struct Sink final : b::DialogueTextSink {
+  RunOut& out;
+  explicit Sink(RunOut& o) : out(o) {}
+  n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
+    auto id = "local-" + delivery.message;
+    out.outbox.push_back(std::move(delivery));
+    return n::OutboxAccepted{std::move(id)};
+  }
+  void preview(b::DialogueTextDelivery) noexcept override {}
+  void diagnose(b::DialogueTextDiagnostic d) noexcept override { out.diagnostics.push_back(std::move(d)); }
+  void settled(b::DialogueTextSettlement s) noexcept override { out.settlements.push_back(std::move(s)); }
+};
+
+RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::string const& server_url,
+                     std::function<b::NativeToolHostOptions(std::thread::id)> build_options) {
+  RunOut out;
+  Trace trace;
+  b::DialogueTextEffects effects;
+  struct Service final : n::LoopService {
+    b::DialogueTextEffects& port;
+    RunOut& out;
+    std::string root, lib_dir, url;
+    std::function<b::NativeToolHostOptions(std::thread::id)> build_options;
+    b::DialogueClose closure;
+
+    Service(b::DialogueTextEffects& p, RunOut& o, std::string r, std::string l, std::string u, std::function<b::NativeToolHostOptions(std::thread::id)> fn)
+        : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), build_options(std::move(fn)) {}
+
+    bool attach(uv_loop_s& loop) noexcept override {
+      auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
+      check(key.failure.ok() && key.key);
+      auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
+      auto step = owner->start();
+      while(auto* wait = std::get_if<b::DialogueWait>(&step)) {
+        check(wait_fd(wait->fd) == 0);
+        step = owner->advance(wait->ticket);
+      }
+      check(std::holds_alternative<b::DialogueStarted>(step));
+      auto generation = configure_owner(*owner, make_mount(lib_dir, url));
+      m::HostGenerationPolicyQuery policy{
+          "endpoint", kDigest, generation, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}}, {}, false, ""};
+      ir::Policy surface_policy;
+      surface_policy.tool_choice = "none";
+      b::DialogueTextRecipe recipe{
+          std::move(policy),
+          {std::move(surface_policy), "", "pal:resident", "", ""},
+          {0, 0, 0, 16, 0, 0, false, false, false, true},
+          {{{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, std::string{"native exec prompt"}, {}}},
+          {{{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, std::nullopt, {}}},
+          5000,
+          false,
+          5000,
+          "UTC",
+          false};
+      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
+      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, build_options(std::this_thread::get_id())));
+      check(host->has_tools());
+      check(port.bind_tool_port(std::move(host)));
+      return true;
+    }
+    void shutdown() noexcept override { closure = port.detach(); }
+  } service(effects, out, root, lib_dir, server_url, std::move(build_options));
+
+  auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
+  check(resident->post(n::UserInput{"turn-1", std::string{"use native tools"}, "binding-1"}) == n::Enqueue::queued);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while(trace.releases.load(std::memory_order_acquire) < 1 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  check(trace.releases.load(std::memory_order_acquire) >= 1);
+  auto drain = resident->stop_and_join();
+  check(drain.clean && drain.unresolved.empty() && !drain.terminal_close && service.closure.closed);
+  return out;
+}
+
+void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
+  auto dir = make_temp_dir("pure-native");
+  int round = 0;
+  bool saw_search = false, saw_man = false, saw_calc = false, saw_ping = false;
+  LoopbackModelServer server([&](std::string const& body) {
+    ++round;
+    if(round == 1) {
+      // Frozen wire tools must include call_tool, man_tool, native_ping, search_tools (NOT secret_calc directly!)
+      auto parsed = ir::parse_json(body);
+      check(std::holds_alternative<ir::Json>(parsed));
+      auto const& tools = std::get<ir::Json>(parsed)["tools"];
+      check(tools.is_array() && tools.size() == 4);
+      check(tools[0]["function"]["name"] == "call_tool");
+      check(tools[1]["function"]["name"] == "man_tool");
+      check(tools[2]["function"]["name"] == "native_ping");
+      check(tools[3]["function"]["name"] == "search_tools");
+      return completion_calls("cmpl-1", {{"c1", "search_tools", R"({"query":"calc"})"}});
+    }
+    if(round == 2) {
+      saw_search = body.find("secret_calc") != std::string::npos;
+      return completion_calls("cmpl-2", {{"c2", "man_tool", R"({"alias":"secret_calc"})"}});
+    }
+    if(round == 3) {
+      saw_man = body.find("native:math.calc") != std::string::npos;
+      return completion_calls("cmpl-3",
+                              {{"c3", "call_tool", R"({"alias":"secret_calc","arguments":{"a":19,"b":23}})"}, {"c4", "native_ping", R"({"msg":"hello"})"}});
+    }
+    saw_calc = body.find("42") != std::string::npos;
+    saw_ping = body.find("pong:hello") != std::string::npos;
+    return completion_text("cmpl-4", "Answer is 42 and pong:hello.");
+  });
+
+  auto out = run_with_host(lib_dir, dir, server.url(), [](std::thread::id) {
+    b::NativeToolHostOptions opts;
+    ir::ToolDefinition ping_def{"native_ping", "Ping directly", {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
+    opts.native_tools.push_back({std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
+                                   b::ToolCallResult r;
+                                   r.result.value.call_id = req.call_id;
+                                   r.result.value.name = req.tool_name;
+                                   r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
+                                   r.result.value.ok = true;
+                                   r.result.value.status = "ok";
+                                   r.provider_id = "native.ping";
+                                   return b::ToolCallOutcome{std::move(r)};
+                                 }});
+    ir::ToolDefinition calc_def{
+        "secret_calc", "Add two integers", {{"type", "object"}, {"properties", {{"a", {{"type", "integer"}}}, {"b", {{"type", "integer"}}}}}}};
+    opts.native_tools.push_back(
+        {std::move(calc_def), "native:math.calc", "math", "Add two integers", {"math"}, ex::Mode::indirect, [](b::ToolCallRequest const& req) {
+           int sum = req.arguments["a"].get<int>() + req.arguments["b"].get<int>();
+           b::ToolCallResult r;
+           r.result.value.call_id = req.call_id;
+           r.result.value.name = req.tool_name;
+           r.result.value.content = std::to_string(sum);
+           r.result.value.ok = true;
+           r.result.value.status = "ok";
+           r.provider_id = "native.math";
+           return b::ToolCallOutcome{std::move(r)};
+         }});
+    return opts;
+  });
+
+  check(round == 4 && saw_search && saw_man && saw_calc && saw_ping);
+  check(out.outbox.size() == 1 && out.outbox[0].text == "Answer is 42 and pong:hello.");
+  check(out.settlements.size() == 1 && out.settlements[0].kind == n::ExitKind::completed);
+  auto restored = b::read_cold_restore(dir, descriptors());
+  check(restored.code == b::ColdRestoreCode::prepared && restored.memory && restored.memory->records->index().keys.size() == 1);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir) {
+  auto dir = make_temp_dir("async-facet");
+  struct Stats {
+    std::atomic<bool> ran_off_loop{false};
+    std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0};
+  } stats;
+
+  class MockFacet final : public b::ToolFacet {
+    std::thread::id loop_thread_;
+    Stats& stats_;
+
+  public:
+    MockFacet(std::thread::id t, Stats& s) : loop_thread_(t), stats_(s) {}
+    std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+      b::ToolFacetManifest m;
+      m.generation = 1;
+      m.dispatch.generation = 1;
+      m.catalog.generation = 1;
+      m.catalog.domains = "[]";
+      ir::ToolDefinition def{"big_facet", "Returns large text", {{"type", "object"}}};
+      m.provider_tools.push_back(def);
+      m.surface.rows.push_back({"big_facet", "sig-big", "big_facet"});
+      m.dispatch.bindings.push_back({"plugin:big.read", std::string(ex::singleton), 1});
+      m.dispatch.aliases.push_back({"big_facet", "plugin:big.read", ex::Mode::direct, true, 1});
+      m.catalog.rows.push_back({"big_facet", "big_facet", "io", "", "", "python", {}, R"({"alias":"big_facet"})", "sig-big", R"({"alias":"big_facet"})"});
+      return m;
+    }
+    b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
+      if(std::this_thread::get_id() != loop_thread_) stats_.ran_off_loop.store(true, std::memory_order_release);
+      b::ToolFacetInvokeReply rep;
+      rep.transport_ok = true;
+      rep.ok = true;
+      rep.status = "ok";
+      rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
+      rep.provider_id = "mock.facet";
+      rep.delivery_token = "tok-" + req.call_id;
+      return rep;
+    }
+    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string) noexcept override {
+      if(kind == b::ToolFacetLifecycleKind::begin_turn) stats_.began.fetch_add(1);
+      else if(kind == b::ToolFacetLifecycleKind::seal_batch) stats_.sealed.fetch_add(1);
+      else if(kind == b::ToolFacetLifecycleKind::end_turn) stats_.ended.fetch_add(1);
+      return true;
+    }
+    bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept override {
+      if(action == b::ToolFacetDeliveryAction::commit) stats_.committed.fetch_add(1);
+      else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_.acked.fetch_add(1);
+      return true;
+    }
+  };
+
+  int round = 0;
+  bool saw_truncated = false, saw_unknown_err = false;
+  LoopbackModelServer server([&](std::string const& body) {
+    ++round;
+    if(round == 1) return completion_calls("f1", {{"cf1", "big_facet", "{}"}, {"cf2", "ghost_tool", "{}"}});
+    saw_truncated =
+        body.find("HEAD-") != std::string::npos && body.find("-TAIL") != std::string::npos && body.find("[truncated by native execution]") != std::string::npos;
+    saw_unknown_err = body.find("unknown_tool") != std::string::npos;
+    return completion_text("f2", "Handled facet and unknown tool.");
+  });
+
+  auto out = run_with_host(lib_dir, dir, server.url(), [&](std::thread::id loop_tid) {
+    b::NativeToolHostOptions opts;
+    opts.facet = std::make_unique<MockFacet>(loop_tid, stats);
+    opts.max_inline_chars = 128;
+    return opts;
+  });
+
+  check(round == 2 && saw_truncated && saw_unknown_err);
+  check(stats.ran_off_loop.load());
+  check(stats.committed.load() == 1 && stats.acked.load() == 1);
+  check(stats.began.load() == 1 && stats.sealed.load() == 1 && stats.ended.load() == 1);
+  check(out.outbox.size() == 1 && out.outbox[0].text == "Handled facet and unknown tool.");
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  check(argc >= 2);
+  std::string lib_dir = argv[1];
+  test_pure_native_discovery_and_execution(lib_dir);
+  test_async_facet_worker_delivery_and_truncation(lib_dir);
+  std::cout << "native tool execution host passed (2/2)\n";
+  return 0;
+}

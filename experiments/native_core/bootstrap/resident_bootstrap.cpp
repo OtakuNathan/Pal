@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "native_tool_execution.hpp"
 #include "plugin_inventory_work.hpp"
 #include "installed_language_plan.hpp"
 #include "cache_reminder_owner.hpp"
@@ -76,6 +77,9 @@ class CommonTextService final : public LoopService {
   ExternalChannelFactory external_factory_;
   std::optional<LanguageComposition> language_;
   std::optional<InstalledComposition> installed_;
+  std::unique_ptr<LanguagePortFactory> tool_language_ports_;
+  std::unique_ptr<ToolFacetRetirement> tool_retirement_;
+  bool enable_tools_ = false;
   std::vector<ReviewProviderRegistration> review_lineages_;
   std::unique_ptr<ReviewProviderFactory> review_provider_;
   std::optional<ReviewProviderSelection> review_selection_;
@@ -1132,9 +1136,10 @@ public:
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
   CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                    ExternalChannelFactory factory, std::optional<LanguageComposition> language, std::optional<InstalledComposition> installed)
+                    ExternalChannelFactory factory, std::optional<LanguageComposition> language, std::optional<InstalledComposition> installed,
+                    bool enable_tools)
       : output_(std::move(output)), root_(std::move(root)), deployment_(std::move(deployment)), mount_mode_(mode), external_factory_(std::move(factory)),
-        language_(std::move(language)), installed_(std::move(installed)) {
+        language_(std::move(language)), installed_(std::move(installed)), enable_tools_(enable_tools) {
     if(language_) external_factory_.kinds = std::move(language_->kinds);
   }
   // The Resident ABI borrows this exact stable port until stop_and_join.
@@ -1204,6 +1209,7 @@ public:
         external_factory_.kinds = std::move(language_->kinds);
         review_lineages_ = language_->reviews;
       }
+      if(ready.tool_ports) tool_language_ports_ = std::move(ready.tool_ports);
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
@@ -1366,6 +1372,35 @@ public:
     }
     attached_ = true;
     if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, std::move(input)); })) return false;
+    if(enable_tools_) {
+      NativeToolHostOptions tool_options;
+      std::error_code tool_ec;
+      const bool has_tool_providers = std::filesystem::is_regular_file(std::filesystem::path(root_) / "config/native_tool_providers.json", tool_ec) && !tool_ec;
+      if(has_tool_providers) {
+        LanguagePortFactory* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
+        if(!ports) {
+          report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
+          return false;
+        }
+        auto scope = ports->create_tool_facet(root_);
+        if(!scope.facet || !scope.retirement) {
+          report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
+          return false;
+        }
+        tool_options.facet = std::move(scope.facet);
+        tool_retirement_ = std::move(scope.retirement);
+      }
+      auto created_tools = NativeToolExecutionHost::create(&loop, std::move(tool_options));
+      if(auto* err = std::get_if<ToolHostError>(&created_tools)) {
+        report({{"event", "error"}, {"stage", "native_tool_host"}, {"code", static_cast<int>(err->code)}, {"diagnostic", err->diagnostic}});
+        return false;
+      }
+      auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
+      if(tool_host->has_tools() && !effects_.bind_tool_port(std::move(tool_host))) {
+        report({{"event", "error"}, {"stage", "native_tool_bind"}});
+        return false;
+      }
+    }
     configuration_loop_ = &loop;
     swap_background_ = std::make_unique<swap_work::Background>(
         loop, root_, [this] { finish_deferred_close(); },
@@ -1560,9 +1595,19 @@ public:
     // The channel factory no longer owns or finalizes the language
     // image. Only this common owner observes both exact joins.
     external_factory_.port.reset();
+    bool tool_retired = true;
+    if(tool_retirement_) {
+      tool_retired = tool_retirement_->close();
+      if(tool_retired) tool_retirement_.reset();
+    }
     if(language_ && language_->ports) {
-      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed && review_retired);
+      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed && review_retired && tool_retired);
       if(language_retired) language_->ports.reset();
+    } else if(tool_language_ports_) {
+      language_retired = tool_language_ports_->retire(tool_retired);
+      if(language_retired) tool_language_ports_.reset();
+    } else {
+      language_retired = tool_retired;
     }
     if(host_) {
       if(ticket_ && !host_->join_text_graph(*ticket_, std::move(dialogue_))) {
@@ -1615,7 +1660,7 @@ public:
 }
 ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
                                           ExternalChannelFactory factory, std::optional<LanguageComposition> language,
-                                          std::optional<InstalledComposition> installed) {
+                                          std::optional<InstalledComposition> installed, bool enable_tools) {
   if(!output) return ResidentBootstrapCode::output_failed;
   if(installed && (language || mode != channel::LocalMountMode::configured || factory.port || !factory.kinds.empty()))
     return ResidentBootstrapCode::startup_failed;
@@ -1624,7 +1669,8 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   if(!factory.kinds.empty() && (!factory.port || mode != channel::LocalMountMode::configured))
     return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
   CommonTextTrace trace;
-  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language), std::move(installed));
+  CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language), std::move(installed),
+                            enable_tools);
   auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});

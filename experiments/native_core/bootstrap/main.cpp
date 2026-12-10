@@ -68,7 +68,7 @@ namespace pal::native_v1::bootstrap {
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
 int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language = {},
-                        std::optional<std::string> installed_python = {}, std::vector<std::string> installed_paths = {});
+                        std::optional<std::string> installed_python = {}, std::vector<std::string> installed_paths = {}, bool enable_tools = false);
 #endif
 }
 #endif
@@ -207,17 +207,22 @@ int main(int argc, char** argv) {
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
 #endif
 #ifdef PAL_NATIVE_COMMON_TEXT
-  if(argc >= 4 && argc <= 138 && argc % 2 == 0 &&
-     (std::string_view(argv[1]) == "dialogue-resident-socket" || std::string_view(argv[1]) == "dialogue-configured-socket") &&
+  if(argc >= 4 && argc <= 139 && (std::string_view(argv[1]) == "dialogue-resident-socket" || std::string_view(argv[1]) == "dialogue-configured-socket") &&
      std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
     auto mode = std::string_view(argv[1]) == "dialogue-configured-socket" ? pal::native_v1::channel::LocalMountMode::configured
                                                                           : pal::native_v1::channel::LocalMountMode::recovery;
     std::optional<std::string> deployment, language, installed_python;
     std::vector<std::string> installed_paths;
+    bool enable_tools = false;
     bool valid = true;
-    for(int index = 4; index < argc; index += 2) {
+    for(int index = 4; index < argc;) {
       auto option = std::string_view(argv[index]);
-      if(!argv[index + 1][0]) {
+      if(option == "--enable-tools" && !enable_tools) {
+        enable_tools = true;
+        index += 1;
+        continue;
+      }
+      if(index + 1 >= argc || !argv[index + 1][0]) {
         valid = false;
         break;
       }
@@ -235,10 +240,11 @@ int main(int argc, char** argv) {
         valid = false;
         break;
       }
+      index += 2;
     }
     if(valid && (bool(installed_python) == !installed_paths.empty()))
       return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::move(deployment), mode, std::move(language), std::move(installed_python),
-                                                            std::move(installed_paths));
+                                                            std::move(installed_paths), enable_tools);
   }
 #endif
 #ifdef PAL_NATIVE_DIALOGUE

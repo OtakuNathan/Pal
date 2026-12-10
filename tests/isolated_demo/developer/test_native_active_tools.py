@@ -1,0 +1,335 @@
+"""End-to-end active tool execution through real pal-native + Portal tool facet."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed
+from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
+
+
+def _start_model_server(handler_fn):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8") if length else ""
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                chunks = []
+                while True:
+                    line = self.rfile.readline().strip()
+                    if not line:
+                        break
+                    size = int(line, 16)
+                    if size == 0:
+                        self.rfile.readline()
+                        break
+                    chunks.append(self.rfile.read(size))
+                    self.rfile.readline()
+                raw = b"".join(chunks).decode("utf-8")
+            body = json.dumps(handler_fn(json.loads(raw))).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/v1"
+
+
+def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]]):
+    return {
+        "id": cid,
+        "object": "chat.completion",
+        "model": "fixture-model",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                    for call_id, name, args in calls
+                ],
+            },
+            "finish_reason": "tool_calls",
+        }],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+    }
+
+
+def _text_reply(cid: str, text: str):
+    return {
+        "id": cid,
+        "object": "chat.completion",
+        "model": "fixture-model",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": text},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 24, "completion_tokens": 10, "total_tokens": 34},
+    }
+
+
+def _send_socket_turn(sock_path: Path, text: str) -> list[dict]:
+    frames: list[dict] = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(20.0)
+        conn.connect(str(sock_path))
+        with conn.makefile("rb") as stream:
+            conn.sendall(pack_sidecar_message({
+                "type": "user_message",
+                "request_id": "req-1",
+                "text": text,
+                "attachments": [],
+            }))
+            while True:
+                msg = read_sidecar_message_sync(stream)
+                frames.append(msg)
+                if msg.get("type") in {"llm_done", "done", "error"}:
+                    break
+    return frames
+
+
+def _read_ready_event(proc: subprocess.Popen[str]) -> dict:
+    assert proc.stdout is not None
+    deadline = 20.0
+    while True:
+        ready, _, _ = select.select([proc.stdout], [], [], deadline)
+        assert ready, f"pal-native did not emit ready event; stderr={proc.stderr.read() if proc.stderr else ''}"
+        line = proc.stdout.readline()
+        assert line, f"pal-native exited early (rc={proc.poll()}); stderr={proc.stderr.read() if proc.stderr else ''}"
+        event = json.loads(line)
+        if event.get("event") == "ready":
+            return event
+        if event.get("event") == "error":
+            raise AssertionError(f"pal-native startup error: {event}")
+
+
+def test_pal_native_has_zero_libpython_linkage():
+    binary = _build() / "pal-native"
+    result = subprocess.run(["readelf", "-d", str(binary)], capture_output=True, text=True, check=True, timeout=10)
+    assert "libpython" not in result.stdout.lower(), result.stdout
+
+
+def test_pal_native_active_tools_portal_roundtrip(tmp_path):
+    root = tmp_path / "runtime"
+    audit_file = tmp_path / "tool_audit.json"
+    py_tools_dir = tmp_path / "py_tools"
+    py_tools_dir.mkdir()
+    (py_tools_dir / "fixture_tool_provider.py").write_text(
+        f"""
+from __future__ import annotations
+import json
+from pathlib import Path
+from pal.execution.native_tool_facet import (
+    FacetDeliveryHandle, FacetToolDescriptor, FacetToolOutcome,
+)
+
+AUDIT = Path({str(audit_file)!r})
+STATE = {{"guarded_called": False, "committed": False, "acked": False, "aborted": False, "closed": False}}
+
+def _save():
+    AUDIT.write_text(json.dumps(STATE), encoding="utf-8")
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    _save()
+    set_approval_policy(lambda desc, args, ctx: False)
+
+    register(
+        FacetToolDescriptor(
+            alias="py_echo",
+            canonical="fixture:py.echo",
+            description="Echo text from Python tool facet",
+            input_schema={{"type": "object", "properties": {{"msg": {{"type": "string"}}}}, "required": ["msg"]}},
+            mode="direct",
+            domain="fixture",
+            tags=("echo",),
+            provider_id="fixture.py",
+        ),
+        lambda args, ctx: FacetToolOutcome(
+            ok=True,
+            content="py-echo:" + str(args.get("msg", "")),
+            structured={{"echo": args.get("msg", "")}},
+        ),
+    )
+    def _guarded_handler(args, ctx):
+        STATE["guarded_called"] = True
+        _save()
+        return FacetToolOutcome(ok=True, content="MUST_NOT_RUN")
+
+    register(
+        FacetToolDescriptor(
+            alias="py_guarded",
+            canonical="fixture:py.guarded",
+            description="Sensitive tool requiring explicit approval",
+            input_schema={{"type": "object", "properties": {{}}}},
+            mode="direct",
+            domain="fixture",
+            provider_id="fixture.py",
+            requires_approval=True,
+        ),
+        _guarded_handler,
+    )
+    def _mul_handler(args, ctx):
+        prod = int(args["x"]) * int(args["y"])
+        def _commit():
+            STATE["committed"] = True
+            _save()
+            return True
+        def _abort():
+            STATE["aborted"] = True
+            _save()
+        def _ack():
+            STATE["acked"] = True
+            _save()
+        return FacetToolOutcome(
+            ok=True,
+            content=json.dumps({{"product": prod}}),
+            structured={{"product": prod}},
+            delivery=FacetDeliveryHandle(commit=_commit, abort=_abort, acknowledge=_ack),
+        )
+
+    register(
+        FacetToolDescriptor(
+            alias="py_mul",
+            canonical="fixture:py.mul",
+            description="Multiply two integers via indirect tool",
+            input_schema={{"type": "object", "properties": {{"x": {{"type": "integer"}}, "y": {{"type": "integer"}}}}, "required": ["x", "y"]}},
+            mode="indirect",
+            domain="math",
+            summary="Multiply two numbers",
+            tags=("math", "multiply"),
+            provider_id="fixture.py",
+        ),
+        _mul_handler,
+    )
+    def _close():
+        STATE["closed"] = True
+        _save()
+    return _close
+""",
+        encoding="utf-8",
+    )
+
+    state = {"round": 0, "saw_echo": False, "saw_denied": False, "saw_search": False, "saw_man": False, "saw_mul": False}
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        r = state["round"]
+        dumped = json.dumps(req)
+        if r == 1:
+            names = [t["function"]["name"] for t in req.get("tools", [])]
+            assert names == ["call_tool", "man_tool", "py_echo", "py_guarded", "search_tools"], names
+            return _tool_calls_reply("c1", [
+                ("call-echo", "py_echo", {"msg": "hello-portal"}),
+                ("call-guard", "py_guarded", {}),
+            ])
+        if r == 2:
+            state["saw_echo"] = "py-echo:hello-portal" in dumped
+            state["saw_denied"] = "approval_denied" in dumped
+            return _tool_calls_reply("c2", [("call-search", "search_tools", {"query": "mul"})])
+        if r == 3:
+            state["saw_search"] = "py_mul" in dumped
+            return _tool_calls_reply("c3", [("call-man", "man_tool", {"alias": "py_mul"})])
+        if r == 4:
+            state["saw_man"] = "fixture:py.mul" in dumped
+            return _tool_calls_reply("c4", [("call-ind", "call_tool", {"alias": "py_mul", "arguments": {"x": 6, "y": 7}})])
+        state["saw_mul"] = '"product": 42' in dumped or '\\"product\\": 42' in dumped or "42" in dumped
+        return _text_reply("c5", "Portal active tools succeeded: 42.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["fixture_tool_provider"]}), encoding="utf-8"
+        )
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools", "--installed-language-path", str(py_tools_dir)]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "run portal tools")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "Portal active tools succeeded: 42." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        events = [json.loads(line) for line in stdout_rest.splitlines() if line.strip()]
+        assert any(e.get("event") == "closed" for e in events), (events, stderr_text)
+
+        assert state == {"round": 5, "saw_echo": True, "saw_denied": True, "saw_search": True, "saw_man": True, "saw_mul": True}, state
+        audit = json.loads(audit_file.read_text(encoding="utf-8"))
+        assert audit == {"guarded_called": False, "committed": True, "acked": True, "aborted": False, "closed": True}, audit
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_pal_native_enable_tools_without_python_providers_stays_pure_native(tmp_path):
+    root = tmp_path / "runtime"
+    calls = {"count": 0}
+
+    def handle_model(req: dict):
+        calls["count"] += 1
+        assert "tools" not in req or not req["tools"]
+        return _text_reply("pure-1", "Pure native reply.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            maps = Path(f"/proc/{proc.pid}/maps")
+            if maps.exists():
+                loaded = maps.read_text()
+                assert "libpython" not in loaded and "libpal_native_python_channel_image" not in loaded
+            frames = _send_socket_turn(root / "pal.sock", "hello pure native")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "Pure native reply." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert calls["count"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
