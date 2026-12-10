@@ -1,7 +1,9 @@
 """Selected Manager-side native checkpoint validation; no role execution or replay policy."""
 from __future__ import annotations
 
+import errno
 import json
+from enum import IntEnum
 from pathlib import Path
 from typing import Any, Mapping, Protocol, cast
 
@@ -10,6 +12,8 @@ from pal.foundation.native_contracts import bind_native_factory
 
 
 class _Owner(Protocol):
+    def read_current(self, root: str, session: str) -> tuple[int, int, int, int, int, str]: ...
+    def publish_current(self, root: str, session: str, raw: str) -> tuple[int, int, int, int, int, str]: ...
     def admit_public(self, envelope: str) -> tuple[int, str, str]: ...
     def authenticate(self, root: str, envelope: str) -> tuple[int, str, str]: ...
 
@@ -19,14 +23,41 @@ class _Module(Protocol):
     def RoleCheckpointAuthentication(self, version: int) -> _Owner: ...
 
 
+class FileCode(IntEnum):
+    OK = 0
+    ABSENT = 1
+    INVALID_PATH = 2
+    INVALID_RECORD = 3
+    IDENTITY_MISMATCH = 4
+    IO = 5
+    CHANGED = 6
+    INVALID_VERSION = 7
+
+
+class FileExtent(IntEnum):
+    NOT_APPLIED = 0
+    COMMITTED = 1
+    UNKNOWN = 2
+
+
+class RoleCheckpointIOError(OSError):
+    """Physical publication failure with the exact known effect extent."""
+
+    def __init__(self, system: int, stage: int, extent: FileExtent, cleanup: int) -> None:
+        super().__init__(system or errno.EIO, "Native current-checkpoint publication failed")
+        self.stage = stage
+        self.extent = extent
+        self.cleanup = cleanup
+
+
 class NativeRoleCheckpointOpener:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
         factory = bind_native_factory(
             lambda: ((native.ROLE_CHECKPOINT_AUTH_ENABLED,), native.RoleCheckpointAuthentication),
-            (3,), "native role checkpoint authentication unavailable",
+            (4,), "native role checkpoint authentication unavailable",
         )
-        self._owner = factory(3)
+        self._owner = factory(4)
 
     @staticmethod
     def _encode(checkpoint: Mapping[str, Any]) -> str:
@@ -50,10 +81,58 @@ class NativeRoleCheckpointOpener:
         self._admit_public(self._encode(value))
         return value
 
+    def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None:
+        code, stage, system, extent, cleanup, raw = self._owner.read_current(str(runtime_root), session)
+        if extent != FileExtent.NOT_APPLIED or cleanup or (code != FileCode.OK and raw):
+            raise AgentSessionCheckpointError("native role checkpoint receipt is invalid")
+        if code == FileCode.ABSENT and not system:
+            return None
+        if code == FileCode.INVALID_VERSION:
+            raise AgentSessionCheckpointError("native role checkpoint validation ABI unavailable")
+        if code == FileCode.INVALID_RECORD:
+            raise AgentSessionCheckpointError("manager-selected agent continuation has an invalid public envelope")
+        if code == FileCode.IDENTITY_MISMATCH:
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint has the wrong identity")
+        if code == FileCode.INVALID_PATH:
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
+        if code != FileCode.OK or system:
+            raise AgentSessionCheckpointError(f"logical-coroutine checkpoint is unreadable (native stage={stage}, system={system})")
+        return self._decode_admitted(raw)
+
+    def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None:
+        try:
+            # Match the legacy current-file representation; the Native
+            # file owner admits these exact lexemes before writing.
+            raw = json.dumps(dict(checkpoint), ensure_ascii=False, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise AgentSessionCheckpointError("manager-selected agent continuation has an invalid public envelope") from exc
+        code, stage, system, extent, cleanup, returned = self._owner.publish_current(str(runtime_root), session, raw)
+        if returned:
+            raise AgentSessionCheckpointError("native role checkpoint receipt is invalid")
+        if code == FileCode.OK and extent == FileExtent.COMMITTED and not system and not cleanup:
+            return
+        if code == FileCode.INVALID_VERSION:
+            raise AgentSessionCheckpointError("native role checkpoint validation ABI unavailable")
+        if code == FileCode.INVALID_RECORD and extent == FileExtent.NOT_APPLIED:
+            raise AgentSessionCheckpointError("manager-selected agent continuation has an invalid public envelope")
+        if code == FileCode.IDENTITY_MISMATCH and extent == FileExtent.NOT_APPLIED:
+            raise AgentSessionCheckpointError("worker checkpoint output has the wrong logical coroutine identity")
+        if code == FileCode.INVALID_PATH and extent == FileExtent.NOT_APPLIED:
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
+        try:
+            effect = FileExtent(extent)
+        except ValueError:
+            effect = FileExtent.UNKNOWN
+        raise RoleCheckpointIOError(system, stage, effect, cleanup)
+
     def decode(self, raw: str) -> dict[str, Any]:
         # Verify original stored lexemes before JSON can collapse duplicate
         # members or coerce a number. Only the admitted detached DTO returns.
         self._admit_public(raw)
+        return self._decode_admitted(raw)
+
+    @staticmethod
+    def _decode_admitted(raw: str) -> dict[str, Any]:
         try:
             value = json.loads(raw)
         except ValueError as exc:

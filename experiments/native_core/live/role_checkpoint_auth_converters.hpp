@@ -11,4 +11,11 @@ template <> struct py_backend::converter<::pal::native_v1::history::role_checkpo
     return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), opened, converter<std::string>::to(ctx, std::move(value.field))));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::role_checkpoint_file::Receipt> {
+  using Receipt = ::pal::native_v1::history::role_checkpoint_file::Receipt;
+  static PyObject* to(context_t& ctx, Receipt value) {
+    return history_py_detail::checked(Py_BuildValue("(iiiiiN)", static_cast<int>(value.code), static_cast<int>(value.stage), value.system,
+                                                    static_cast<int>(value.extent), value.cleanup, converter<std::string>::to(ctx, std::move(value.raw))));
+  }
+};
 }

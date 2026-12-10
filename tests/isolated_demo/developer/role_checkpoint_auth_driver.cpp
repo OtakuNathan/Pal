@@ -1,4 +1,5 @@
 #include "role_checkpoint_auth.hpp"
+#include "role_checkpoint_file.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -8,6 +9,25 @@ int main(int argc, char** argv) {
   if(argc == 1) {
     auto refused = auth::authenticate("", "{}");
     assert(refused.code == auth::Code::invalid_envelope && refused.plaintext.empty());
+    return 0;
+  }
+  if(argc == 4) {
+    namespace file = pal::native_v1::history::role_checkpoint_file;
+    file::Receipt result;
+    if(std::string_view(argv[1]) == "read") result = file::read(argv[2], argv[3]);
+    else if(std::string_view(argv[1]) == "publish") {
+      std::string record;
+      if(!std::getline(std::cin, record)) return 2;
+      result = file::publish(argv[2], argv[3], std::move(record));
+    } else return 2;
+    std::cout << Json{{"code", static_cast<unsigned>(result.code)},
+                      {"stage", static_cast<unsigned>(result.stage)},
+                      {"system", result.system},
+                      {"extent", static_cast<unsigned>(result.extent)},
+                      {"cleanup", result.cleanup},
+                      {"raw", std::move(result.raw)}}
+                     .dump()
+              << '\n';
     return 0;
   }
   if(argc != 2) return 2;

@@ -11,7 +11,7 @@ namespace pal::native_v1::history::role_checkpoint_auth {
 namespace p = persistence;
 namespace fern = security::fernet;
 inline constexpr std::string_view purpose = "pal_bunshin_logical_coroutine_checkpoint_v8";
-inline constexpr unsigned contract_version = 3;
+inline constexpr unsigned contract_version = 4;
 enum class Code {
   ok,
   invalid_version,

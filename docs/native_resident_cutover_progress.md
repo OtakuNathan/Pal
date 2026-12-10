@@ -16824,3 +16824,52 @@ topology or execution permissions changed. Evidence:
 build/native-resident-cutover-direct/role-header-owner-evidence/.
 The complete production cutover gate remains refused at 18 old
 construction/effect sites. No deployment, push or external traffic.
+
+### Selected Manager Native current-checkpoint physical file custody
+
+The actual selected Manager uses the version-4 checkpoint owner for
+physical reads and publication of the fixed
+`data/bunshin/checkpoints/<session>/current.json` record. Both are
+separate typed Portal operations; there is no arbitrary destination
+or general file access API. The C++ reader observes bounded regular
+files through scoped descriptor-relative, no-follow opens, checks the
+named inode and observation fingerprint, and admits the original
+canonical v8 header and exact session identity before returning the
+encrypted JSON. A missing record is distinct from a malformed,
+substituted or unreadable record. Reads do not provision directories
+or keys. Dot and dot-dot session components are refused in both
+selected and explicit portable path construction.
+
+The existing Manager transaction still owns session identity, fencing,
+sequence admission and authenticated checkpoint publication. C++ owns
+only the already-admitted physical current-file effect: private
+temporary record, fd write, file fsync, close, same-directory atomic
+replace and directory fsync. Nonregular/symlink destinations are
+refused. Receipts preserve I/O stage, system error, retained cleanup
+error and not-applied/committed/unknown extent. A failed directory sync
+after rename cannot be reported as successful publication. The legacy
+file representation is preserved byte-for-byte for canonical fixtures.
+No automatic retry or compatibility implementation was added. SQLite
+selected heads, attempt input-file materialization, terminal file
+inventory/retirement and worker storage remain at existing boundaries;
+no worker execution, workflow or authorization rule changed.
+
+The final actual direct no-exceptions Release and full v4 Portal
+image rebuilt coherently. 116 Native/current-file/legacy checkpoint
+and source cases passed. The selected storage publication fixture
+forbids the portable public/private validators and Python current-file
+reader/writer, and verifies refused malformed incoming record, valid
+successor and exact replay. Direct cases include missing, nonregular,
+symlink, wrong session, dot components and malformed header; one real
+limited-write fault leaves the previous record unchanged and removes
+the temporary. Committed success, no key creation and native/facade
+error extent parity are exercised; a post-rename sync fault was not
+injected this round. An additional 16 focused portable lifecycle,
+five installed physical human-review, 23 offline history, 22
+ownership/import/port cases and three direct CTests passed. Mypy
+(136 files) and formal inventory passed without topology changes.
+Seventeen actual direct Memcheck processes show zero definite,
+indirect or possible losses, zero errors and three standard FDs.
+Evidence: build/native-resident-cutover-direct/role-current-file-evidence/.
+Full production source acceptance remains refused at 18 legacy
+construction/effect sites. No activation, external traffic or push.

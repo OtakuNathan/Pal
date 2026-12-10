@@ -1,11 +1,22 @@
 #pragma once
 #include "../history/role_checkpoint_auth.hpp"
+#include "../history/role_checkpoint_file.hpp"
 namespace portal::pal_live {
 class RoleCheckpointAuthentication {
   const bool valid_;
 
 public:
   explicit RoleCheckpointAuthentication(unsigned version) : valid_(version == ::pal::native_v1::history::role_checkpoint_auth::contract_version) {}
+  ::pal::native_v1::history::role_checkpoint_file::Receipt read_current(std::string root, std::string session) const {
+    namespace f = ::pal::native_v1::history::role_checkpoint_file;
+    if(!valid_) return {f::Code::invalid_version};
+    return f::read(std::move(root), std::move(session));
+  }
+  ::pal::native_v1::history::role_checkpoint_file::Receipt publish_current(std::string root, std::string session, std::string raw) const {
+    namespace f = ::pal::native_v1::history::role_checkpoint_file;
+    if(!valid_) return {f::Code::invalid_version};
+    return f::publish(std::move(root), std::move(session), std::move(raw));
+  }
   ::pal::native_v1::history::role_checkpoint_auth::Receipt admit_public(std::string envelope) const {
     namespace a = ::pal::native_v1::history::role_checkpoint_auth;
     if(!valid_) return {a::Code::invalid_version};

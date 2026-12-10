@@ -1,0 +1,110 @@
+#pragma once
+#include "role_checkpoint_auth.hpp"
+#include "../persistence/io.hpp"
+
+namespace pal::native_v1::history::role_checkpoint_file {
+namespace p = persistence;
+namespace auth = role_checkpoint_auth;
+// The existing Manager owns session/fencing and transaction ordering. This
+// file port owns only the exact encrypted current.json record beneath the
+// declared runtime root, never a caller-selected destination or plaintext.
+enum class Code { ok, absent, invalid_path, invalid_record, identity_mismatch, io, changed, invalid_version };
+enum class Stage { input, root, directory, open, stat, read, close, temporary, write, file_sync, replace, directory_sync };
+struct Receipt {
+  Code code = Code::ok;
+  Stage stage = Stage::input;
+  int system{};
+  p::Extent extent = p::Extent::not_applied;
+  int cleanup{};
+  std::string raw{};
+};
+inline constexpr auto max_envelope = p::max_record * 4 / 3 + 4096;
+inline constexpr char current_name[] = "current.json";
+inline bool component(std::string_view id) noexcept {
+  return !id.empty() && id != "." && id != ".." && std::ranges::all_of(id, [](unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+  });
+}
+inline Receipt io(Stage stage, int system = errno, p::Extent extent = p::Extent::not_applied) noexcept { return {Code::io, stage, system, extent}; }
+using Directory = std::variant<Receipt, p::Descriptor>;
+inline Directory session_directory(std::string root, std::string session, bool create) {
+  if(root.empty() || root.find('\0') != root.npos || !component(session)) return Receipt{Code::invalid_path};
+  p::Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!parent.valid()) return errno == ENOENT && !create ? Receipt{Code::absent, Stage::root} : io(Stage::root);
+  for(auto name : {"data", "bunshin", "checkpoints", session.c_str()}) {
+    auto child = p::open_child(parent.get(), name, create);
+    if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
+    if(!child.value.valid()) return Receipt{Code::absent, Stage::directory};
+    parent = std::move(child.value);
+  }
+  return parent;
+}
+inline Receipt admitted_record(std::string_view raw, std::string_view session) {
+  auto admitted = auth::decode_envelope(raw);
+  auto* envelope = std::get_if<auth::PublicEnvelope>(&admitted);
+  if(!envelope) return {Code::invalid_record};
+  if(envelope->identity[0] != session) return {Code::identity_mismatch};
+  return {};
+}
+inline Receipt read(std::string root, std::string session) {
+  auto opened = session_directory(std::move(root), session, false);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
+  auto directory = std::get<p::Descriptor>(std::move(opened));
+  p::Descriptor input(::openat(directory.get(), current_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  if(!input.valid()) return errno == ENOENT ? Receipt{Code::absent, Stage::open} : io(Stage::open);
+  auto before = p::fingerprint(input.get(), 0);
+  if(!before.failure.ok()) return before.failure.code == p::Code::invalid ? Receipt{Code::invalid_path, Stage::stat} : io(Stage::stat, before.failure.system);
+  if(!before.value.size || before.value.size > max_envelope) return {Code::invalid_record, Stage::stat};
+  std::string raw(static_cast<std::size_t>(before.value.size), '\0');
+  if(!p::read_all(input.get(), std::span(reinterpret_cast<unsigned char*>(raw.data()), raw.size()))) return io(Stage::read);
+  auto after = p::fingerprint(input.get(), 0);
+  if(!after.failure.ok() || before.value != after.value) return {Code::changed, Stage::stat, after.failure.system};
+  // Verify that the fixed name still denotes the same observed file.
+  p::Descriptor selected(::openat(directory.get(), current_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  if(!selected.valid()) return {Code::changed, Stage::open, errno};
+  auto named = p::fingerprint(selected.get(), 1);
+  if(!named.failure.ok() || before.value != named.value) return {Code::changed, Stage::stat, named.failure.system};
+  if(auto error = selected.close()) return io(Stage::close, error);
+  if(auto error = input.close()) return io(Stage::close, error);
+  if(auto error = directory.close()) return io(Stage::close, error);
+  auto admitted = admitted_record(raw, session);
+  if(admitted.code != Code::ok) return admitted;
+  return {Code::ok, Stage::read, 0, p::Extent::not_applied, 0, std::move(raw)};
+}
+inline Receipt publish(std::string root, std::string session, std::string raw) {
+  if(!component(session)) return {Code::invalid_path};
+  auto admitted = admitted_record(raw, session);
+  if(admitted.code != Code::ok) return admitted;
+  auto opened = session_directory(std::move(root), session, true);
+  if(auto* failed = std::get_if<Receipt>(&opened)) return std::move(*failed);
+  auto directory = std::get<p::Descriptor>(std::move(opened));
+  // Do not replace a non-file or a symlink. Existing directory custody is
+  // held by the Manager transaction, not by this isolated storage effect.
+  struct stat previous{};
+  if(::fstatat(directory.get(), current_name, &previous, AT_SYMLINK_NOFOLLOW) == 0) {
+    if(!S_ISREG(previous.st_mode)) return {Code::invalid_path, Stage::stat};
+  } else if(errno != ENOENT) return io(Stage::stat);
+  if(::fchmod(directory.get(), 0700) != 0) return io(Stage::directory);
+  auto nonce = p::random_hash();
+  if(!nonce.failure.ok()) return io(Stage::temporary, EIO);
+  auto temporary = ".current.json." + p::hex(nonce.value) + ".tmp";
+  p::Descriptor output(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  if(!output.valid()) return io(Stage::temporary);
+  Receipt result;
+  if(::fchmod(output.get(), 0600) != 0 || !p::write_all(output.get(), std::span(reinterpret_cast<unsigned char const*>(raw.data()), raw.size()), 0))
+    result = io(Stage::write);
+  if(result.code == Code::ok && ::fsync(output.get()) != 0) result = io(Stage::file_sync);
+  if(auto error = output.close(); error) {
+    if(result.code == Code::ok) result = io(Stage::close, error);
+    else result.cleanup = error;
+  }
+  if(result.code == Code::ok && ::renameat(directory.get(), temporary.c_str(), directory.get(), current_name) != 0) result = io(Stage::replace);
+  if(result.code != Code::ok) {
+    if(::unlinkat(directory.get(), temporary.c_str(), 0) != 0 && errno != ENOENT && !result.cleanup) result.cleanup = errno;
+    return result;
+  }
+  if(::fsync(directory.get()) != 0) return io(Stage::directory_sync, errno, p::Extent::unknown);
+  if(auto error = directory.close()) return io(Stage::close, error, p::Extent::committed);
+  return {Code::ok, Stage::directory_sync, 0, p::Extent::committed};
+}
+}

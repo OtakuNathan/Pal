@@ -194,12 +194,35 @@ def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
 
 
 class RoleCheckpointOpener(Protocol):
+    def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None: ...
+    def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None: ...
     def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]: ...
     def decode(self, raw: str) -> dict[str, Any]: ...
     def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]: ...
 
 
 class PortableRoleCheckpointOpener:
+    def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None:
+        path = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session) / "current.json"
+        if not path.is_file():
+            if path.exists() or path.is_symlink():
+                raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
+            return None
+        try:
+            normalized = self.decode(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is unreadable") from exc
+        if str(normalized["logical_coroutine_id"]) != str(session):
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint has the wrong identity")
+        return normalized
+
+    def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None:
+        target = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session) / "current.json"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(PermissionError):
+            target.parent.chmod(0o700)
+        LogicalCoroutineCheckpointStore._write_envelope(checkpoint, target)
+
     def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]:
         return normalize_agent_session_checkpoint(checkpoint)
 
@@ -253,22 +276,7 @@ class LogicalCoroutineCheckpointStore:
         return value
 
     def _read_legacy(self, logical_coroutine_id: str) -> dict[str, Any] | None:
-        path = self.current_path(logical_coroutine_id)
-        if not path.is_file():
-            if path.exists() or path.is_symlink():
-                raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
-            return None
-        try:
-            normalized = self.checkpoint_opener.decode(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint is unreadable"
-            ) from exc
-        if str(normalized["logical_coroutine_id"]) != str(logical_coroutine_id):
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint has the wrong identity"
-            )
-        return normalized
+        return self.checkpoint_opener.read_current(self.runtime_root, logical_coroutine_id)
 
     def publish(
         self,
@@ -290,10 +298,7 @@ class LogicalCoroutineCheckpointStore:
         current = self._read_legacy(coroutine_id)
         self.validate_advance(value, current)
         target = self.current_path(coroutine_id)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with contextlib.suppress(PermissionError):
-            target.parent.chmod(0o700)
-        self._write_envelope(value, target)
+        self.checkpoint_opener.publish_current(self.runtime_root, coroutine_id, value)
         return target
 
     @staticmethod
@@ -385,7 +390,7 @@ class LogicalCoroutineCheckpointStore:
 
 def _safe_component(value: str) -> str:
     text = str(value or "").strip()
-    if not text or not re.fullmatch(r"[A-Za-z0-9_.-]+", text):
+    if not text or text in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9_.-]+", text):
         raise AgentSessionCheckpointError(
             "logical coroutine id is not a safe path component"
         )
