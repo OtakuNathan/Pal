@@ -517,12 +517,17 @@ versioned `RoleCheckpointOpener` before catalog/bootstrap work. The
 same owner is passed to the repository, role-session storage and
 transaction-bound repository views. It uses the existing v8 Fernet
 envelope and deployment-local purpose-separated master key. Native
-authentication reads an existing key only, checks the canonical v8
-public header and authenticated identity fields, and never returns
-plaintext on refusal. Opaque private values retain their original
-JSON numeric domain. The existing runtime-snapshot domain validation,
-fencing, interaction authorization and durable checkpoint-selection
-rules are unchanged.
+validation reads an existing key only, checks the canonical v8
+public header and authenticated identity fields, and also validates
+the runtime-snapshot schema/header, exact matching coroutine identity
+and object-shaped module envelope before releasing plaintext. The
+version-2 native contract refuses the older authentication-only ABI.
+The selected Python opening facade only converts the detached JSON
+receipt and typed diagnostics; it no longer repeats the legacy public
+or private domain validators. Opaque private/module values retain
+their original JSON numeric domain and are never normalized to a
+binary64 representation. Fencing, interaction authorization and
+durable checkpoint-selection rules are unchanged.
 
 This is a Manager-side data authentication migration, not a change
 to role scheduling, execution, replay authorization or sandbox

@@ -1,13 +1,11 @@
-"""Selected Manager-side native authentication; no role execution or replay policy."""
+"""Selected Manager-side native checkpoint validation; no role execution or replay policy."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any, Mapping, Protocol, cast
 
-from pal.bunshin.checkpoint import (
-    AgentSessionCheckpointError, normalize_agent_session_checkpoint, validate_opened_checkpoint,
-)
+from pal.bunshin.checkpoint import AgentSessionCheckpointError
 from pal.foundation.native_contracts import bind_native_factory
 
 
@@ -25,17 +23,16 @@ class NativeRoleCheckpointOpener:
         native = cast(_Module, module)
         factory = bind_native_factory(
             lambda: ((native.ROLE_CHECKPOINT_AUTH_ENABLED,), native.RoleCheckpointAuthentication),
-            (1,), "native role checkpoint authentication unavailable",
+            (2,), "native role checkpoint authentication unavailable",
         )
-        self._owner = factory(1)
+        self._owner = factory(2)
 
     def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
-        envelope = normalize_agent_session_checkpoint(checkpoint)
         # Authentication never creates a key, regardless of the caller's
         # storage mode. The worker/setup owns key materialization.
         _ = read_only
         try:
-            raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            raw = json.dumps(dict(checkpoint), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise AgentSessionCheckpointError("manager-selected agent continuation has an invalid public envelope") from exc
         code, private, field = self._owner.authenticate(str(Path(runtime_root)), raw)
@@ -45,8 +42,16 @@ class NativeRoleCheckpointOpener:
             raise AgentSessionCheckpointError("manager-selected agent continuation contains no coroutine state")
         if code == 7:
             raise AgentSessionCheckpointError("manager-selected agent continuation contains no runtime snapshot")
+        if code == 1:
+            raise AgentSessionCheckpointError("native role checkpoint validation ABI unavailable")
         if code == 2:
-            raise AgentSessionCheckpointError("manager-selected agent continuation has an invalid public envelope")
+            detail = f" ({field})" if field else ""
+            raise AgentSessionCheckpointError(f"manager-selected agent continuation has an invalid public envelope{detail}")
+        if code == 8:
+            detail = f" ({field})" if field else ""
+            raise AgentSessionCheckpointError(f"manager-selected agent continuation contains an invalid runtime snapshot{detail}")
+        if code == 9:
+            raise AgentSessionCheckpointError(f"runtime snapshot identity does not match coroutine {field}")
         if code != 0:
             raise AgentSessionCheckpointError("manager-selected agent continuation cannot be authenticated")
         try:
@@ -55,4 +60,4 @@ class NativeRoleCheckpointOpener:
             raise AgentSessionCheckpointError("native role checkpoint receipt is invalid") from exc
         if not isinstance(value, dict):
             raise AgentSessionCheckpointError("native role checkpoint receipt is invalid")
-        return validate_opened_checkpoint(value)
+        return value

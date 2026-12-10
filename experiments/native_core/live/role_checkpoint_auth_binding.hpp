@@ -5,7 +5,7 @@ class RoleCheckpointAuthentication {
   const bool valid_;
 
 public:
-  explicit RoleCheckpointAuthentication(unsigned version) : valid_(version == 1) {}
+  explicit RoleCheckpointAuthentication(unsigned version) : valid_(version == ::pal::native_v1::history::role_checkpoint_auth::contract_version) {}
   ::pal::native_v1::history::role_checkpoint_auth::Receipt authenticate(std::string root, std::string envelope) const {
     namespace a = ::pal::native_v1::history::role_checkpoint_auth;
     if(!valid_) return {a::Code::invalid_version};

@@ -16609,3 +16609,51 @@ This closes the fixed interactive Native human panel, not the
 generic hot extension control graph, model-facing Execution or
 independent Bunshin. Source release gate still refuses 18 legacy
 sites. No production traffic, activation or push.
+
+### Selected Bunshin role checkpoint domain validation before plaintext release
+
+The selected Native Manager checkpoint opener no longer calls either
+legacy Python checkpoint validator. The version-2 Portal contract
+authenticates the existing canonical v8 Fernet envelope under the
+existing read-only key policy and validates the authenticated runtime
+snapshot header before releasing any plaintext. The snapshot must
+have exactly the schema/header and object-shaped modules envelope;
+the six typed identity fields must equal the authenticated coroutine
+identity. Canonical unsigned integer identities are checked
+lexically (no coercion through bool/float/string); the existing
+string or numeric schema-1 spellings are retained. Shape failure is
+distinguished from an exact identity mismatch. Opaque coroutine and
+module values are not materialized into a bounded numeric domain or
+rewritten. The scoped native plaintext/fragments and decoded
+mismatched identity temporary are cleansed on their owning exits.
+The Python facade converts only the detached validated JSON receipt
+and typed error. Native cold manager composition refuses an older
+authentication-only ABI before catalog bootstrap.
+
+The actual selected Manager and repository transaction views use
+this validator; both portable validators are forbidden by the
+composition fixture. An authenticated but mismatched runtime
+snapshot fails before the actual checkpoint head/file publication
+and leaves the session unchanged. Independent legacy v8 fixture
+parity includes opaque large integers and Unicode. Direct and
+Portal tests cover all six identity mismatches, missing/unknown
+fields, invalid schema/module shapes, malformed identities, duplicate
+nested members, error precedence, old image refusal and no plaintext
+on failure. No worker sealing, execution, replay policy, scheduling,
+authorization or sandbox capability was changed.
+
+Final checked direct and full Portal Release rebuilds passed.
+108 checkpoint/authentication regressions (including independent
+legacy), 16 stopped-role history regressions, 22 ownership/import/port
+checks, direct no-exceptions CTest, domain mypy (132 files) and
+targeted native facade mypy passed without skips in the final runs.
+Four direct actual Memcheck processes (valid, public mismatch,
+snapshot mismatch, malformed snapshot) have zero definite,
+indirect or possible loss and zero access errors, with three
+standard FDs. This is a pure validation operation; no generated
+state machine changes were introduced. Formal inventory passed.
+Evidence: build/native-resident-cutover-direct/role-snapshot-evidence/.
+This removes the selected Manager opening path's redundant Python
+domain validation, not its entire repository or execution owner.
+Source gate still refuses 18 legacy sites. No activation, push or
+production traffic.

@@ -1746,8 +1746,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
     portal::export_read_control_seed(*state->context, module, portal::pal_live::read_control_seed);
     constexpr int payload_enabled = 1;
+    constexpr int role_checkpoint_auth_version = ::pal::native_v1::history::role_checkpoint_auth::contract_version;
 #else
     constexpr int payload_enabled = 0;
+    constexpr int role_checkpoint_auth_version = 0;
 #endif
 #ifdef PAL_NATIVE_HTTP
     constexpr int http_enabled = 1;
@@ -1950,7 +1952,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_AUTH_ENABLED", payload_enabled ? 1 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "ROLE_CHECKPOINT_AUTH_ENABLED", role_checkpoint_auth_version) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_RECALL_ENABLED", payload_enabled ? 1 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_STORE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_REVIEW_COORDINATOR_ENABLED", payload_enabled ? 1 : 0) != 0 ||

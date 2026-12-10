@@ -11,10 +11,22 @@ namespace pal::native_v1::history::role_checkpoint_auth {
 namespace p = persistence;
 namespace fern = security::fernet;
 inline constexpr std::string_view purpose = "pal_bunshin_logical_coroutine_checkpoint_v8";
-enum class Code { ok, invalid_version, invalid_envelope, authentication, identity_mismatch, invalid_private, missing_coroutine, missing_snapshot };
+inline constexpr unsigned contract_version = 2;
+enum class Code {
+  ok,
+  invalid_version,
+  invalid_envelope,
+  authentication,
+  identity_mismatch,
+  invalid_private,
+  missing_coroutine,
+  missing_snapshot,
+  invalid_snapshot,
+  snapshot_identity_mismatch
+};
 struct Receipt {
   Code code = Code::invalid_envelope;
-  std::string plaintext, field;
+  std::string plaintext{}, field{};
 };
 struct KeyFailure {
   int system = 0;
@@ -48,17 +60,60 @@ inline std::optional<std::string> as_string(std::optional<std::string_view> raw)
   if(text.find('\0') != text.npos) return {};
   return text;
 }
-inline std::optional<std::uint64_t> positive(std::optional<std::string_view> raw) {
+inline std::optional<std::uint64_t> unsigned_identity(std::optional<std::string_view> raw, bool allow_zero = false) {
   if(!raw || raw->empty()) return {};
   std::uint64_t value = 0;
   auto result = std::from_chars(raw->data(), raw->data() + raw->size(), value);
-  if(result.ec != std::errc{} || result.ptr != raw->data() + raw->size() || !value) return {};
+  if(result.ec != std::errc{} || result.ptr != raw->data() + raw->size() || (!allow_zero && !value)) return {};
   return value;
 }
 inline bool object(std::optional<std::string_view> raw) {
   // The enclosing strict scanner already verified nested grammar and
   // duplicate keys; do not materialize opaque snapshot/metrics values.
   return raw && !raw->empty() && raw->front() == '{';
+}
+// Each strict-split fragment is an owning plaintext copy. Cleanse all
+// copied values, including nested snapshot modules on rejected receipts.
+struct FragmentCleanup {
+  ir::JsonObjectMembers& fields;
+  ~FragmentCleanup() {
+    for(auto& item : fields) {
+      if(!item.value.empty()) OPENSSL_cleanse(item.value.data(), item.value.size());
+      if(!item.key.empty()) OPENSSL_cleanse(item.key.data(), item.key.size());
+    }
+  }
+};
+inline std::optional<Receipt> validate_snapshot(std::string_view snapshot, std::array<std::string, 6> const& expected) {
+  auto parsed = ir::split_json_object_strict(snapshot);
+  auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
+  if(!fields) return Receipt{Code::invalid_snapshot};
+  FragmentCleanup cleanup{*fields};
+  auto schema = field(*fields, "schema_version");
+  // The old snapshot validator accepts either the canonical string "1"
+  // or numeric 1. Keep both exact encodings; never rewrite the payload.
+  if(fields->size() != 8 || (!schema || (*schema != "1" && as_string(schema) != "1")) || !object(field(*fields, "modules")))
+    return Receipt{Code::invalid_snapshot};
+  std::optional<std::size_t> mismatch;
+  for(std::size_t i = 0; i < identity_names.size(); ++i) {
+    auto raw = field(*fields, identity_names[i]);
+    bool equal;
+    if(i == 3 || i == 4) {
+      auto number = unsigned_identity(raw, i == 3);
+      if(!number) return Receipt{Code::invalid_snapshot, {}, identity_names[i]};
+      equal = std::to_string(*number) == expected[i];
+    } else {
+      auto value = as_string(raw);
+      if(!value) return Receipt{Code::invalid_snapshot, {}, identity_names[i]};
+      fern::Cleansed identity(std::move(*value));
+      if(text::strip(identity.value).empty()) return Receipt{Code::invalid_snapshot, {}, identity_names[i]};
+      equal = identity.value == expected[i];
+    }
+    if(!equal && !mismatch) mismatch = i;
+  }
+  // Shape errors win over mismatch, as in the portable validator. Keep
+  // only the field index, never a detached mismatched private identity.
+  if(mismatch) return Receipt{Code::snapshot_identity_mismatch, {}, identity_names[*mismatch]};
+  return {};
 }
 inline Receipt authenticate(std::string root, std::string envelope) {
   if(envelope.size() > p::max_record * 4 / 3 + 4096) return {Code::invalid_envelope};
@@ -71,7 +126,7 @@ inline Receipt authenticate(std::string root, std::string envelope) {
   for(std::size_t i = 0; i < identity_names.size(); ++i) {
     auto raw = field(*fields, identity_names[i]);
     if(i == 3 || i == 4) {
-      auto value = positive(raw);
+      auto value = unsigned_identity(raw);
       if(!value) return {Code::invalid_envelope, {}, identity_names[i]};
       public_identity[i] = std::to_string(*value);
     } else {
@@ -92,21 +147,11 @@ inline Receipt authenticate(std::string root, std::string envelope) {
   auto parsed = ir::split_json_object_strict(plaintext.value);
   auto* private_fields = std::get_if<ir::JsonObjectMembers>(&parsed);
   if(!private_fields) return {Code::invalid_private};
-  // All fragments contain encrypted data. They are local owning copies;
-  // wipe them before destruction, including failure paths.
-  struct FragmentCleanup {
-    ir::JsonObjectMembers& fields;
-    ~FragmentCleanup() {
-      for(auto& item : fields) {
-        if(!item.value.empty()) OPENSSL_cleanse(item.value.data(), item.value.size());
-        if(!item.key.empty()) OPENSSL_cleanse(item.key.data(), item.key.size());
-      }
-    }
-  } cleanup{*private_fields};
+  FragmentCleanup cleanup{*private_fields};
   for(std::size_t i = 0; i < identity_names.size(); ++i) {
     auto value = field(*private_fields, identity_names[i]);
     if(i == 3 || i == 4) {
-      auto number = positive(value);
+      auto number = unsigned_identity(value);
       if(!number || std::to_string(*number) != public_identity[i]) return {Code::identity_mismatch, {}, identity_names[i]};
     } else {
       auto decoded = as_string(value);
@@ -116,7 +161,9 @@ inline Receipt authenticate(std::string root, std::string envelope) {
     }
   }
   if(!object(field(*private_fields, "coroutine_state"))) return {Code::missing_coroutine};
-  if(!object(field(*private_fields, "runtime_snapshot"))) return {Code::missing_snapshot};
+  auto snapshot = field(*private_fields, "runtime_snapshot");
+  if(!object(snapshot)) return {Code::missing_snapshot};
+  if(auto failed = validate_snapshot(*snapshot, public_identity)) return std::move(*failed);
   return {Code::ok, std::move(plaintext.value), {}};
 }
 }
