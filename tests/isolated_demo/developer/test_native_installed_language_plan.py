@@ -480,3 +480,93 @@ def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, 
     cycle(False)  # a disabled declaration cannot touch the live settings
     assert json.loads(configure("show").stdout)["state"]["mode"] == "keep-alive"
     assert not seen
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_path, provider, selected):
+    import select
+    import socket
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+    from tests.isolated_demo.developer.test_native_plugin_roster import manifest
+
+    root = tmp_path / "r"
+    url, seen = provider
+    db, checklist, source = _checklist_install_fixture(root, url)
+    checklist.write_text(source)
+    cache = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    cache.parent.mkdir()
+    checkout = Path(__file__).resolve().parents[3]
+    cache.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    # An unsupported declaration is observable, not imported or presented
+    # as a live native owner. Its missing dependency remains explicit.
+    manifest(root, "fixture-unmounted", dependencies=("missing-fixture",))
+    manifest(root, "fixture-disabled", source="community", enabled=False)
+    with sqlite3.connect(db) as connection:
+        for plugin in ("checklist", "cache_reminder"):
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                               ("plugin.enabled:" + plugin, json.dumps(selected), "fixture"))
+    native = _build() / "pal-native"
+    env = _edge_environment()
+    env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
+    offline = subprocess.run([str(native), "check-plugin-roster", "--runtime-root", str(root)],
+                             capture_output=True, text=True, env=env, timeout=15)
+    assert offline.returncode == 0, offline.stderr
+    offline_rows = json.loads(offline.stdout)
+    command = [str(_build() / "native_resident_bootstrap_driver"), "dialogue-installed-native", "--runtime-root", str(root)]
+    if env.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+        command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
+                   "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes",
+                   f"--log-file={tmp_path / 'plugin-inventory-memcheck.log'}", *command]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        assert select.select([process.stdout], [], [], 30)[0]
+        ready = json.loads(process.stdout.readline())
+        assert ready["event"] == "ready", ready
+        def inspect():
+            result = subprocess.run([str(native), "plugins", "inspect", "--runtime-root", str(root), "--json"],
+                                    capture_output=True, text=True, env=env, timeout=15)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            return json.loads(result.stdout)["state"]
+        observed = inspect()
+        assert observed["declaration_scope"] == "startup_snapshot" and not observed["complete_plugin_graph"]
+        rows = {row["plugin_id"]: row for row in observed["declarations"]}
+        assert set(rows) == {"checklist", "cache_reminder", "fixture-unmounted", "fixture-disabled"}
+        for prior in offline_rows["rows"]:
+            row = rows[prior["id"]]
+            assert row["module_id"] == prior["module"]
+            for key in ("version", "source", "enabled", "enabled_source", "removal_pending", "requires_plugins", "requires_ports", "channel_types"):
+                assert row[key] == prior[key]
+        assert observed["dependency_order"] == offline_rows["dependency_order"]
+        assert observed["missing_dependencies"] == offline_rows["missing"]
+
+        assert rows["checklist"]["enabled"] is selected and rows["cache_reminder"]["enabled"] is selected
+        assert rows["fixture-unmounted"]["enabled"] and not rows["fixture-disabled"]["enabled"]
+        assert {"plugin": "fixture-unmounted", "dependency": "missing-fixture"} in observed["missing_dependencies"]
+        assert {item["plugin_id"]: item["facet"] for item in observed["native_bindings"]} == (
+            {"checklist": "checklist_state", "cache_reminder": "cache_control"} if selected else {})
+        assert "private_fixture.never_import" not in json.dumps(observed)
+        maps = Path(f"/proc/{process.pid}/maps")
+        if maps.exists():
+            assert "libpython" not in maps.read_text()
+        # This is an observed startup declaration, never a claim of a
+        # live reload after a preference change. The mounted graph stays.
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='plugin.enabled:checklist'",
+                               (json.dumps(not selected),))
+        assert inspect() == observed
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(15)
+            peer.connect(str(root / "pal.sock"))
+            with peer.makefile("rb") as stream:
+                peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": "quit", "text": "/quit", "attachments": []}))
+                while True:
+                    frame = read_sidecar_message_sync(stream)
+                    assert frame["request_id"] == "quit"
+                    if frame["type"] in ("done", "error"):
+                        assert frame["type"] == "done"
+                        break
+        assert process.wait(timeout=30) == 0, process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+    assert not seen

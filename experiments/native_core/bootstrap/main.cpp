@@ -125,6 +125,7 @@ constexpr char usage[] =
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
     "       pal-native identity show|refresh --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
     "       pal-native control status --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
+    "       pal-native plugins inspect --runtime-root <directory> [--json] [--timeout-seconds <seconds>]\n"
 #endif
 #ifdef PAL_NATIVE_ENDPOINT_INSPECT
     "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
@@ -256,6 +257,7 @@ int main(int argc, char** argv) {
     if(group == "identity" && operation == "show") query = ConfigurationQuery::identity_inspect;
     else if(group == "identity" && operation == "refresh") query = ConfigurationQuery::identity_refresh;
     else if(group == "control" && operation == "status") query = ConfigurationQuery::control_inspect;
+    else if(group == "plugins" && operation == "inspect") query = ConfigurationQuery::plugins_inspect;
     if(query) {
       std::string root;
       bool json = false, timeout_set = false, valid = true;

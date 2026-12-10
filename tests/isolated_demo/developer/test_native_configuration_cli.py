@@ -73,14 +73,14 @@ def _frame(value):
     return len(body).to_bytes(4, "big") + body
 
 
-@pytest.mark.parametrize("group,operation", [("identity", "refresh"), ("control", "status")])
+@pytest.mark.parametrize("group,operation", [("identity", "refresh"), ("control", "status"), ("plugins", "inspect")])
 def test_offline_resident_only_configuration_refuses(tmp_path, group, operation):
     app = _native()
     db = _runtime(tmp_path)
     before = db.read_bytes()
     code, result = _run(app, tmp_path, group, operation)
     assert code == 2 and result["outcome"] == "not_submitted"
-    assert "requires a running Pal" in result["error"]
+    assert ("requires a running installed Native resident" if group == "plugins" else "requires a running Pal") in result["error"]
     assert db.read_bytes() == before
     with _busy(tmp_path), _busy(tmp_path, legacy=True):
         pass

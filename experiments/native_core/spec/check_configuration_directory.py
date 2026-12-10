@@ -37,7 +37,9 @@ def main() -> int:
     original = source.read_text()
     with tempfile.TemporaryDirectory(prefix="pal-configuration-directory-tlc-") as tmp:
         for name, old, new, invariant in (
-            ("partial_publish", "IF candidate=Queries THEN candidate ELSE {}", "candidate", "CompletePublication"),
+            ("partial_publish", "IF candidate=Expected(selected') THEN candidate ELSE {}", "candidate", "CompletePublication"),
+            ("omit_installed_plugins", "IF candidate=Expected(selected') THEN candidate ELSE {}", "IF candidate=Base THEN candidate ELSE {}", "CompletePublication"),
+
             ("early_retire", r"\A token \in active: token.directory # selected'", "TRUE", "ExactRetirement"),
             ("wrong_settle", "IF selected'=offered'.directory THEN active \\ {offered'} ELSE active",
              "active \\ {offered'}", "ExactSettlement"),

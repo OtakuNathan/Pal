@@ -4,6 +4,7 @@
 #include "dialogue.hpp"
 #include "dialogue_effects.hpp"
 #include "configuration_query.hpp"
+#include "plugin_inventory.hpp"
 #include "../identity/read_values.hpp"
 #include "../control/route_status.hpp"
 
@@ -240,7 +241,7 @@ struct MemoryInspectionReceipt {
 };
 using ConfigurationReply =
     std::variant<ConfigurationUnavailable, identity::ServiceReply, identity::ReadFailure, control::RegistryStatus, model::cache_configuration::Receipt,
-                 model::HostCacheConfigurationObservation, MemoryInspectionReceipt, ProviderLifecycleReceipt, configuration::Fault>;
+                 model::HostCacheConfigurationObservation, MemoryInspectionReceipt, ProviderLifecycleReceipt, PluginInventoryReceipt, configuration::Fault>;
 struct ConfigurationReadWait {
   ConfigurationQuery query;
   std::uint64_t sequence;

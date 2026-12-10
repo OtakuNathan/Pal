@@ -1230,6 +1230,22 @@ commands, not an invented production plugin graph. Its owner-affine
 inspection is available during the same scoped receipt join; a foreign
 thread or closed session cannot observe the registry through this port.
 
+The installed native composition also exposes the human-only
+`plugins.inspect` configuration port (`pal-native plugins inspect
+--runtime-root <directory> --json`). It owns the exact declarations
+observed under the startup root/package admission; desired settings
+and observed dependency metadata are explicitly a `startup_snapshot`,
+not an assertion of current attachment. Its separate
+`native_bindings` rows describe the actual checklist-state,
+cache-control and Memory-review facets. A Memory provider attachment
+or retirement is reflected only after its actual lineage/membership
+receipt joins, including declarations added since startup. An enabled
+but unsupported or disabled declaration does not produce a binding.
+The report does not represent whole-plugin attachment, import an
+entrypoint, expose a model tool, accept operation arguments or assert
+that the complete production plugin graph is mounted. Offline
+manifest inspection remains `check-plugin-roster`.
+
 Identity requests enter the same persisted IdentitySource used by
 the dialogue and Compact paths. One read-only FF/libuv storage lane
 owns the SQLite connection and its publication, protected by the

@@ -529,6 +529,50 @@ Json configuration_response(ConfigurationReply reply) {
     }
     return {{"type", "response"}, {"ok", true}, {"result", {{"status", "ok"}, {"activation", "live"}, {"state", std::move(state)}}}};
   }
+  if(auto* inv = std::get_if<PluginInventoryReceipt>(&reply)) {
+    namespace plugins = config::plugins;
+    Json rows = Json::array(), missing = Json::array(), live = Json::array();
+    for(auto& row : inv->declarations.rows) {
+      auto& facts = row.manifest;
+      rows.push_back({{"plugin_id", std::move(facts.id)},
+                      {"module_id", std::move(facts.module)},
+                      {"version", std::move(facts.version)},
+                      {"source", facts.source == plugins::Source::first_party ? "first_party" : "third_party"},
+                      {"enabled", row.enabled},
+                      {"enabled_source", static_cast<int>(row.enabled_source)},
+                      {"removal_pending", row.removal_pending},
+                      {"requires_plugins", std::move(facts.requires_plugins)},
+                      {"requires_ports", std::move(facts.requires_ports)},
+                      {"channel_types", std::move(facts.channel_types)}});
+    }
+    for(auto& row : inv->declarations.missing) missing.push_back({{"plugin", std::move(row.plugin)}, {"dependency", std::move(row.dependency)}});
+    for(auto& binding : inv->bindings) {
+      std::string_view facet = binding.facet == PluginFacet::checklist_state ? "checklist_state"
+                               : binding.facet == PluginFacet::cache_control ? "cache_control"
+                                                                             : "memory_review";
+      Json row{{"plugin_id", std::move(binding.plugin)},
+               {"version", std::move(binding.version)},
+               {"owner_module", std::move(binding.module)},
+               {"facet", facet},
+               {"selected", binding.selected}};
+      if(binding.mount) row["mount"] = binding.mount;
+      if(!binding.provider.empty()) row["provider"] = std::move(binding.provider);
+      live.push_back(std::move(row));
+    }
+    return {{"type", "response"},
+            {"ok", true},
+            {"result",
+             {{"status", "ok"},
+              {"activation", "live"},
+              {"state",
+               {{"declaration_scope", "startup_snapshot"},
+                {"declarations", std::move(rows)},
+                {"dependency_order", std::move(inv->declarations.dependency_order)},
+                {"missing_dependencies", std::move(missing)},
+                {"persisted_without_manifest", std::move(inv->declarations.persisted_without_manifest)},
+                {"native_bindings", std::move(live)},
+                {"complete_plugin_graph", false}}}}}};
+  }
   if(auto* status = std::get_if<control::RegistryStatus>(&reply)) {
     if(status->code != execution::GateCode::ok)
       return {{"type", "response"},

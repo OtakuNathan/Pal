@@ -25,7 +25,8 @@ enum class ConfigurationQuery {
   memory_swap_resume,
   memory_swap_start,
   memory_attach,
-  memory_detach
+  memory_detach,
+  plugins_inspect
 };
 [[nodiscard]] constexpr std::string_view configuration_method(ConfigurationQuery value) noexcept {
   switch(value) {
@@ -57,6 +58,8 @@ enum class ConfigurationQuery {
     return "memory.attach";
   case ConfigurationQuery::memory_detach:
     return "memory.detach";
+  case ConfigurationQuery::plugins_inspect:
+    return "plugins.inspect";
   }
   return {};
 }
@@ -65,7 +68,7 @@ inline constexpr std::array configuration_queries{
     ConfigurationQuery::cache_inspect,      ConfigurationQuery::cache_configure,    ConfigurationQuery::memory_providers,
     ConfigurationQuery::memory_inspect,     ConfigurationQuery::memory_refresh,     ConfigurationQuery::memory_swap_status,
     ConfigurationQuery::memory_swap_cancel, ConfigurationQuery::memory_swap_resume, ConfigurationQuery::memory_swap_start,
-    ConfigurationQuery::memory_attach,      ConfigurationQuery::memory_detach};
+    ConfigurationQuery::memory_attach,      ConfigurationQuery::memory_detach,      ConfigurationQuery::plugins_inspect};
 [[nodiscard]] constexpr bool cache_control_query(ConfigurationQuery value) noexcept {
   return value == ConfigurationQuery::cache_inspect || value == ConfigurationQuery::cache_configure;
 }

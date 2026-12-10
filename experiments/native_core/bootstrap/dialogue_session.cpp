@@ -1012,6 +1012,7 @@ public:
       return routes_.status();
     case ConfigurationQuery::cache_inspect:
     case ConfigurationQuery::cache_configure:
+    case ConfigurationQuery::plugins_inspect:
     case ConfigurationQuery::memory_inspect:
     case ConfigurationQuery::memory_refresh:
     case ConfigurationQuery::memory_swap_status:

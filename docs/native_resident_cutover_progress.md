@@ -16416,3 +16416,58 @@ generic extension graph, Bunshin or the full release gates. The paid
 hot carrier remains intentionally ordinary-text-only. Source admission
 still refuses 18 legacy construction/effect sites; no production
 activation, external provider calls or push.
+
+### Installed plugin declaration owner and live native facet inventory
+
+The installed common resident now retains the exact startup plugin
+roster obtained under its real runtime/package lease, rather than
+discarding the generic declaration inventory when selecting the
+supported passive and Memory-review facets. A separate, human-only
+Native Configuration domain publishes `plugins.inspect` only for that
+installed composition. Its exact query is admitted by, and settled
+through, the existing generated native module/port work authority;
+the uninstalled/diagnostic composition has no such port. The local
+native CLI `plugins inspect` uses the existing configuration listener
+and never falls back to an offline read after a live refusal.
+
+The response explicitly separates startup desired declaration metadata
+from actual native facet bindings. It does not declare an enabled
+manifest to be a loaded plugin. The restored checklist owner and
+published cache-control facet are joined at host composition; active
+and detached Memory-review providers are projected only from exact
+current membership and observed immutable declaration lineage.
+An installed provider introduced after startup appears in the live
+binding list, not falsely in the startup declaration snapshot;
+retirement removes its binding. An attempted changed declaration
+cannot relabel a mounted provider. Unsupported, disabled and
+missing-dependency declarations remain visible without importing
+their entrypoints. No new model-facing operation, package mutation
+or arbitrary plugin execution route is exposed.
+
+The two actual Native-only installed fixtures compare every declaration
+field with cold `check-plugin-roster`, verify enabled/disabled/unsupported
+distinctions, no Python initialization and no provider requests, and
+prove that changing a persisted preference does not falsely relabel
+the startup observation or mounted graph. The existing three installed
+Memory provider lifecycle cases now also assert the live binding
+inventory before/after actual attach/detach, exact version preservation
+on replacement refusal, and parameter rejection on the read-only port.
+The direct configuration driver verifies optional-domain omission,
+wrong-domain binding, exact outstanding-work retirement and absence
+on non-installed composition.
+
+Checked Release/no-exceptions rebuild and focused regression:
+70 pytest cases, four Native CTests, formal directory model plus four
+expected mutants (including omitted installed domain), domain mypy
+132 files and formal inventory all passed. Two actual Native-only
+enabled/disabled lifetimes under unsuppressed Memcheck have zero
+definite/indirect/possible losses, zero access errors and three
+standard FDs. Evidence:
+`build/native-resident-cutover-direct/plugin-inventory-evidence/`.
+
+This is the independent read-only installed declaration/facet owner,
+not full generic plugin attachment or migration of model-facing
+introspection. The observation scope is deliberately explicit; it
+does not pretend to be a refreshed desired registry or complete
+production graph. Source gate still refuses 18 legacy sites. No
+production activation, push or external model calls.

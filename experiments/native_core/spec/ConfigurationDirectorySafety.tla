@@ -5,7 +5,9 @@ EXTENDS Naturals, FiniteSets
 \* ModuleBackground relations. This model checks their atomic admission
 \* and retirement at the enclosing resident configuration boundary.
 Directories == {1,2}
-Queries == {"identity", "model", "memory"}
+Base == {"identity", "model", "memory"}
+Queries == Base \cup {"plugins"}
+Expected(d) == IF d=1 THEN Base ELSE Queries
 Tokens == [directory: Directories, query: Queries, serial: 1..3]
 VARIABLES published, built, active, serial, selected, offered, before, beforePublished, last
 vars == <<published,built,active,serial,selected,offered,before,beforePublished,last>>
@@ -19,8 +21,8 @@ Init ==
 Build ==
   /\ selected' \in Directories \ built
   /\ \E candidate \in SUBSET Queries:
-       /\ published' = [published EXCEPT ![selected'] = IF candidate=Queries THEN candidate ELSE {}]
-       /\ built' = IF candidate=Queries THEN built \cup {selected'} ELSE built
+       /\ published' = [published EXCEPT ![selected'] = IF candidate=Expected(selected') THEN candidate ELSE {}]
+       /\ built' = IF candidate=Expected(selected') THEN built \cup {selected'} ELSE built
   /\ last' = "build"
   /\ UNCHANGED <<active,serial,offered>>
 
@@ -52,7 +54,7 @@ TypeOK ==
   /\ published \in [Directories -> SUBSET Queries] /\ built \subseteq Directories
   /\ active \subseteq Tokens /\ serial \in 0..3
   /\ selected \in Directories /\ offered \in Tokens
-CompletePublication == \A d \in Directories: published[d] \in {{}, Queries}
+CompletePublication == \A d \in Directories: published[d] \in {{}, Expected(d)}
 NoOutstandingWithdrawal == \A token \in active: token.query \in published[token.directory]
 ExactRetirement == last="retire" => \A token \in before: token.directory # selected
 ExactSettlement == last="settle" =>

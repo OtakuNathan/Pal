@@ -198,6 +198,7 @@ public:
   std::optional<std::uint64_t> text_loan;
   std::optional<DialogueClose> text_close;
   std::unique_ptr<configuration::Directory> configuration_routes;
+  std::optional<PluginInventoryReceipt> plugin_inventory;
   std::optional<configuration::Lease> configuration_lease;
   std::optional<ConfigurationReadWait> configuration_wait;
   ConfigurationReply settle_configuration(ConfigurationReply value) {
@@ -379,6 +380,9 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t tick
   auto domain = impl_->configuration_lease->domain();
   auto work = [&]() -> ConfigurationStep {
     switch(domain) {
+    case configuration::Domain::plugins:
+      if(patch || refresh || operation || swap || !impl_->plugin_inventory) return ConfigurationReply{ConfigurationUnavailable{}};
+      return ConfigurationReply{*impl_->plugin_inventory};
     case configuration::Domain::identity:
     case configuration::Domain::control:
       if(patch || refresh || operation || swap) return ConfigurationReply{ConfigurationUnavailable{}};
@@ -490,6 +494,8 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
   auto pin = std::get<configuration::Lease>(std::move(route));
   auto invoke = [&]() -> ConfigurationReply {
     switch(pin.domain()) {
+    case configuration::Domain::plugins:
+      return impl_->plugin_inventory ? ConfigurationReply{*impl_->plugin_inventory} : ConfigurationReply{ConfigurationUnavailable{}};
     case configuration::Domain::identity:
     case configuration::Domain::control:
       return impl_->human->configuration(pin.query(), joiner);
@@ -688,7 +694,19 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
        {Q::memory_providers, Q::memory_inspect, Q::memory_refresh, Q::memory_swap_status, Q::memory_swap_cancel, Q::memory_swap_resume, Q::memory_swap_start,
         Q::memory_attach, Q::memory_detach}}};
   if(cache_control == CacheControlMount::configured) declarations.push_back({D::model, {Q::cache_inspect, Q::cache_configure}});
-  auto routes = configuration::Directory::build(std::move(declarations), cache_control);
+  if(installed) {
+    PluginInventoryReceipt receipt{std::move(installed->declarations), {}};
+    for(auto const& row : receipt.declarations.rows) {
+      auto const& plugin = row.manifest;
+      if(!row.enabled || row.removal_pending || plugin.source != config::plugins::Source::first_party) continue;
+      if(plugin.id == "checklist") receipt.bindings.push_back({plugin.id, plugin.version, plugin.module, PluginFacet::checklist_state, {}, 0, true});
+      else if(plugin.id == "cache_reminder" && cache_control == CacheControlMount::configured)
+        receipt.bindings.push_back({plugin.id, plugin.version, plugin.module, PluginFacet::cache_control, {}, 0, true});
+    }
+    impl.plugin_inventory.emplace(std::move(receipt));
+    declarations.push_back({D::plugins, {Q::plugins_inspect}});
+  }
+  auto routes = configuration::Directory::build(std::move(declarations), cache_control, installed.has_value());
   if(auto* refused = std::get_if<configuration::Fault>(&routes)) return fail(Stage::configuration_directory, *refused);
   impl.configuration_routes = std::get<std::unique_ptr<configuration::Directory>>(std::move(routes));
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured), std::move(root), std::move(configured)};

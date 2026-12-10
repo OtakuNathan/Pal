@@ -22,6 +22,8 @@ inline std::string_view domain_name(Domain domain) noexcept {
     return "model";
   case Domain::memory:
     return "memory";
+  case Domain::plugins:
+    return "plugins";
   }
   return {};
 }
@@ -89,7 +91,7 @@ public:
   Directory& operator=(Directory const&) = delete;
   using Creation = std::variant<std::unique_ptr<Directory>, Fault>;
   using Acquisition = std::variant<Lease, Fault>;
-  [[nodiscard]] static Creation build(std::vector<Declaration> declarations, CacheControlMount cache = CacheControlMount::configured) {
+  [[nodiscard]] static Creation build(std::vector<Declaration> declarations, CacheControlMount cache = CacheControlMount::configured, bool plugins = false) {
     auto identity = next_identity();
     if(!identity) return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
     auto directory = std::unique_ptr<Directory>(new Directory(identity));
@@ -104,6 +106,8 @@ public:
       auto claimed = directory->modules_.claim({std::string(name), static_cast<std::uint64_t>(declaration.domain)});
       if(claimed.code != kernel::ModuleCode::ok || !claimed.ticket) return Fault{Stage::module, claimed.code};
       for(auto query : declaration.queries) {
+        if((query == ConfigurationQuery::plugins_inspect) != (declaration.domain == Domain::plugins))
+          return Fault{Stage::declaration, kernel::ModuleCode::invalid};
         auto method = configuration_method(query);
         if(method.empty() || !queries.insert(query).second) return Fault{Stage::declaration, kernel::ModuleCode::invalid};
         auto id = contract(query);
@@ -116,10 +120,12 @@ public:
     // These are the closed human configuration contracts of this host.
     // An omitted declaration is not a partial ready graph.
     const bool cache_expected = cache == CacheControlMount::configured;
-    if(domains.size() != (cache_expected ? 4u : 3u) || domains.contains(Domain::model) != cache_expected)
+    if(domains.size() != (cache_expected ? 4u : 3u) + unsigned(plugins) || domains.contains(Domain::model) != cache_expected ||
+       domains.contains(Domain::plugins) != plugins)
       return Fault{Stage::declaration, kernel::ModuleCode::invalid};
     for(auto query : configuration_queries)
-      if(queries.contains(query) != (!cache_control_query(query) || cache_expected)) return Fault{Stage::declaration, kernel::ModuleCode::invalid};
+      if(queries.contains(query) != (query == ConfigurationQuery::plugins_inspect ? plugins : (!cache_control_query(query) || cache_expected)))
+        return Fault{Stage::declaration, kernel::ModuleCode::invalid};
     auto published = directory->ports_.publish(std::move(ports));
     if(published.code != kernel::PortCode::ok) return Fault{Stage::port, kernel::ModuleCode::ok, published.code};
     for(auto binding : directory->bindings_)

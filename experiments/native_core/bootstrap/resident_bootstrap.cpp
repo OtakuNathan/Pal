@@ -306,6 +306,21 @@ class CommonTextService final : public LoopService {
             if(mount.provider != roster->provider && exact_review_mount(mount.provider, mount.membership))
               roster->mounted_declarations.push_back(mount.provider);
         }
+    if(auto* inventory = std::get_if<PluginInventoryReceipt>(&reply)) {
+      // The declaration snapshot is cold. Only actual exact resident
+      // membership joins may add live Memory provider bindings; a
+      // configured or newly installed record alone is not a mount.
+      auto append = [&](std::string provider, memory::ModuleReceipt membership, bool selected) {
+        if(!exact_review_mount(provider, membership)) return;
+        auto lineage = std::ranges::find(review_lineages_, provider, &ReviewProviderRegistration::provider);
+        if(lineage == review_lineages_.end()) return;
+        inventory->bindings.push_back(
+            {lineage->plugin, lineage->version, lineage->module, PluginFacet::memory_review, std::move(provider), membership.ticket, selected});
+      };
+      if(review_bound()) append(review_selection_->provider, *review_mount_, true);
+      for(auto const& mount : detached_review_mounts_)
+        if(!review_selection_ || mount.provider != review_selection_->provider) append(mount.provider, mount.membership, false);
+    }
     if(cache_owner_)
       if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&reply); observed && observed->configuration.storage &&
                                                                                      observed->configuration.storage.extent == m::settings::Extent::committed &&

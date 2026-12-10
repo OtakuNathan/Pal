@@ -231,7 +231,9 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
       auto cleanup = lease->close();
       return error(Json{{"status", "error"},
                         {"error", query == ConfigurationQuery::identity_refresh ? "Identity refresh requires a running Pal; a new host loads identity on start."
-                                                                                : "Control status requires a running Pal."},
+                                  : query == ConfigurationQuery::plugins_inspect
+                                      ? "Plugin inspection requires a running installed Native resident; use check-plugin-roster offline."
+                                      : "Control status requires a running Pal."},
                         {"outcome", "not_submitted"},
                         {"package_cleanup", cleanup.package},
                         {"root_cleanup", cleanup.root}},

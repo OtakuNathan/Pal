@@ -228,6 +228,15 @@ def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provi
                 state = (await client.request("memory.providers", {}))["state"]
                 assert state["items"] == [{"provider_id": name, "mounted": value} for name, value in expected], state
                 assert state["active_provider_id"] == primary
+                inventory = (await client.request("plugins.inspect", {}))["state"]
+                assert inventory["declaration_scope"] == "startup_snapshot"
+                assert [item["plugin_id"] for item in inventory["declarations"]] == [primary]
+                bindings = {item["provider"]: item for item in inventory["native_bindings"]}
+                assert set(bindings) == {name for name, mounted in expected if mounted}
+                for name, item in bindings.items():
+                    assert item["plugin_id"] == name and item["version"] == ("0.1.1" if name == primary else "1.0.0")
+                    assert item["facet"] == "memory_review" and item["mount"] > 0
+                    assert item["selected"] is (name == primary)
 
             async def attach(name=alternate):
                 return await client.request("memory.attach", {"name": name})
@@ -236,6 +245,8 @@ def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provi
                 return await client.request("memory.detach", {"name": alternate})
 
             await roster([(primary, True)])
+            with pytest.raises(SidecarRpcError, match="inspect takes no arguments"):
+                await client.request("plugins.inspect", {"operation": "load"})
             with pytest.raises(SidecarRpcError, match="Unknown or unavailable"):
                 await attach()
             assert observations() == []
