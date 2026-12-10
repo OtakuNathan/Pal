@@ -79,12 +79,16 @@ def test_selected_role_llm_uses_captured_configuration_without_orm(native_module
         patch.setattr(RuntimeSettingRepository, "get", forbidden)
         patch.setattr(data.endpoint_repository, "list_enabled", forbidden)
         patch.setattr(data.settings_repository, "get", forbidden)
+        from pal.llm.repository import RuntimeSettingSnapshot
+        patch.setattr(RuntimeSettingSnapshot, "__post_init__", forbidden)
         runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=role_db.db_path.parent,
             run_id="private-fixture", llm_repository=data.endpoint_repository, settings=data.settings_repository,
-            config=RuntimeConfig.defaults(), role_model_capture=capture, max_output_tokens_override=400)
+            config=RuntimeConfig.defaults(), role_model_capture=capture, native_role_model=data, max_output_tokens_override=400)
         try:
             assert runtime.endpoint_resolver.endpoints[0].max_output_tokens == 400
+            from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
             local = runtime.settings_repository
+            assert isinstance(local, NativeRoleSettingsSnapshot)
             assert local.get_active_llm_endpoint_id() == endpoint.endpoint_id
             assert local.get_think_level(endpoint.endpoint_id) == "off"
             local.set_think_level(endpoint.endpoint_id, "local")
@@ -156,3 +160,86 @@ def test_role_capture_has_one_sqlite_snapshot_under_concurrent_configuration_edi
         stop.set()
         thread.join(10)
     assert not thread.is_alive() and not errors
+
+
+def test_role_local_settings_native_transactions_refresh_and_thread_custody(native_module, role_db):
+    from threading import Thread
+    from pal.llm.native_settings import NativeSettingsError, SettingsCode
+    from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
+
+    source = RuntimeSettingRepository()
+    endpoint = fixture_endpoint(LLMEndpointRepository(), "local")
+    source.set_active_llm_endpoint_id(endpoint.endpoint_id)
+    source.set_think_level(endpoint.endpoint_id, "off")
+    source.set("extra", "host")
+    data = NativeRoleModelData(native_module, role_db.db_path)
+    capture = data.capture()
+    local = data.local_settings(capture)
+    assert isinstance(local, NativeRoleSettingsSnapshot)
+    try:
+        assert local.get_active_llm_endpoint_id() == endpoint.endpoint_id
+        assert local.get_think_level(endpoint.endpoint_id) == "off"
+        assert local.get("extra") == "host"
+        source.set("extra", "changed")
+        assert local.get("extra") == "host"
+        with local.selection_transaction():
+            local.set("extra", "outer")
+            errors = []
+            def other_thread():
+                try:
+                    local.set("extra", "unexpected")
+                except NativeSettingsError as error:
+                    errors.append(error.status)
+            worker = Thread(target=other_thread)
+            worker.start()
+            worker.join(5)
+            assert not worker.is_alive() and errors == [SettingsCode.BUSY]
+            with pytest.raises(RuntimeError, match="fixture abort"):
+                with local.selection_transaction():
+                    local.set("extra", "inner")
+                    local.set("new", "temporary")
+                    raise RuntimeError("fixture abort")
+            assert local.get("extra") == "outer" and local.get("new") is None
+            with local.selection_transaction():
+                local.set("extra", "committed")
+            assert local.get("extra") == "committed"
+        assert local.get("extra") == "committed"
+        assert source.get("extra") == "changed"
+        with pytest.raises(RuntimeError, match="outer abort"):
+            with local.selection_transaction():
+                local.set("extra", "discard")
+                raise RuntimeError("outer abort")
+        assert local.get("extra") == "committed"
+        patch = local.patch_snapshot(("extra", "new"), (("extra", "private"), ("new", "new value")))
+        assert patch.previous == (("extra", "committed"), ("new", None))
+        assert patch.current == (("extra", "private"), ("new", "new value"))
+        assert local.delete("new") and not local.delete("new")
+        assert local.get("new") is None and source.get("new") is None
+        local.set_think_level(endpoint.endpoint_id, "local")
+        local.refresh()
+        assert local.get_think_level(endpoint.endpoint_id) == "off"
+        assert local.get("extra") == "changed"
+    finally:
+        local.close()
+    with pytest.raises(NativeSettingsError) as refused:
+        local.get("extra")
+    assert refused.value.status is SettingsCode.UNAVAILABLE
+    other = NativeRoleModelData(native_module, role_db.db_path)
+    with pytest.raises(ValueError, match="different owner"):
+        other.local_settings(capture)
+
+
+def test_native_role_settings_rejects_stale_raw_transaction_ticket(native_module, role_db):
+    owner = native_module.RoleSettings(1, str(role_db.db_path))
+    try:
+        assert owner.status()[0] == 0
+        assert owner.apply((0, 0, "", None, (("active_llm_endpoint_id", None),)))[0] == 0
+        outer = owner.apply((5, 0, "", None, ()))[3]
+        inner = owner.apply((5, outer, "", None, ()))[3]
+        assert outer and inner and outer != inner
+        assert owner.apply((6, outer, "", None, ()))[0] == 4
+        assert owner.apply((6, inner, "", None, ()))[0] == 0
+        assert owner.apply((7, outer, "", None, ()))[0] == 0
+        assert owner.apply((6, inner, "", None, ()))[0] == 4
+    finally:
+        owner.close()

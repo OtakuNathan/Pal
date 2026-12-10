@@ -5,7 +5,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from pal.artifact import ArtifactManager, ArtifactRepository, register_with_core as register_artifact_with_core
 from pal.core.contracts import CoreRuntimeState
 from pal.core.main_context import MainContext
@@ -29,6 +29,7 @@ from pal.bunshin.llm_transport import ManagerProxyTransport
 from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
 from pal.bunshin.native_role_model_data import NativeRoleModelData, RoleModelCapture
+from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
 from pal.bunshin.web_broker import BunshinBrokerWebClient
 from pal.plugins.l3 import register_with_core as register_l3_with_core
 from pal.web_fetch import BrowserServiceManager, WebFetchService, register_with_core as register_web_fetch_with_core
@@ -135,7 +136,8 @@ def _build_role_runtime(runtime_root, *, run_id, llm_authority, memory_workflow_
     )
     llm_runtime = build_role_llm(llm_authority=llm_authority, runtime_root=runtime_root, run_id=run_id,
                                  llm_repository=llm_repository, settings=settings, config=config,
-                                 max_output_tokens_override=max_output_tokens_override, role_model_capture=role_model_capture)
+                                 max_output_tokens_override=max_output_tokens_override, role_model_capture=role_model_capture,
+                                 native_role_model=native_role_model)
     if llm_runtime is not None:
         cleanup.callback(llm_runtime.close)
     register_execution_with_core(context)
@@ -219,32 +221,55 @@ async def _bunshin_noop_failure_handler(*args: Any, **kwargs: Any) -> _BunshinFa
     return _BunshinFailureResult(user_feedback="bunshin turn failed before a normal reply could be produced")
 
 
+class _NativeRoleLLMRuntime(LLMRuntime):
+    """Retain the existing LLM facade while joining its native local owner."""
+
+    def close(self) -> None:
+        super().close()
+        # This subclass is constructed only with the exact local owner.
+        cast(NativeRoleSettingsSnapshot, self.settings_repository).close()
+
+
 def build_role_llm(
     *, llm_authority: Literal["manager_proxy", "host", "none"], runtime_root: Path, run_id: str,
     llm_repository: LLMEndpointRepository | NativeLLMEndpointRepository, settings: RuntimeSettingRepository, config: RuntimeConfig,
     max_output_tokens_override: int | None = None,
     role_model_capture: RoleModelCapture | None = None,
+    native_role_model: NativeRoleModelData | None = None,
 ) -> LLMRuntime | None:
     if llm_authority == "manager_proxy":
         endpoint_resolver = BunshinEndpointResolver(
             repository=llm_repository, max_output_tokens_override=max_output_tokens_override,
             initial_capture=role_model_capture.endpoints if role_model_capture is not None else None,
         )
-        local_settings = RuntimeSettingSnapshot(
-            settings,
-            endpoint_ids=tuple(
-                endpoint.endpoint_id for endpoint in endpoint_resolver.endpoints
-            ),
-            initial_values=role_model_capture.settings if role_model_capture is not None else None,
-        )
-        llm_runtime = LLMRuntime(
-            endpoint_resolver=endpoint_resolver,
-            settings_repository=local_settings,  # type: ignore[arg-type]
-            endpoint_invoker=(ManagerSemanticInvoker(Path(runtime_root), run_id)
-                if os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1" else
-                ShapeEndpointInvoker(transport=ManagerProxyTransport(runtime_root=Path(runtime_root), run_id=run_id))),
-            config=config,
-        )
+        if (native_role_model is None) != (role_model_capture is None):
+            raise RuntimeError("native role settings require their exact captured model data")
+        if native_role_model is None:
+            local_settings = RuntimeSettingSnapshot(
+                settings,
+                endpoint_ids=tuple(endpoint.endpoint_id for endpoint in endpoint_resolver.endpoints),
+            )
+            llm_runtime = LLMRuntime(
+                endpoint_resolver=endpoint_resolver,
+                settings_repository=local_settings,  # type: ignore[arg-type]
+                endpoint_invoker=(ManagerSemanticInvoker(Path(runtime_root), run_id)
+                    if os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1" else
+                    ShapeEndpointInvoker(transport=ManagerProxyTransport(runtime_root=Path(runtime_root), run_id=run_id))),
+                config=config,
+            )
+        else:
+            assert role_model_capture is not None
+            selected_settings = native_role_model.local_settings(role_model_capture)
+            try:
+                llm_runtime = _NativeRoleLLMRuntime(
+                    endpoint_resolver=endpoint_resolver,
+                    settings_repository=selected_settings,  # type: ignore[arg-type]
+                    endpoint_invoker=ManagerSemanticInvoker(Path(runtime_root), run_id),
+                    config=config,
+                )
+            except BaseException:
+                selected_settings.close()
+                raise
     elif llm_authority == "host":
         llm_runtime = LLMRuntime(
             endpoint_resolver=BunshinEndpointResolver(

@@ -84,6 +84,22 @@ public:
     if(auto* failure = std::get_if<settings::Reply>(&opened)) return catalog_failure(*failure);
     return endpoints::read_catalog(std::get<sqlite::Database>(opened).get(), {enabled_only});
   }
+  settings::SnapshotReceipt snapshot(std::vector<std::string> keys) const {
+    if(!ready_) return {ready_};
+    auto opened = open();
+    if(auto* failure = std::get_if<settings::Reply>(&opened)) return {*failure};
+    auto& db = std::get<sqlite::Database>(opened);
+    if(auto code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return {settings::detail::sqlite_failure(code)};
+    settings::SnapshotReceipt result;
+    result.current.reserve(keys.size());
+    for(auto& key : keys) {
+      auto value = settings::read_persisted_key(db.get(), key);
+      if(!value) return {std::move(value)};
+      result.current.push_back({std::move(key), std::move(value.value)});
+    }
+    if(auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK) return {settings::detail::sqlite_failure(code)};
+    return result;
+  }
   settings::Reply setting(std::string key) const {
     if(!ready_) return ready_;
     auto opened = open();

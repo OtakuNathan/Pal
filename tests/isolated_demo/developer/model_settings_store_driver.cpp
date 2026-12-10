@@ -1,4 +1,8 @@
-#include "role_model_read.hpp"
+#include "role_settings.hpp"
+#ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
+#include "../detail/fixed_storage_lane.hpp"
+#include <thread>
+#endif
 #include <unistd.h>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Settings store must compile without exceptions
@@ -111,6 +115,44 @@ int main() {
     return 47;
   if(role_data.catalog(false).rows.size() != 2 || role_data.setting("think_level:openai-a").value != "off" || role_data.setting("missing-role-fixture").value)
     return 48;
+  namespace local = pal::native_v1::model::role_settings;
+  using Op = local::Operation;
+  local::Owner settings;
+  if(!settings.configure(filename).ok()) return 49;
+  if(!settings.apply({Op::initialize, 0, "", {}, captured.settings.current}).status.ok()) return 50;
+  if(settings.apply({Op::get, 0, "think_level:openai-a"}).value != "off") return 51;
+  auto outer = settings.apply({Op::begin});
+  if(!outer.status.ok() || !outer.ticket) return 52;
+  if(settings.apply({Op::set, 0, "think_level:openai-a", std::string("wrong")}).status.code != Code::busy) return 53;
+  if(!settings.apply({Op::set, outer.ticket, "think_level:openai-a", std::string("outer")}).status.ok()) return 54;
+  auto inner = settings.apply({Op::begin, outer.ticket});
+  if(!inner.status.ok() || inner.ticket == outer.ticket) return 55;
+  if(settings.apply({Op::commit, outer.ticket}).status.code != Code::stale) return 56;
+  if(!settings.apply({Op::set, inner.ticket, "think_level:openai-a", std::string("inner")}).status.ok()) return 57;
+  if(!settings.apply({Op::rollback, inner.ticket}).status.ok() || settings.apply({Op::get, outer.ticket, "think_level:openai-a"}).value != "outer") return 58;
+  if(!settings.apply({Op::commit, outer.ticket}).status.ok() || settings.apply({Op::get, 0, "think_level:openai-a"}).value != "outer" ||
+     role_data.setting("think_level:openai-a").value != "off")
+    return 59;
+  if(!settings.apply({Op::refresh}).status.ok() || settings.apply({Op::get, 0, "think_level:openai-a"}).value != "off") return 60;
+  if(!settings.apply({Op::erase, 0, "think_level:openai-a"}).existed || settings.apply({Op::get, 0, "think_level:openai-a"}).value ||
+     role_data.setting("think_level:openai-a").value != "off")
+    return 61;
+#ifdef PAL_NATIVE_ROLE_SETTINGS_LANE
+  {
+    using Lane = pal::native_v1::detail::FixedStorageLane<local::Owner, local::Command, local::Reply, local::Status, local::Code>;
+    Lane lane(filename);
+    if(!lane.status().ok() || !lane.apply({Op::initialize, 0, "", {}, captured.settings.current}).status.ok()) return 62;
+    auto tx = lane.apply({Op::begin});
+    if(!tx.status.ok() || !tx.ticket) return 63;
+    auto refused = Code::ok;
+    std::thread outsider([&] { refused = lane.apply({Op::set, 0, "private", std::string("outside")}).status.code; });
+    outsider.join();
+    if(refused != Code::busy || !lane.apply({Op::rollback, tx.ticket}).status.ok()) return 64;
+    if(!lane.apply({Op::set, 0, "private", std::string("local")}).status.ok() || lane.apply({Op::get, 0, "private"}).value != "local" ||
+       role_data.setting("private").value)
+      return 65;
+  } // the FF lane joins its owner before this private database is closed
+#endif
   auto enabled = store.catalog({true});
   if(!enabled || enabled.rows.size() != 1 || enabled.rows[0].endpoint_id != "openai-a" || enabled.rows[0].context_window ||
      enabled.rows[0].max_output_tokens != 1000)

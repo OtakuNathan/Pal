@@ -54,8 +54,12 @@ endpoint specs, applies its existing per-role output budget override and
 initializes its local settings snapshot from that receipt. An empty catalogue
 is a real observation, not a trigger for a second read. Explicit later
 catalogue refresh and unmemoized settings reads use the native read-only
-owner. The existing role-local settings mutations remain local; this owner
-does not initiate model requests, read credentials or change host settings.
+owner. The selected role also owns its local settings in a separate FF
+storage lane. Initialization uses the exact immutable capture; subsequent
+reads, changes, nested transaction tickets and coherent refresh are
+Native operations. No transaction writes the host database. The role's
+existing LLM facade joins this owner at close. Neither owner initiates
+model requests or reads credentials.
 
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher

@@ -17236,3 +17236,45 @@ This is actual selected role Model data ownership, not retirement of the
 remaining Python LLMRuntime or an independent Bunshin execution graph.
 The original production source gate still refuses 18 construction/effect
 sites. No activation, push or real provider traffic.
+
+### Selected role local Model settings use one joined Native FF owner
+
+The selected role binds a version-1 local settings owner to its exact
+immutable catalogue/settings capture. The C++ owner stores role-local
+settings, memoizes a read-through value or null, admits private changes,
+and refreshes the original fixed selection/effort keys in one read-only
+SQLite transaction. No host settings write or provider authority is
+exposed. Calls cross the existing FF/Lease fixed-storage lane and its
+typed Portal contract; no shared Python settings dictionary remains on
+this selected path. The existing language facade keeps only a context
+ticket, not the settings data. An explicit portable role retains its
+original RuntimeSettingSnapshot.
+
+Native nested transactions retain staged maps in the owner. Begin pins
+an exact monotonically issued ticket, inner commit publishes into its
+parent only, rollback drops the candidate, and an unrelated root call
+or stale ticket refuses. The existing selected LLM facade joins the
+native settings lane when it closes; failed construction also closes
+the lane. A captured configuration belongs to the exact reader that
+produced it. This is a local storage owner and not a new LLM invocation
+or tool execution path.
+
+The generated RoleSettingsPhase relation and bounded nested-ticket
+safety model passed pinned Jacquard/TLC conformance, both positive cases,
+and both expected counterexamples (wrong outer receipt and premature
+nested publication). 36 focused Native Model/role/Artifact regressions
+passed; they verify the actual selected LLM facade without the portable
+settings constructor, nested rollback/commit, competing caller refusal,
+read-through memoization, unchanged host setting, coherent refresh,
+stale ticket and close. Three portable role budget tests, 22
+architecture checks, mypy (143 files), and formal inventory passed.
+The final full Portal image and actual exception-disabled direct
+Model settings test with the FF lane passed; standalone Memcheck reports
+zero errors, zero definite/indirect/possible loss (200 reachable bytes).
+The role-local lane adds a lifecycle owner; no end-to-end speed/RSS
+claim is made. Evidence:
+build/native-resident-cutover-direct/role-settings-evidence/.
+
+The selected role still uses the existing Python LLMRuntime facade and
+the full source acceptance gate is not cleared. No deployment, provider
+network call or push.

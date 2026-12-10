@@ -1,12 +1,15 @@
 """Bound read-only role model configuration; no model transport or credentials."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from collections.abc import Mapping
+from types import MappingProxyType
 import json
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory
+from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, NativeEndpointCatalogError, NativeLLMEndpointRepository, _JSON_COLUMNS
@@ -104,7 +107,8 @@ class NativeRoleSettingsRepository(RuntimeSettingRepository):
 @dataclass(frozen=True)
 class RoleModelCapture:
     endpoints: tuple[LLMEndpointSpec, ...]
-    settings: dict[str, str | None]
+    settings: Mapping[str, str | None]
+    source: object = field(compare=False, repr=False)
 
 
 class NativeRoleModelData:
@@ -112,6 +116,8 @@ class NativeRoleModelData:
         native = cast(_Module, module)
         factory = bind_native_factory(lambda: ((native.ROLE_MODEL_READ_ENABLED,), native.RoleModelRead),
                                       (1,), "native role model configuration contract unavailable")
+        self._settings_factory = bind_role_settings(module)
+        self._database_path = database_path
         self._reader = factory(1, str(database_path))
         _setting(self._reader.status())
         self.endpoint_repository = NativeRoleEndpointRepository(self._reader)
@@ -124,4 +130,9 @@ class NativeRoleModelData:
         expected = (ACTIVE_LLM_ENDPOINT_SETTING_KEY, *(_think_level_setting_key(item.endpoint_id) for item in endpoints))
         if previous or tuple(key for key, _ in current) != expected:
             raise RuntimeError("native role model capture receipt mismatch")
-        return RoleModelCapture(endpoints, dict(current))
+        return RoleModelCapture(endpoints, MappingProxyType(dict(current)), self)
+
+    def local_settings(self, capture: RoleModelCapture) -> NativeRoleSettingsSnapshot:
+        if capture.source is not self:
+            raise ValueError("role settings capture belongs to a different owner")
+        return NativeRoleSettingsSnapshot(self._settings_factory, self._database_path, capture.settings)
