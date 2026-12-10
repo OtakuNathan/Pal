@@ -118,3 +118,21 @@ def test_bound_policy_command_is_bound_to_detached_overlay_bytes(native_module, 
         assert second is not first
     finally:
         host.close()
+
+
+def test_bound_cold_policy_reuses_route_identity(native_module, monkeypatch):
+    host = NativeModelHost(native_module)
+    binding = _binding()
+    try:
+        first = native_binding_policy(host, binding, {}, observe_cold=True)
+        assert first.cold is not None
+        def forbidden(*args, **kwargs):
+            pytest.fail("warm cold-policy observation recomputed route identity")
+        with monkeypatch.context() as patch:
+            patch.setattr(host, "route_identity", forbidden)
+            assert native_binding_policy(host, binding, {}, observe_cold=True) is first
+        changed = native_binding_policy(host, binding, {}, observe_cold=True, default_recovery_attempts=4)
+        assert changed is not first
+        assert changed.cold is not None
+    finally:
+        host.close()

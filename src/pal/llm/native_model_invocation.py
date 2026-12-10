@@ -1116,82 +1116,50 @@ def invoke_native_anthropic_keepalive(
 
 
 def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *,
-                         key: str, key_access: dict[str,str] | None, account: str | None,
-                         anthropic_policy: NativeAnthropicPolicy | None) -> EndpointConfiguration:
-    """Cold data-only mount; provider wire flags are declared by the model image."""
-    from pal.llm.cache_policy import binding_affinity,binding_marker,binding_economic
+                         key: str, anthropic_policy: NativeAnthropicPolicy | None) -> EndpointConfiguration:
+    """A selected image owns its static mount; only detached replay/scope facts vary."""
+    from pal.llm.cache_policy import binding_economic
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
-    spec=bound.spec
-    policy=native_binding_policy(host,bound,request.metadata,
+    spec = bound.spec
+    policy = native_binding_policy(host, bound, request.metadata,
         minimum=anthropic_policy.minimum if anthropic_policy else 1024,
-        threshold=anthropic_policy.threshold if anthropic_policy else 1024)
-    economic=binding_economic(policy)
-    marker=binding_marker(policy,bound.context.wire_shape)
-    if anthropic_policy is not None and economic != anthropic_policy:
+        threshold=anthropic_policy.threshold if anthropic_policy else 1024, observe_cold=True)
+    if policy.cold is None or policy.replay_assembly is None:
+        raise _unsupported("native endpoint omitted its cold mount plan")
+    if anthropic_policy is not None and binding_economic(policy) != anthropic_policy:
         raise _unsupported("native endpoint policy changed before mount")
-    affinity=binding_affinity(policy)
-    options=thaw_json(policy.wire_options)
-    if key_access is not None:
-        options["api_key_access"]=key_access
-    options["vision"]=bool(spec.supports_vision)
-    if account is not None:
-        options.update(access_account=account,generation_transport="websocket",
-            continuation_mode=spec.capabilities_blob.get("continuation_mode","auto"))
-    if bound.context.wire_shape is not WireShape.GEMINI_INTERACTIONS:
-        options["cache_affinity"]={"kind":affinity.kind.value,"profile":affinity.profile}
-    if economic is not None:
-        options["anthropic_cache_policy"]=economic.wire()
-        options["anthropic_cache_binding"]=economic.generation
-        if anthropic_keepalive_supported(host,bound):
-            options["anthropic_keepalive"]=True
-    if marker is not None:
-        options["cache_marker_policy"]={"mode":marker.mode,"gateway":marker.gateway,"lookup_limit":marker.lookup_limit}
-        if marker.mode=="explicit" and marker_keepalive_supported(host,bound):
-            options["response_keepalive"]=True
-        if marker.mode=="explicit" and not marker.gateway and policy.route.compact == "openai_responses":
-            compact_scope=str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
-            options["compact_cache_marker_policy"]={"lookup_limit":marker.lookup_limit,"profile":marker.affinity.profile,"empty_scope":compact_scope}
-    if "effort_updates" in options:
-        options.update(native_origin=host.route_identity(spec),thinking_levels=spec.thinking_levels_blob)
-    bindings=request.metadata.get(REPLAY_BINDINGS_KEY,())
-    if not isinstance(bindings,(list,tuple)):
+    bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+    if not isinstance(bindings, (list, tuple)):
         raise _unsupported("replay binding policy")
-    exact=[]
+    exact = []
     for item in bindings:
-        if not isinstance(item,(list,tuple)) or len(item)!=3 or not all(isinstance(field,str) and field.strip() for field in item):
+        if not isinstance(item, (list, tuple)) or len(item) != 3 or not all(isinstance(field, str) and field.strip() for field in item):
             raise _unsupported("replay binding policy")
-        exact.append(tuple(item))
-    target=(spec.wire_shape,spec.endpoint_id,spec.model_id)
-    compatible=sorted({identity for identity in exact if identity[0]==spec.wire_shape and identity!=target})
-    if compatible:
-        options["replay_bindings"]=compatible
-        aliases=spec.capabilities_blob.get("replay_endpoint_aliases",{})
-        origin=host.route_identity(spec)
-        accepted=sorted({identity[1] for identity in compatible if identity[2]==spec.model_id and aliases.get(identity[1])==origin})
-        if accepted:
-            options["replay_aliases"]=accepted
-    if policy.route.counter is not None:
-        options["count_input"] = True
-    if policy.route.compact == "openai_responses":
-        options["compact"] = True
-    image=spec.native_model
-    if image is not None and image.options:
-        options["assembly_options"]=thaw_json(image.options)
-    identity=("native-model-binding",json.dumps(options,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(",",":")))
-    cached=host.cached_endpoint_plan(spec.endpoint_id,bound.lineage_generation,key,tuple(exact),identity)
+        exact.append(tuple(str(field) for field in item))
+    aliases = tuple(spec.capabilities_blob.get("replay_endpoint_aliases", {}).items())
+    compact_scope = (str(request.metadata.get("prompt_cache_scope_id") or "pal:resident")
+                     if policy.cold.compact_scope and not request.logical_scope_id else "pal:resident")
+    allow_anthropic = host.supports_anthropic_keepalive_host and host.supports_anthropic_compact_claim
+    allow_response = host.supports_retained_marker_keepalive and host.secret_store_configured
+    identity = ("native-model-binding", policy.replay_assembly.base_url, policy.cold.mount_options, compact_scope, str(allow_anthropic), str(allow_response))
+    cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, tuple(exact), identity)
     if cached is not None:
         return cached
-    scope=hashlib.sha256(b"\0".join(value.encode() for value in (spec.endpoint_id,spec.base_url,key))).hexdigest()
-    config=NativeEndpointConfig(spec.endpoint_id,spec.model_id,spec.base_url.rstrip("/") if account is not None else spec.base_url,
-        spec.wire_shape,scope,(),options=options,model_assembly=_native_model_assembly(bound) or "default_assembly",
-        common_strategy=image.common_strategy if image is not None else "common_strategies")
-    return host.remember_endpoint_plan(config,bound.lineage_generation,key,tuple(exact),identity)
+    wire = host.compile_mount_options((policy.cold.mount_options, (spec.wire_shape, spec.endpoint_id, spec.model_id),
+        host.route_identity(spec), tuple(exact), aliases, compact_scope, allow_anthropic, allow_response))
+    scope = hashlib.sha256(b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))).hexdigest()
+    image = spec.native_model
+    config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, policy.replay_assembly.base_url,
+        spec.wire_shape, scope, (), model_assembly=_native_model_assembly(bound) or "default_assembly",
+        common_strategy=image.common_strategy if image is not None else "common_strategies", options_wire=wire)
+    return host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact), identity)
 
 
 def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False,
                    anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
     spec = bound.spec
     account = native_subscription_account(bound)
+    strict = isinstance(bound.codec, NativeCodecFence)
     native_key = account is None and spec.auth_kind == "api_key_ref" and host.supports_api_key_access and host.secret_store_configured
     key_access: dict[str, str] | None = None
     if account is not None:
@@ -1207,18 +1175,21 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         reference = str(spec.credential_ref or "").strip()
         if not reference:
             raise LLMCredentialUnavailableError("native endpoint has no credential reference")
-        service, separator, account_name = reference.partition(":")
-        service = service.strip()
-        if not separator or not service:
-            service, account_name = reference, "api-key"
-        header, prefix = _AUTH[bound.context.wire_shape]
-        key_access = {"environment": reference, "service": service, "account": account_name.strip() or "api-key",
-                      "header": header, "prefix": prefix}
+        if not strict:
+            service, separator, account_name = reference.partition(":")
+            service = service.strip()
+            if not separator or not service:
+                service, account_name = reference, "api-key"
+            header, prefix = _AUTH[bound.context.wire_shape]
+            key_access = {"environment": reference, "service": service, "account": account_name.strip() or "api-key",
+                          "header": header, "prefix": prefix}
         key = f"api-key-ref:{host.credential_generation}:{reference}"
+    elif strict:
+        raise _unsupported("native endpoint access binding")
     else:
         key = bound.auth.resolve()
-    if isinstance(bound.codec,NativeCodecFence):
-        return _bound_native_config(host,bound,request,key=key,key_access=key_access,account=account,anthropic_policy=anthropic_policy)
+    if strict:
+        return _bound_native_config(host, bound, request, key=key, anthropic_policy=anthropic_policy)
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
     from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context

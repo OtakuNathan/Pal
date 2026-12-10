@@ -1995,3 +1995,25 @@ authority. The explicit local stub fixture retains its legacy projection.
 The Host SO 166 layout and facts contract 2 require matching artifacts;
 model-image ABI is unchanged. The selected outer Python composition
 remains a separate integration obligation.
+
+### Bound mount options (Portal binding receipt 4 / mount options contract 1)
+
+The selected strict binding consumes the actual cold mount options declared
+by its model assembly. Model-specific static options (cache, effort, access
+descriptor and image options) no longer have a second Python constructor.
+The facade retains its existing access admission and connection identity
+boundaries; it does not resolve credentials or build shape-specific access
+headers for a strict mount. `mount_options.hpp` compiles only detached scope
+and replay inputs, intersects already-declared optional carrier flags with
+host capabilities, and uses the same replay option binder as the independent
+catalogue. Invalid input or a conflicting preauthored replay declaration
+returns an explicit refusal instead of silently replacing it.
+
+The Portal receipt carries the opaque serialized cold options and the typed
+presence of the compact marker policy. Native returns serialized options
+directly to the mount contract; a competing options dictionary is rejected.
+Warm exact policy commands reuse the retained sealed spec and cold inputs;
+unchanged plans reuse the existing mount pin without recompilation. This
+does not alter provider wire protocol, model image ABI, Host SO 166 or
+generated state topology. Portable legacy fixtures retain their separate
+configuration path. The selected outer Python composition remains unfinished.

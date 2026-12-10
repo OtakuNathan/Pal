@@ -103,12 +103,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindi
       auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
       Py_DECREF(replay);
       replay = history_py_detail::checked(
-          Py_BuildValue("(NNN(OOOOOOOO)(OOOOO)i(OKK))", converter<std::string>::to(ctx, std::move(cold.base_url)),
+          Py_BuildValue("(NNN(OOOOOOOO)(OOOOO)i(OKK)NO)", converter<std::string>::to(ctx, std::move(cold.base_url)),
                         converter<std::string>::to(ctx, std::move(cold.access_profile)), converter<std::string>::to(ctx, std::move(cold.replay_family)),
                         b(h.vision), b(h.scoped), b(h.effort), b(h.unbound_reasoning), b(h.private_recovery), b(h.root_instructions), b(h.manual_budget),
                         b(h.reasoning_context), b(cold.instructions[0]), b(cold.instructions[1]), b(cold.instructions[2]), b(cold.instructions[3]),
                         b(cold.instructions[4]), cold.reasoning_context ? static_cast<int>(*cold.reasoning_context) + 1 : 0, b(cold.recovery_enabled),
-                        n(cold.recovery_upper), n(cold.recovery_attempts)));
+                        n(cold.recovery_upper), n(cold.recovery_attempts), converter<std::string>::to(ctx, cold.mount_options.dump()),
+                        b(cold.mount_options.contains("compact_cache_marker_policy"))));
     }
     return history_py_detail::checked(Py_BuildValue("(NNNNN)", converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
                                                     allowed.release(), append.release(), converter<std::string>::to(ctx, std::move(value.diagnostic)), replay));

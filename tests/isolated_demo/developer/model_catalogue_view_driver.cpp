@@ -1,4 +1,5 @@
 #include "endpoint_configuration_service.hpp"
+#include "mount_options.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error "Catalogue view must compile without exceptions"
 #endif
@@ -11,6 +12,25 @@ m::HostEndpointFacts endpoint(std::string id, std::string shape, std::string mod
   return result;
 }
 int main() {
+  std::string origin(64, 'a');
+  m::mount_options::Input mount{true,
+                                R"({"vision":true,"response_keepalive":true,"compact_cache_marker_policy":{"empty_scope":"pal:resident"}})",
+                                origin,
+                                "detached",
+                                {"shape", "endpoint", "model"},
+                                {{"shape", "endpoint", "model"}, {"shape", "old", "model"}},
+                                {{"old", origin}}};
+  auto compiled_mount = m::mount_options::compile(mount);
+  if(compiled_mount.code != m::mount_options::Code::ok) return 129;
+  auto mount_value = ir::parse_json(compiled_mount.options);
+  if(!std::holds_alternative<ir::Json>(mount_value)) return 130;
+  auto& mount_options = std::get<ir::Json>(mount_value);
+  if(mount_options.contains("response_keepalive") || mount_options["compact_cache_marker_policy"]["empty_scope"] != "detached" ||
+     mount_options["replay_aliases"] != ir::Json::array({"old"}))
+    return 131;
+  mount.cold_options = R"({"replay_bindings":[["shape","foreign","model"]]})";
+  if(m::mount_options::compile(mount).code != m::mount_options::Code::replay_conflict) return 132;
+
   auto capture = m::reminder::Capture{{{1, 1, "endpoint", "digest"}, "binding", {"provider", "model", "shape", "url", "auth", "http"}}, "epoch", 51, 10.};
   auto local = m::reminder::prepared(capture, {});
   if(local.estimate != 51 || !local.source.lifetime.requested_ttls.empty()) return 108;

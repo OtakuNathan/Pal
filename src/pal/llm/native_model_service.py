@@ -677,6 +677,7 @@ class NativeEndpointConfig:
     direct: bool = False
     model_assembly: str = "default_assembly"
     common_strategy: str = "common_strategies"
+    options_wire: str | None = field(default=None, repr=False)
 
 
 MountPinValue = NewType("MountPinValue", object)
@@ -1252,9 +1253,9 @@ BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
-ColdBindingPolicyValue = tuple[str, str, str, HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]]
+ColdBindingPolicyValue = tuple[str, str, str, HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int], str, bool]
 TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str, ColdBindingPolicyValue | None]
-BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool, ColdBindingValue | None]
+BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool, tuple[bool, int] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1281,6 +1282,8 @@ class NativeColdBindingPolicy:
     instructions: tuple[bool, bool, bool, bool, bool]
     reasoning_context: int
     recovery: tuple[bool, int, int]
+    mount_options: str
+    compact_scope: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1331,6 +1334,8 @@ _SelectedCatalogueCommand = tuple[
           HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]],
 ]
 _SelectedCatalogueCompiler = Callable[[_SelectedCatalogueCommand], tuple[int, CatalogEndpointFacts | None]]
+_MountOptionsCommand = tuple[str, tuple[str, str, str], str, ReplayBindings, tuple[tuple[str, str], ...], str, bool, bool]
+_MountOptionsCompiler = Callable[[_MountOptionsCommand], tuple[int, str]]
 SelectedCatalogueRow = tuple[Literal["native-cold.v1"], _SelectedCatalogueCommand]
 CatalogueCandidateRow = SelectedCatalogueRow | CatalogEndpointFacts
 CatalogueCandidateUpdate = tuple[int, tuple[CatalogueCandidateRow, ...]]
@@ -1589,6 +1594,8 @@ class NativeModelModule(Protocol):
     MODEL_ROUTE_ORIGIN_ENABLED: int
     MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED: int
     MODEL_CATALOGUE_FACTS_ENABLED: int
+    MODEL_MOUNT_OPTIONS_ENABLED: int
+    def compile_model_mount_options(self, value: _MountOptionsCommand) -> tuple[int, str]: ...
     def compile_model_catalogue_facts(self, value: _SelectedCatalogueCommand) -> tuple[int, CatalogEndpointFacts | None]: ...
     MODEL_TYPED_BINDING_POLICY_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
@@ -1688,6 +1695,7 @@ class NativeModelDataContract:
     typed_binding_policy: bool
     replay_catalogue: NativeReplayCatalogueCompiler | None
     catalogue_facts: _SelectedCatalogueCompiler | None
+    mount_options: _MountOptionsCompiler | None
 
     @classmethod
     def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
@@ -1721,11 +1729,14 @@ class NativeModelDataContract:
                    catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
                    catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
                    route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None,
-                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 3, "typed_binding_policy"),
+                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 4, "typed_binding_policy"),
                    replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None,
                    catalogue_facts=bind_native_factory(lambda: ((native.MODEL_CATALOGUE_FACTS_ENABLED,), native.compile_model_catalogue_facts),
                                                        (2,), "native model catalogue facts unavailable")
-                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 2, "catalogue_facts") else None)
+                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 2, "catalogue_facts") else None,
+                   mount_options=bind_native_factory(lambda: ((native.MODEL_MOUNT_OPTIONS_ENABLED,), native.compile_model_mount_options),
+                                                      (1,), "native model mount options unavailable")
+                   if declared(lambda: native.MODEL_MOUNT_OPTIONS_ENABLED, 1, "mount_options") else None)
 
     @staticmethod
     def _callable(read: Callable[[], object]) -> bool:
@@ -1785,6 +1796,9 @@ class NativeModelHost:
         if contract.catalogue_facts is None:
             raise RuntimeError("native model catalogue facts unavailable")
         self._catalogue_facts = contract.catalogue_facts
+        if contract.mount_options is None:
+            raise RuntimeError("native model mount options unavailable")
+        self._mount_options = contract.mount_options
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -2164,9 +2178,12 @@ class NativeModelHost:
         return image
 
     def _encode_mount_config(self, config: NativeEndpointConfig) -> MountValue:
+        if config.options_wire is not None and config.options:
+            raise LLMTransportError("native endpoint configuration has competing mount option sources")
+        options = config.options_wire if config.options_wire is not None else json.dumps(dict(config.options), allow_nan=False, separators=(",", ":"))
         return (
             str(self._image(config.shape)), config.endpoint_id, config.model_id, config.base_url,
-            config.shape, config.connection_scope, json.dumps(dict(config.options), allow_nan=False, separators=(",", ":")),
+            config.shape, config.connection_scope, options,
             config.ca_bundle, config.headers, config.direct, str(self._image(config.model_assembly)), str(self._image(config.common_strategy)),
         )
 
@@ -2794,12 +2811,15 @@ class NativeModelHost:
         # warm lookup. An overlay is compared by canonical bytes, never by
         # its mutable Python identity.
         overlay = self._policy_json(selection) if selection is not None else None
-        cold: ColdBindingValue | None = (self.route_identity(spec), spec.thinking_levels_blob, spec.supports_vision,
-                                         self.secret_store_configured, default_recovery_attempts) if observe_cold and strict_endpoint else None
-        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint, cold)
+        cold_scope = (self.secret_store_configured, default_recovery_attempts) if observe_cold and strict_endpoint else None
+        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint, cold_scope)
         existing = self._bound_binding_commands.get(lookup)
         if existing is not None and existing.spec is spec:
             return self._binding_policy_for_command(existing.command)
+        # The retained sealed spec fixes all other cold inputs. Resolve the
+        # route identity only on a miss, not for every warm observation.
+        cold: ColdBindingValue | None = (self.route_identity(spec), spec.thinking_levels_blob,
+                                         spec.supports_vision, *cold_scope) if cold_scope is not None else None
         capabilities = spec.request_capabilities
         if overlay is not None:
             # Use the same detached overlay that formed the key. A live
@@ -2842,7 +2862,7 @@ class NativeModelHost:
         # An image without a cold replay descriptor declares no family.
         # Retain exact assembly identity only, never infer peer permission.
         replay_facts = ReplayAssemblyFacts(key[0], *(replay[:3] if replay is not None else ("", "", "")))
-        cold = None if replay is None else NativeColdBindingPolicy(NativeHistoryAdmission(*replay[3]), replay[4], replay[5], replay[6])
+        cold = None if replay is None else NativeColdBindingPolicy(NativeHistoryAdmission(*replay[3]), replay[4], replay[5], replay[6], replay[7], replay[8])
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
                                     marker, economic, freeze_json_mapping(wire),
                                     NativeRoutePolicy(WireShape(counter) if counter else None, compact,
@@ -2852,6 +2872,12 @@ class NativeModelHost:
             self._binding_policies.clear()
         self._binding_policies[key] = value
         return value
+
+    def compile_mount_options(self, command: _MountOptionsCommand) -> str:
+        code, wire = self._mount_options(command)
+        if code != 0 or not wire:
+            raise LLMTransportError("native mount replay policy conflict" if code == 2 else "native mount options refused")
+        return wire
 
     def cache_lifetime(self, assembly: str, *, provider: str, model: str, shape: str, url: str, auth: str,
                        transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool) -> NativeCacheLifetime:

@@ -18086,3 +18086,33 @@ change, deployment or push. The actual source/binary admission audit
 still refuses 18 legacy construction/effect sites. No claim of full
 standalone production equivalence. Evidence:
 build/native-resident-cutover-direct/model-catalogue-direct-publication-evidence/.
+
+### Selected SO mount option ownership
+
+The strict selected model binding now consumes the actual SO cold option
+declaration, rather than reconstructing cache, effort, access descriptors,
+affinity, compact and assembly options from the detached policy in Python.
+The common native mount compiler applies the detached replay and compact
+scope facts using the independent catalogue replay binder and intersects
+declared optional carriers with existing host capabilities. Conflicting
+replay declarations and dual option sources refuse explicitly. Existing
+access admission, credential generation and connection identity are retained;
+no new access mechanism or execution authority is introduced.
+
+Portal binding receipt 4 and mount option contract 1 are mandatory. Warm
+cold-policy observations reuse the retained sealed command without recomputing
+route identity; identical mount plans reuse their pin. The opaque native
+option bytes are passed directly to the mount boundary. Host SO 166,
+model-image ABI and Jacquard topology are unchanged.
+
+Matching Portal rebuilt. 614 focused model/role/selection regressions and
+171 portable provider-shape/cache/access fixture regressions passed, using
+local synthetic responses. Exception-disabled catalogue driver CTest
+passed; Memcheck zero errors and zero definite, indirect or possible loss
+(200 reachable bytes). Domain mypy (144 files) and formal inventory passed.
+22 architecture tests passed; the dynamic-access audit fails on existing
+unreviewed entries, and the complete inventory is identical to the prior
+HEAD when the two modified Python sources are substituted from that commit.
+The source/binary admission audit still refuses 18 legacy sites. No full
+CI, production activation or push. Evidence:
+build/native-resident-cutover-direct/model-mount-options-evidence/.

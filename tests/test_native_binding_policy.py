@@ -531,3 +531,78 @@ def test_native_catalogue_facts_codec_preserves_exact_presentation_and_rejects_b
         assert native_module.compile_model_catalogue_facts((*command[:3], "[]", *command[4:])) == (1, None)
     finally:
         runtime.close()
+
+
+def test_strict_mount_consumes_selected_so_options_and_reuses_pin(native_module, monkeypatch, tmp_path):
+    import json
+    from dataclasses import replace
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import LLMRequestIR, GenerationPolicyIR
+    from pal.llm.native_model_invocation import NativeProjectionBridge, _native_config
+    from pal.llm.runtime import LLMRuntime, EndpointResolver
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import Settings, endpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("strict cold mount re-entered portable policy or credentials")
+
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    spec = endpoint("mount", "gpt-6.2-sol", capabilities_blob={"prompt_cache": {"mode": "explicit"}})
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_required=True, native_model_auto=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("mount"), endpoint_invoker=invoker)
+    try:
+        for name in ("binding_marker", "binding_affinity"):
+            monkeypatch.setattr(f"pal.llm.cache_policy.{name}", forbidden)
+        for name in ("anthropic_keepalive_supported", "marker_keepalive_supported"):
+            monkeypatch.setattr(f"pal.llm.native_model_invocation.{name}", forbidden)
+        captured = []
+        prepare = host.prepare_endpoint_plan
+        def observe(config):
+            captured.append(config)
+            return prepare(config)
+        monkeypatch.setattr(host, "prepare_endpoint_plan", observe)
+        bound = invoker._binding(spec)
+        request = LLMRequestIR((), (), GenerationPolicyIR(128), logical_scope_id="one")
+        first = _native_config(host, bound, request)
+        assert _native_config(host, bound, replace(request, logical_scope_id="two")) is first
+        assert _native_config(host, bound, request, auxiliary=True) is first
+        assert len(captured) == 1
+        config = captured[0]
+        assert not config.options and config.options_wire is not None
+        options = json.loads(config.options_wire)
+        cold = runtime.model_adapters["mount"].native_policy.cold
+        assert options == json.loads(cold.mount_options)
+        assert options["api_key_access"]["environment"] == spec.credential_ref
+        assert options["api_key_access"]["header"] == "Authorization"
+        assert options["cache_marker_policy"]["mode"] == "explicit"
+        assert options["response_keepalive"]
+        with pytest.raises(LLMTransportError, match="competing mount option sources"):
+            host.prepare_endpoint_plan(replace(config, options={"vision": True}))
+        if cold.compact_scope:
+            detached = replace(request, logical_scope_id="", metadata={"prompt_cache_scope_id": "detached"})
+            assert _native_config(host, bound, detached) is not first
+            assert json.loads(captured[-1].options_wire)["compact_cache_marker_policy"]["empty_scope"] == "detached"
+    finally:
+        runtime.close()
+
+
+def test_native_mount_overlay_rejects_conflicting_replay_and_preserves_cold_flags(native_module):
+    import json
+    origin = "a" * 64
+    target = ("shape", "endpoint", "model")
+    peer = ("shape", "old", "model")
+    base = json.dumps({"vision": True, "response_keepalive": True,
+                       "compact_cache_marker_policy": {"empty_scope": "pal:resident"}})
+    command = (base, target, origin, (target, peer), (("old", origin),), "detached", False, False)
+    code, wire = native_module.compile_model_mount_options(command)
+    assert code == 0
+    assert json.loads(wire) == {"vision": True, "compact_cache_marker_policy": {"empty_scope": "detached"},
+                                "replay_bindings": [list(peer)], "replay_aliases": ["old"]}
+    malformed = json.dumps({"compact_cache_marker_policy": {"empty_scope": 1}})
+    assert native_module.compile_model_mount_options((malformed, *command[1:])) == (1, "")
+    conflict = json.dumps({"replay_bindings": [["shape", "foreign", "model"]]})
+    assert native_module.compile_model_mount_options((conflict, *command[1:])) == (2, "")
+    assert native_module.compile_model_mount_options(("bad",)) == (1, "")
