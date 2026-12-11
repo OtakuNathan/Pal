@@ -706,6 +706,107 @@ std::string tool_lower_ascii(std::string_view input) {
   for(unsigned char ch : input) out.push_back(static_cast<char>(std::tolower(ch)));
   return out;
 }
+// The facet publishes the rank manifest as JSON arrays in the same positional
+// shape the Portal converter reads from the legacy Python tuple.
+using RankWords = execution::search::Words;
+std::variant<RankWords, std::string> parse_rank_words(ir::Json const& value) {
+  if(!value.is_array()) return std::string("search rank word list must be an array");
+  RankWords words;
+  words.reserve(value.size());
+  for(auto const& item : value) {
+    if(!item.is_string()) return std::string("search rank word must be a string");
+    words.push_back(item.get<std::string>());
+  }
+  return words;
+}
+bool parse_rank_words_into(ir::Json const& value, RankWords& target, std::string& error) {
+  auto words = parse_rank_words(value);
+  if(auto* err = std::get_if<std::string>(&words)) {
+    error = std::move(*err);
+    return false;
+  }
+  target = std::move(std::get<RankWords>(words));
+  return true;
+}
+std::variant<execution::search::Policy, std::string> parse_rank_policy(ir::Json const& value) {
+  if(!value.is_array() || value.size() != 8) return std::string("search rank policy must be an array of 8 fields");
+  RankWords fields[7];
+  for(std::size_t i = 0; i < 7; ++i) {
+    std::string error;
+    if(!parse_rank_words_into(value[i], fields[i], error)) return error;
+  }
+  execution::search::Policy policy{std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]),
+                                   std::move(fields[4]), std::move(fields[5]), std::move(fields[6]), {}};
+  if(!value[7].is_array()) return std::string("search rank fuzzy groups must be an array");
+  for(auto const& group : value[7]) {
+    RankWords words;
+    std::string error;
+    if(!parse_rank_words_into(group, words, error)) return error;
+    policy.fuzzy_groups.push_back(std::move(words));
+  }
+  return policy;
+}
+std::variant<execution::search::Record, std::string> parse_rank_record(ir::Json const& value) {
+  if(!value.is_array() || value.size() != 14) return std::string("search rank record must be an array of 14 fields");
+  std::string labels[3];
+  for(std::size_t i = 0; i < 3; ++i) {
+    if(!value[i].is_string()) return std::string("search rank record label must be a string");
+    labels[i] = value[i].get<std::string>();
+  }
+  RankWords fields[9];
+  for(std::size_t i = 0; i < 9; ++i) {
+    std::string error;
+    if(!parse_rank_words_into(value[i + 3], fields[i], error)) return error;
+  }
+  execution::search::Record record{std::move(labels[0]),
+                                   std::move(labels[1]),
+                                   std::move(labels[2]),
+                                   std::move(fields[0]),
+                                   std::move(fields[1]),
+                                   std::move(fields[2]),
+                                   std::move(fields[3]),
+                                   std::move(fields[4]),
+                                   std::move(fields[5]),
+                                   std::move(fields[6]),
+                                   std::move(fields[7]),
+                                   std::move(fields[8]),
+                                   {},
+                                   {}};
+  if(!value[12].is_array() || !value[13].is_array()) return std::string("search rank rules and intents must be arrays");
+  for(auto const& rule : value[12]) {
+    if(!rule.is_array() || rule.size() != 3) return std::string("search rank rule must be an array of 3 word lists");
+    execution::search::Rule parsed;
+    RankWords* targets[3] = {&parsed.requires_any, &parsed.terms, &parsed.domain_terms};
+    for(std::size_t i = 0; i < 3; ++i) {
+      std::string error;
+      if(!parse_rank_words_into(rule[i], *targets[i], error)) return error;
+    }
+    record.rules.push_back(std::move(parsed));
+  }
+  for(auto const& intent : value[13]) {
+    if(!intent.is_array() || intent.size() != 2) return std::string("search rank intent must be an array of 2 word lists");
+    execution::search::Intent parsed;
+    std::string error;
+    if(!parse_rank_words_into(intent[0], parsed.words, error) || !parse_rank_words_into(intent[1], parsed.leading, error)) return error;
+    record.intents.push_back(std::move(parsed));
+  }
+  return record;
+}
+std::variant<execution::search::Manifest, std::string> parse_search_rank(ir::Json const& value) {
+  if(!value.is_array() || value.size() != 3) return std::string("search rank manifest must be [generation, policy, records]");
+  if(!value[0].is_number_unsigned() || !value[0].get<std::uint64_t>()) return std::string("search rank generation must be a positive integer");
+  auto policy = parse_rank_policy(value[1]);
+  if(auto* err = std::get_if<std::string>(&policy)) return std::move(*err);
+  if(!value[2].is_array()) return std::string("search rank records must be an array");
+  execution::search::Manifest manifest{value[0].get<std::uint64_t>(), std::move(std::get<execution::search::Policy>(policy)), {}};
+  manifest.records.reserve(value[2].size());
+  for(auto const& row : value[2]) {
+    auto record = parse_rank_record(row);
+    if(auto* err = std::get_if<std::string>(&record)) return std::move(*err);
+    manifest.records.push_back(std::move(std::get<execution::search::Record>(record)));
+  }
+  return manifest;
+}
 std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::string const& raw) {
   auto doc = ir::Json::parse(raw, nullptr, false);
   if(doc.is_discarded()) return std::string("invalid tool facet manifest JSON");
@@ -760,6 +861,13 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     ir::Json contract_doc = {{"alias", alias}, {"canonical", canonical}, {"description", desc}, {"input_schema", schema}};
     manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, "", "", "python", std::move(tags), search_doc.dump(),
                                      provider_visible ? signature : std::string{}, contract_doc.dump()});
+  }
+  if(doc.contains("search_rank")) {
+    auto rank = parse_search_rank(doc["search_rank"]);
+    if(auto* err = std::get_if<std::string>(&rank)) return std::move(*err);
+    auto parsed = std::get<execution::search::Manifest>(std::move(rank));
+    if(parsed.generation != manifest.generation) return std::string("search rank generation does not match the facet generation");
+    manifest.search_rank = std::move(parsed);
   }
   return manifest;
 }

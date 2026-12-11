@@ -759,6 +759,131 @@ void test_all_four_shapes_active_tool_roundtrip(std::string const& lib_dir) {
     std::filesystem::remove_all(dir, ec);
   }
 }
+
+// English-intent ranking through the legacy search rank manifest.
+class RankedFacet final : public b::ToolFacet {
+  // 0: no rank facts, 1: every tool ranked, 2: one tool left without a record.
+  const int mode_;
+
+public:
+  explicit RankedFacet(int mode) : mode_(mode) {}
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+    b::ToolFacetManifest m;
+    m.generation = 1;
+    m.dispatch.generation = 1;
+    m.catalog.generation = 1;
+    m.catalog.domains = "[]";
+    auto add = [&](char const* alias, char const* canonical, char const* domain, char const* description, bool direct) {
+      if(direct) m.provider_tools.push_back({alias, description, {{"type", "object"}}});
+      m.surface.rows.push_back({alias, std::string("sig-") + alias, direct ? alias : ""});
+      m.dispatch.bindings.push_back({canonical, std::string(ex::singleton), m.dispatch.bindings.size() + 1});
+      m.dispatch.aliases.push_back({alias, canonical, direct ? ex::Mode::direct : ex::Mode::indirect, direct, m.dispatch.aliases.size() + 1});
+      m.catalog.rows.push_back({alias,
+                                alias,
+                                domain,
+                                "",
+                                "",
+                                "python",
+                                {},
+                                std::string(R"({"alias":")") + alias + "\"}",
+                                direct ? std::string("sig-") + alias : std::string{},
+                                std::string(R"({"alias":")") + alias + "\"}"});
+    };
+    add("facet_math", "plugin:math.multiply", "math", "Multiplies two numbers", true);
+    add("facet_weather", "plugin:weather.report", "weather", "Reports the weather forecast", false);
+    if(mode_ == 0) return m;
+    auto words = [](std::initializer_list<char const*> items) {
+      ex::search::Words out;
+      for(auto* item : items) out.push_back(item);
+      return out;
+    };
+    ex::search::Manifest rank{1, {{}, {}, {}, {}, {}, words({"math", "weather"}), words({"never", "not", "without"}), {}}, {}};
+    rank.records.push_back({"facet_math",
+                            "facet_math",
+                            "math",
+                            words({"facet", "math"}),
+                            words({"facet"}),
+                            words({"multiply", "numbers", "product"}),
+                            words({"multiply", "numbers", "product"}),
+                            {},
+                            words({"multiply"}),
+                            words({"multiplies"}),
+                            words({"multiply", "numbers"}),
+                            {},
+                            {},
+                            {}});
+    if(mode_ == 1)
+      rank.records.push_back({"facet_weather",
+                              "facet_weather",
+                              "weather",
+                              words({"facet", "weather"}),
+                              words({"facet"}),
+                              words({"weather", "forecast", "rain"}),
+                              words({"weather", "forecast", "rain"}),
+                              {},
+                              words({"forecast"}),
+                              words({"reports"}),
+                              words({"forecast", "weather"}),
+                              {},
+                              {},
+                              {}});
+    m.search_rank = std::move(rank);
+    return m;
+  }
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override { return {}; }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string) noexcept override { return true; }
+  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
+};
+
+void test_facet_search_rank() {
+  {
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<RankedFacet>(1);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    unsigned index = 0;
+    auto search = [&](char const* query, ir::Json& out) {
+      check(host->submit_call({"rank", "rank-" + std::to_string(index), "search_tools", ir::Json{{"query", query}}, index++, {0, 1, 0}, true},
+                              [&](b::ToolCallOutcome result) {
+                                auto value = take<b::ToolCallResult>(std::move(result));
+                                // A native builtin result carries no delivery custody.
+                                check(!value.commit_delivery && !value.acknowledge);
+                                auto parsed = ir::parse_json(value.result.value.content);
+                                check(std::holds_alternative<ir::Json>(parsed));
+                                out = std::get<ir::Json>(std::move(parsed));
+                              }) == n::Enqueue::queued);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(!out.is_null());
+    };
+    ir::Json hit, other, miss;
+    // A two-word intent finds the tool although neither word is in its alias.
+    search("multiply numbers", hit);
+    check(hit["count"] == 1 && hit["tools"][0]["alias"] == "facet_math" && hit["tools"][0]["score"].is_number_unsigned());
+    check(hit["total_count"] == 1 && hit["omitted_weaker_count"] == 0);
+    search("weather forecast", other);
+    check(other["count"] == 1 && other["tools"][0]["alias"] == "facet_weather");
+    search("zebra unrelated", miss);
+    check(miss["count"] == 0 && miss["tools"].empty());
+    check(miss["guidance"] == "No tools matched. Search in English with the tool vocabulary: its purpose, objects or search terms; or pass a domain.");
+    bool joined = false;
+    host->quiesce([&] { joined = true; });
+    check(joined);
+    host.reset();
+    check(uv_loop_close(&loop) == 0);
+  }
+  {
+    // Rank facts are all or nothing: a facet tool without a record refuses the host.
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<RankedFacet>(2);
+    auto created = b::NativeToolExecutionHost::create(&loop, std::move(options));
+    auto* err = std::get_if<b::ToolHostError>(&created);
+    check(err != nullptr && err->code == b::ToolHostCode::invalid_manifest && err->diagnostic.find("facet_weather") != std::string::npos);
+    check(uv_loop_close(&loop) == 0);
+  }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -768,6 +893,7 @@ int main(int argc, char** argv) {
   test_async_facet_worker_delivery_and_truncation(lib_dir);
   test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
-  std::cout << "native tool execution host passed (4/4 incl. 4 shapes + snapshot spill)\n";
+  test_facet_search_rank();
+  std::cout << "native tool execution host passed (5/5 incl. 4 shapes + snapshot spill + facet search rank)\n";
   return 0;
 }

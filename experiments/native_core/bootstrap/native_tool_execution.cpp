@@ -12,6 +12,7 @@
 #include <semaphore>
 #include <lease/lease.hpp>
 #include <executor/uv_executor.h>
+#include <pal_native/utf8_whitespace.hpp>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -36,13 +37,56 @@ std::string trim_whitespace(std::string_view input) {
   return std::string(input.substr(first, last - first));
 }
 
+// Mirrors Python tool_search_terms for ASCII text: lowercase runs of letters
+// and digits, split on every other character. A CJK run is one opaque token,
+// the declared difference from legacy jieba segmentation.
+execution::search::Words intent_terms(std::string const& text) {
+  execution::search::Words terms;
+  std::string current;
+  bool cjk = false;
+  auto flush = [&] {
+    if(current.empty()) return;
+    if(std::find(terms.begin(), terms.end(), current) == terms.end()) terms.push_back(current);
+    current.clear();
+  };
+  std::size_t position = 0;
+  while(position < text.size()) {
+    auto const lead = static_cast<unsigned char>(text[position]);
+    if(lead < 0x80) {
+      auto const lower = static_cast<unsigned char>(lead >= 'A' && lead <= 'Z' ? lead + ('a' - 'A') : lead);
+      bool const alnum = (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9');
+      if(cjk || !alnum) flush();
+      cjk = false;
+      if(alnum) current.push_back(static_cast<char>(lower));
+      ++position;
+      continue;
+    }
+    auto const begin = position;
+    auto const scalar = utf8::consume_scalar(text, position);
+    if(scalar < 0x4E00 || scalar > 0x9FFF) {
+      flush();
+      cjk = false;
+      continue;
+    }
+    if(!cjk) flush();
+    cjk = true;
+    current.append(text, begin, position - begin);
+  }
+  flush();
+  return terms;
+}
+
+// Tool search expresses intent in English: the searcher is the model itself.
+constexpr char search_miss_guidance[] = "No tools matched. Search in English with the tool vocabulary: its purpose, objects or search terms; or pass a domain.";
+
 ir::ToolDefinition builtin_search_tools_def() {
   ir::ToolDefinition def;
   def.name = "search_tools";
-  def.description = "Search available indirect tools by query, domain, or tags.";
+  def.description =
+      "Search available indirect tools by query, domain, or tags. Write the query in English with the tool vocabulary (purpose, objects, search terms).";
   def.input_schema = {{"type", "object"},
                       {"properties",
-                       {{"query", {{"type", "string"}, {"description", "Keyword or tool alias query"}}},
+                       {{"query", {{"type", "string"}, {"description", "English keyword or tool alias query"}}},
                         {"domain", {{"type", "string"}, {"description", "Optional domain filter"}}},
                         {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
                         {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
@@ -296,6 +340,8 @@ struct NativeToolExecutionHost::Impl {
   std::optional<execution::FrozenSurface> surface_;
   std::optional<execution::DispatchIndex> dispatch_;
   std::optional<execution::DiscoveryCatalog> catalog_;
+  std::optional<execution::search::Index> rank_;
+  execution::search::Words ranked_;
   ir::ToolBatch frozen_tools_{};
   std::unordered_map<std::string, NativeToolHandler> native_handlers_; // alias -> handler
   std::size_t direct_count_ = 0;
@@ -370,21 +416,30 @@ struct NativeToolExecutionHost::Impl {
   ToolCallOutcome handle_search_tools(ToolCallRequest const& req) const {
     if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
     execution::CatalogQuery query;
+    std::string raw_query;
     std::size_t limit = 10;
+    bool explicit_limit = false;
     if(req.arguments.is_object()) {
       if(req.arguments.contains("domain") && req.arguments["domain"].is_string()) query.domain = req.arguments["domain"].get<std::string>();
-      if(req.arguments.contains("query") && req.arguments["query"].is_string()) query.lower_query = to_lower_ascii(req.arguments["query"].get<std::string>());
+      if(req.arguments.contains("query") && req.arguments["query"].is_string()) {
+        raw_query = req.arguments["query"].get<std::string>();
+        query.lower_query = to_lower_ascii(raw_query);
+      }
       if(req.arguments.contains("tags") && req.arguments["tags"].is_array()) {
         for(auto const& item : req.arguments["tags"])
           if(item.is_string()) query.tags.push_back(item.get<std::string>());
       }
       if(req.arguments.contains("limit") && req.arguments["limit"].is_number_integer()) {
         auto raw = req.arguments["limit"].get<std::int64_t>();
-        if(raw >= 1 && raw <= 50) limit = static_cast<std::size_t>(raw);
+        if(raw >= 1 && raw <= 50) {
+          limit = static_cast<std::size_t>(raw);
+          explicit_limit = true;
+        }
       }
     }
     auto selected = catalog_->select(query);
     if(selected.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "discovery catalog selection failed");
+    if(rank_) return handle_ranked_search(req, raw_query, query, selected, limit, explicit_limit);
 
     struct ScoredRow {
       int score;
@@ -418,7 +473,64 @@ struct NativeToolExecutionHost::Impl {
     for(auto& item : matches) tools_arr.push_back(std::move(item.payload));
     ir::Json domains_arr = ir::Json::array();
     for(auto const& d : selected.domains) domains_arr.push_back(d);
-    return make_ok_result(req, {{"ok", true}, {"count", tools_arr.size()}, {"tools", std::move(tools_arr)}, {"domains", std::move(domains_arr)}});
+    bool const missed = tools_arr.empty();
+    ir::Json result = {{"ok", true}, {"count", tools_arr.size()}, {"tools", std::move(tools_arr)}, {"domains", std::move(domains_arr)}};
+    if(missed) result["guidance"] = search_miss_guidance;
+    return make_ok_result(req, std::move(result));
+  }
+
+  // Legacy semantic rank over the facet's search records. The catalog's
+  // selection is the visibility set; only tools with a rank record are ranked.
+  ToolCallOutcome handle_ranked_search(ToolCallRequest const& req, std::string const& raw_query, execution::CatalogQuery const& query,
+                                       execution::CatalogSelection const& selected, std::size_t limit, bool explicit_limit) const {
+    execution::search::Words visible;
+    for(auto const& alias : selected.selected)
+      if(std::binary_search(ranked_.begin(), ranked_.end(), alias)) visible.push_back(alias);
+    execution::search::normalize(visible);
+    auto plan =
+        rank_->keywords(execution::search::Query{raw_query, query.lower_query, query.domain, intent_terms(query.domain), intent_terms(raw_query), visible});
+    if(plan.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "search rank rejected the query");
+    struct Candidate {
+      unsigned tier;
+      ir::Json payload;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(plan.rows.size());
+    for(auto const& row : plan.rows) {
+      auto raw_search = catalog_->payload(row.alias, static_cast<int>(execution::CatalogView::search));
+      if(raw_search.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "ranked tool is missing from the discovery catalog");
+      auto parsed = ir::parse_json(raw_search.value);
+      ir::Json entry = std::holds_alternative<ir::Json>(parsed) ? std::get<ir::Json>(std::move(parsed)) : ir::Json{{"alias", row.alias}};
+      entry["score"] = row.score;
+      if(row.show_evidence) {
+        entry["matched_terms"] = row.matched;
+        entry["unmatched_terms"] = row.unmatched;
+      }
+      candidates.push_back({row.tier, std::move(entry)});
+    }
+    auto const total = candidates.size();
+    // As in the legacy runtime, a precise match is not padded with weaker
+    // neighbours unless the caller asked for a limit.
+    if(!explicit_limit && !candidates.empty() && candidates.front().tier >= 3) {
+      auto const tier = candidates.front().tier;
+      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [tier](auto const& item) { return item.tier != tier; }), candidates.end());
+    }
+    if(candidates.size() > limit) candidates.resize(limit);
+    ir::Json tools_arr = ir::Json::array();
+    for(auto& item : candidates) tools_arr.push_back(std::move(item.payload));
+    ir::Json domains_arr = ir::Json::array();
+    for(auto const& d : selected.domains) domains_arr.push_back(d);
+    ir::Json suggestions = ir::Json::array();
+    for(auto const& row : plan.suggestions) suggestions.push_back(row.alias);
+    ir::Json result = {{"ok", true},
+                       {"count", tools_arr.size()},
+                       {"tools", std::move(tools_arr)},
+                       {"domains", std::move(domains_arr)},
+                       {"total_count", total},
+                       {"omitted_weaker_count", total - candidates.size()},
+                       {"suggestions", std::move(suggestions)}};
+    if(candidates.empty()) result["guidance"] = search_miss_guidance;
+    return make_ok_result(req, std::move(result));
   }
 
   ToolCallOutcome handle_man_tool(ToolCallRequest const& req) const {
@@ -704,6 +816,25 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     merged.dispatch.generation = 1;
     merged.catalog.generation = 1;
     merged.catalog.domains = "[]";
+  }
+  if(merged.search_rank) {
+    // With rank facts on the wire they are the only search authority: every
+    // facet tool needs a record and every record a facet tool.
+    auto const tool_exists = [&merged](std::string const& alias) {
+      return std::any_of(merged.dispatch.aliases.begin(), merged.dispatch.aliases.end(), [&](auto const& entry) { return entry.alias == alias; });
+    };
+    for(auto const& entry : merged.dispatch.aliases) {
+      bool ranked = false;
+      for(auto const& record : merged.search_rank->records) ranked = ranked || record.alias == entry.alias;
+      if(!ranked) return ToolHostError{ToolHostCode::invalid_manifest, "tool has no search rank record: " + entry.alias};
+    }
+    for(auto const& record : merged.search_rank->records) {
+      if(!tool_exists(record.alias)) return ToolHostError{ToolHostCode::invalid_manifest, "search rank record for an unknown tool: " + record.alias};
+      impl->ranked_.push_back(record.alias);
+    }
+    execution::search::normalize(impl->ranked_);
+    impl->rank_.emplace(std::move(*merged.search_rank));
+    if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
   }
 
   // Merge pure-native C++ tool registrations deterministically.

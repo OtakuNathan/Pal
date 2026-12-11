@@ -19164,3 +19164,51 @@ Remaining second half, all C++: decode `search_rank` in
 `tool_search_terms` (whitespace and identifier rules, a CJK run as one
 opaque token), and make `handle_search_tools` rank through
 `execution::search::Index` when a manifest is present.
+
+### Native search ranks facet tools with the legacy manifest
+
+Wiring, second half, all C++. `parse_tool_facet_manifest` decodes the
+facet's `search_rank` into `execution::search::Manifest` in the positional
+shape the Portal converter reads from the legacy tuple, and refuses a
+generation that differs from the facet's. With rank facts present they are
+the only search authority: `NativeToolExecutionHost::create` refuses the
+host when a facet tool has no record or a record names an unknown tool.
+`handle_search_tools` then ranks through `execution::search::Index` over the
+catalog's visibility selection and keeps the legacy rules: rows sorted by
+score, a precise match (top tier 3 or higher) is not padded with weaker
+neighbours unless a limit was requested, and the reply carries `score`,
+`total_count`, `omitted_weaker_count` and `suggestions`. A catalog without
+rank facts keeps the existing substring selection.
+
+The query tokenizer mirrors `tool_search_terms` for ASCII text: lowercase
+runs of letters and digits, split on every other character, so
+`read_result_snapshot` and `checklist progress` tokenize as the legacy
+caller does. A CJK run is one opaque token, the declared difference from
+jieba. `search_tools` now states the English-query contract in its
+description, and a zero-hit reply carries that guidance in both modes.
+
+Verification (evidence in build/native-resident-cutover-direct/facet-search-rank-evidence/):
+
+- Native CTest 131/131; focused native_dialogue_tool_loop_test 6/6 and
+  native_tool_execution_test 5/5. The new driver case ranks a two-word
+  intent to a tool whose alias contains neither word, isolates a second
+  tool by its intent, answers a miss with the guidance, and refuses a host
+  whose facet tool lacks a record.
+- pal-native active-tool pytest 5/5 in 2.87s, no skips. On the real
+  checklist surface `checklist progress` now returns `read_checklist` alone
+  (count 1, total 2, one weaker row omitted) where it returned zero;
+  `checklist` still returns all four tools. The record-less fixture provider
+  keeps its substring result.
+- Unsuppressed Memcheck: native_tool_execution_driver 0 errors, 0 loss,
+  896 bytes still reachable in 4 blocks; native_dialogue_tool_loop_driver
+  0 errors, 0 loss, 656 bytes in 4 blocks; --track-fds=yes leaves only the
+  three standard descriptors.
+- Edited C++ files are compact-format clean; the only warning located in
+  them is the pre-existing one at python_human_queue.cpp:237. Formal-model
+  inventory unchanged; no transition topology changed and no fresh TLC
+  claim is made. The source gate still reports the same 17 sites.
+
+Not established: the rank's own Python-to-native conformance cases stay
+skipped here (opt-in Portal native extension not built), no CJK query was
+exercised end to end, and malformed `search_rank` JSON is type-checked by
+the decoder without a dedicated test.
