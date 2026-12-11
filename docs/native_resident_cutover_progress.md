@@ -20023,3 +20023,70 @@ Found on the way:
 Not done: the harness composition for a real role (which directories the
 sandbox binds, the environment that names the entry) and a forced stop
 through the sandbox. The test composes them by hand from the product's base.
+
+### Portal regression pass 7, on the extension with the socket-file transport
+
+The full private build (`build/native-resident-cutover-full`,
+`PAL_NATIVE_BUILD_LIVE=ON`) was rebuilt from this tree (355 steps, CMake
+re-run first; its `_pal_native_resident` is dated 12:58), and the Portal
+fixtures were run over it: 188 files, 3995 passed, 9 skipped, every file rc=0,
+in 1207 s (`build/native-resident-cutover-direct/portal-fixture-regression-evidence/pass7/`).
+The five over pass 6 are the socket-file cases of `test_native_http_port.py`.
+The 9 skips are the pass's designed ones, unchanged.
+
+The same build's CTest: 130 of 135. The five that fail are
+`native_live_owner_bridge`, `native_live_compaction_policy`,
+`native_live_review_store`, `native_live_control` and `native_live_core_host`.
+They run this tree's tests against the pinned legacy Python source
+(`~/.local/share/pal-native-trial/4f34d238…`), which has no
+`pal.core.native_module_roster`, `pal.memory.native_review_store`,
+`pal.channel.native_hub` and the like, and whose `NativeControlRoutes` still
+requires `CONTROL_ROUTES_ENABLED == 1` where the extension has said 2 since
+`bcd9d943` (12-08). None of that is in this change (`live/` and `control/`
+untouched). Those five were last recorded passing against an earlier pin; the
+pin has to be revisited or the tests run against the current source. A named
+blocker, not a pass.
+
+### What the harness switch still needs decided
+
+The pieces are in place on both sides: the bridge (submit, frames to events,
+cancel by `/interrupt`, close by `/quit`), the entry (token, byte relay, a
+loopback or a socket file), and the resident's transport over that file. What
+remains before the Manager can launch `pal-native` for a role is composition,
+and four of its points are Nathan's to settle. The facts, as read:
+
+1. **A role root's path has to be short.** A socket address holds 107 bytes.
+   The resident binds `<root>/data/control/config.sock` when it starts, so a
+   root past 82 bytes cannot start at all, and the entry's `<root>/model-entry.sock`
+   asks for 89 or less. Today's attempt directories,
+   `<runtime root>/…/invocations/<invocation id>/attempts/fence-<token>`,
+   are far past that. A role root wants its own short base (for example
+   `<runtime root>/roles/<short id>`, or `$XDG_RUNTIME_DIR`), and a decision on
+   whether it persists past the attempt: the role's history and checkpoint
+   live there, and nothing exports them yet.
+2. **What a role root holds, and from where.** After `init-storage` it has the
+   endpoint, settings, persona and preference tables, the plugin bundle and
+   the channel configuration. A role needs: its endpoint row (the Manager's,
+   re-addressed to the entry), the active-endpoint setting, a channel row,
+   `config.toml`, the tool providers it mounts, the `native_model`
+   declaration, and the skills it can search. With the Bunshin RPC kept out of
+   `pal-native` and the providers reading their own tables, the only mechanism
+   inside today's constraints is a copy of the shared rows at role-root build
+   time. Which rows are shared, and whether a role writes any of them back, is
+   open; today a role's writes stay private and leave as events.
+3. **The entry's upstream credential.** The Manager's endpoint choice for the
+   run (`preferred_endpoint_id`, else the active endpoint) and its key. The
+   key can be resolved on the Manager side by the portable path's own
+   resolver (`LLMCredentialResolver` over `EncryptedFileSecretStore`,
+   `<runtime root>/secrets.json`), which reads provider keys in the Manager's
+   Python process as the portable proxy does. Keeping the key native instead
+   would need a credential-aware relay on the native side, a new Portal
+   surface. Recommended: the existing resolver, said out loud.
+4. **What the invocation becomes.** Today the pack's instruction is the first
+   user message and the resident's own system instructions stand behind it.
+   The worker today builds a role's prompt scaffold in Python (profile,
+   contract, tool guidance). Whether a native role's scaffold is the
+   resident's, or is delivered as prompt rows in the role root, is open.
+
+Also carried: per-round telemetry and usage are still absent for a native
+role, and a forced stop through the sandbox is untested.
