@@ -13,7 +13,7 @@ logic and imports no native extension.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass
 import json
 import os
@@ -188,6 +188,40 @@ class RoleChannel:
                     if frame.get("type") in TERMINAL_FRAMES:
                         return
 
+    def interrupt(
+        self, *, inflight: Callable[[], bool], timeout_seconds: float = 30.0,
+        send: Callable[..., list[dict[str, Any]]] | None = None,
+    ) -> bool:
+        """Deliver the interrupt a person types, from a connection of its own.
+
+        The resident admits it, stops the turn at its safe boundary once the
+        provider's terminal has joined, and stays up. True when it was
+        admitted; False when there was no turn to stop: no resident to ask,
+        or none that this caller is still reading. ``send`` is the message
+        route to take, for a bridge that keeps count of its own messages.
+        """
+        deliver = self.turn if send is None else send
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                frames = deliver(INTERRUPT_TEXT, request_id=f"interrupt-{time.monotonic_ns()}", timeout_seconds=timeout_seconds)
+            except (OSError, EOFError):
+                # No resident to ask: nothing is listening, or it left mid-answer.
+                return False
+            refused = [str(frame.get("error_text") or "") for frame in frames if frame.get("type") == "error"]
+            if refused:
+                raise RuntimeError(f"the role resident refused the interrupt: {refused[0]}")
+            reply = "".join(str(frame.get("text") or "") for frame in frames if frame.get("type") == "text_delta")
+            if INTERRUPT_ADMITTED in reply:
+                return True
+            if INTERRUPT_IDLE not in reply:
+                raise RuntimeError(f"the role resident answered the interrupt with {reply.strip()!r}")
+            # A turn this caller is still reading can be a step from the resident's
+            # lane. An idle answer is final only once that turn has landed.
+            if not inflight() or time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
 
 class NativeRoleProcess:
     """One running role: start, submit one invocation, read frames, stop."""
@@ -248,40 +282,25 @@ class NativeRoleProcess:
     def control(self, message: Mapping[str, object], *, timeout_seconds: float = 30.0) -> bool:
         """Deliver one control message the way the worker owner does.
 
-        Cancel is the interrupt a person types on the same channel, from a
-        connection of its own: the resident admits it, stops the turn at its
-        safe boundary once the provider's terminal has joined, and stays up
-        for the next turn. True when it was admitted, False when there was no
-        turn to stop or no resident to ask. Nothing else has a path yet and
-        is refused by name.
+        Cancel is the interrupt a person types on the same channel: the resident
+        admits it, stops its turn at its safe boundary once the provider's
+        terminal has joined, and stays up for the next turn. True when it was
+        admitted, False when there was no turn to stop or no resident to ask.
+        Nothing else has a path yet and is refused by name.
         """
         kind = str(message.get("type") or "")
         if kind not in CANCEL_MESSAGES:
             raise RuntimeError(f"the role resident has no path for control {kind!r}")
-        deadline = time.monotonic() + timeout_seconds
-        while True:
+        process = self._process
+        if process is None or process.poll() is not None:
+            return False
+
+        def reading() -> bool:
             process = self._process
-            if process is None or process.poll() is not None:
-                return False
             with self._lock:
-                self._controls += 1
-                request_id = f"cancel-{self._controls}"
-            frames = self._turn(INTERRUPT_TEXT, request_id=request_id, timeout_seconds=timeout_seconds)
-            refused = [str(frame.get("error_text") or "") for frame in frames if frame.get("type") == "error"]
-            if refused:
-                raise RuntimeError(f"the role resident refused the interrupt: {refused[0]}")
-            reply = "".join(str(frame.get("text") or "") for frame in frames if frame.get("type") == "text_delta")
-            if INTERRUPT_ADMITTED in reply:
-                return True
-            if INTERRUPT_IDLE not in reply:
-                raise RuntimeError(f"the role resident answered the interrupt with {reply.strip()!r}")
-            # A turn this bridge is still reading can be a step from the
-            # resident's lane. An idle answer is final only once it has landed.
-            with self._lock:
-                inflight = bool(self._inflight)
-            if not inflight or time.monotonic() >= deadline:
-                return False
-            time.sleep(0.1)
+                return bool(self._inflight) and process is not None and process.poll() is None
+
+        return self._channel.interrupt(inflight=reading, timeout_seconds=timeout_seconds, send=self._turn)
 
     def close(self, *, timeout_seconds: float = 30.0) -> tuple[int, str]:
         """Stop the resident the way a person leaves a dialogue, and return its exit status with stderr.
@@ -334,12 +353,14 @@ _TURN_OVER = object()
 
 async def stream_role_events(
     channel: RoleChannel, text: str, *, request_id: str, identity: RoleIdentity, timeout_seconds: float = 7200.0,
+    complete: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """The worker events of one turn as its frames arrive, for a resident started elsewhere.
 
     The channel is read on a thread: a frame waits on the resident, not on this
     event loop. Reply text goes out as it comes; the turn's ending is
-    `role_events` over the whole turn, the one mapping there is. A consumer
+    `role_events` over the whole turn, the one mapping there is, through
+    ``complete`` when the ending needs what only its caller knows. A consumer
     that stops early leaves its reader on the connection until the resident
     closes it: a turn is stopped with the interrupt, never by walking away.
     """
@@ -357,10 +378,64 @@ async def stream_role_events(
             for event in role_events([frame], identity):
                 shown += 1
                 yield event
-    events = role_events(frames, identity)
+    events = role_events(frames, identity) if complete is None else complete(frames)
     # What was not shown as it came is the ending, in the mapping's own order; nothing shown twice.
     if sum(event["event_kind"] == "progress" for event in events) != shown:
         raise ValueError("the turn's reply was not shown as it came")
     for event in events:
         if event["event_kind"] != "progress":
             yield event
+
+
+class NativeRoleDriver:
+    """Drives one attempt of a resident the Manager owns elsewhere.
+
+    Submits the invocation, hands the turn's events out as they arrive, takes
+    the Manager's cancel to the channel as the interrupt a person types, and
+    leaves the dialogue by its own `/quit`. It holds no turn, tool or model
+    logic: the events are `role_events`, the cancel is the channel's.
+    """
+
+    def __init__(self, channel: RoleChannel, identity: RoleIdentity) -> None:
+        self._channel = channel
+        self._identity = identity
+        # The turn this driver is still reading, and the cancel it delivered during it.
+        self._reading: set[str] = set()
+        self._cancel: Mapping[str, object] | None = None
+
+    async def events(self, text: str, *, request_id: str, timeout_seconds: float = 7200.0) -> AsyncIterator[dict[str, Any]]:
+        """The worker events of one turn. One turn at a time: a cancel stops the turn in flight."""
+        if self._reading:
+            raise RuntimeError(f"the role resident already has a turn in flight: {sorted(self._reading)[0]}")
+        self._reading.add(request_id)
+        self._cancel = None
+        try:
+            async for event in stream_role_events(
+                self._channel, text, request_id=request_id, identity=self._identity, timeout_seconds=timeout_seconds,
+                complete=lambda frames: role_events(frames, self._identity, cancel=self._cancel),
+            ):
+                yield event
+        finally:
+            self._reading.discard(request_id)
+
+    async def cancel(self, message: Mapping[str, object]) -> bool:
+        """The route of the Manager's control messages: cancel, and nothing else yet."""
+        kind = str(message.get("type") or "")
+        if kind not in CANCEL_MESSAGES:
+            raise RuntimeError(f"the role resident has no path for control {kind!r}")
+        # Named before it is asked for: the turn it stops can close before the interrupt's own answer is read here.
+        previous, self._cancel = self._cancel, message
+        loop = asyncio.get_running_loop()
+        admitted = await loop.run_in_executor(None, lambda: self._channel.interrupt(inflight=lambda: bool(self._reading)))
+        if not admitted:
+            self._cancel = previous
+        return admitted
+
+    async def close(self, *, timeout_seconds: float = 30.0) -> None:
+        """Leave the dialogue the way a person does. With no channel left, the process owner's own close is what remains."""
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: self._channel.turn(QUIT_TEXT, request_id=f"quit-{time.monotonic_ns()}", timeout_seconds=timeout_seconds),
+            )
+        except (OSError, EOFError, ValueError):
+            pass

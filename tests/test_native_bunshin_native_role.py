@@ -345,12 +345,13 @@ def test_a_sandboxed_role_runs_on_a_root_the_manager_built(monkeypatch):
     assert "look up the deploy checks skill and use it" in later and "Role turn succeeded." in later and '"name":"deploy-checks"' in later
 
 
-def test_a_role_the_manager_owns_as_a_worker_is_driven_from_outside_its_sandbox(monkeypatch, tmp_path):
-    """The sandbox builder's launch line, under the process owner the Manager runs workers with."""
+def test_an_attempt_the_manager_owns_is_started_driven_cancelled_and_closed_from_outside(monkeypatch, tmp_path):
+    """One attempt, made by `NativeRoleAttempt` and run under the process owner the Manager gives every worker."""
     import asyncio
+    import threading
 
     from pal.bunshin import sandbox
-    from pal.bunshin.native_role import QUIT_TEXT, RoleChannel, stream_role_events
+    from pal.bunshin.native_role_attempt import NativeRoleAttempt
     from pal.bunshin.process_lifecycle import WorkerProcessOwner
     from pal.bunshin.workspace_resources import WorkspaceLockRegistry
     from pal.shared import BunshinInvocationPack
@@ -359,13 +360,21 @@ def test_a_role_the_manager_owns_as_a_worker_is_driven_from_outside_its_sandbox(
     monkeypatch.setenv("PAL_BUNSHIN_SANDBOX", "1")
     monkeypatch.setenv("PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT", str(tmp_path / "scratch"))
     requests: list[dict] = []
+    held = threading.Event()
 
     def handle_model(req: dict):
         requests.append(req)
-        return _text_reply(f"r{len(requests)}", "Owned, sandboxed, and answered.")
+        if len(requests) == 2:
+            # A request in flight when the cancel arrives: the provider's terminal joins only on release.
+            held.set()
+            release.wait(30)
+            return _text_reply("r2", "A reply that arrives too late.")
+        return _text_reply(f"r{len(requests)}", "First turn done." if len(requests) == 1 else "Still up after the cancel.")
 
+    release = threading.Event()
     server, url = _start_model_server(handle_model)
     manager, database = _manager_root()
+    attempt = None
     try:
         LLMEndpointRepository().upsert(
             provider="openai", model_id="coder", wire_shape="openai_completion", base_url=url, auth_kind="api_key_ref", credential_ref="FIXTURE_KEY",
@@ -373,60 +382,80 @@ def test_a_role_the_manager_owns_as_a_worker_is_driven_from_outside_its_sandbox(
         )
         RuntimeSettingRepository().set_active_llm_endpoint_id("openai-coder")
         EncryptedFileSecretStore(manager / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
-        issued = issue_role_model(manager, {})
-        root = build_role_root(manager, "inv_228d70bb62b0abcd", issued, native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3")
-        front = ModelFront(issued.upstream, socket_path=root.entry_socket)
-        front.start()
         repo = tmp_path / "repo"
         repo.mkdir()
-        pack = sandbox.with_bunshin_sandbox_metadata(manager, BunshinInvocationPack(invocation_id="inv-1", goal="g", workspace={"repo_path": str(repo)}), run_id="run-1")
-        command = role_command(_build() / "pal-native", root.path, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root.channel_socket)
-        argv, env = sandbox.build_sandboxed_runner_invocation(
-            runtime_root=manager, pack=pack, argv=list(command.argv), env={**_edge_environment(), **root.environment(front.token)},
-            role_runtime=False,
-            native_role=sandbox.NativeRoleSandbox(root=root.path, binary=_build() / "pal-native", python=Path(sys.executable), language_paths=_language_paths()),
+        # The attempt's pack, bound as the pipeline binds it: its sandbox metadata makes the launch line.
+        pack = sandbox.with_bunshin_sandbox_metadata(
+            manager, BunshinInvocationPack(invocation_id="inv-1", goal="g", workspace={"repo_path": str(repo)}, metadata={"bunshin": {"workflow_id": "wf-1"}}),
+            run_id="run-1",
         )
+        attempt = NativeRoleAttempt.start(
+            runtime_root=manager, invocation_id="inv-1", run_id="run-1", pack=pack, model=issue_role_model(manager, {}),
+            native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3", python=Path(sys.executable), language_paths=_language_paths(),
+        )
+        argv, env = list(attempt.argv), dict(attempt.env)
 
-        async def run() -> list[dict]:
+        async def run() -> tuple[str, list[dict], list[dict], list[dict], int, bytes]:
             owner = WorkerProcessOwner(
                 argv=tuple(argv), env=env, invocation_id="inv-1", run_id="run-1", workspace=None, workspace_locks=WorkspaceLockRegistry(),
                 on_started=lambda _owner: None, on_registered=lambda _owner: None, on_unregistered=lambda _owner: None, reap_timeout_seconds=20.0,
             )
             async with owner:
-                lines = owner.stdout_lines()
                 try:
-                    ready = await anext(lines)
+                    ready = await anext(owner.stdout_lines())
                 except StopAsyncIteration:
                     ready = ""
-                events = []
-                if ready:
-                    channel = RoleChannel(root.channel_socket)
-                    events = [event async for event in stream_role_events(channel, "from inside the sandbox", request_id="role-1", identity=IDENTITY)]
-                    channel.turn(QUIT_TEXT, request_id="quit-1", timeout_seconds=30.0)
+                first = [event async for event in attempt.driver.events("first turn", request_id="role-1")]
+
+                async def cancel_once_the_provider_holds_it() -> None:
+                    while not held.is_set():
+                        await asyncio.sleep(0.05)
+                    assert await attempt.driver.cancel({"type": "cancel", "reason": "the workflow was paused", "invocation_id": "inv-1"})
+                    release.set()
+
+                second: list[dict] = []
+                cancelling = asyncio.create_task(cancel_once_the_provider_holds_it())
+                async for event in attempt.driver.events("a turn to cancel", request_id="role-2"):
+                    second.append(event)
+                await cancelling
+                third = [event async for event in attempt.driver.events("still there?", request_id="role-3")]
+                await attempt.driver.close()
                 code = await owner.wait()
-            # The resident said it was ready, and left the dialogue's own way: a clean exit, nothing on stderr.
-            assert ready and json.loads(ready)["event"] == "ready" and code == 0 and not owner.stderr, (code, owner.stderr, ready)
-            return events
+            return ready, first, second, third, code, owner.stderr
 
         try:
-            events = asyncio.run(run())
+            ready, first, second, third, code, stderr = asyncio.run(run())
         finally:
-            front.close()
+            attempt.close()
+            # The entry is stopped with the attempt; the root stays for the session's next attempt.
+            kept = attempt.root.path.is_dir()
     finally:
         database.close()
         server.shutdown()
         server.server_close()
         shutil.rmtree(manager)
 
-    assert [event["event_kind"] for event in events] == ["progress", "terminal"]
-    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "Owned, sandboxed, and answered."
-    assert len(requests) == 1
+    # The resident was ready, and left the dialogue's own way: a clean exit, nothing on stderr.
+    assert ready and json.loads(ready)["event"] == "ready" and code == 0 and not stderr, (code, stderr, ready)
+    # Three turns on one resident: an answer, a stopped turn in the worker's own cancel shape, and another answer.
+    assert [(event["event_kind"], event["payload"].get("status")) for event in first] == [("progress", None), ("terminal", "completed")]
+    assert first[-1]["payload"]["user_feedback"] == "First turn done."
+    assert second[-1]["event_kind"] == "terminal"
+    cancelled = second[-1]["payload"]
+    assert (cancelled["status"], cancelled["reason"], cancelled["summary"], cancelled["cooperative_cancel"], cancelled["invocation_id"]) == (
+        "killed", "the workflow was paused", "the workflow was paused", True, "inv-1",
+    )
+    assert third[-1]["payload"]["user_feedback"] == "Still up after the cancel."
+    # The events carry the binding the worker's own reporter puts on them.
+    assert {first[-1]["bunshin_id"], first[-1]["invocation_id"], first[-1]["workflow_id"], first[-1]["run_id"]} == {"inv-1", "inv-1", "wf-1", "run-1"}
+    assert len(requests) == 3
     # What the role's process was given: its entry's token and socket, and a root of its own, not the Manager's.
-    assert (env["PAL_ROLE_MODEL_TOKEN"], env["PAL_NATIVE_MODEL_ENTRY_SOCKET"]) == (front.token, str(root.entry_socket))
-    assert env["PAL_BUNSHIN_RUNTIME_ROOT"] == str(root.path.resolve()) and env["PAL_BUNSHIN_SANDBOXED"] == "1"
-    bound = [argv[index + 1] for index, item in enumerate(argv) if item == "--bind"]
-    assert str(root.path) in bound and str(repo) in bound
-    assert str(manager / "pal.sqlite3") not in " ".join(argv) and str(manager / "secrets.json") not in " ".join(argv)
+    assert (env["PAL_ROLE_MODEL_TOKEN"], env["PAL_NATIVE_MODEL_ENTRY_SOCKET"]) == (attempt.entry.token, str(attempt.root.entry_socket))
+    assert env["PAL_BUNSHIN_RUNTIME_ROOT"] == str(attempt.root.path.resolve()) and env["PAL_BUNSHIN_SANDBOXED"] == "1"
+    bound = [argv[index + 1] for index, item in enumerate(argv) if item in {"--bind", "--ro-bind"}]
+    assert str(attempt.root.path) in bound and str(repo) in bound
     # The language its tool providers are written in, by its installed spelling and its import roots.
     for named in (Path(sys.executable).absolute(), *_language_paths()):
-        assert str(named) in [argv[index + 2] for index, item in enumerate(argv) if item == "--ro-bind"]
+        assert str(named) in bound
+    assert str(manager / "pal.sqlite3") not in " ".join(argv) and str(manager / "secrets.json") not in " ".join(argv)
+    assert kept

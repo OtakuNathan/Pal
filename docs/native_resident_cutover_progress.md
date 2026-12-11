@@ -20371,3 +20371,49 @@ Not done: the publication itself. `attempt_publication.py` still launches
 starts the entry, or chooses this launch line, `WorkerExecution` still reads
 a worker's stdout lines rather than a role's channel, and a cancel still has
 no route from the Manager's control path to the interrupt.
+
+### One attempt of a native role, from start to close, on the Manager's side
+
+- `RoleChannel.interrupt(...)`: the interrupt a person types, moved out of
+  `NativeRoleProcess.control` into the channel, so it needs no process: "no
+  resident to ask" is an `OSError` or an `EOFError` on its own connection.
+  `send=` lets a bridge that counts its own messages keep its route; the
+  recording test depends on it.
+- `NativeRoleDriver` (`native_role.py`): the driving of one attempt.
+  `events(text, request_id=)`: one turn at a time, the worker events as they
+  arrive, and the ending through `role_events` with the cancel delivered
+  during that turn as its payload. `cancel(message)`: the route of the
+  Manager's control messages, cancel and nothing else yet, taken to the
+  channel as the interrupt. `close()`: the dialogue's own `/quit`; with no
+  channel left, the process owner's close is what remains.
+- `NativeRoleAttempt.start(...)` (`native_role_attempt.py`): the attempt's
+  root, then its model entry, then its launch line under the sandbox builder,
+  in one object that owns them; the events' binding is built from the pack as
+  the worker's own reporter builds it. `close()` stops the entry. The process
+  is not started there: the Manager starts it as any worker, the attempt is
+  how it is driven and put away.
+
+Found on the way: a cancel has to be named before it is asked for. A turn
+the interrupt stops can close before the interrupt's own answer is read back
+by the caller, so the driver records the cancel message first and takes the
+name back when the resident answered that there was no turn to stop.
+
+Verified, `tests/test_native_bunshin_native_role.py` (7 tests): under
+`WorkerProcessOwner`, with the line `NativeRoleAttempt` composed: the
+resident's `ready`; three turns on one resident, an answer, a turn cancelled
+while the provider held its request (admitted with the turn in flight; the
+provider's terminal joins only on release; the ending in the worker's own
+cancel shape: `killed`, the cancel's own reason, `cooperative_cancel`, the
+invocation id), and another answer after it; `/quit`; exit `0`, empty stderr;
+the events carrying the reporter's binding; the environment and binds as
+before; the entry stopped with the attempt and the root kept for the
+session. The three role files, three consecutive runs: 51 passed.
+Architecture boundaries: 23 passed. mypy strict on the two modules, and the
+CI contracts config: clean.
+
+Not done: the pipeline's own glue, and nothing of it is written yet.
+`AttemptPublication` still launches the Python worker, `WorkerExecution`
+still reads a worker's stdout lines, `AttemptCompletion` has no entry to
+stop, `HarnessBinding` still requires `pal_harness_spec()` exactly, no
+native harness spec exists, and what text a native role gets as its first
+message is still only the pack's instruction.
