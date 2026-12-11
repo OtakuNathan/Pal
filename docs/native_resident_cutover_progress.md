@@ -19491,3 +19491,42 @@ reaches the roles without a second sync.
   last, together with `compose_runtime` and `_run_resident`.
 - Order on this branch: the remaining builtin plugin tools on the native
   tool facet, then the `pal-native` role mode, then `run`.
+
+### Named action selections on the native tool facet
+
+The remaining builtin plugins were run through the mount itself
+(`mount_native_tool_provider` on each real provider, nothing registered):
+
+| Plugin | Declared asynchronous | Mountable today | What the rest waits for |
+| --- | --- | --- | --- |
+| skill | assimilate | `search_skills`, `read_skill`, `inspect_skill_state`, `inject_skill` | an event loop on the facet; delivery custody for the non-idempotent candidate writes |
+| artifact | import, info, search | `inspect_artifact_state` | an event loop; delivery custody for `import_artifact` |
+| web_fetch | screenshot | none | settlement for external read, external write and control; an event loop |
+| proactive | not run | none: one node targets `proactive_task` | targeted capabilities |
+| web_search, lsp, mcp, bunshin | not run | not run | |
+
+`pal.emotion` and `pal.cache_reminder` export no tool provider class.
+
+`mount_native_tool_provider` now takes `actions`: the provider module names
+the aliases it publishes on the native facet. Each must exist and be
+mountable, nothing else is mounted, and the session's search records carry
+only the mounted tools. Asynchrony is read from the declared blueprints by
+alias (`declared_asynchronous_aliases`): a compiled record wraps its handler
+in `_bind_callable` and no longer shows that it is a coroutine function. The
+refusal therefore names the alias, the vocabulary a selection uses. Without
+`actions` a provider with any asynchronous action is still refused as a
+whole.
+
+No skill provider module ships yet. The four read actions compile and
+project as the legacy surface, but `SkillRepository` reads `SkillModel`
+through peewee and the native process opens no Python database: a module
+listed in `native_tool_providers.json` would mount and fail at its first
+call. It needs the artifact pattern first, a read-only owner behind the
+extension with a facade (`NativeReadOnlyArtifactRepository` is the model).
+
+Verified: `tests/test_native_builtin_tool_provider.py` 15 passed, the 9
+existing and 6 new (subset mount, four whole-provider refusals, skill
+surface parity); compiler, registry and introspection regressions 379
+passed; the dynamic-access baseline entry moved to the shared helper, with
+`tests/test_dynamic_access.py` and the import boundaries passing; mypy
+strict on the adapter and the facet module clean. No C++ changed.

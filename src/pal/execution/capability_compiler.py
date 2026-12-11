@@ -194,14 +194,23 @@ def _collect_action_blueprints(provider: Any) -> list[CapabilityActionBlueprint]
     return collected
 
 
-def declared_asynchronous_actions(provider: Any) -> frozenset[str]:
-    """Action names whose declared handler needs an event loop to run."""
-    return frozenset(
-        blueprint.action_name
+def _asynchronous_blueprints(provider: Any) -> Iterable[CapabilityActionBlueprint]:
+    return (
+        blueprint
         for blueprint in _collect_action_blueprints(provider)
         if blueprint.async_handler_name is not None
         or inspect.iscoroutinefunction(getattr(provider, blueprint.handler_name))
     )
+
+
+def declared_asynchronous_actions(provider: Any) -> frozenset[str]:
+    """Action names whose declared handler needs an event loop to run."""
+    return frozenset(blueprint.action_name for blueprint in _asynchronous_blueprints(provider))
+
+
+def declared_asynchronous_aliases(provider: Any) -> frozenset[str]:
+    """Tool aliases whose declared handler needs an event loop to run."""
+    return frozenset(alias for blueprint in _asynchronous_blueprints(provider) for alias in blueprint.aliases)
 
 
 def _hydrate_targets(provider: Any, blueprint: CapabilityNodeBlueprint, *, module_id: str) -> Iterable[HydrationTarget]:

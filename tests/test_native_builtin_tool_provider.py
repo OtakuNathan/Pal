@@ -25,6 +25,9 @@ from pal.shared import OPERATION_NAMESPACE, RuntimeStatus, capability_action, ca
 
 PROVIDER_MODULE = "pal.plugins_builtin.checklist.native_tools"
 CHECKLIST_ALIASES = ["close_checklist", "complete_checklist_step", "read_checklist", "upsert_checklist"]
+# The skill actions the native facet can carry today; the candidate writes
+# are not idempotent and assimilate needs an event loop.
+SKILL_READ_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]
 
 
 def _legacy_generation():
@@ -225,7 +228,7 @@ class _EmptyProvider:
 @pytest.mark.parametrize(
     "provider, refusal",
     [
-        (_AsyncProvider(), "asynchronous actions are not mountable: slow"),
+        (_AsyncProvider(), "asynchronous actions are not mountable: slow_tool"),
         (_ExternalProvider(), "effect external_write has no native facet settlement owner"),
         (_TargetedProvider(), "targeted capabilities are not mountable"),
         (_EmptyProvider(), "declares no mountable tool actions"),
@@ -239,3 +242,100 @@ def test_unsettled_providers_are_refused_before_anything_is_registered(provider,
             provider, module_id="test", lifecycle_scope="runtime", detachable=False,
         )
     assert registered == []
+
+
+@capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")
+class _MixedProvider:
+    """One mountable action beside one asynchronous and one external action."""
+
+    module_id = "test"
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="look",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("look_tool",), execution=DIRECT_NONE,
+    )
+    def look(self, call):
+        return CapabilityResult(status=RuntimeStatus.OK, llm_text="looked")
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="slow",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("slow_tool",), execution=DIRECT_NONE,
+    )
+    async def slow(self, call):
+        raise AssertionError("must not run")
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="send",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE,
+    )
+    def send(self, call):
+        raise AssertionError("must not run")
+
+
+def test_named_actions_publish_the_declared_subset_and_nothing_else():
+    registered: dict[str, FacetToolHandler] = {}
+    session = mount_native_tool_provider(
+        lambda descriptor, handler: registered.__setitem__(descriptor.alias, handler),
+        _MixedProvider(), module_id="test", lifecycle_scope="runtime", detachable=False,
+        actions=("look_tool", "look_tool"),
+    )
+    assert sorted(registered) == sorted(session.search_records) == ["look_tool"]
+    outcome = registered["look_tool"]({}, {})
+    assert outcome.ok is True and outcome.content == "looked" and outcome.provider_id == "test:native"
+
+
+@pytest.mark.parametrize(
+    "actions, refusal",
+    [
+        (("look_tool", "missing_tool"), "declares no tool actions missing_tool"),
+        (("slow_tool",), "asynchronous actions are not mountable: slow_tool"),
+        (("send_tool",), "effect external_write has no native facet settlement owner"),
+        ((), "declares no mountable tool actions"),
+    ],
+)
+def test_a_named_action_that_cannot_be_mounted_refuses_the_whole_provider(actions, refusal):
+    registered: list[FacetToolDescriptor] = []
+    with pytest.raises(NativeToolMountError, match=refusal):
+        mount_native_tool_provider(
+            lambda descriptor, _handler: registered.append(descriptor),
+            _MixedProvider(), module_id="test", lifecycle_scope="runtime", detachable=False, actions=actions,
+        )
+    assert registered == []
+
+
+def test_skill_read_actions_are_the_legacy_compiled_surface(tmp_path):
+    from pal.skill import SkillService
+    from pal.skill.capabilities import SkillIntrospectionProvider
+    from pal.skill.repository import ReadOnlySkillRepository
+
+    provider = SkillIntrospectionProvider(service=SkillService(repository=ReadOnlySkillRepository(), runtime_root=tmp_path))
+    # Without a named selection the provider is refused as a whole: assimilate needs an event loop.
+    with pytest.raises(NativeToolMountError, match="asynchronous actions are not mountable: prepare_skill_candidate"):
+        mount_native_tool_provider(
+            lambda descriptor, _handler: None, provider, module_id="skill",
+            lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+        )
+    legacy = compile_registry_generation(generation_id=1, mounted_subtrees={"skill": compile_provider_subtree(
+        provider, module_id="skill", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+    )})
+    registered: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
+    session = mount_native_tool_provider(
+        lambda descriptor, handler: registered.__setitem__(descriptor.alias, (descriptor, handler)),
+        provider, module_id="skill", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+        actions=SKILL_READ_ALIASES,
+    )
+    assert sorted(registered) == sorted(session.search_records) == SKILL_READ_ALIASES
+    expected = {**legacy.direct_aliases, **legacy.indirect_aliases}
+    assert not {"prepare_skill_candidate", "commit_skill_candidate", "update_skill"} & registered.keys()
+    for alias, (descriptor, _handler) in registered.items():
+        record = expected[alias]
+        assert descriptor.canonical == record.canonical_path
+        assert descriptor.mode == record.execution.invocation_mode.value
+        assert json.loads(json.dumps(descriptor.input_schema)) == json.loads(json.dumps(record.input_schema))
+        assert descriptor.description == record.compiled_description
+        assert descriptor.domain == legacy.search_records[alias]["domain"] == "skill"
+        assert descriptor.summary == record.guidance.purpose
+        assert descriptor.provider_id == record.source == "builtin:skill"

@@ -9,14 +9,19 @@ It never constructs MainContext or LLMRuntime. A provider that needs them is
 refused when it is mounted and nothing is registered: an asynchronous
 handler, a non-singleton target, an MCP contract, or an effect the facet
 cannot settle (external I/O, control, or a non-idempotent local write).
+
+A provider module may name the actions it publishes (``actions``). Each
+named action must exist and be mountable; the others are not mounted. The
+selection is a declared surface difference, written in the provider module,
+never a silent drop of whatever the facet happened to refuse.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import inspect
 from typing import Any
 
-from pal.execution.capability_compiler import compile_provider_subtree, declared_asynchronous_actions
+from pal.execution.capability_compiler import compile_provider_subtree, declared_asynchronous_aliases
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
     FacetToolDescriptor,
@@ -117,15 +122,20 @@ def mount_native_tool_provider(
     module_id: str,
     lifecycle_scope: str,
     detachable: bool,
+    actions: Iterable[str] | None = None,
 ) -> FacetToolSession:
-    """Mount every admitted action of ``provider`` and return its facet session.
+    """Mount the admitted actions of ``provider`` and return its facet session.
 
     The session carries the teardown callback and the legacy search records
     of the mounted tools, so the resident can rank them with the same facts
     the legacy runtime compiles.
+
+    Without ``actions`` every action of the provider must be mountable. With
+    ``actions`` the provider module names the aliases it publishes; each must
+    exist and be mountable, and nothing else is mounted.
     """
-    asynchronous = declared_asynchronous_actions(provider)
-    if asynchronous:
+    asynchronous = declared_asynchronous_aliases(provider)
+    if actions is None and asynchronous:
         raise NativeToolMountError(
             f"{module_id}: asynchronous actions are not mountable: {', '.join(sorted(asynchronous))}",
         )
@@ -135,9 +145,19 @@ def mount_native_tool_provider(
     if any(node.target_id != SINGLETON_TARGET for node in subtree.nodes):
         raise NativeToolMountError(f"{module_id}: targeted capabilities are not mountable")
     generation = compile_registry_generation(generation_id=1, mounted_subtrees={module_id: subtree})
+    records = {**generation.direct_aliases, **generation.indirect_aliases}
+    if actions is None:
+        selected = sorted(records)
+    else:
+        selected = sorted(dict.fromkeys(actions))
+        unknown = [alias for alias in selected if alias not in records]
+        if unknown:
+            raise NativeToolMountError(f"{module_id}: declares no tool actions {', '.join(unknown)}")
     specs: list[tuple[FacetToolDescriptor, FacetToolHandler]] = []
-    for alias in (*sorted(generation.direct_aliases), *sorted(generation.indirect_aliases)):
-        record = generation.direct_aliases.get(alias) or generation.indirect_aliases[alias]
+    for alias in selected:
+        record = records[alias]
+        if alias in asynchronous:
+            raise NativeToolMountError(f"{module_id}: asynchronous actions are not mountable: {alias}")
         _refuse_unsettled(record)
         search = generation.search_records[alias]
         tags: list[str] = []
@@ -167,4 +187,4 @@ def mount_native_tool_provider(
         subtree.admission.live = False
         subtree.mounted = False
 
-    return FacetToolSession(close=unmount, search_records=dict(generation.search_records))
+    return FacetToolSession(close=unmount, search_records={alias: generation.search_records[alias] for alias in selected})
