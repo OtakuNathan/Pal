@@ -399,6 +399,9 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     std::atomic<bool> ran_off_loop{false};
     std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0}, aborted{0}, destroyed{0};
     bool transport_ok = true, abort_ok = true;
+    std::thread::id worker_thread{};
+    std::atomic<unsigned> invocations{0};
+    std::atomic<bool> same_worker{true};
   } stats;
 
   class MockFacet final : public b::ToolFacet {
@@ -407,7 +410,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
 
   public:
     MockFacet(std::thread::id t, Stats& s) : loop_thread_(t), stats_(s) {}
-    ~MockFacet() override { stats_.destroyed.fetch_add(1); }
+    ~MockFacet() override {
+      check(std::this_thread::get_id() == loop_thread_);
+      stats_.destroyed.fetch_add(1);
+    }
     std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
       b::ToolFacetManifest m;
       m.generation = 1;
@@ -424,6 +430,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     }
     b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
       if(std::this_thread::get_id() != loop_thread_) stats_.ran_off_loop.store(true, std::memory_order_release);
+      auto current = std::this_thread::get_id();
+      if(stats_.worker_thread == std::thread::id{}) stats_.worker_thread = current;
+      else if(stats_.worker_thread != current) stats_.same_worker.store(false);
+      stats_.invocations.fetch_add(1);
       b::ToolFacetInvokeReply rep;
       rep.transport_ok = stats_.transport_ok;
       rep.ok = true;
@@ -473,6 +483,32 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   check(stats.committed.load() == 1 && stats.acked.load() == 1);
   check(stats.began.load() == 1 && stats.sealed.load() == 1 && stats.ended.load() == 1);
   check(out.outbox.size() == 1 && out.outbox[0].text == "Handled facet and unknown tool.");
+  {
+    Stats reused;
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), reused);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    unsigned completed = 0;
+    for(unsigned index = 0; index < 3; ++index) {
+      check(host->submit_call({"reuse", "reuse-" + std::to_string(index), "big_facet", ir::Json::object(), index, {0, 1, 0}, true},
+                              [&](b::ToolCallOutcome result) {
+                                auto value = take<b::ToolCallResult>(std::move(result));
+                                check(value.commit_delivery());
+                                value.acknowledge();
+                                ++completed;
+                              }) == n::Enqueue::queued);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(completed == index + 1);
+    }
+    bool joined = false;
+    host->quiesce([&] { joined = true; });
+    check(joined && reused.destroyed.load() == 1);
+    check(reused.invocations.load() == 3 && reused.same_worker.load() && reused.ran_off_loop.load());
+    host.reset();
+    check(uv_loop_close(&loop) == 0);
+  }
   // Exercise physical completion independently of a live dialogue owner:
   // destruction before callback, missing consumer, and failed transport.
   for(int mode = 0; mode < 5; ++mode) {

@@ -9,7 +9,9 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <new>
-#include <pthread.h>
+#include <semaphore>
+#include <lease/lease.hpp>
+#include <executor/uv_executor.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -205,8 +207,58 @@ std::string clamp_inline_text(std::string text, std::size_t max_chars) {
   return out;
 }
 
+// A stable FF worker lane for the optional physical language facet.
+// No per-invocation thread creation; its executor drains before thread join.
+class FacetWorkerLane {
+  uv_loop_t loop_{};
+  uv_thread_t thread_{};
+  std::optional<flux_foundry::uv_executor> executor_;
+  std::binary_semaphore ready_{0};
+  int error_ = UV_EINVAL;
+  bool started_ = false;
+  static void entry(void* raw) noexcept {
+    auto* self = static_cast<FacetWorkerLane*>(raw);
+    auto status = uv_loop_init(&self->loop_);
+    if(status) {
+      self->error_ = status;
+      self->ready_.release();
+      return;
+    }
+    self->executor_.emplace(std::nothrow, &self->loop_, 64, 16);
+    self->error_ = self->executor_->error();
+    if(self->error_) {
+      self->executor_.reset();
+      (void)uv_loop_close(&self->loop_);
+      self->ready_.release();
+      return;
+    }
+    self->ready_.release();
+    (void)uv_run(&self->loop_, UV_RUN_DEFAULT);
+    if(uv_loop_close(&self->loop_)) std::fputs("native tool FF worker loop close failed\n", stderr);
+  }
+
+public:
+  FacetWorkerLane() noexcept {
+    auto status = uv_thread_create(&thread_, entry, this);
+    if(status) {
+      error_ = status;
+      return;
+    }
+    started_ = true;
+    ready_.acquire();
+  }
+  ~FacetWorkerLane() {
+    if(!started_) return;
+    if(executor_) executor_->close();
+    if(uv_thread_join(&thread_)) std::terminate();
+  }
+  [[nodiscard]] int error() const noexcept { return error_; }
+  [[nodiscard]] bool submit(flux_foundry::task_wrapper_sbo task) noexcept { return !error_ && executor_->try_dispatch_batch(&task, 1) == 1; }
+};
+
 struct SharedFacetState {
   std::unique_ptr<ToolFacet> facet;
+  std::unique_ptr<FacetWorkerLane> worker;
   std::atomic<bool> alive{true};
   flux_foundry::detail::close_gate calls;
   std::vector<std::function<void()>> waiters;
@@ -214,6 +266,7 @@ struct SharedFacetState {
     if(!calls.drained()) return;
     // All physical work and escaped delivery closures have released custody.
     // Destroy the language-owned facet before any waiter may unload its image.
+    worker.reset();
     facet.reset();
     auto done = std::move(waiters);
     for(auto& callback : done)
@@ -230,6 +283,7 @@ struct SharedFacetState {
 // as the libuv job. This adds no second delivery settlement authority.
 struct FacetReceiptCustody {
   std::shared_ptr<SharedFacetState> state;
+  std::atomic<bool> worker_done{false};
   explicit FacetReceiptCustody(std::shared_ptr<SharedFacetState> value) : state(std::move(value)) {}
   ~FacetReceiptCustody() { state->complete(); }
 };
@@ -260,8 +314,6 @@ struct NativeToolExecutionHost::Impl {
 
   struct FacetWorkJob {
     uv_async_t async{};
-    pthread_t worker{};
-    bool worker_started = false;
     std::shared_ptr<SharedFacetState> shared;
     std::shared_ptr<FacetReceiptCustody> custody;
     ToolFacetInvokeRequest invoke_req;
@@ -469,9 +521,11 @@ struct NativeToolExecutionHost::Impl {
 
     if(uv_async_init(loop_, &job->async, [](uv_async_t* handle) {
          auto* self = static_cast<FacetWorkJob*>(handle->data);
-         if(self->worker_started) {
-           (void)pthread_join(self->worker, nullptr);
-           self->worker_started = false;
+         // The send may wake the resident before it returns on the
+         // producer. Do not close its handle until that call has finished.
+         if(!self->custody->worker_done.load(std::memory_order_acquire)) {
+           (void)uv_async_send(handle);
+           return;
          }
          auto cb = std::move(self->finish);
          auto shared = self->shared;
@@ -534,25 +588,27 @@ struct NativeToolExecutionHost::Impl {
       return Enqueue::full;
     }
 
-    // Dedicated joinable pthread (never libuv's unjoined global threadpool)
-    // so optional CPython thread state is 100% joined before image retirement.
-    auto started = pthread_create(
-        &job->worker, nullptr,
-        [](void* raw) -> void* {
-          auto* self = static_cast<FacetWorkJob*>(raw);
-          if(self->shared && self->shared->facet) { self->reply = self->shared->facet->invoke(self->invoke_req); }
-          (void)uv_async_send(&self->async);
-          return nullptr;
-        },
-        job);
-    if(started != 0) {
-      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) {
-        auto* job = static_cast<FacetWorkJob*>(h->data);
-        delete job;
-      });
+    flux_foundry::task_wrapper_sbo work{[access = lease::access::make_rw<lease::access::shared>(*job), custody = job->custody]() mutable noexcept {
+      {
+        auto writer = std::move(access);
+        writer.write([](FacetWorkJob& value) {
+          if(value.shared && value.shared->facet) value.reply = value.shared->facet->invoke(value.invoke_req);
+          (void)uv_async_send(&value.async);
+        });
+      }
+      // Publish only after the cross-thread write authority and send call
+      // have both ended; the resident may now close and destroy the job.
+      // The job retains custody until it observes this signal. Drop the
+      // worker's owning copy first so the final release and drain callback
+      // cannot migrate onto this worker thread.
+      auto* done = &custody->worker_done;
+      custody.reset();
+      done->store(true, std::memory_order_release);
+    }};
+    if(!shared_facet_->worker || !shared_facet_->worker->submit(std::move(work))) {
+      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
       return Enqueue::full;
     }
-    job->worker_started = true;
     return Enqueue::queued;
   }
 
@@ -736,6 +792,11 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     impl->frozen_tools_ = std::get<ir::ToolBatch>(std::move(sealed));
   }
 
+  if(impl->shared_facet_->facet) {
+    impl->shared_facet_->worker = std::make_unique<FacetWorkerLane>();
+    if(auto code = impl->shared_facet_->worker->error(); code)
+      return ToolHostError{ToolHostCode::facet_error, std::string("tool FF worker initialization failed: ") + uv_strerror(code)};
+  }
   return std::unique_ptr<NativeToolExecutionHost>(new(std::nothrow) NativeToolExecutionHost(std::move(impl)));
 }
 

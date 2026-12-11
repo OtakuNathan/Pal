@@ -18908,3 +18908,61 @@ only a standalone mock facet observation. It does not certify the
 unmigrated production graph or whole-process CPython Memcheck.
 Evidence:
 build/native-resident-cutover-direct/inflight-tool-shutdown-evidence/pytest.log.
+
+## 2026-12-11 — Stable tool facet worker lane and native plugin tool admission
+
+Baseline: development commit 186dcc6e on experiment/native-core-slices.
+The work below continues on experiment/native-tool-facet-cutover, forked
+from that commit. The untracked rust_transport/ pilot, its
+test_rust_http_pilot.py and the pending export_file_core.py module-list
+edit are not part of this line of work and stay uncommitted and untouched.
+
+### Stable FF worker lane for the physical tool facet
+
+The tool execution host no longer creates one pthread per Portal tool
+invocation. When a physical language facet is present, host creation
+starts a host-owned FacetWorkerLane: one private libuv loop on a
+dedicated joinable thread and a bounded FF uv_executor (capacity 64, 16
+tasks per round) constructed on that thread behind an explicit readiness
+handshake. A failed lane start is a typed facet error from host creation,
+not a later per-call failure. Admission uses the executor's non-inline
+batch path, so a full or closed lane still returns the existing full
+result and never runs a facet callback on the resident thread.
+
+The worker task holds a Lease write handle to the job, invokes the facet
+and sends the resident async handle. Only after that send has returned
+does it drop its own custody copy and publish worker_done; the resident
+async callback re-arms while the signal is pending, so it cannot close or
+destroy a job the worker is still using. This replaces the pthread_join
+that previously stood at that boundary. On drain the lane stops
+admission, joins its thread and only then destroys the language-owned
+facet, so no worker can touch a retired image. The mock facet driver now
+also checks that three sequential invocations run on one off-loop worker
+thread and that the facet is destroyed on the loop thread.
+
+Verification on build/native-resident-cutover-direct:
+
+- Full native CTest: 131/131 passed.
+- Focused native_dialogue_tool_loop_test (6/6) and
+  native_tool_execution_test (4/4 incl. 4 shapes + snapshot spill).
+- pal-native active-tool pytest: 4/4 passed in 2.09s, no skips, on the
+  loopback synthetic model fixture (zero-libpython linkage; five-round
+  Portal roundtrip with approval denial, native discovery, delivery
+  commit/ack and clean SIGINT shutdown; SIGINT while the Python callback
+  is in flight; pure-native zero-Python case).
+- Unsuppressed Memcheck with definite/indirect/possible loss as errors:
+  native_tool_execution_driver 0 errors, 0 loss, 896 bytes still
+  reachable in 4 blocks, the same as before the lane;
+  native_dialogue_tool_loop_driver 0 errors, 0 loss, 656 bytes still
+  reachable in 4 blocks. A supplementary --track-fds=yes run left only
+  the three standard descriptors open at exit.
+- Formal-model inventory passed with an unchanged generated-relation set.
+  No business transition topology changed and no fresh TLC claim is made.
+
+Unchanged migration debt: the per-invocation shared custody allocation
+and the host shared facet state. This is dispatch and lifecycle work for
+the optional tool facet, not a claim that the unique-owner/Lease/FF
+migration of the tool host is complete, and it does not certify
+whole-process CPython Memcheck, the production composition or any
+release gate. Evidence:
+build/native-resident-cutover-direct/tool-worker-lane-evidence/.
