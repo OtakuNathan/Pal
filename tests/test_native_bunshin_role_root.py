@@ -1,19 +1,25 @@
 """A role's model endpoint: the Manager's own, re-addressed to the entry."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from pal.bunshin import role_root
 from pal.bunshin.paths import RESIDENT_CONTROL_SOCKET, SOCKET_ADDRESS_LIMIT, cleanup_role_runtime, role_runtime_root
-from pal.bunshin.role_model_front import CREDENTIAL_CARRIERS, Upstream, upstream_for
+from pal.bunshin.role_model_front import CREDENTIAL_CARRIERS, ModelFront, Upstream, upstream_for
 from pal.bunshin.role_root import (
-    ACTIVE_ENDPOINT_SETTING, ENDPOINT_COLUMNS, JSON_COLUMNS, RoleModelRefused, issue_role_model, role_endpoint_row, write_role_endpoint,
+    ACTIVE_ENDPOINT_SETTING, ENDPOINT_COLUMNS, JSON_COLUMNS, MODEL_ENTRY_SOCKET_ENV, ROLE_MODEL_TOKEN, RoleModel, RoleModelRefused, RoleRoot,
+    RoleRootBusy, RoleRootRefused, build_role_root, issue_role_model, role_endpoint_row, write_role_endpoint,
 )
 from pal.foundation import PalV2Database
 from pal.llm import native_model_invocation
@@ -21,6 +27,9 @@ from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
 from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
 from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
+from pal.skill.contracts import SkillDescriptor
+from pal.skill.models import SkillModel
+from pal.skill.repository import SkillRepository
 from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION, _build
 from tests.test_native_endpoint_catalog import fixture_endpoint
 
@@ -196,3 +205,206 @@ def test_a_runtime_root_too_long_for_the_residents_sockets_is_refused_by_name(tm
     # Nothing was placed elsewhere, and the session's cleanup does not fail on a root never built.
     assert not long_root.exists()
     assert cleanup_role_runtime(long_root, invocation_id="inv_228d70bb62b0abcd") == ()
+
+
+SESSION = "inv_228d70bb62b0abcd"
+SKILL_PROVIDER = "pal.plugins_builtin.skill.native_tools"
+
+
+@pytest.fixture
+def manager_root():
+    """The Manager's own runtime root, short enough to hold a role's resident: its storage, its skills table."""
+    root = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    database = PalV2Database(root / "pal.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel, SkillModel))
+    try:
+        yield root
+    finally:
+        database.close()
+        shutil.rmtree(root)
+
+
+def _issued(manager_root, monkeypatch, **pack) -> RoleModel:
+    monkeypatch.setenv("FIXTURE_KEY", "the managers key")
+    _manager_endpoints()
+    EncryptedFileSecretStore(manager_root / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+    return issue_role_model(manager_root, {"preferred_endpoint_id": "openai-preferred", **pack})
+
+
+def _root_for(manager_root, model, **options) -> RoleRoot:
+    return build_role_root(
+        manager_root, SESSION, model, native_binary=_build() / "pal-native", manager_database=manager_root / "pal.sqlite3", **options,
+    )
+
+
+def _rows(database: Path, statement: str, *parameters: object) -> list[tuple[Any, ...]]:
+    with closing(sqlite3.connect(database)) as connection:
+        return connection.execute(statement, parameters).fetchall()
+
+
+def _schema(database: Path, table: str) -> list[str]:
+    return sorted(row[0] for row in _rows(database, "SELECT sql FROM sqlite_master WHERE tbl_name=? AND sql IS NOT NULL", table))
+
+
+def test_a_built_root_is_the_residents_own_storage_with_the_issued_model_and_the_managers_channel(manager_root, monkeypatch):
+    issued = _issued(manager_root, monkeypatch)
+    RuntimeSettingRepository().set_think_level("openai-preferred", "high")
+    SkillRepository().upsert_skill(SkillDescriptor(
+        skill_id="deploy-checks", module_id="plugin", title="Deploy checks", summary="Run the deploy checks before a release.",
+        manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
+    ))
+    root = _root_for(manager_root, issued, tool_providers=(SKILL_PROVIDER,))
+
+    assert root.path == manager_root / "data" / "bunshin" / "runtime" / "role-roots" / "run_228d70bb62b0abcd"
+    # The model the Manager issued this run, re-addressed: the entry's origin, the entry's token, and nothing else in the catalogue.
+    assert _rows(root.database, "SELECT endpoint_id, model_id, base_url, credential_ref, max_output_tokens FROM llm_endpoints") == [
+        ("openai-preferred", "preferred", root.entry_url, "PAL_ROLE_MODEL_TOKEN", issued.endpoint.max_output_tokens),
+    ]
+    # The settings the portable role starts with: the active endpoint, and the Manager's thinking level for it.
+    assert dict(_rows(root.database, "SELECT setting_key, setting_value FROM pal_runtime_settings")) == {
+        "active_llm_endpoint_id": "openai-preferred", "think_level:openai-preferred": "high",
+    }
+    assert _rows(root.database, "SELECT endpoint_id, channel_kind, binding_key, enabled FROM channel_endpoints") == [("role", "socket", str(root.channel_socket), 1)]
+    # The borrowed table is the plugin's own, schema and rows, as the Manager has it.
+    assert _rows(root.database, "SELECT skill_id, title, manual_text FROM behavior_skills") == [
+        ("deploy-checks", "Deploy checks", "Run the deploy checks, then read every result."),
+    ]
+    assert _schema(root.database, "behavior_skills") == _schema(manager_root / "pal.sqlite3", "behavior_skills")
+    assert json.loads((root.path / "config" / "native_tool_providers.json").read_text(encoding="utf-8")) == {"modules": [SKILL_PROVIDER]}
+    # The resident's own storage made the root: its identity tables are there.
+    assert _rows(root.database, "SELECT COUNT(*) FROM pal_personas WHERE persona_id IS NOT NULL")[0][0] >= 1
+    # No provider address or key anywhere the role can read: not its storage, its config, or its providers.
+    for path in sorted(item for item in root.path.rglob("*") if item.is_file()):
+        content = path.read_bytes()
+        assert b"example.invalid" not in content and b"the managers key" not in content and b"FIXTURE_KEY" not in content, path
+
+
+def test_a_table_the_manager_does_not_have_is_not_lent(monkeypatch):
+    # A Manager whose storage has no skills table lends none: the role's root has none either, and the build passes.
+    manager = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    database = PalV2Database(manager / "pal.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+    try:
+        root = _root_for(manager, _issued(manager, monkeypatch), tool_providers=(SKILL_PROVIDER,))
+        assert _rows(root.database, "SELECT name FROM sqlite_master WHERE name='behavior_skills'") == []
+        assert not (manager / "config.toml").exists() and not (root.path / "config.toml").exists()
+    finally:
+        database.close()
+        shutil.rmtree(manager)
+
+
+def test_a_later_attempt_builds_on_the_same_root_and_no_socket_of_the_earlier_one_outlives_it(manager_root, monkeypatch):
+    issued = _issued(manager_root, monkeypatch)
+    SkillRepository().upsert_skill(SkillDescriptor(skill_id="deploy-checks", module_id="plugin", title="Deploy checks", summary="", manual_text="Run the deploy checks."))
+    made: list[Path] = []
+    initialize = role_root._initialize
+    monkeypatch.setattr(role_root, "_initialize", lambda binary, root: (made.append(root), initialize(binary, root))[1])
+
+    first = _root_for(manager_root, issued)
+
+    # What an earlier attempt leaves when its resident was killed: the resident's own files, and its sockets.
+    kept = first.path / "data" / "resident-kept"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("history", encoding="utf-8")
+    stale = (first.path / RESIDENT_CONTROL_SOCKET, first.channel_socket, first.entry_socket)
+    for path in stale:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as left:
+            left.bind(str(path))
+    # The Manager moved on between the attempts: its skills, and its thinking level for the endpoint.
+    SkillRepository().upsert_skill(SkillDescriptor(skill_id="release-notes", module_id="plugin", title="Release notes", summary="", manual_text="Write them."))
+    RuntimeSettingRepository().set_think_level("openai-preferred", "low")
+
+    second = _root_for(manager_root, issued)
+
+    # The same root, its storage not made again, and what the resident kept still there.
+    assert second == first and made == [first.path]
+    assert kept.read_text(encoding="utf-8") == "history"
+    assert not any(path.exists() for path in stale)
+    assert [row[0] for row in _rows(second.database, "SELECT skill_id FROM behavior_skills ORDER BY skill_id")] == ["deploy-checks", "release-notes"]
+    assert dict(_rows(second.database, "SELECT setting_key, setting_value FROM pal_runtime_settings")) == {
+        "active_llm_endpoint_id": "openai-preferred", "think_level:openai-preferred": "low",
+    }
+
+
+def test_a_root_still_served_by_the_sessions_earlier_resident_is_refused(manager_root, monkeypatch):
+    model = _issued(manager_root, monkeypatch)
+    root = _root_for(manager_root, model)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as serving:
+        serving.bind(str(root.channel_socket))
+        serving.listen(1)
+        with pytest.raises(RoleRootBusy, match="earlier role resident still serves on"):
+            _root_for(manager_root, model)
+    # Its socket left behind is stale now: the same build retires it and passes.
+    assert _root_for(manager_root, model) == root and root.channel_socket.exists() is False
+
+
+def test_a_file_in_the_place_of_a_socket_is_left_alone(manager_root, monkeypatch):
+    model = _issued(manager_root, monkeypatch)
+    root = _root_for(manager_root, model)
+    root.entry_socket.write_text("not a socket", encoding="utf-8")
+    with pytest.raises(RoleRootRefused, match="is not a socket, and is left alone"):
+        _root_for(manager_root, model)
+    assert root.entry_socket.read_text(encoding="utf-8") == "not a socket"
+
+
+def test_a_root_the_residents_initializer_refuses_is_not_left_for_the_next_attempt(manager_root, monkeypatch, tmp_path):
+    fake = tmp_path / "pal-native"
+    fake.write_text("#!/bin/sh\necho 'refused by the initializer' >&2\nexit 3\n", encoding="utf-8")
+    fake.chmod(0o755)
+    with pytest.raises(RoleRootRefused, match=r"init-storage refused the role's root \(3\): refused by the initializer"):
+        build_role_root(manager_root, SESSION, _issued(manager_root, monkeypatch), native_binary=fake, manager_database=manager_root / "pal.sqlite3")
+    assert not role_runtime_root(manager_root, SESSION).exists()
+
+
+def test_the_turn_config_is_the_managers_for_the_tables_a_turn_reads(manager_root, monkeypatch):
+    (manager_root / "config.toml").write_text(
+        "# the host's own file\n"
+        "[budget]\ncontext_margin_min = 16  # tight\nfallback_max_output_tokens = 64\nchars_per_token = 3.5\n"
+        "[stagnation]\nrepeat_threshold = 3\n"
+        '[llm]\nrequest_timeout_seconds = 3.0\nwait_status_seconds = [120.0, 300.0]\nverbose_key = "a \\"quoted\\" \\\\ path, a tab\\tand a \\u00e9"\n'
+        "[memory]\nembedding_ollama_local_base_url = \"http://127.0.0.1:11434\"\n"
+        "[memory.dreaming]\nenabled = true\ncron = \"0 3 * * *\"\n"
+        "[channel.telegram]\ntoken = \"the host's own\"\n",
+        encoding="utf-8",
+    )
+    root = _root_for(manager_root, _issued(manager_root, monkeypatch))
+
+    text = (root.path / "config.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(text) == {
+        "budget": {"context_margin_min": 16, "fallback_max_output_tokens": 64, "chars_per_token": 3.5},
+        "stagnation": {"repeat_threshold": 3},
+        "llm": {"request_timeout_seconds": 3.0, "wait_status_seconds": [120.0, 300.0], "verbose_key": 'a "quoted" \\ path, a tab\tand a é'},
+    }
+    # The host's own tables, and its comments, are not the role's.
+    assert tomllib.loads(text).keys() == {"budget", "stagnation", "llm"}
+    assert "[memory" not in text and "telegram" not in text and "#" not in text
+
+    # Nothing a turn reads, a file the Manager's own loader cannot parse, or no file: the role has none, the resident's defaults.
+    for content in ("[memory]\nkeep_recent_tool_messages = 6\n", "[llm\n", None):
+        if content is None:
+            (manager_root / "config.toml").unlink()
+        else:
+            (manager_root / "config.toml").write_text(content, encoding="utf-8")
+        assert not _root_for(manager_root, _issued(manager_root, monkeypatch)).path.joinpath("config.toml").exists()
+
+
+def test_the_roles_environment_names_the_entrys_token_and_its_socket(tmp_path):
+    root = RoleRoot(tmp_path)
+    assert root.environment("the entry's token") == {ROLE_MODEL_TOKEN: "the entry's token", MODEL_ENTRY_SOCKET_ENV: str(tmp_path / "model-entry.sock")}
+    with pytest.raises(ValueError, match="needs the entry's token"):
+        root.environment("")
+    # The origin the entry reports on that socket is the one the role's endpoint names.
+    front = ModelFront(Upstream("http://127.0.0.1:1/v1"), socket_path=root.entry_socket)
+    try:
+        assert front.url == root.entry_url == "http://pal-model-entry"
+    finally:
+        front.close()
+
+
+def test_a_manager_storage_that_cannot_be_read_refuses_the_root(manager_root, monkeypatch):
+    with pytest.raises(RoleRootRefused, match="the Manager's storage cannot be read for the role"):
+        build_role_root(
+            manager_root, SESSION, _issued(manager_root, monkeypatch),
+            native_binary=_build() / "pal-native", manager_database=manager_root / "nowhere.sqlite3",
+        )

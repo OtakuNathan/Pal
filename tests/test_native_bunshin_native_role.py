@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,9 +15,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from pal.bunshin.native_role import TERMINAL_FRAMES, NativeRoleProcess, RoleIdentity, role_command, role_events
-from pal.bunshin.role_root import write_role_endpoint
+from pal.bunshin.role_model_front import ModelFront
+from pal.bunshin.role_root import build_role_root, issue_role_model, write_role_endpoint
 from pal.foundation import PalV2Database
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
 from pal.skill.contracts import SkillDescriptor
 from pal.skill.models import SkillModel
 from pal.skill.repository import SkillRepository
@@ -258,3 +264,82 @@ def test_a_cancel_that_outruns_its_turn_is_asked_again_until_the_resident_has_it
         release.set()
         server.shutdown()
         server.server_close()
+
+
+def _manager_root() -> tuple[Path, PalV2Database]:
+    """The Manager's own runtime root, short enough to hold a role's resident: its tables on its storage."""
+    root = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    database = PalV2Database(root / "pal.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel, SkillModel))
+    return root, database
+
+
+def test_a_sandboxed_role_runs_on_a_root_the_manager_built(monkeypatch):
+    """Two attempts of one session, each on the root the Manager built for it."""
+    from tests.test_native_bunshin_role_model_front import _sandboxed
+
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    requests: list[dict] = []
+
+    def handle_model(req: dict):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("r1", [("r-search", "call_tool", {"alias": "search_skills", "arguments": {"query": "deploy"}})])
+        if len(requests) == 2:
+            return _text_reply("r2", "Role turn succeeded.")
+        return _text_reply(f"r{len(requests)}", "Second turn done.")
+
+    server, url = _start_model_server(handle_model)
+    manager, database = _manager_root()
+    try:
+        LLMEndpointRepository().upsert(
+            provider="openai", model_id="coder", wire_shape="openai_completion", base_url=url, auth_kind="api_key_ref", credential_ref="FIXTURE_KEY",
+            thinking_levels_blob=["off"], default_thinking_level="off", capabilities_blob=DECLARATION,
+        )
+        RuntimeSettingRepository().set_active_llm_endpoint_id("openai-coder")
+        EncryptedFileSecretStore(manager / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+        SkillRepository().upsert_skill(SkillDescriptor(
+            skill_id="deploy-checks", module_id="plugin", title="Deploy checks", summary="Run the deploy checks before a release.",
+            manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
+        ))
+
+        def attempt(text: str) -> list[dict]:
+            issued = issue_role_model(manager, {})
+            root = build_role_root(
+                manager, "inv_228d70bb62b0abcd", issued, native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3",
+                tool_providers=("pal.plugins_builtin.skill.native_tools",),
+            )
+            front = ModelFront(issued.upstream, socket_path=root.entry_socket)
+            front.start()
+            try:
+                command = _sandboxed(
+                    role_command(_build() / "pal-native", root.path, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root.channel_socket),
+                    root.path,
+                )
+                role = NativeRoleProcess(command, environment={**_edge_environment(), **root.environment(front.token)})
+                role.start()
+                try:
+                    return role.submit(text, request_id=f"role-{len(requests) + 1}")
+                finally:
+                    status, stderr = role.close()
+                    assert status == 0, stderr
+            finally:
+                front.close()
+
+        first = attempt("look up the deploy checks skill and use it")
+        second = attempt("which skill did you look up a moment ago?")
+    finally:
+        database.close()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(manager)
+
+    assert role_events(first, IDENTITY)[-1]["payload"]["user_feedback"] == "Role turn succeeded."
+    assert role_events(second, IDENTITY)[-1]["payload"]["user_feedback"] == "Second turn done."
+    # The skill the role searched for is the one borrowed from the Manager's own table.
+    searched = _message_texts(requests[1])
+    assert "Skill search:" in searched and '"name":"deploy-checks"' in searched
+    # The second attempt started on the same root, and the resident brought the session's own history: its first
+    # request carries the earlier turn, the tool result included.
+    later = _message_texts(requests[2])
+    assert "look up the deploy checks skill and use it" in later and "Role turn succeeded." in later and '"name":"deploy-checks"' in later

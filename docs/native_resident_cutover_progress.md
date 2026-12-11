@@ -20215,3 +20215,82 @@ invocation directory and workspace. mypy strict on `paths.py`: clean.
 Not done: building the root (`init-storage`, the endpoint, the channel, the
 config, the tool providers, the borrowed rows), which is the test fixture's
 hand-written `_role_root` today.
+
+### The Manager builds a role's root
+
+`build_role_root(runtime_root, invocation_id, model, native_binary=,
+manager_database=, tool_providers=)` in `role_root.py`: what the fixture's
+hand-written `_role_root` did is the Manager's code now, and each piece is
+taken from where the portable worker's role takes it.
+
+- **Storage.** `pal-native init-storage` makes the root the first time a
+  session's root is built, and never again: the resident's history and
+  checkpoint for the session are there afterwards. A root the initializer
+  refuses is removed by the build that made it (`RoleRootRefused`), so no
+  half-made root waits for the next attempt.
+- **The endpoint.** The issued model, re-addressed to the entry
+  (`write_role_endpoint`). A role's catalogue is exactly that one row: an
+  earlier attempt's row goes before it is written.
+- **The settings the portable role starts with.** The active endpoint, and
+  the Manager's thinking level for it (`think_level:<endpoint>`): what its
+  local settings snapshot (`NativeRoleSettingsSnapshot`) is seeded with. Any
+  thinking level an earlier attempt set is replaced, as each portable attempt
+  starts from the Manager's.
+- **The channel.** One `channel_endpoints` row, kind `socket`, bound to
+  `<root>/role.sock`: the Manager's channel to the role.
+- **`config.toml`.** The Manager's `[read]`, `[budget]`, `[stagnation]` and
+  `[llm]` tables, the ones a turn reads (the native loader's own sections
+  minus `memory`), written from what `tomllib` reads and checked to read back
+  equal, value for value. `[memory]` is not carried: the host's embedding
+  settings and dreaming schedule are not a role's. That is my reading of "as
+  the portable role's logic", since that role never embeds on its own; it is
+  Nathan's to overturn. A file with nothing for a turn, one the Manager's own
+  loader cannot parse, or none leaves the role none: the resident's defaults.
+- **The tool providers.** `config/native_tool_providers.json` with the
+  modules the harness names; none, and the role has no file.
+- **The borrowed tables.** The tables a role reads and never writes back
+  (`behavior_skills` today), copied from the Manager's storage at every
+  build, schema and rows: the DDL comes with the rows from the Manager's own
+  `sqlite_master`, so the module that owns a table stays the one that defines
+  it and Bunshin only names it. The Manager's storage is opened read-only, as
+  the portable role's view is; a table the Manager does not have is not lent.
+- **The sockets.** No socket of an earlier attempt outlives the build. The
+  three a root holds (the resident's control socket, the channel, the entry)
+  are removed when left behind; one still served refuses the build
+  (`RoleRootBusy`: the session's earlier resident is up); a file that is not
+  a socket is left alone and named (`RoleRootRefused`).
+- **`RoleRoot.environment(token)`**: `PAL_ROLE_MODEL_TOKEN` and
+  `PAL_NATIVE_MODEL_ENTRY_SOCKET`, what the role's process needs for its
+  model and all it ever gets of the entry.
+
+Found, end to end under the Bunshin sandbox's network-less base, on a root
+the Manager built from its own tables and secret store: the turn completes
+with the borrowed skill found through `search_skills`, and the second
+attempt of the session, built again on the same root, starts with the first
+attempt's turn in its first model request, the tool result included. The
+resident restores the session's history by itself; nothing restores it from
+the Manager's side. Also seen there: the role's resident speaks with the
+resident's own system prompt, identity included (`Name: Pal`), behind the
+invocation's text. That is the open prompt-scaffold question's concrete
+shape.
+
+Verified: `tests/test_native_bunshin_role_root.py`, 25 tests: the built root
+(the one re-addressed endpoint, the two settings, the channel row, the
+borrowed table equal to the Manager's schema and rows, the identity tables,
+the providers file, and no provider address or key in any file the role can
+read); a Manager without the table lends none; a later attempt on the same
+root (storage not made again, the resident's file kept, three stale sockets
+gone, skills and thinking level as the Manager has them now); a served
+root refused and then built once its socket is stale; a non-socket left
+alone; an initializer's refusal leaving no root; the turn config (four
+tables' values, a quoted key, escapes, a list; none of the host's tables or
+comments; nothing carried, malformed, absent); a Manager storage that cannot
+be read; the environment and the entry's origin. End to end:
+`tests/test_native_bunshin_native_role.py`, 6 tests, two attempts on the
+built root. The three files, three consecutive runs: 50 passed.
+`tests/test_bunshin_role_protocol.py`: 23. Architecture boundaries: 23
+passed. mypy strict on the four modules, and the CI contracts config: clean.
+
+Not done: the harness itself. The entry is still started by the test, the
+launch line is still built by hand, and `attempt_publication.py` still
+launches `python -m pal.bunshin.worker_main`.
