@@ -19420,3 +19420,58 @@ remains. Evidence under `portal-fixture-regression-evidence/`: `pass3/` and
 Not run, as before: the four CI batches, TLC with the real jar, and
 whole-process CPython Memcheck. The nine by-design skips are not passes of
 what they skip; each names the configuration it does not apply to.
+
+### Stage 6 worker composition: what the cut actually needs
+
+No owner was retired in this pass either. The first cut was examined down
+to the code that would have to change, and the "smallest and most isolated
+first" order in the inventory above does not hold. Recorded before anyone
+starts it.
+
+- What the worker hands its role loop is the Python `LLMService` contract
+  (`src/pal/llm/contracts.py:207`), consumed by the Python `AgentTurnRuntime`
+  through `_BunshinLLMRuntimeAdapter`. Under `src/pal` the only
+  implementation of that contract is `LLMRuntime` (`llm/runtime.py`);
+  `plan_compaction` is defined nowhere else, and `_NativeRoleLLMRuntime` is
+  that class plus one `close()`. So "consume the native Model contract
+  instead of `LLMRuntime`" is not the substitution of one constructor. The
+  role turn itself (preparation, generation, tool rounds, compaction,
+  output-length recovery) has to move to the native Turn Owner, which is
+  the same move the `NativeCoreHost` cut needs.
+- The native Turn Owner is not reachable from a worker process.
+  `DialogueOwner` is compiled into `pal_native_dialogue` and, through
+  `pal_native_human_session` and `pal_native_dialogue_presentation`, into
+  `pal_native_resident_bootstrap` and `pal-native` only
+  (`experiments/native_core/CMakeLists.txt:1726-1865`).
+  `_pal_native_resident` does not link it and `live_export.def` has no
+  dialogue surface. A worker can load the extension, as
+  `NativeRoleMemoryOwners` does, but cannot run a native turn with it.
+- What the worker already has is a set of native data owners, not a turn
+  owner: `NativeRoleMemoryOwners`, `NativeRoleCheckpointOpener`,
+  `NativeReadOnlyArtifactRepository`, `NativeRoleModelData`, and
+  `ManagerSemanticInvoker`, which sends semantic model requests to the
+  Manager's native model service. The portable fallbacks the gate flags
+  (`MemoryService(l2_store=None, ...)`; `LLMRuntime` for manager_proxy
+  without captured role data and for host authority) are selected by
+  `llm_authority` and `PAL_BUNSHIN_NATIVE_MODEL_RPC`, and fixtures build
+  the worker on that side: `tests/test_memory_dreaming.py`,
+  `tests/test_workflow_memory_references.py` and
+  `tests/test_bunshin_sandbox.py` with `none` or `host` authority,
+  `tests/test_bunshin_readonly_skills.py` with `none` for its writable case.
+
+So the order changes. Exposing and linking the native Turn Owner graph
+comes first, and the three cuts follow from how a worker is allowed to reach
+it. Three ways, each keeping worker and Manager separate processes:
+
+1. Link `pal_native_dialogue` into the live extension and export a typed
+   turn surface. A worker runs its role turn in-process and returns tool
+   calls to Python plugin tools through Portal.
+2. The Manager runs role turns on the native Turn Owner and the worker only
+   drives tools: today's semantic RPC, extended from model calls to turns.
+3. Each role is a native runner process on the `pal-native run` line, with
+   Python plugin tools reached through the extension boundary.
+
+The first is also what `NativeCoreHost` needs if it is to survive its own
+cut, and it adds no second implementation of the turn; it widens the typed
+surface a worker process may call. That boundary is not mine to widen, so
+the choice is left to Nathan. Nothing in step 3 was implemented.
