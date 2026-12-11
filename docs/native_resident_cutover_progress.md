@@ -19096,3 +19096,29 @@ Suggested cuts, smallest and most isolated first:
    Python tests that migrate to the legacy oracle, then make `run` compose
    the complete graph and advertise it. This is the plan's phase 6 gate
    and cannot be split from the phase 3 to 5 completion gates.
+
+### What search rank parity for facet tools takes
+
+Not implemented in this pass; established so it can be picked up
+directly.
+
+- The ranking already follows the Python logic: `execution/search_rank.hpp`
+  is its port, checked against Python by `tests/test_native_execution_rank.py`
+  and `execution_rank_driver.cpp`. What facet tools lack is wiring, not an
+  algorithm: `NativeToolExecutionHost::handle_search_tools` never consults a
+  rank manifest.
+- The rank receives its query terms pre-tokenized. The legacy caller computes
+  them with `tool_search_terms(query)` in `execution/discovery_terms.py`,
+  which segments with jieba. No native counterpart exists, so parity needs
+  either a native tokenizer with the same segmentation (a C++ jieba and its
+  dictionary in the native build) or a declared difference for scripts the
+  native tokenizer does not segment.
+- A runtime call back into Python for `search_tools` was not taken: discovery
+  is resident business, pure-native roots must search without an
+  interpreter, and the plan forbids choosing the implementation language per
+  configuration.
+- Cost observed while mounting the real provider: the legacy compiler
+  derives discovery vocabulary through `discovery_terms` into
+  `pal.shared.text_search`, so importing `pal.execution.tool_registry` alone
+  loads jieba's dictionary inside `pal-native`. It is a one-time cost at
+  facet open, paid only by roots that mount Python tools.
