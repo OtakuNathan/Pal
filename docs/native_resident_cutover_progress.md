@@ -19322,3 +19322,52 @@ per-file harness isolates; it is a process-global assumption in the native
 model host's auxiliary stream path, in the owner's domain. The attempt store
 itself is per host; which global the second host violates is not yet known.
 With this one file excluded the full-environment pass has no other failure.
+
+### The auxiliary stream failure is a stale fixture, not process state
+
+The previous section's "passes only as the first model-host user in a
+process" was a misreading, and with it the process-global lead. The
+single-test pass in `compact-single.log` (0.46 s) was another compact test:
+`test_pinned_compact_preambles_match_python_after_shutdown` and
+`test_compact_admission_limits_and_submission_receipts` each finish in
+0.46-0.47 s, while `test_native_auxiliary_stream_poll_and_cancellation_join`
+fails in 0.61 s and needs 1.15 s to pass. Alone it failed twelve times out of
+twelve, on one core, under 24 busy loops, and after each of the seven tests
+that precede it in the file. The pair and triple orders were never the cause.
+
+The cause is a contract the fixture never followed. Commit bd54a96e (12-07
+11:10, "Finalize compact result only after exact native carrier join") made
+`Attempts::finish` refuse an attempt whose exact HostStream carrier is still
+live: `FailureDisposition::invalid`, which the Portal converter reports as
+"Compact admission could not settle the failed attempt". The
+`CompactPhysicalJoinSafety` model states the rule: "Early retirement while a
+carrier is live is an explicit refusal, not an implicit cleanup success";
+`Finish` requires `carrier=0` and `NoUnjoinedRetire` forbids a retired attempt
+that still has one. Before that commit `finish` retired any attempt it found.
+The fixture was last changed at 12-07 09:07 (eb3418be), two hours before the
+guard, and the last auxiliary pass recorded here against a native kernel is
+dated 12-06.
+
+Two passages encoded the retired behaviour. Each leaves a carrier unread,
+expects `finish_compact` to succeed, and expects the later pull to return a
+stale `NativeFailure`: one a source count, the other a compact submission.
+They now assert the current contract. Settlement is refused while the carrier
+is live. The refusal retired nothing: the count carrier still delivers its
+own `NativeCompactCount`. The attempt settles only after that exact stream
+has joined, by being read or by being closed unread. No kernel change.
+
+Verified through Portal. The test passes alone. The whole file now runs in
+one process, 44 passed and 8 skipped, where it stopped at 23 passed, 8
+skipped and 2 failed with an abort: the 19 tests after the abort had never
+been reached. The four orders that aborted before pass. The abort is the
+same contract seen from the other side: the failed test left its host bound
+with work, and destroying a lane with live carriers trips the "native
+compact carrier join ticket changed" invariant. That is the owner contract
+for a host that was never closed, not a second defect.
+
+Pass 3 over the 187 files, each in its own process: 3973 passed, 23 skipped,
+every file rc=0, in 1205 s. Compared file by file with pass 2, only the
+expected seven files differ: the manifest, file-text and file-io fixtures
+fixed in f10c29af and cdda2817, the auxiliary file above, and the archive
+calendar and redaction fixtures, whose drivers were still missing. No other
+file changed.

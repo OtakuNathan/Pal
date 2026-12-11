@@ -590,7 +590,7 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
         if host.owns_compact:
             from pal.llm.ir import TextPartIR
             from pal.llm.native_model_service import (CompactAction, CompactControl, CompactCountStage, NativeBudgetLimits,
-                                                      NativeCompactCount, NativeCountMode, NativeFailure, NativeModelError, SubmissionExtent)
+                                                      NativeCompactCount, NativeCountMode, NativeModelError)
             def seed_for(text, watermark=0, standard=30):
                 last = replace(req.messages[-1], parts=(TextPartIR(text),))
                 source = replace(req, messages=(*req.messages[:-1], last))
@@ -660,11 +660,18 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
             assert isinstance(raw_abandoned, NativeStreamReceipt)
             with pytest.raises(NativeModelError):
                 open_count(first, CompactCountStage.SOURCE, source, seed)
-            assert host.finish_compact(abandoned, False) is False
+            # A live carrier is never retired implicitly: the owner refuses
+            # the settlement until that exact stream has joined.
+            with pytest.raises(RuntimeError, match="could not settle the failed attempt"):
+                host.finish_compact(abandoned, False)
             second = host.begin_compact(seed, pending=True, tail=False)
             assert first != abandoned != second
-            stale = await joined(raw_abandoned)
-            assert isinstance(stale, NativeFailure) and stale.extent is SubmissionExtent.SUBMITTED
+            # The refusal retired nothing: the abandoned carrier still
+            # delivers its own count, and reading it is what joins it.
+            settled = await joined(raw_abandoned)
+            assert isinstance(settled, NativeCompactCount) and settled.input_tokens == 42
+            assert settled.step[0] == CompactAction.PREPARE_PENDING
+            assert host.finish_compact(abandoned, False) is False
             value = await joined(raw_first)
             assert isinstance(value, NativeCompactCount) and value.input_tokens == 42
             assert value.step[0] == CompactAction.PREPARE_PENDING
@@ -731,9 +738,12 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 assert (await joined(open_count(attempt, CompactCountStage.SOURCE, source, seed))).step[0] == CompactAction.DESCRIBE
                 assert isinstance(owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
                 opened = owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                with pytest.raises(RuntimeError, match="could not settle the failed attempt"):
+                    host.finish_compact(attempt, False)
+                # Closing the unread submission carrier joins it; only then
+                # does the failed attempt settle.
+                assert _Stream(host, opened.stream_id, opened.poll_fd).close().is_detached
                 assert host.finish_compact(attempt, False) is False
-                vanished = await joined(opened)
-                assert isinstance(vanished, NativeFailure) and vanished.extent is SubmissionExtent.SUBMITTED
 
             if host.owns_compact_replay:
                 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
