@@ -19608,3 +19608,55 @@ Three consequences, applied from here:
    The kernel does not learn "skill".
 3. With the boundary settled: mount what can be mounted, then the
    `pal-native` role mode and the `run` entry, without waiting for the rest.
+
+### Skill search and read on the native facet, through the plugin's own reader
+
+`pal/plugins_builtin/skill/native_tools.py` is the second shipped builtin
+provider. It opens `pal.sqlite3` under the runtime root with
+`PalV2Database(read_only=True)` (`mode=ro`, `query_only=1`), binds
+`SkillModel`, hands the legacy `SkillRepository` to the real `SkillService`
+and mounts `search_skills`, `read_skill` and `inspect_skill_state`. Nothing
+imports the extension, and no native reader exists. The table must be
+readable when the provider is mounted, or the mount is refused before
+anything is registered; the session's close closes the connection with the
+subtree. The connection is what the embedded interpreter's model proxy is
+bound to, and it is read-only: the plugin's own writer fails on it.
+
+Two kinds of action stay off the surface, each for a measured reason:
+
+- `inject_skill` is mountable and its result reaches the model, but its
+  manual travels as a `ToolContextMessageIR` and the facet does not deliver
+  context messages. Observed end to end: the tool reports `Skill
+  "deploy-checks" loaded; its manual follows in <skill> conversation
+  context`, and nothing follows. A success text with no effect is not
+  published; the action returns when the kernel's generic context-injection
+  action does.
+- `assimilate` and the candidate writes need an LLM owner and delivery
+  custody.
+
+The skill actions are indirect, as in the legacy runtime. The model's tool
+list stays `call_tool, man_tool, read_result_snapshot, search_tools`; the
+actions are reached through `call_tool` and found through `search_tools`
+and `man_tool`. The end-to-end case first written here expected the four in
+the list, saw none, and was wrong, not the resident.
+
+Verified:
+
+- `tests/test_native_skill_tools.py`, 3 passed: a facet session with the real
+  checklist and skill providers side by side, the published tools equal to
+  the legacy compiled surface, search, read, a typed not-found, the state
+  snapshot, the read-only refusal and the connection closed at session
+  close; a root with no database and a database without the table refuse
+  the provider before anything is registered.
+- `tests/isolated_demo/developer/test_native_active_tools.py`, 6 passed: the
+  new end-to-end case runs `pal-native` with the shipped provider after the
+  legacy writer stored a skill and closed, and drives search, read, state
+  and `man_tool` through a five-round turn before a clean SIGINT.
+- Checklist, dynamic-access, import-boundary and harness tests pass; mypy
+  strict on the provider is clean; 131/131 CTest after the owner's
+  withdrawal. The Portal regression now selects 188 files.
+
+What the other plugins wait for is unchanged: an event loop on the facet
+(artifact's search and info), delivery custody for non-idempotent writes,
+settlement for external effects (web_fetch), targeted capabilities
+(proactive), and context-message delivery, which `inject_skill` shares.

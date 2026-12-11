@@ -26,7 +26,8 @@ from pal.shared import OPERATION_NAMESPACE, RuntimeStatus, capability_action, ca
 PROVIDER_MODULE = "pal.plugins_builtin.checklist.native_tools"
 CHECKLIST_ALIASES = ["close_checklist", "complete_checklist_step", "read_checklist", "upsert_checklist"]
 # The skill actions the native facet can carry today; the candidate writes
-# are not idempotent and assimilate needs an event loop.
+# are not idempotent and assimilate needs an event loop. The shipped provider
+# withholds inject_skill until the facet delivers context messages.
 SKILL_READ_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]
 
 

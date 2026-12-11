@@ -456,3 +456,85 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
+    """The real builtin skill plugin's search and read actions run through the Portal tool facet.
+
+    The plugin reads its own table through the legacy repository over a
+    read-only connection inside the native process; no native reader and no
+    extension import is involved. The actions are indirect: the model reaches
+    them through call_tool and man_tool. Only the three named actions are on
+    the surface; inject_skill waits for the kernel's context-injection action
+    and the candidate writes for delivery custody.
+    """
+    from pal.foundation import PalV2Database
+    from pal.skill.contracts import SkillDescriptor
+    from pal.skill.models import SkillModel
+    from pal.skill.repository import SkillRepository
+
+    root = tmp_path / "runtime"
+    state = {"round": 0}
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        round_index = state["round"]
+        text = _message_texts(req)
+        if round_index == 1:
+            # The skill read actions are indirect: discovery-only, reached through call_tool.
+            tools = req.get("tools", [])
+            names = [tool["function"]["name"] for tool in tools]
+            assert names == ["call_tool", "man_tool", "read_result_snapshot", "search_tools"], names
+            return _tool_calls_reply("s1", [("s-search", "call_tool", {"alias": "search_skills", "arguments": {"query": "deploy"}})])
+        if round_index == 2:
+            state["search"] = "Skill search:" in text and '"count":1' in text and '"name":"deploy-checks"' in text
+            return _tool_calls_reply("s2", [("s-read", "call_tool", {"alias": "read_skill", "arguments": {"name": "deploy-checks", "include_manual": True}})])
+        if round_index == 3:
+            state["read"] = "Skill read:" in text and "Run the deploy checks" in text
+            return _tool_calls_reply("s3", [("s-state", "call_tool", {"alias": "inspect_skill_state", "arguments": {}})])
+        if round_index == 4:
+            state["state"] = "Skill snapshot" in text and '"skill_count":1' in text and '"active_skill_count":1' in text
+            return _tool_calls_reply("s4", [("s-man", "man_tool", {"alias": "read_skill"})])
+        state["man"] = "op_skill_read" in text and "Purpose: " in text
+        return _text_reply("s5", "Skill tools succeeded.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        # The legacy writer of the plugin's own table; it closes before the native process starts.
+        writer = PalV2Database(db)
+        writer.initialize([SkillModel])
+        try:
+            SkillRepository().upsert_skill(SkillDescriptor(
+                skill_id="deploy-checks", module_id="plugin", title="Deploy checks",
+                summary="Run the deploy checks before a release.",
+                manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
+            ))
+        finally:
+            writer.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["pal.plugins_builtin.skill.native_tools"]}), encoding="utf-8"
+        )
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "look up the deploy checks skill and use it")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "Skill tools succeeded." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert state == {"round": 5, "search": True, "read": True, "state": True, "man": True}, state
+    finally:
+        server.shutdown()
+        server.server_close()
