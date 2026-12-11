@@ -19117,8 +19117,19 @@ directly.
   is resident business, pure-native roots must search without an
   interpreter, and the plan forbids choosing the implementation language per
   configuration.
-- Cost observed while mounting the real provider: the legacy compiler
-  derives discovery vocabulary through `discovery_terms` into
-  `pal.shared.text_search`, so importing `pal.execution.tool_registry` alone
-  loads jieba's dictionary inside `pal-native`. It is a one-time cost at
-  facet open, paid only by roots that mount Python tools.
+- Cost observed while mounting the real provider, then removed:
+  `_cached_jieba_search_terms` warmed jieba's dictionary for every text, so
+  mounting English-only tools loaded it inside `pal-native`. The dictionary
+  is now warmed only when a CJK chunk is actually segmented and ASCII terms
+  are unchanged. `jieba.dt.initialized` stays false after mounting the real
+  checklist tools. `tests/test_text_search_lazy_jieba.py` pins the ASCII
+  terms, the CJK segmentation and the no-initialization claim in a fresh
+  interpreter. The module import itself remains on the facet path.
+- Decision (Nathan, 2026-12-11): tool search expresses intent in English.
+  The searcher is Pal itself, passing an argument the way it calls any
+  function, and tool metadata (descriptions, purposes, search terms) is
+  already English. Chinese stays the conversation language. The native
+  query tokenizer therefore needs whitespace and identifier rules only; a
+  CJK run is one opaque token, a declared difference from legacy jieba
+  segmentation. `search_tools` should state the English-query contract in
+  its description and answer a zero-hit query with that guidance.

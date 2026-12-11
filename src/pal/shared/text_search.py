@@ -37,13 +37,15 @@ def jieba_search_terms(text: str) -> tuple[str, ...]:
 
 @lru_cache(maxsize=4096)
 def _cached_jieba_search_terms(normalized: str) -> tuple[str, ...]:
-    warmup_jieba()
     terms: list[str] = []
     for chunk in _TOKEN_RE.findall(normalized):
         chunk = _sanitize_search_term(chunk)
         if not chunk:
             continue
         if _CJK_RE.search(chunk):
+            # Only CJK chunks need the dictionary. ASCII terms must not load
+            # it: an English-only caller (the native tool facet) stays light.
+            warmup_jieba()
             terms.extend(_sanitize_search_term(term) for term in jieba.cut_for_search(chunk))
         else:
             terms.append(chunk.lower())
