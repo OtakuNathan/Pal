@@ -19264,8 +19264,15 @@ Still failing with the full environment:
   and native registries disagree on edit authority.
 - `test_native_resident_manifest::test_native_recovery_owns_exact_and_upgrade_envelopes`:
   admitting the snapshot that the preceding upgrade returned is refused with
-  "native resident manifest hash_mismatch", so the digest differs between
-  two admissions of the same registry.
+  "native resident manifest hash_mismatch". Located: the upgrade keeps
+  `modules.memory.schema_version` at 5 while the registry is at 6, and the
+  exact admission of that same snapshot then mismatches (owner code 3, raw
+  8); admitting it with `schema_version: "6"` succeeds, and
+  `native.digest(reg)` is identical before and after the upgrade. The
+  fixture's contract keeps the preserved 5 and expects it to be
+  re-admissible, so either the upgrade must stamp the current version or an
+  exact admission must accept a version from the port's readable set. The
+  digest itself did not change between the two admissions.
 - The two `test_native_model_auxiliary` failures and the abort above.
 
 The remaining 15 skips need other opt-in drivers or roots (archive calendar
