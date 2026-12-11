@@ -19759,3 +19759,46 @@ port; not decided, and not started.
 Portal regression pass 6 over the 188 files, each in its own process, on the
 extension rebuilt at 07:24: 3990 passed, 9 skipped, every file rc=0, in
 1249 s.
+
+### Decisions: a local HTTP front on the Manager proxy; frames read by the bridge
+
+Nathan's decisions, 12-11, on the two open points:
+
+- Model traffic in a no-network sandbox goes through the Manager proxy behind
+  a local HTTP (or UDS HTTP) entry. The old `ManagerProxyTransport` passes
+  frames over the role gateway RPC while the native shapes speak HTTP. The
+  Bunshin RPC stays out of `pal-native`: the kernel never learns Bunshin, and
+  the four shape images and the cache path are reused as they are.
+- The Manager-side bridge consumes the resident's channel frames and reuses
+  the existing cancel control message. No second role-specific stdout event
+  protocol is maintained in C++.
+
+The second is applied. `native_role.py` now turns the frames of a finished
+turn into the worker events the Manager already reads: each `text_delta` a
+`progress` event (phase `reply_text`); the terminal frame a `terminal` event,
+`completed` with the reply as `user_feedback`, or `failed` with the
+resident's diagnostic (`error_kind: resident_failure`, `retry_directive:
+reconcile_first`). The envelope carries the identity fields the worker
+reporter writes. A frame of a kind nothing knows, or one after the terminal
+frame, is refused rather than dropped. A channel carries what a person would
+see, so a native role reports no per-round telemetry: the Manager's
+efficiency accounting gets no `llm_round_completed` from it. The completed
+payload has none of the role-specific fields the worker builds (verification,
+report, artifacts).
+
+`control()` accepts the existing cancel message and refuses everything else
+by name; `restart` and the rest have no path.
+
+Verified, `tests/test_native_bunshin_native_role.py`, 4 passed: the mapping
+(joined reply, failure, both refusals), the first-slice turn, the startup
+refusal, and a cancel with a model request in flight. mypy strict is clean.
+
+Observed, open: cancel is delivered as SIGINT. Idle, the resident closes with
+status 0. With a model request in flight it ends with the signal's own status,
+-2, not a clean close. The channel has an interrupted completion
+(`FinishReason::interrupted`); the request type that reaches it has not been
+found. The test records the observed status and names the gap.
+
+What remains before the harness can launch `pal-native` for a role: that clean
+cancel path, the HTTP front on the proxy (decided, not started), and the
+shared data source for a role's providers (unchanged, open).

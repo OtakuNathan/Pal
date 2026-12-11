@@ -4,12 +4,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import signal
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from pal.bunshin.native_role import TERMINAL_FRAMES, NativeRoleProcess, role_command
+from pal.bunshin.native_role import TERMINAL_FRAMES, NativeRoleProcess, RoleIdentity, role_command, role_events
 from pal.foundation import PalV2Database
 from pal.skill.contracts import SkillDescriptor
 from pal.skill.models import SkillModel
@@ -106,3 +110,58 @@ def test_a_role_whose_root_is_not_ready_refuses_with_the_resident_diagnostic(tmp
     command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root / "role.sock")
     with pytest.raises(RuntimeError, match="the role resident refused to start"):
         NativeRoleProcess(command, environment=_edge_environment()).start()
+
+
+IDENTITY = RoleIdentity(bunshin_id="role-1", run_id="run-1", invocation_id="inv-1", workflow_id="wf", bunshin_profile="implementation")
+
+
+def test_channel_frames_become_the_worker_events_the_manager_already_reads():
+    frames = [{"type": "text_delta", "text": "Run "}, {"type": "text_delta", "text": "checks."}, {"type": "llm_done", "finish_reason": "stop"}]
+    events = role_events(frames, IDENTITY)
+    assert [event["event_kind"] for event in events] == ["progress", "progress", "terminal"]
+    assert all(event["type"] == "event" and event["invocation_id"] == "inv-1" and event["workflow_id"] == "wf" for event in events)
+    assert events[0]["payload"] == {"phase": "reply_text", "text": "Run "}
+    completed = events[-1]["payload"]
+    assert completed["status"] == "completed" and completed["user_feedback"] == completed["summary"] == "Run checks."
+    failed = role_events([{"type": "error", "error_text": "boom"}], IDENTITY)[-1]
+    assert failed["event_kind"] == "terminal" and failed["payload"]["status"] == "failed" and failed["payload"]["summary"] == "boom"
+    # What nothing knows is refused, not dropped; neither is a frame after the end.
+    with pytest.raises(ValueError, match="unknown role channel frame: tool_call"):
+        role_events([{"type": "tool_call"}], IDENTITY)
+    with pytest.raises(ValueError, match="frame after the terminal one"):
+        role_events([{"type": "done"}, {"type": "text_delta", "text": "late"}], IDENTITY)
+
+
+def test_cancel_stops_the_role_resident_and_other_controls_are_refused(tmp_path):
+    release = threading.Event()
+
+    def handle_model(req: dict):
+        release.wait(15)
+        return _text_reply("late", "too late")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        root, socket_path = _role_root(tmp_path, url)
+        command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
+        role = NativeRoleProcess(command, environment=_edge_environment())
+        role.start()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            submitting = pool.submit(role.submit, "take your time", request_id="role-1")
+            time.sleep(1.0)
+            with pytest.raises(RuntimeError, match="no path for control 'restart'"):
+                role.control({"type": "restart"})
+            assert role.control({"type": "cancel_requested", "payload": {"reason": "operator"}}) is True
+            try:
+                submitting.result(timeout=30)
+            except Exception as error:  # noqa: BLE001 - the stopped resident may close the socket mid-frame
+                assert not isinstance(error, AssertionError), error
+        status, stderr = role.close()
+        # Observed: interrupted while a model request is in flight, the resident ends
+        # with the signal's own status, not the clean close an idle SIGINT gives.
+        # The channel's interrupted completion is the path still to be wired.
+        assert status == -signal.SIGINT, (status, stderr)
+        assert stderr == ""
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
