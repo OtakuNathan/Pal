@@ -19749,3 +19749,13 @@ What the slice does not do yet, in the order they block the harness:
    Manager proxy is the next slice.
 5. The harness still launches `python -m pal.bunshin.worker_main`; switching
    `worker_argv` waits for 1 and 3.
+
+The Manager's model proxy is not HTTP: `ManagerProxyTransport` sends raw
+provider frames over the role gateway RPC, so the native HTTP port cannot
+address it as an endpoint today. Routing a role's model calls through the
+Manager needs either an HTTP front on that proxy or the RPC in the native
+port; not decided, and not started.
+
+Portal regression pass 6 over the 188 files, each in its own process, on the
+extension rebuilt at 07:24: 3990 passed, 9 skipped, every file rc=0, in
+1249 s.
