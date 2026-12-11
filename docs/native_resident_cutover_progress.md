@@ -19705,3 +19705,47 @@ the turn, tool or memory graph is specific to it:
 Not decided here: whether the role events keep today's worker event schema
 byte for byte, which the Manager parses, or are versioned. The first slice can
 emit the existing dialogue events and let the harness adapt.
+
+### A role is the resident with another channel: the first slice runs
+
+`pal.bunshin.native_role` is the Manager side of a role's channel. The role
+itself is the ordinary common resident, started as
+`pal-native dialogue-configured-socket` on a private runtime root. The module
+builds that launch line, waits for the ready event, submits the invocation as
+the first user message over the configured socket and hands the frames back.
+It holds no turn, tool or model logic and imports no extension. No C++
+changed.
+
+The role root is provisioned the native way. `pal-native init-storage`
+accepts only a private 0700 directory and creates six tables. The endpoint is
+written in the native `llm_endpoints` schema, which has two columns more than
+the legacy writer's insert; one `channel_endpoints` row binds a socket inside
+the root; `config/native_tool_providers.json` names the role's tools. A
+plugin table a provider needs is created by that plugin's own writer in the
+same file, as `behavior_skills` is here.
+
+Verified by `tests/test_native_bunshin_native_role.py`, 2 passed:
+
+- The ready event reports `common_resident: true` and the `role` endpoint.
+  The model sees the builtin discovery tools only, calls
+  `call_tool(search_skills)` through the real skill provider reading the role
+  root's own database, and the final text arrives as frames; SIGINT ends with
+  status 0.
+- A root with no storage refuses at startup with the resident's own
+  diagnostic.
+
+What the slice does not do yet, in the order they block the harness:
+
+1. Event schema. The frames are the resident's channel frames, not the worker
+   event lines the Manager parses today. Either the Manager learns frames or
+   a role event schema is versioned; not decided.
+2. Data source. The role's database is private, so a provider reading its own
+   table sees what the role root holds, not the shared one. Which shared
+   tables a role gets, and how, is open; the skill here was seeded into the
+   role root.
+3. Control. A decision on stdin has no path yet; only the terminal frame and
+   SIGINT end a role.
+4. Model routing. The role talks to the endpoint its root configures. The
+   Manager proxy is the next slice.
+5. The harness still launches `python -m pal.bunshin.worker_main`; switching
+   `worker_argv` waits for 1 and 3.
