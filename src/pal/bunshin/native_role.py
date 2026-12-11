@@ -12,7 +12,8 @@ logic and imports no native extension.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 import json
 import os
@@ -157,6 +158,37 @@ def role_command(binary: Path, runtime_root: Path, *, python: Path, language_pat
     return NativeRoleCommand(argv=tuple(argv), socket_path=socket_path)
 
 
+@dataclass(frozen=True)
+class RoleChannel:
+    """The Manager's side of a role's channel: one connection of its own per message.
+
+    The socket is the one the resident bound in its root. Whoever started that
+    resident, this is how it is talked to; a resident the Manager owns as a
+    worker process is driven through here as much as one started by hand.
+    """
+
+    socket_path: Path
+
+    def turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict[str, Any]]:
+        """Send one message and return every frame up to the terminal one."""
+        return list(self.frames(text, request_id=request_id, timeout_seconds=timeout_seconds))
+
+    def frames(self, text: str, *, request_id: str, timeout_seconds: float) -> Iterator[dict[str, Any]]:
+        """Send one message and yield its frames as they come, the terminal one last."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(timeout_seconds)
+            connection.connect(str(self.socket_path))
+            with connection.makefile("rb") as stream:
+                connection.sendall(pack_sidecar_message({
+                    "type": "user_message", "request_id": request_id, "text": text, "attachments": [],
+                }))
+                while True:
+                    frame = read_sidecar_message_sync(stream)
+                    yield frame
+                    if frame.get("type") in TERMINAL_FRAMES:
+                        return
+
+
 class NativeRoleProcess:
     """One running role: start, submit one invocation, read frames, stop."""
 
@@ -164,6 +196,7 @@ class NativeRoleProcess:
         self._command = command
         self._environment = environment
         self._process: subprocess.Popen[str] | None = None
+        self._channel = RoleChannel(command.socket_path)
         # The turns this bridge is still reading, and the ordinal of a control's own route.
         self._lock = threading.Lock()
         self._inflight: set[str] = set()
@@ -210,19 +243,7 @@ class NativeRoleProcess:
 
     def _turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict[str, Any]]:
         """Send one message on a connection of its own and read it to the terminal frame."""
-        frames: list[dict[str, Any]] = []
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(timeout_seconds)
-            connection.connect(str(self._command.socket_path))
-            with connection.makefile("rb") as stream:
-                connection.sendall(pack_sidecar_message({
-                    "type": "user_message", "request_id": request_id, "text": text, "attachments": [],
-                }))
-                while True:
-                    frame = read_sidecar_message_sync(stream)
-                    frames.append(frame)
-                    if frame.get("type") in TERMINAL_FRAMES:
-                        return frames
+        return self._channel.turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
 
     def control(self, message: Mapping[str, object], *, timeout_seconds: float = 30.0) -> bool:
         """Deliver one control message the way the worker owner does.
@@ -306,3 +327,40 @@ class NativeRoleProcess:
             detail = stderr.strip()
         raise RuntimeError(f"{message}{': ' + detail if detail else ''}")
 
+
+
+_TURN_OVER = object()
+
+
+async def stream_role_events(
+    channel: RoleChannel, text: str, *, request_id: str, identity: RoleIdentity, timeout_seconds: float = 7200.0,
+) -> AsyncIterator[dict[str, Any]]:
+    """The worker events of one turn as its frames arrive, for a resident started elsewhere.
+
+    The channel is read on a thread: a frame waits on the resident, not on this
+    event loop. Reply text goes out as it comes; the turn's ending is
+    `role_events` over the whole turn, the one mapping there is. A consumer
+    that stops early leaves its reader on the connection until the resident
+    closes it: a turn is stopped with the interrupt, never by walking away.
+    """
+    loop = asyncio.get_running_loop()
+    frames: list[dict[str, Any]] = []
+    shown = 0
+    source = channel.frames(text, request_id=request_id, timeout_seconds=timeout_seconds)
+    while True:
+        arrived = await loop.run_in_executor(None, next, source, _TURN_OVER)
+        if arrived is _TURN_OVER:
+            break
+        frame = cast(dict[str, Any], arrived)
+        frames.append(frame)
+        if str(frame.get("type") or "") == "text_delta":
+            for event in role_events([frame], identity):
+                shown += 1
+                yield event
+    events = role_events(frames, identity)
+    # What was not shown as it came is the ending, in the mapping's own order; nothing shown twice.
+    if sum(event["event_kind"] == "progress" for event in events) != shown:
+        raise ValueError("the turn's reply was not shown as it came")
+    for event in events:
+        if event["event_kind"] != "progress":
+            yield event

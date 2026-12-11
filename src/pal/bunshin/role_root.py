@@ -35,6 +35,7 @@ import subprocess
 import tomllib
 from typing import Any
 
+from pal.bunshin.ipc import MODEL_ENTRY_SOCKET_ENV, ROLE_MODEL_TOKEN_ENV
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.paths import RESIDENT_CONTROL_SOCKET, role_runtime_root
 from pal.bunshin.role_model_front import SOCKET_HOST, Upstream, upstream_for
@@ -72,10 +73,9 @@ ROLE_CHANNEL_SOCKET = "role.sock"
 
 # The model entry listens on a socket in the root: the one address a sandboxed role can dial.
 MODEL_ENTRY_SOCKET = "model-entry.sock"
-# How the resident is told where that socket is (model/host_lane.hpp).
-MODEL_ENTRY_SOCKET_ENV = "PAL_NATIVE_MODEL_ENTRY_SOCKET"
-# The variable a role's endpoint names for its credential, and all it ever holds: the entry's token.
-ROLE_MODEL_TOKEN = "PAL_ROLE_MODEL_TOKEN"
+# How the resident is told where that socket is, and the variable a role's endpoint names
+# for its credential. All the second ever holds: the entry's token.
+ROLE_MODEL_TOKEN = ROLE_MODEL_TOKEN_ENV
 
 # What a role's turn reads from the Manager's config.toml. The rest of that file is the host's own.
 TURN_CONFIG_SECTIONS = ("read", "budget", "stagnation", "llm")

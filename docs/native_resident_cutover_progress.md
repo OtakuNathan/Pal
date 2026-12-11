@@ -20294,3 +20294,80 @@ passed. mypy strict on the four modules, and the CI contracts config: clean.
 Not done: the harness itself. The entry is still started by the test, the
 launch line is still built by hand, and `attempt_publication.py` still
 launches `python -m pal.bunshin.worker_main`.
+
+### A role the Manager owns, launched by the sandbox builder, driven from outside
+
+Three pieces, so that a role can be launched the way the Manager launches any
+worker and still be driven over its channel:
+
+- `RoleChannel` (`native_role.py`): the Manager's side of a role's channel, a
+  connection of its own per message. `NativeRoleProcess` now talks through
+  it, and so can anything else that knows the socket.
+- `stream_role_events(channel, text, request_id=, identity=)`: the worker
+  events of one turn as its frames arrive, for a resident started
+  elsewhere. Reply text goes out as it comes; the ending is `role_events`
+  over the whole turn, the one mapping there is, and nothing is shown twice.
+  A frame is read on a thread, so it waits on the resident and not on the
+  event loop. A consumer that stops early leaves its reader on the
+  connection until the resident closes it: a turn is stopped with the
+  interrupt, never by walking away from it.
+- `NativeRoleSandbox(root, binary, python, language_paths)` and
+  `build_sandboxed_runner_invocation(native_role=..., role_runtime=False)`:
+  the sandbox builder's launch line for a native role. It binds the role's
+  root writable at the path it has outside, so a socket the Manager dials is
+  the socket the resident binds; the resident's own installation; and the
+  installed language by the spelling its launch line uses. The Manager's
+  runtime is not mounted, and neither are the Python worker's dependency
+  paths. The environment scrub puts aside anything with `TOKEN` in its name,
+  so the entry's token and the entry's socket are carried past it by name,
+  and `PAL_BUNSHIN_RUNTIME_ROOT` names the role's own root. The two variable
+  names now live in `ipc.py`, with the others the Manager puts in a role's
+  environment.
+
+Found on the way, each a refusal the resident gives before it is ready:
+
+1. `bwrap: execvp .../pal-native: No such file or directory`. The resident's
+   installation is not under `/usr`: it has to be bound, and as its
+   directory, since `libpal_native_*.so` sit beside the executable.
+2. `{"event":"error","stage":"installed_language_image","code":1}`
+   (`LanguageLoadCode::invalid_registry`). The resident checks that
+   `--installed-language-python` is a regular file and every
+   `--installed-language-path` a directory, inside the sandbox. The
+   interpreter therefore goes in by its installed name, not only by its
+   resolved target as the Python worker's harness has it: a virtualenv's
+   launcher finds its own packages through the `pyvenv.cfg` beside it, which
+   is bound too.
+3. Mine, in the same place: the test read `owner.stderr` as text, and the
+   owner's stderr is bytes.
+
+Verified, `tests/test_native_bunshin_native_role.py` (7 tests): under
+`WorkerProcessOwner` (the process-group supervisor, its own session), with
+the sandbox builder's line: the resident's `ready` on stdout; one turn
+streamed from outside as a `progress` and a `terminal`, completed with the
+reply whole; `/quit`; `owner.wait()` is `0` with an empty stderr; one
+provider request. What the role's process was given and shown: the token and
+the entry's socket in its environment, a runtime root of its own, the role
+root and the workspace bound, the interpreter by its installed name and both
+import roots, and neither the Manager's database nor its secret store in the
+line. The three role files: 51 passed. `tests/test_bunshin_sandbox.py`: 51
+passed, 1 failed (`test_sandboxed_runner_honors_explicit_approval_policy`,
+the Python worker's approval path) and that one fails the same with HEAD's
+`sandbox.py`, so it is not this change's. `test_bunshin_python_mounts.py`,
+`test_bunshin_process_lifecycle.py`, `test_bunshin_mounted_editor.py`: 43
+passed. Architecture boundaries: 23 passed. mypy strict on the four role
+modules, and the CI contracts config: clean; `sandbox.py` keeps the two
+strict findings it has at HEAD, outside what changed.
+
+One accident of mine while establishing that last comparison, fully
+reverted before any commit: a `git stash` in the wrong form failed, an
+unconditional `git stash pop` behind it applied an older stash entry of this
+repository's, and five files took conflict markers and a `v2/` directory
+came back. All were restored to HEAD and checked against it; the stash entry
+is where it was. To compare against HEAD here, a file swapped with
+`git show HEAD:<path>` is the way, not the stash.
+
+Not done: the publication itself. `attempt_publication.py` still launches
+`python -m pal.bunshin.worker_main`; nothing there yet builds the root,
+starts the entry, or chooses this launch line, `WorkerExecution` still reads
+a worker's stdout lines rather than a role's channel, and a cancel still has
+no route from the Manager's control path to the interrupt.

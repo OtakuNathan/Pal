@@ -343,3 +343,90 @@ def test_a_sandboxed_role_runs_on_a_root_the_manager_built(monkeypatch):
     # request carries the earlier turn, the tool result included.
     later = _message_texts(requests[2])
     assert "look up the deploy checks skill and use it" in later and "Role turn succeeded." in later and '"name":"deploy-checks"' in later
+
+
+def test_a_role_the_manager_owns_as_a_worker_is_driven_from_outside_its_sandbox(monkeypatch, tmp_path):
+    """The sandbox builder's launch line, under the process owner the Manager runs workers with."""
+    import asyncio
+
+    from pal.bunshin import sandbox
+    from pal.bunshin.native_role import QUIT_TEXT, RoleChannel, stream_role_events
+    from pal.bunshin.process_lifecycle import WorkerProcessOwner
+    from pal.bunshin.workspace_resources import WorkspaceLockRegistry
+    from pal.shared import BunshinInvocationPack
+
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    monkeypatch.setenv("PAL_BUNSHIN_SANDBOX", "1")
+    monkeypatch.setenv("PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT", str(tmp_path / "scratch"))
+    requests: list[dict] = []
+
+    def handle_model(req: dict):
+        requests.append(req)
+        return _text_reply(f"r{len(requests)}", "Owned, sandboxed, and answered.")
+
+    server, url = _start_model_server(handle_model)
+    manager, database = _manager_root()
+    try:
+        LLMEndpointRepository().upsert(
+            provider="openai", model_id="coder", wire_shape="openai_completion", base_url=url, auth_kind="api_key_ref", credential_ref="FIXTURE_KEY",
+            thinking_levels_blob=["off"], default_thinking_level="off", capabilities_blob=DECLARATION,
+        )
+        RuntimeSettingRepository().set_active_llm_endpoint_id("openai-coder")
+        EncryptedFileSecretStore(manager / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+        issued = issue_role_model(manager, {})
+        root = build_role_root(manager, "inv_228d70bb62b0abcd", issued, native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3")
+        front = ModelFront(issued.upstream, socket_path=root.entry_socket)
+        front.start()
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        pack = sandbox.with_bunshin_sandbox_metadata(manager, BunshinInvocationPack(invocation_id="inv-1", goal="g", workspace={"repo_path": str(repo)}), run_id="run-1")
+        command = role_command(_build() / "pal-native", root.path, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root.channel_socket)
+        argv, env = sandbox.build_sandboxed_runner_invocation(
+            runtime_root=manager, pack=pack, argv=list(command.argv), env={**_edge_environment(), **root.environment(front.token)},
+            role_runtime=False,
+            native_role=sandbox.NativeRoleSandbox(root=root.path, binary=_build() / "pal-native", python=Path(sys.executable), language_paths=_language_paths()),
+        )
+
+        async def run() -> list[dict]:
+            owner = WorkerProcessOwner(
+                argv=tuple(argv), env=env, invocation_id="inv-1", run_id="run-1", workspace=None, workspace_locks=WorkspaceLockRegistry(),
+                on_started=lambda _owner: None, on_registered=lambda _owner: None, on_unregistered=lambda _owner: None, reap_timeout_seconds=20.0,
+            )
+            async with owner:
+                lines = owner.stdout_lines()
+                try:
+                    ready = await anext(lines)
+                except StopAsyncIteration:
+                    ready = ""
+                events = []
+                if ready:
+                    channel = RoleChannel(root.channel_socket)
+                    events = [event async for event in stream_role_events(channel, "from inside the sandbox", request_id="role-1", identity=IDENTITY)]
+                    channel.turn(QUIT_TEXT, request_id="quit-1", timeout_seconds=30.0)
+                code = await owner.wait()
+            # The resident said it was ready, and left the dialogue's own way: a clean exit, nothing on stderr.
+            assert ready and json.loads(ready)["event"] == "ready" and code == 0 and not owner.stderr, (code, owner.stderr, ready)
+            return events
+
+        try:
+            events = asyncio.run(run())
+        finally:
+            front.close()
+    finally:
+        database.close()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(manager)
+
+    assert [event["event_kind"] for event in events] == ["progress", "terminal"]
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "Owned, sandboxed, and answered."
+    assert len(requests) == 1
+    # What the role's process was given: its entry's token and socket, and a root of its own, not the Manager's.
+    assert (env["PAL_ROLE_MODEL_TOKEN"], env["PAL_NATIVE_MODEL_ENTRY_SOCKET"]) == (front.token, str(root.entry_socket))
+    assert env["PAL_BUNSHIN_RUNTIME_ROOT"] == str(root.path.resolve()) and env["PAL_BUNSHIN_SANDBOXED"] == "1"
+    bound = [argv[index + 1] for index, item in enumerate(argv) if item == "--bind"]
+    assert str(root.path) in bound and str(repo) in bound
+    assert str(manager / "pal.sqlite3") not in " ".join(argv) and str(manager / "secrets.json") not in " ".join(argv)
+    # The language its tool providers are written in, by its installed spelling and its import roots.
+    for named in (Path(sys.executable).absolute(), *_language_paths()):
+        assert str(named) in [argv[index + 2] for index, item in enumerate(argv) if item == "--ro-bind"]

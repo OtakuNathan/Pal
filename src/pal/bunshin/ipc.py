@@ -21,6 +21,11 @@ from pal.foundation.sidecar import (
 ROLE_GATEWAY_TOKEN_ENV = "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN"
 BUNSHIN_RUNTIME_DB_PATH_ENV = "PAL_BUNSHIN_RUNTIME_DB_PATH"
 BUNSHIN_NATIVE_MODEL_RPC_ENV = "PAL_BUNSHIN_NATIVE_MODEL_RPC"
+# What the Manager puts in a native role's environment for its model: the entry's
+# token, and the socket file the entry listens on for that role (the resident
+# reads the second, model/host_lane.hpp).
+ROLE_MODEL_TOKEN_ENV = "PAL_ROLE_MODEL_TOKEN"
+MODEL_ENTRY_SOCKET_ENV = "PAL_NATIVE_MODEL_ENTRY_SOCKET"
 # An older Manager silently treated every request as generation. A new method
 # name makes a mixed worker/Manager generation fail before provider submission.
 LLM_TRANSPORT_STREAM_METHOD = "llm_transport_stream_v2"
