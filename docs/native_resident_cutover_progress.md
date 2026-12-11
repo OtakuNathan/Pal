@@ -20753,3 +20753,9 @@ side with cancel as the interrupt; the harness, publication, execution and
 control route through the pipeline's own stages; the generation switch,
 off; the facet's context delivery (`inject_skill`), loop, scope and custody
 (`artifact`), settlement and `search_web`.
+
+Portal regression pass 9, after settlement and `search_web`, on the same
+relinked extension: 190 files, every one rc=0, 4001 passed and 9 skipped
+(the same nine opt-in skips). Evidence:
+`build/native-resident-cutover-direct/portal-fixture-regression-evidence/
+pass9/`, 1215 seconds.
