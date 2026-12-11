@@ -20706,3 +20706,50 @@ actions would mount now, and its writes and control with a custody factory,
 but nothing here can run them truly. The facet side of what it needs is
 done: the loop, settlement and custody. The skill candidate writes still
 wait for an LLM owner.
+
+### Where the role line stands, and what the switch still needs
+
+Read, not built, before anyone switches `PAL_BUNSHIN_NATIVE_ROLES` on:
+
+- **A completed attempt needs a durable submission first.** The pipeline's
+  own stages say so: `AttemptTerminalValidation` refuses a `completed`
+  terminal unless the assignment is already `RESULT_RECORDED` or `SETTLED`
+  (`role participant reported completion before its durable submission
+  receipt`), and a native attempt has no checkpoint to fall back on
+  (`pal_checkpoint_capable` is the Python harness's), so the invocation
+  fails, not retries. The portable worker records that receipt itself
+  before it says completed (`runner_components/completion.py:
+  manager_submission_receipt_required`): it authors a draft per role and
+  submits it over the role gateway (`role_gateway.py: submit ...`, lines
+  340-432: per-role validation, the architect contract compile, the
+  verifier projection, the receipt, then the draft frozen). A native role
+  records nothing today: its `completed` terminal carries the reply, and
+  the pipeline would refuse it. This is the role's work protocol, and it
+  has no native home yet. Two shapes fit the constraints (no Bunshin RPC
+  in the kernel, a module implements its own): a Bunshin tool provider in
+  the role's resident, which submits drafts to the Manager over the role
+  gateway socket the sandbox already mounts; or the Manager-side bridge
+  recording the receipt from the turn's end. The first keeps the model's
+  own authoring and validation; the second is smaller and cannot author.
+- **A native role has no file or shell tools.** The facet's tool list is
+  `call_tool, man_tool, read_result_snapshot, search_tools` plus providers.
+  The portable worker's `read_file`, `edit_file`, `write_file` and the shell
+  tool are the execution runtime's own (`execution/file_capabilities.py`,
+  a `FileCapabilityMixin` over `ToolExecutionRuntime`'s logical state, and
+  `execution/shell_exec.py`), and nothing mounts them on the facet: no
+  `native_tool_providers` module exists for them, and the runtime they need
+  is what the adapter refuses to construct. An implementation role switched
+  now could think, search skills, import artifacts and read the web, and
+  change no file.
+- **What else a switch meets**, from the earlier note: the harness names the
+  executable installed with the CLI, which a development checkout does not
+  have; every pipeline fixture's runtime root must be 29 bytes or fewer; a
+  role's harness config mounts the skill provider only.
+
+Done and verified on the line so far, in order: the role root under the
+Manager's runtime root; the Manager building it; the sandbox builder's
+launch line and the channel; one attempt's start-to-close on the Manager's
+side with cancel as the interrupt; the harness, publication, execution and
+control route through the pipeline's own stages; the generation switch,
+off; the facet's context delivery (`inject_skill`), loop, scope and custody
+(`artifact`), settlement and `search_web`.
