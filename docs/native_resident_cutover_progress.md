@@ -19049,4 +19049,50 @@ model-generation flags on the binding module, endpoint and
 recovery-attempt defaults on legacy catalogue inputs, an optional
 `reload_module` capability, a finalizer guard, and the facet's declared
 `register_native_tools` lookup. `tests/test_dynamic_access.py` passes
-again: with the import-boundary and port-contract tests, 6 passed.
+again on its own (1 passed); with the import-boundary tests 6, and with
+the port-contract tests 16.
+
+### Owner retirement inventory for the public run switch
+
+No owner was retired and `run` was not activated in this pass. What was
+established, so the retirement can be cut in a verified order:
+
+The source gate's 17 sites are four composition roots, not 17 unrelated
+cleanups:
+
+| Root | Sites | Constructed there | Files naming it (tests) |
+| --- | --- | --- | --- |
+| `src/pal/main.py::_run_resident` | 1 | `build_runtime_app(native_core=False)` | 5 (3) |
+| `src/pal/bootstrap/service.py::compose_runtime` | 11 | MainContext, LLMRuntime, MemoryService, `build_execution_runtime` x3, ChannelRuntime, PluginHost, ControlPlane x2 | 32 (27) |
+| `src/pal/core/native_host.py::NativeCoreHost.__init__` | 3 | `AgentTurnRuntime.build`, NativeRoundEffects, NativeEventOwner | 11 (4) |
+| `src/pal/bunshin/runner_components/runtime_build.py` | 3 | `MemoryService` in `_build_role_runtime`; `LLMRuntime` in `build_role_llm` for manager_proxy without captured native role data and for host authority | 2 (1) and 7 (6) |
+
+Two facts shape the order. First, these roots are the in-tree Python
+resident graph that the test suite still uses as its oracle; 27 test files
+name `compose_runtime` alone. The plan keeps the old core only on the
+legacy branch, so a root can be deleted only together with the tests that
+move to that oracle. Second, one worker path is not counted by the probe:
+with captured native role data `build_role_llm` still returns
+`_NativeRoleLLMRuntime`, a subclass of the Python `LLMRuntime`, so stage 6
+is further from done than two sites suggest.
+
+The public `run` switch is already wired on both ends and refused in the
+middle, by design. `src/pal/native_launch.py::launch` execs
+`pal-native run --runtime-root ... --installed-language-python ...
+--installed-language-path ...` (2dcfc4df); `bootstrap/main.cpp` answers
+`run` with exit 2, "the complete resident graph is not linked", and
+`--help` deliberately does not list it. The gate's `resident_run_advertised`
+therefore stays false until the composition behind `run` exists.
+
+Suggested cuts, smallest and most isolated first:
+
+1. Stage 6 worker composition: consume the native Model contract instead
+   of `LLMRuntime` and its `_NativeRoleLLMRuntime` subclass, and the native
+   Memory contract instead of `MemoryService`, keeping the worker process
+   boundary. About seven test files name it.
+2. `NativeCoreHost.__init__`: let the native Turn Owner connect domain
+   effects and lifecycle without the Python adapters. Four test files.
+3. `compose_runtime` and `_run_resident`: delete them together with the
+   Python tests that migrate to the legacy oracle, then make `run` compose
+   the complete graph and advertise it. This is the plan's phase 6 gate
+   and cannot be split from the phase 3 to 5 completion gates.
