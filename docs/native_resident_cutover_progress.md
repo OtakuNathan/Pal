@@ -19854,3 +19854,91 @@ path.
 What remains before the harness can launch `pal-native` for a role: the
 HTTP front on the proxy (decided, not started), and the shared data source
 for a role's providers (unchanged, open).
+
+### The local HTTP entry a role's model traffic goes through
+
+Nathan's decision, applied on the Manager side: model traffic goes through
+the Manager proxy behind a local HTTP (or UDS HTTP) entry, and the Bunshin
+RPC stays out of `pal-native`, so the kernel's four shape images and its
+cache path are reused as they are (`role_model_front.py`).
+
+What was read before writing it:
+
+- The resident's model transport is the curl pool
+  (`experiments/native_core/transport/http.cpp`), addressed by the endpoint's
+  `base_url`. The four shapes (`openai_completion`, `openai_response`,
+  `anthropic_messages`, `gemini_interactions`) build the request and parse
+  the response with their own event parsers (`model/shapes/`), so the SSE
+  wire, event lines included, is each shape's.
+- The Manager has two proxy surfaces today, both reached by the worker over
+  the role gateway RPC and both returning decoded frames, never wire:
+  `ManagerProxyTransport` to `LLMProxy` to `DirectEndpointTransport`
+  (`portable_wire_v2`, encoded provider wire supplied by the worker), and the
+  native semantic broker (`native_semantic_v3`: the worker supplies a semantic
+  request; "encoded provider wire is not admitted by the semantic LLM
+  broker"). A front for either would decode the role's wire, shape by shape,
+  or re-encode decoded frames with event lines the shapes expect.
+- The Bunshin sandbox is `--unshare-net` (`src/pal/bunshin/sandbox.py`): the
+  role has no loopback in common with its host.
+
+So the entry is a relay, not a decoder. It reads nothing of the wire: no
+shape, no event, no usage. The role's endpoint names the entry's origin as
+its `base_url`; each request is admitted by a token minted by the entry and
+carried, byte for byte, to the upstream the Manager chose, with the Manager's
+own headers; the response's status and entity headers go back with its body,
+written as each piece arrives. The role's token never leaves the entry: the
+credential headers a shape's access uses (`Authorization`, `x-api-key`,
+`x-goog-api-key`) and a query `key` are admitted, in constant time, and
+dropped along with the connection's own headers; any header carrying the
+token is dropped too. The upstream's path is its `base_url` prefix plus the
+role's path and query. A role's credential is an environment variable named
+by `credential_ref` (`model/assembly/api_key_access.hpp`), so the bridge puts
+the token there.
+
+`ModelFront(upstream, token=None, host, port, socket_path)` listens on
+loopback or on a socket file inside a role root (0600, the host
+`pal-model-entry`), `start()`/`close()`, `url` for the endpoint row,
+`token`, and `exchanges`: one record per request with method, path, peer,
+status, bytes, elapsed and failure, written before the role can have seen the
+end of its response. The wire itself is not kept. Refusals are 401 (the
+credential), 411 (a chunked request body), 413 (over 64 MiB), 502 (the
+upstream unreachable), 503 (closing), each with a JSON error body.
+
+Verified, `tests/test_native_bunshin_role_model_front.py`, 10 tests:
+
+- The entry alone (7): the token admitted and swapped for the upstream's own
+  credential, the body and the answer byte-identical, the provider's path
+  prefix and the role's query preserved, the token nowhere upstream; a key
+  header and a query key as the credential, the query key dropped; 401
+  without the token and the upstream not asked; a response streamed in three
+  pieces 0.4 s apart arriving as it comes; a socket-file entry, 0600, removed
+  on close; an unreachable upstream as 502, recorded with its cause; a file
+  that is not a socket never removed.
+- With the resident (3, the direct build): a turn answered through the entry
+  in one exchange, upstream seeing the Manager's credential and the role's
+  body; a tool round as two requests on the one connection the resident kept
+  (same peer), the second carrying the tool result; a role holding a
+  credential nobody issued: one 401, the resident failing the turn at once
+  with `http_status: 401` in its `turn_failed` record, the upstream never
+  asked, the resident closing 0.
+
+Three consecutive runs with the role file: 15 passed. Without the native
+build: 7 passed, 3 skipped by the opt-in build skip. Architecture
+boundaries: 23 passed. mypy strict on the module, and the CI contracts
+config: clean.
+
+Open, in order:
+
+1. The sandbox side. `--unshare-net` leaves the role no loopback, so there
+   the entry is the socket file, reachable once the role root is bound in;
+   the resident's curl then needs `CURLOPT_UNIX_SOCKET_PATH`, a typed option
+   on `http::Pool::create` beside `ca_bundle` and `ProxyPolicy`, decided by
+   the bootstrap from the role root's configuration. Not started.
+2. Who gives the entry its `Upstream`: the Manager's endpoint choice for the
+   run and its credentials from the secret store. That is the harness
+   composition, together with the shared data source (unchanged, open).
+3. Usage. The entry keeps none; the resident's own usage is in its private
+   root, and the Manager's `llm_usage_receipt` ledger gets nothing from a
+   native role. It belongs with the missing per-round telemetry.
+4. One upstream connection per request. Pooling and TLS session reuse are a
+   measured optimization, not done.

@@ -1,0 +1,325 @@
+"""The local HTTP entry a role's model traffic goes through, and the resident using it."""
+from __future__ import annotations
+
+import http.client
+import json
+from pathlib import Path
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
+
+import pytest
+
+from pal.bunshin.native_role import NativeRoleProcess, role_command, role_events
+from pal.bunshin.role_model_front import ModelFront, Upstream
+from tests.isolated_demo.developer.test_native_active_tools import _text_reply, _tool_calls_reply
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build
+from tests.isolated_demo.developer.test_native_python_channel import _edge_environment
+from tests.test_native_bunshin_native_role import IDENTITY, _language_paths, _role_root
+
+
+class _ProviderServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int]) -> None:
+        self.seen: list[dict[str, Any]] = []
+        self.replies: list[tuple[int, dict[str, str], list[bytes], float]] = []
+        super().__init__(address, _Provider)
+
+
+class _Provider(BaseHTTPRequestHandler):
+    """A provider that keeps what it was asked and answers from a script, chunk by chunk."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        server = cast(_ProviderServer, self.server)
+        server.seen.append({"method": self.command, "path": self.path, "headers": {name.lower(): value for name, value in self.headers.items()}, "body": raw})
+        status, headers, chunks, gap = server.replies.pop(0)
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for chunk in chunks:
+            self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+            self.wfile.flush()
+            if gap:
+                time.sleep(gap)
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+def _provider() -> tuple[_ProviderServer, str]:
+    server = _ProviderServer(("127.0.0.1", 0))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/v1"
+
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: Path, timeout: float = 10) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = str(path)
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
+def _entry_connection(front: ModelFront) -> http.client.HTTPConnection:
+    if front.socket_path is not None:
+        return _UnixConnection(front.socket_path)
+    host, _, port = front.url.removeprefix("http://").rpartition(":")
+    return http.client.HTTPConnection(host, int(port), timeout=10)
+
+
+JSON_HEADERS = {"Content-Type": "application/json"}
+
+
+def test_the_entry_admits_its_token_and_swaps_it_for_the_upstreams_own():
+    upstream, url = _provider()
+    answer = json.dumps(_text_reply("c-1", "upstream answer")).encode()
+    upstream.replies.append((200, {"Content-Type": "application/json"}, [answer[:10], answer[10:]], 0.0))
+    front = ModelFront(Upstream(url, headers={"Authorization": "Bearer the managers own", "x-api-key": "the providers key"}))
+    front.start()
+    body = json.dumps({"model": "offline", "messages": [{"role": "user", "content": "through"}], "metadata": "é"}).encode()
+    try:
+        connection = _entry_connection(front)
+        connection.request(
+            "POST", "/chat/completions?api-version=3", body=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {front.token}", "x-api-key": front.token, "Accept": "text/plain"},
+        )
+        response = connection.getresponse()
+        relayed = response.read()
+        connection.close()
+        assert (response.status, relayed) == (200, answer)
+        assert response.getheader("Content-Type") == "application/json"
+        assert len(front.exchanges) == 1
+        exchange = front.exchanges[0]
+        assert (exchange.method, exchange.path, exchange.status, exchange.request_bytes, exchange.response_bytes, exchange.failure) == (
+            "POST", "/chat/completions", 200, len(body), len(answer), "",
+        )
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert len(upstream.seen) == 1
+    seen = upstream.seen[0]
+    assert seen["method"] == "POST" and seen["path"] == "/v1/chat/completions?api-version=3" and seen["body"] == body
+    # The role's token is the entry's business; upstream sees the Manager's own credential and the role's content headers.
+    assert seen["headers"]["authorization"] == "Bearer the managers own" and seen["headers"]["x-api-key"] == "the providers key"
+    assert seen["headers"]["content-type"] == "application/json" and seen["headers"]["accept"] == "text/plain"
+    assert front.token not in json.dumps({**seen, "body": seen["body"].decode("utf-8")})
+
+
+def test_a_credential_shaped_for_another_access_is_admitted_and_its_query_key_dropped():
+    upstream, url = _provider()
+    answer = json.dumps(_text_reply("c-2", "ok")).encode()
+    upstream.replies.extend([(200, JSON_HEADERS, [answer], 0.0)] * 2)
+    front = ModelFront(Upstream(url))
+    front.start()
+    try:
+        for headers, query in (
+            ({"x-goog-api-key": front.token}, f"/models/x:generateContent?key={front.token}&alt=sse"),
+            ({"Authorization": front.token}, "/v1/messages"),
+        ):
+            connection = _entry_connection(front)
+            connection.request("POST", query, body=b"{}", headers={**headers, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            assert (response.status, response.read()) == (200, answer)
+            connection.close()
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert [seen["path"] for seen in upstream.seen] == ["/v1/models/x:generateContent?alt=sse", "/v1/v1/messages"]
+    assert all(front.token not in json.dumps({**seen, "body": seen["body"].decode("utf-8")}) for seen in upstream.seen)
+
+
+def test_without_the_token_the_entry_refuses_and_the_upstream_is_not_asked():
+    upstream, url = _provider()
+    front = ModelFront(Upstream(url), token="the-role-token")
+    front.start()
+    try:
+        connection = _entry_connection(front)
+        connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": "Bearer another-token", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        refused = response.read()
+        connection.close()
+        assert response.status == 401 and json.loads(refused)["error"]["type"] == "role_model_entry"
+        assert [(exchange.status, exchange.failure) for exchange in front.exchanges] == [(401, "refused credential")]
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert upstream.seen == []
+
+
+def test_a_streamed_response_arrives_as_it_comes():
+    upstream, url = _provider()
+    chunks = [b'data: {"choices":[{"delta":{"content":"one"}}]}\n\n', b'data: {"choices":[{"delta":{"content":"two"}}]}\n\n', b"data: [DONE]\n\n"]
+    upstream.replies.append((200, {"Content-Type": "text/event-stream"}, chunks, 0.4))
+    front = ModelFront(Upstream(url))
+    front.start()
+    try:
+        connection = _entry_connection(front)
+        connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": f"Bearer {front.token}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        arrived = []
+        while True:
+            piece = response.read1(65536)
+            if not piece:
+                break
+            arrived.append((time.monotonic(), piece))
+        connection.close()
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert b"".join(piece for _, piece in arrived) == b"".join(chunks)
+    # The last chunk leaves the provider 0.8 s after the first: none of them waited for the end.
+    assert arrived[-1][0] - arrived[0][0] >= 0.7
+    assert len(arrived) >= 2 and front.exchanges[-1].failure == ""
+
+
+def test_the_entry_can_be_a_socket_file_a_sandbox_can_bind(tmp_path):
+    upstream, url = _provider()
+    answer = json.dumps(_text_reply("c-3", "by the socket")).encode()
+    upstream.replies.append((200, JSON_HEADERS, [answer], 0.0))
+    path = tmp_path / "role-root" / "model.sock"
+    path.parent.mkdir(mode=0o700)
+    front = ModelFront(Upstream(url), socket_path=path)
+    front.start()
+    try:
+        assert front.url == "http://pal-model-entry" and front.socket_path == path
+        assert path.stat().st_mode & 0o777 == 0o600
+        connection = _entry_connection(front)
+        connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": f"Bearer {front.token}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        assert (response.status, response.read()) == (200, answer)
+        connection.close()
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert not path.exists() and upstream.seen[0]["path"] == "/v1/chat/completions"
+    assert front.exchanges[-1].peer == "socket"
+
+
+def test_an_unreachable_upstream_is_a_502_and_is_recorded():
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    dead_port = closed.getsockname()[1]
+    closed.close()
+    front = ModelFront(Upstream(f"http://127.0.0.1:{dead_port}/v1"))
+    front.start()
+    try:
+        connection = _entry_connection(front)
+        connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": f"Bearer {front.token}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        refused = response.read()
+        connection.close()
+        assert response.status == 502 and json.loads(refused)["error"]["message"].endswith("ConnectionRefusedError")
+        assert [(exchange.status, exchange.failure.startswith("ConnectionRefusedError")) for exchange in front.exchanges] == [(0, True)]
+    finally:
+        front.close()
+    with pytest.raises(ValueError, match="base_url"):
+        ModelFront(Upstream("file:///v1"))
+
+
+def test_a_file_that_is_not_a_socket_is_never_removed(tmp_path):
+    (tmp_path / "model.sock").write_text("not a socket", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="is not a socket"):
+        ModelFront(Upstream("http://127.0.0.1:1/v1"), socket_path=tmp_path / "model.sock")
+    assert (tmp_path / "model.sock").read_text(encoding="utf-8") == "not a socket"
+
+
+def _role_on(front: ModelFront, tmp_path: Path, *, credential: str) -> NativeRoleProcess:
+    """The role resident on a private root whose only model is the entry, holding ``credential``."""
+    root, socket_path = _role_root(tmp_path, front.url)
+    command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
+    role = NativeRoleProcess(command, environment={**_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": credential})
+    role.start()
+    return role
+
+
+def test_the_roles_resident_reaches_its_model_through_the_entry(tmp_path):
+    upstream, url = _provider()
+    answer = json.dumps(_text_reply("c-4", "Answered through the entry.")).encode()
+    upstream.replies.append((200, JSON_HEADERS, [answer], 0.0))
+    front = ModelFront(Upstream(url, headers={"Authorization": "Bearer the managers own"}))
+    front.start()
+    try:
+        role = _role_on(front, tmp_path, credential=front.token)
+        frames = role.submit("say it through the entry", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    events = role_events(frames, IDENTITY)
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "Answered through the entry."
+    assert [(exchange.method, exchange.path, exchange.status, exchange.failure) for exchange in front.exchanges] == [("POST", "/chat/completions", 200, "")]
+    assert len(upstream.seen) == 1
+    seen = upstream.seen[0]
+    assert seen["path"] == "/v1/chat/completions" and seen["headers"]["authorization"] == "Bearer the managers own"
+    assert front.token not in json.dumps({**seen, "body": seen["body"].decode("utf-8")})
+    asked = json.loads(seen["body"])
+    assert asked["model"] == "offline" and "say it through the entry" in seen["body"].decode()
+
+
+def test_the_roles_tool_round_goes_through_the_entry_on_its_kept_connection(tmp_path):
+    upstream, url = _provider()
+    upstream.replies.extend([
+        (200, JSON_HEADERS, [json.dumps(_tool_calls_reply("r1", [("r-search", "call_tool", {"alias": "search_skills", "arguments": {"query": "deploy"}})])).encode()], 0.0),
+        (200, JSON_HEADERS, [json.dumps(_text_reply("r2", "Tool round through the entry.")).encode()], 0.0),
+    ])
+    front = ModelFront(Upstream(url, headers={"Authorization": "Bearer the managers own"}))
+    front.start()
+    try:
+        role = _role_on(front, tmp_path, credential=front.token)
+        frames = role.submit("look up the deploy checks skill and use it", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    events = role_events(frames, IDENTITY)
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "Tool round through the entry."
+    # One turn, two model requests, both on the connection the resident kept; the second carries the tool result.
+    assert [(exchange.path, exchange.status, exchange.failure) for exchange in front.exchanges] == [("/chat/completions", 200, "")] * 2
+    assert len({exchange.peer for exchange in front.exchanges}) == 1
+    assert len(upstream.seen) == 2
+    second = upstream.seen[1]["body"].decode()
+    assert "Skill search:" in second and "deploy-checks" in second
+    assert [seen["headers"]["authorization"] for seen in upstream.seen] == ["Bearer the managers own"] * 2
+
+
+def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(tmp_path):
+    upstream, url = _provider()
+    front = ModelFront(Upstream(url))
+    front.start()
+    try:
+        role = _role_on(front, tmp_path, credential="a-key-nobody-issued")
+        frames = role.submit("say it through the entry", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert frames[-1]["type"] == "error", frames
+    assert role_events(frames, IDENTITY)[-1]["payload"]["status"] == "failed"
+    assert upstream.seen == []
+    assert all(exchange.status == 401 for exchange in front.exchanges) and front.exchanges
