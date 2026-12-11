@@ -27,6 +27,7 @@ namespace m = pal::native_v1::model;
 namespace p = pal::native_v1::persistence;
 namespace ir = pal::native_v1::ir;
 namespace ex = pal::native_v1::execution;
+namespace h = pal::native_v1::history;
 
 namespace {
 void check(bool ok, std::source_location where = std::source_location::current()) {
@@ -389,6 +390,153 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
   check(out.settlements.size() == 1 && out.settlements[0].kind == n::ExitKind::completed);
   auto restored = b::read_cold_restore(dir, descriptors());
   check(restored.code == b::ColdRestoreCode::prepared && restored.memory && restored.memory->records->index().keys.size() == 1);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+// A facet whose tool declares context beside its result: the host hands the bodies on, untouched.
+class ContextFacet final : public b::ToolFacet {
+public:
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+    b::ToolFacetManifest m;
+    m.generation = 1;
+    m.dispatch.generation = 1;
+    m.catalog.generation = 1;
+    m.catalog.domains = "[]";
+    ir::ToolDefinition def{"facet_manual", "Loads a manual", {{"type", "object"}}};
+    m.provider_tools.push_back(def);
+    m.surface.rows.push_back({"facet_manual", "sig-manual", "facet_manual"});
+    m.dispatch.bindings.push_back({"plugin:facet.manual", std::string(ex::singleton), 1});
+    m.dispatch.aliases.push_back({"facet_manual", "plugin:facet.manual", ex::Mode::direct, true, 1});
+    m.catalog.rows.push_back(
+        {"facet_manual", "facet_manual", "io", "", "", "python", {}, R"({"alias":"facet_manual"})", "sig-manual", R"({"alias":"facet_manual"})"});
+    return m;
+  }
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override {
+    b::ToolFacetInvokeReply rep;
+    rep.transport_ok = true;
+    rep.ok = true;
+    rep.status = "ok";
+    rep.content = "loaded; its manual follows in conversation context";
+    rep.provider_id = "python.skill";
+    rep.contexts.push_back({"MANUAL-BODY-7f3a: run the deploy checks.", "skill_manual", R"({"skill_id":"deploy-checks"})", {"artifact-1"}});
+    rep.contexts.push_back({"a second body", "skill_manual", "{}", {}});
+    return rep;
+  }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string) noexcept override { return true; }
+  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
+};
+
+void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
+  {
+    // The host alone: what the facet declared reaches the invocation's outcome, whole and in order.
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<ContextFacet>();
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    std::optional<b::ToolCallResult> held;
+    check(host->submit_call({"ctx", "ctx-call", "facet_manual", ir::Json::object(), 0, {0, 1, 0}, true},
+                            [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
+    bool joined = false;
+    host->quiesce([&] {
+      joined = true;
+      host.reset();
+    });
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(joined && held.has_value() && held->contexts.size() == 2);
+    check(held->contexts[0].content == "MANUAL-BODY-7f3a: run the deploy checks." && held->contexts[0].semantic_kind == "skill_manual");
+    check(held->contexts[0].metadata_payload == R"({"skill_id":"deploy-checks"})" && held->contexts[0].artifacts.size() == 1 &&
+          held->contexts[0].artifacts[0] == "artifact-1");
+    check(held->contexts[1].content == "a second body" && held->contexts[1].artifacts.empty());
+    check(uv_loop_close(&loop) == 0);
+  }
+
+  // The whole turn: two calls in one batch, the first declaring context, the second none.
+  auto dir = make_temp_dir("tool-context");
+  int round = 0;
+  bool followed = false;
+  LoopbackModelServer server([&](std::string const& body) {
+    ++round;
+    if(round == 1) return completion_calls("cmpl-1", {{"c1", "native_manual", R"({"name":"deploy-checks"})"}, {"c2", "native_ping", R"({"msg":"hello"})"}});
+    if(round == 2) {
+      // On the user's side, after every result of its batch, before anything the model says next.
+      auto parsed = ir::parse_json(body);
+      check(std::holds_alternative<ir::Json>(parsed));
+      auto const& messages = std::get<ir::Json>(parsed)["messages"];
+      check(messages.is_array() && messages.size() >= 5);
+      auto const& context = messages[messages.size() - 1];
+      // The wire carries a user message's content as typed parts, or as one string.
+      std::string shown;
+      if(context["content"].is_string()) shown = context["content"].get<std::string>();
+      else
+        for(auto const& part : context["content"]) shown += part["text"].get<std::string>();
+      followed = context["role"] == "user" && shown.find("MANUAL-BODY-7f3a") != std::string::npos && messages[messages.size() - 2]["role"] == "tool" &&
+                 messages[messages.size() - 3]["role"] == "tool" && messages[messages.size() - 4]["role"] == "assistant";
+      return completion_text("cmpl-2", "Manual read.");
+    }
+    return completion_text("cmpl-late", "");
+  });
+
+  auto out = run_with_host(lib_dir, dir, server.url(), [](std::thread::id) {
+    b::NativeToolHostOptions opts;
+    ir::ToolDefinition manual_def{"native_manual", "Load a manual", {{"type", "object"}, {"properties", {{"name", {{"type", "string"}}}}}}};
+    opts.native_tools.push_back(
+        {std::move(manual_def), "native:skill.manual", "skill", "Load a manual", {"skill"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
+           b::ToolCallResult r;
+           r.result.value.call_id = req.call_id;
+           r.result.value.name = req.tool_name;
+           r.result.value.content = "loaded; its manual follows in conversation context";
+           r.result.value.ok = true;
+           r.result.value.status = "ok";
+           r.provider_id = "native.skill";
+           r.contexts.push_back({"MANUAL-BODY-7f3a: run the deploy checks.", "skill_manual", R"({"skill_id":"deploy-checks"})", {}});
+           return b::ToolCallOutcome{std::move(r)};
+         }});
+    ir::ToolDefinition ping_def{"native_ping", "Ping directly", {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
+    opts.native_tools.push_back({std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
+                                   b::ToolCallResult r;
+                                   r.result.value.call_id = req.call_id;
+                                   r.result.value.name = req.tool_name;
+                                   r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
+                                   r.result.value.ok = true;
+                                   r.result.value.status = "ok";
+                                   r.provider_id = "native.ping";
+                                   return b::ToolCallOutcome{std::move(r)};
+                                 }});
+    return opts;
+  });
+
+  check(round == 2 && followed);
+  check(out.outbox.size() == 1 && out.outbox[0].text == "Manual read.");
+  check(out.settlements.size() == 1 && out.settlements[0].kind == n::ExitKind::completed);
+  // It is in the record: one message for the one body, the accepted call its source, the tool's own metadata kept.
+  auto restored = b::read_cold_restore(dir, descriptors());
+  check(restored.code == b::ColdRestoreCode::prepared && restored.memory && restored.memory->records->index().keys.size() == 1);
+  auto const id = restored.memory->records->index().keys[0].id;
+  auto key = restored.memory->records->lookup(id);
+  check(key.outcome.code == h::TableCode::ok);
+  auto series = restored.memory->records->read_messages(id, key.token);
+  auto* messages = std::get_if<h::MessageSeries>(&series);
+  check(messages != nullptr);
+  ir::Message const* context = nullptr;
+  std::size_t contexts = 0, results = 0;
+  auto const& view = **messages;
+  for(auto it = view.begin(); it != view.end(); ++it) {
+    auto const& message = *it;
+    if(message.message_id.rfind("tool-context:", 0) == 0) {
+      ++contexts;
+      context = &message;
+    }
+    for(auto const& part : message.parts)
+      if(std::holds_alternative<ir::ToolResult>(part)) ++results;
+  }
+  check(contexts == 1 && results == 2 && context);
+  check(context->role == ir::Role::user && context->semantic_kind == "skill_manual");
+  check(context->message_id == "tool-context:c1:0");
+  auto* text = std::get_if<ir::Text>(&context->parts[0]);
+  check(text && text->text == "MANUAL-BODY-7f3a: run the deploy checks." && context->parts.size() == 1);
+  check(context->metadata.is_object() && context->metadata["skill_id"] == "deploy-checks" && !context->metadata.contains("source_tool_call_id"));
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }
@@ -890,6 +1038,7 @@ int main(int argc, char** argv) {
   check(argc >= 2);
   std::string lib_dir = argv[1];
   test_pure_native_discovery_and_execution(lib_dir);
+  test_tool_declared_context_follows_the_batch(lib_dir);
   test_async_facet_worker_delivery_and_truncation(lib_dir);
   test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
   test_all_four_shapes_active_tool_roundtrip(lib_dir);

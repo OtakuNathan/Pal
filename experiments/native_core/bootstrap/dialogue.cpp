@@ -421,6 +421,8 @@ class DialogueOwner::Impl {
     std::uint64_t batch_id = 0;
     std::vector<ir::ToolCallLocator> expected_calls;
     std::size_t recorded_calls = 0;
+    // Per expected call, the context its tool declared; published together once the batch is complete.
+    std::vector<std::vector<h::ToolContextBody>> tool_contexts;
     std::string base_instructions;
     // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
     std::optional<DialogueTicket> completion;
@@ -593,7 +595,7 @@ class DialogueOwner::Impl {
     return request_close<E::AcceptDraft>();
   }
   DialogueStep record_tool_ready(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                 std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
+                                 std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact_completion(ticket, S::ToolBatch)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
@@ -601,6 +603,11 @@ class DialogueOwner::Impl {
        result.value.call_id != call_id || !ir::valid_utf8(timestamp))
       return fault(DialogueCode::invalid);
     if(!available_ticket()) return fault(DialogueCode::exhausted);
+    if(turn.tool_contexts.size() != turn.expected_calls.size()) turn.tool_contexts.resize(turn.expected_calls.size());
+    turn.tool_contexts[turn.recorded_calls] = std::move(contexts);
+    // The batch's last result takes the context with it: one write, the result first, then what the tools declared.
+    const bool last_of_batch = turn.recorded_calls + 1 == turn.expected_calls.size();
+    const bool declared = last_of_batch && std::any_of(turn.tool_contexts.begin(), turn.tool_contexts.end(), [](auto const& group) { return !group.empty(); });
     auto msg_id = turn.input.turn + "-tool-" + std::to_string(turn.round) + "-" + std::to_string(turn.recorded_calls) + "-" + call_id;
     bool delivery_failed = false;
     auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
@@ -635,8 +642,27 @@ class DialogueOwner::Impl {
       if(delivery_failed && outcome.token.value) turn.active = outcome.token;
       return delivery_failed ? fault(DialogueCode::storage) : history_fault(outcome.outcome);
     }
-    turn.completion.reset();
     turn.active = outcome.token;
+    if(declared) {
+      // The context is a publication of its own. The table takes it once the batch's record is coherent
+      // again, after the result's write: not beside a result, under a draft.
+      auto context = memory_->write([&](ColdMemory& state) -> h::TableLookup {
+        auto& table = *state.records;
+        h::ToolContexts input{turn.accepted, turn.tool_contexts};
+        auto prepared = table.prepare_tool_contexts(turn.input.turn, std::move(input), false);
+        if(!prepared.outcome) return {prepared.outcome, {}};
+        auto pushed = table.publish(prepared.ticket);
+        if(!pushed) {
+          auto aborted = table.abort(prepared.ticket);
+          if(!aborted) turn.report.cleanup = history_fault(aborted);
+          return {pushed, {}};
+        }
+        return {{}, prepared.token};
+      });
+      if(!context.outcome) return history_fault(context.outcome);
+      turn.active = context.token;
+    }
+    turn.completion.reset();
     ++turn.recorded_calls;
     if(!phase_.dispatch<E::RecordTool>()) {
       turn.report.cleanup = fault(DialogueCode::invariant);
@@ -2139,6 +2165,7 @@ public:
         turn.batch_round = false;
         turn.expected_calls.clear();
         turn.recorded_calls = 0;
+        turn.tool_contexts.clear();
         turn.staged = {};
         turn.accepted = {};
         turn.report.extent = m::Extent::not_submitted;
@@ -2205,8 +2232,9 @@ public:
     return accept_ready(ticket, finalization, std::move(fallback_reply));
   }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                  std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
-    return record_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint));
+                                  std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
+    return record_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint),
+                             std::move(contexts));
   }
   DialogueStep abort_batch(DialogueTicket ticket) { return abort_batch_ready(ticket); }
   DialogueStep seal_round(DialogueTicket ticket) {
@@ -2820,8 +2848,10 @@ DialogueStep DialogueOwner::accept(DialogueTicket ticket, bool finalization, std
   return impl_->accept(ticket, finalization, std::move(fallback_reply));
 }
 DialogueStep DialogueOwner::record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                               std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint) {
-  return impl_->record_tool_result(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint));
+                                               std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint,
+                                               std::vector<h::ToolContextBody> contexts) {
+  return impl_->record_tool_result(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint),
+                                   std::move(contexts));
 }
 DialogueStep DialogueOwner::abort_batch(DialogueTicket ticket) { return impl_->abort_batch(ticket); }
 DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }

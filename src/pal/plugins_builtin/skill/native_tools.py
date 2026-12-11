@@ -4,12 +4,11 @@ The plugin owns its data. It reads its `behavior_skills` table through the
 legacy repository over a read-only connection to the runtime root's database,
 and imports no native reader: a plugin never imports `_pal_native_resident`.
 
-The facet publishes the plugin's search and read actions. Two kinds of
-action are named here as off the native surface: ``inject_skill``, whose
-manual travels as a context message the facet does not deliver yet (it
-returns a success text and nothing follows, so it is not published until the
-kernel's generic context-injection action exists), and ``assimilate`` with
-the candidate writes, which need an LLM owner and delivery custody.
+The facet publishes the plugin's search, read and injection actions.
+``inject_skill`` declares its manual as context: the kernel publishes it on
+the user's side of the conversation once the batch's results are complete.
+One kind of action is named here as off the native surface: ``assimilate``
+with the candidate writes, which need an LLM owner and delivery custody.
 """
 from __future__ import annotations
 
@@ -32,7 +31,7 @@ from pal.skill.models import SkillModel
 from pal.skill.repository import SkillRepository
 
 
-NATIVE_SKILL_ALIASES = ("inspect_skill_state", "read_skill", "search_skills")
+NATIVE_SKILL_ALIASES = ("inject_skill", "inspect_skill_state", "read_skill", "search_skills")
 
 
 def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:

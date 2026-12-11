@@ -354,8 +354,11 @@ public:
   [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization = false, std::string fallback_reply = {});
+  // ``contexts`` is what the tool declared for the user's side of the conversation. It is published once,
+  // after the batch's last result: the accepted response is its source, and no tool names a role.
   [[nodiscard]] DialogueStep record_tool_result(DialogueTicket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                                std::function<bool()> commit_delivery = {}, std::optional<history::ToolSuccessHint> hint = {});
+                                                std::function<bool()> commit_delivery = {}, std::optional<history::ToolSuccessHint> hint = {},
+                                                std::vector<history::ToolContextBody> contexts = {});
   [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;

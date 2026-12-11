@@ -24,6 +24,7 @@ from typing import Any
 from pal.execution.capability_compiler import compile_provider_subtree, declared_asynchronous_aliases
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
+    FacetToolContext,
     FacetToolDescriptor,
     FacetToolHandler,
     FacetToolOutcome,
@@ -110,6 +111,10 @@ def _facet_handler(record: CompiledToolRecord, generation: ToolRegistryGeneratio
         return FacetToolOutcome(
             ok=ok, status=str(result.status), content=text,
             structured=result.structured, provider_id=record.source,
+            # Reference material the tool declared for the user's side: the kernel delivers it after the batch.
+            contexts=tuple(FacetToolContext(
+                content=message.content, semantic_kind=message.semantic_kind, metadata=dict(message.metadata), artifact_ids=tuple(message.artifact_ids),
+            ) for message in result.context_messages),
         )
 
     return handler

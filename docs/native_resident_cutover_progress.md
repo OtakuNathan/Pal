@@ -20494,3 +20494,67 @@ executable installed with the CLI (`sysconfig` scripts), which a development
 checkout does not have, so a pipeline fixture needs a way to name the built
 one; every pipeline fixture's runtime root must be 29 bytes or fewer to hold
 a resident, and today's are not; and a role's tools are the facet's alone.
+
+### A tool's declared context reaches the conversation: `inject_skill` on the native facet
+
+What the skill provider's notes left open was delivery: `inject_skill` was
+mountable, its result said the manual follows, and nothing followed. The
+kernel's action was there already, `TurnTable::prepare_tool_contexts`: a
+closed accepted batch, one group per accepted call, every result recorded,
+the accepted response naming each message's source, and no role in the body.
+It was reachable only through the Portal (`publish_native_l1_tool_contexts`),
+from the Python turn executor. What was missing was the route from a facet
+tool to it, which is five hand-offs:
+
+1. The reply. `ToolFacetInvokeReply::contexts` (`history::ToolContextBody`),
+   and the embedded facet decoding a thirteenth reply position; a reply of
+   twelve is still whole. On the Python side `FacetToolOutcome.contexts`
+   (`FacetToolContext`: content, semantic kind, metadata, artifact ids),
+   returned by `invoke_tool_facet` as `(content, semantic_kind,
+   metadata_json, artifact_ids)` tuples.
+2. The host: `ToolCallResult::contexts`, moved from the reply untouched.
+3. The Turn Owner: `record_tool_result(..., contexts)`. Each call's bodies are
+   kept in the call's position, and the batch's last result takes them to the
+   table. They go in a write of their own, after the result's. Beside the
+   result they are refused: the table holds a draft for the result's write,
+   `prepare_context_values` reads the draft's revision where the tool-context
+   path passed the record's, and answers `stale`. The Portal path never met
+   it because it publishes after the write.
+4. The effects layer: `finish_invoke` passes what the invocation returned.
+5. The adapter: `native_tool_support` maps a plugin tool's
+   `CapabilityResult.context_messages` to the bodies, and the skill provider
+   publishes `inject_skill`.
+
+What stays as the worker's: the context is the user's side only, after the
+complete batch, in call order; ids are `tool-context:<call>:<n>`; the
+metadata keys naming the source are the accepted call's, not the tool's;
+artifacts are reference parts. A tool that declares nothing changes nothing:
+no second write is made.
+
+Verified, `tests/isolated_demo/developer/native_tool_execution_driver.cpp`:
+the host alone (two bodies whole and in order, metadata and artifact ids
+kept); the whole turn, two calls in one batch with the first declaring: the
+next model request holds the system message, the user's, the assistant's
+calls, both results, then the context as a user message; and the cold record
+has exactly one `tool-context:c1:0`, a user message of `skill_manual` with
+one text part, the tool's metadata kept and no source of its own, beside two
+tool results, the turn completed. Memcheck on both drivers, unsuppressed,
+definite/indirect/possible loss as errors: 0 errors, 0 loss, the same still
+reachable baselines as before (896 and 656 bytes in 4 blocks). Direct CTest:
+131/131. Python, 332 passed over the role files, skill tools, active tools,
+the builtin provider, the live bridge, the Python channel, the turn table and
+history visibility. In it: the facet session (the injection published, its
+reply's last position carrying the manual in a `<skill>` block as
+`runtime_context_skill`, and a tool that declares nothing leaving the
+position empty), and `pal-native` end to end with the real skill provider:
+`call_tool inject_skill`, and the model's next request holds the tool's own
+answer and then the manual, on the user's side. Architecture boundaries: 23
+passed. mypy strict on the three Python modules, and the CI contracts config:
+clean. The Portal extension does not compile any of the changed sources and
+was not relinked. Evidence: `build/native-resident-cutover-direct/
+tool-context-evidence/`.
+
+Not done on the facet: `import_artifact` (an event loop, and delivery
+custody for a non-idempotent write), `web_fetch` (external settlement), and
+the skill candidate writes (an LLM owner and custody). The native role's
+harness already mounts the skill provider, so a role can inject a skill now.

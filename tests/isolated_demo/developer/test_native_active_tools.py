@@ -538,3 +538,84 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
+    """`inject_skill` through the Portal tool facet: its manual reaches the model as user-side context.
+
+    The tool is a Python plugin action whose result declares a context message.
+    The facet carries it in the reply, the tool host hands it to the Turn
+    Owner, and the kernel publishes it after the batch: the model's next
+    request holds the tool's answer and then the manual, on the user's side.
+    """
+    from pal.foundation import PalV2Database
+    from pal.skill.contracts import SkillDescriptor
+    from pal.skill.models import SkillModel
+    from pal.skill.repository import SkillRepository
+
+    root = tmp_path / "runtime"
+    state = {"round": 0}
+    requests: list[dict] = []
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        requests.append(req)
+        if state["round"] == 1:
+            return _tool_calls_reply("i1", [("i-inject", "call_tool", {"alias": "inject_skill", "arguments": {"name": "deploy-checks"}})])
+        return _text_reply("i2", "The manual is in context.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        writer = PalV2Database(db)
+        writer.initialize([SkillModel])
+        try:
+            SkillRepository().upsert_skill(SkillDescriptor(
+                skill_id="deploy-checks", module_id="plugin", title="Deploy checks",
+                summary="Run the deploy checks before a release.",
+                manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
+            ))
+        finally:
+            writer.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["pal.plugins_builtin.skill.native_tools"]}), encoding="utf-8"
+        )
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "load the deploy checks skill before you start")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "The manual is in context." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert state["round"] == 2
+
+        # The model's second request: the tool's own answer, and after it the manual on the user's side.
+        messages = requests[1]["messages"]
+        roles = [message["role"] for message in messages]
+
+        def shown(message: dict) -> str:
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict)) if isinstance(content, list) else ""
+
+        tool_at = next(i for i, message in enumerate(messages) if message["role"] == "tool")
+        assert 'Skill "deploy-checks" loaded; its manual follows in <skill> conversation context.' in shown(messages[tool_at])
+        manual_at = next(i for i, message in enumerate(messages) if "Run the deploy checks, then read every result." in shown(message))
+        assert manual_at == tool_at + 1 and roles[manual_at] == "user" and roles[-1] != "user" or manual_at == len(messages) - 1
+        assert shown(messages[manual_at]).startswith("<skill") and shown(messages[manual_at]).rstrip().endswith("</skill>")
+    finally:
+        server.shutdown()
+        server.server_close()

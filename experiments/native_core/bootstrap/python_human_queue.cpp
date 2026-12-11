@@ -173,7 +173,10 @@ template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
 };
 template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
   static optional<b::ToolFacetInvokeReply> from(context_t& ctx, PyObject* row) {
-    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 12) return {};
+    if(!PyTuple_CheckExact(row)) return {};
+    auto const size = PyTuple_GET_SIZE(row);
+    // The twelfth position was the reply's end until tools could declare context; a reply without it is whole.
+    if(size != 12 && size != 13) return {};
     auto* t_ok = PyTuple_GET_ITEM(row, 0);
     auto* ok = PyTuple_GET_ITEM(row, 1);
     auto* stop_after = PyTuple_GET_ITEM(row, 7);
@@ -208,6 +211,29 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     out.stagnation_structured_json = std::move(*stag_struct);
     out.stagnation_text = std::move(*stag_text);
     out.delivery_token = std::move(*token);
+    if(size == 13) {
+      // Each body is (content, semantic_kind, metadata_json, artifact_ids): a user-side message, never a role.
+      auto* declared = PyTuple_GET_ITEM(row, 12);
+      if(!PyTuple_CheckExact(declared)) return {};
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(declared); ++i) {
+        auto* body = PyTuple_GET_ITEM(declared, i);
+        if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) != 4) return {};
+        auto content = string_value(ctx, PyTuple_GET_ITEM(body, 0));
+        auto kind = string_value(ctx, PyTuple_GET_ITEM(body, 1));
+        auto metadata = string_value(ctx, PyTuple_GET_ITEM(body, 2));
+        auto* artifacts = PyTuple_GET_ITEM(body, 3);
+        if(!content || !kind || !metadata || content->empty() || kind->empty() || content->size() > 16 * 1024 * 1024 || metadata->size() > 16 * 1024 * 1024 ||
+           !PyTuple_CheckExact(artifacts))
+          return {};
+        std::vector<std::string> ids;
+        for(Py_ssize_t a = 0; a < PyTuple_GET_SIZE(artifacts); ++a) {
+          auto id = string_value(ctx, PyTuple_GET_ITEM(artifacts, a));
+          if(!id || id->empty() || id->size() > 4096) return {};
+          ids.push_back(std::move(*id));
+        }
+        out.contexts.push_back({std::move(*content), std::move(*kind), std::move(*metadata), std::move(ids)});
+      }
+    }
     return out;
   }
 };

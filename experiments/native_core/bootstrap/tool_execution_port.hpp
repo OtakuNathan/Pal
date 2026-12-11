@@ -25,6 +25,9 @@ struct ToolCallRequest {
 struct ToolCallResult {
   ir::AuthoredToolResult result;
   std::string provider_id;
+  // Context the tool declared for the user's side of the conversation. It has no authority here: the Turn
+  // Owner publishes it once the whole batch is recorded, and the accepted response names its source.
+  std::vector<history::ToolContextBody> contexts;
   std::optional<std::string> stagnation_structured_json;
   std::optional<std::string> stagnation_text;
   std::optional<history::ToolSuccessHint> success_hint;

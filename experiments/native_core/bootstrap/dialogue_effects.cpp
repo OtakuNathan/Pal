@@ -792,7 +792,7 @@ class DialogueTextEffects::Impl {
     const bool stagnated = verdict.code == turn_guard::DigestCode::ok && verdict.verdict.kind != turn_guard::Kind::ok;
     auto advice = (result.finalization_required || stagnated) ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop;
     auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(result.commit_delivery),
-                                           std::move(result.success_hint));
+                                           std::move(result.success_hint), std::move(result.contexts));
     if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
       active_->boundary = std::move(*recorded);
       ++active_->batch->recorded;

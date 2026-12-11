@@ -21,9 +21,13 @@ from pal.execution.native_search_rank import build_rank_manifest
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
 #  stop_after_batch, finalization_required, stagnation_structured_json,
-#  stagnation_text, delivery_token)
+#  stagnation_text, delivery_token, contexts)
+# Each context is (content, semantic_kind, metadata_json, artifact_ids): what
+# the tool declared for the user's side of the conversation, in the order it
+# declared it.
+FacetToolContextTuple = tuple[str, str, str, tuple[str, ...]]
 ToolFacetReply = tuple[
-    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None
+    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetToolContextTuple, ...]
 ]
 
 ToolFacetRequest = tuple[str, str, str, str, str, str, int, int, int]
@@ -50,6 +54,30 @@ class FacetDeliveryHandle:
     acknowledge: Callable[[], None] | None = None
 
 
+@dataclass(frozen=True)
+class FacetToolContext:
+    """User-authority context a tool declares beside its result.
+
+    As `ToolContextMessageIR` in the legacy runtime: reference material for the
+    user's side of the conversation, never promoted to developer or system
+    authority. The kernel publishes it once the batch's results are complete.
+    """
+
+    content: str
+    semantic_kind: str
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    artifact_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not str(self.content or "").strip():
+            raise ValueError("tool context content must be non-empty")
+        if not str(self.semantic_kind or "").strip():
+            raise ValueError("tool context semantic_kind must be non-empty")
+
+    def as_tuple(self) -> FacetToolContextTuple:
+        return (self.content, self.semantic_kind, json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True), tuple(self.artifact_ids))
+
+
 @dataclass
 class FacetToolOutcome:
     ok: bool
@@ -62,6 +90,7 @@ class FacetToolOutcome:
     stagnation_structured_json: str | None = None
     stagnation_text: str | None = None
     delivery: FacetDeliveryHandle | None = None
+    contexts: tuple[FacetToolContext, ...] = ()
 
 
 FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
@@ -213,13 +242,13 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     with _LOCK:
         session = _SESSIONS.get(key)
     if session is None:
-        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None)
+        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, ())
 
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request
     registered = session.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
         err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
-        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None)
+        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None, ())
 
     try:
         parsed_args = json.loads(arguments_json) if arguments_json else {}
@@ -227,7 +256,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
             raise ValueError("arguments must be a JSON object")
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "invalid_arguments", "message": str(exc), "retry": "correct_input"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None)
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, ())
 
     context = {
         "runtime_root": str(session.root),
@@ -258,13 +287,13 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
                     "retry": "do_not_retry",
                 },
             })
-            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None)
+            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, ())
 
     try:
         outcome = registered.handler(parsed_args, context)
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None)
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, ())
 
     structured_json = json.dumps(outcome.structured) if outcome.structured is not None else ""
     token: str | None = None
@@ -287,6 +316,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
         outcome.stagnation_structured_json,
         outcome.stagnation_text,
         token,
+        tuple(context.as_tuple() for context in outcome.contexts),
     )
 
 

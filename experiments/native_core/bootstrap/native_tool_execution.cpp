@@ -681,6 +681,7 @@ struct NativeToolExecutionHost::Impl {
          out.stagnation_structured_json = std::move(reply.stagnation_structured_json);
          out.stagnation_text = std::move(reply.stagnation_text);
          out.success_hint = std::move(reply.success_hint);
+         out.contexts = std::move(reply.contexts);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
            auto token = *reply.delivery_token;
            out.commit_delivery = [custody, token]() noexcept {

@@ -24,7 +24,7 @@ from pal.skill.repository import SkillRepository
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
-SKILL_ALIASES = ["inspect_skill_state", "read_skill", "search_skills"]
+SKILL_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]
 CHECKLIST_ALIASES = ["close_checklist", "complete_checklist_step", "read_checklist", "upsert_checklist"]
 FIXTURE_SKILL = SkillDescriptor(
     skill_id="deploy-checks", module_id="plugin", title="Deploy checks", summary="Run the deploy checks before a release.",
@@ -64,9 +64,10 @@ def test_skill_read_tools_run_through_the_facet_session(native_module, tmp_path)
     assert facet.open_tool_facet(str(root)) == 0
     tools = {tool["alias"]: tool for tool in json.loads(facet.describe_tool_facet(str(root)))["tools"]}
     assert sorted(tools) == sorted([*SKILL_ALIASES, *CHECKLIST_ALIASES])
-    assert not {"inject_skill", "prepare_skill_candidate", "commit_skill_candidate", "update_skill"} & set(tools)
+    # The three read actions and the injection are published; the candidate writes wait for an LLM owner and delivery custody.
+    assert "inject_skill" in tools and not {"prepare_skill_candidate", "commit_skill_candidate", "update_skill"} & set(tools)
 
-    # The published skill tools are the legacy compiled surface of those three actions.
+    # The published skill tools are the legacy compiled surface of those four actions.
     legacy = compile_registry_generation(generation_id=1, mounted_subtrees={"skill": compile_provider_subtree(
         SkillIntrospectionProvider(service=SkillService(repository=SkillRepository(), runtime_root=root)),
         module_id="skill", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
@@ -89,6 +90,17 @@ def test_skill_read_tools_run_through_the_facet_session(native_module, tmp_path)
 
     state = _invoke(root, tools["inspect_skill_state"], {})
     assert state[1] is True and json.loads(state[4])["skill_count"] == 1 and json.loads(state[4])["active_skill_count"] == 1
+
+    # The injection declares its manual as context: the reply's last position carries it, as the kernel takes it.
+    injected = _invoke(root, tools["inject_skill"], {"name": "deploy-checks"})
+    assert injected[0:3] == (True, True, "ok") and "its manual follows in <skill> conversation context" in injected[3]
+    assert len(injected) == 13 and len(injected[12]) == 1
+    content, semantic_kind, metadata, artifact_ids = injected[12][0]
+    assert content.startswith("<skill") and "Run the deploy checks, then read every result." in content
+    assert semantic_kind == "runtime_context_skill" and json.loads(metadata) == {"skill_id": "deploy-checks", "title": "Deploy checks", "pal_authored": True}
+    assert artifact_ids == ()
+    # A tool that declares nothing leaves the position empty, not absent.
+    assert _invoke(root, tools["inspect_skill_state"], {})[12] == ()
 
     # The plugin's connection is read-only: its own writer cannot write through it.
     with pytest.raises(peewee.OperationalError, match="readonly"):
