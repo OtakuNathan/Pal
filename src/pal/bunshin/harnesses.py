@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any, Mapping
 HARNESS_PROTOCOL_VERSION = "bunshin_harness.v1"
 PAL_HARNESS_ID = "pal"
 NATIVE_ROLE_HARNESS_ID = "pal-native-role"
+# Whether Bunshin roles are launched as `pal-native` child processes; off until the cutover's last step.
+NATIVE_ROLES_ENV = "PAL_BUNSHIN_NATIVE_ROLES"
 HARNESS_LAUNCH_PAL_SANDBOX = "pal_sandbox"
 HARNESS_LAUNCH_HOST = "host"
 
@@ -196,5 +199,22 @@ def single_harness_generation(spec: BunshinHarnessSpec) -> BunshinHarnessRegistr
     return BunshinHarnessRegistryGeneration(_stable_hash([spec.to_dict()]), (spec,))
 
 
-def builtin_harness_generation() -> BunshinHarnessRegistryGeneration:
-    return single_harness_generation(pal_harness_spec())
+def native_roles_enabled() -> bool:
+    """Whether the built-in generation launches roles as `pal-native` child processes.
+
+    Read from one variable, each time a generation is made. Off until the
+    native resident cutover's last step switches it on.
+    """
+    return os.environ.get(NATIVE_ROLES_ENV, "").strip() == "1"
+
+
+def builtin_harness_generation(*, native_roles: bool | None = None) -> BunshinHarnessRegistryGeneration:
+    """The harnesses this installation launches roles with.
+
+    The Python worker's; and beside it, outranking it, the native role's when
+    ``native_roles`` is on, by the argument, else by the environment.
+    """
+    if native_roles is None:
+        native_roles = native_roles_enabled()
+    specs = (pal_harness_spec(), native_role_harness_spec()) if native_roles else (pal_harness_spec(),)
+    return BunshinHarnessRegistryGeneration(_stable_hash([spec.to_dict() for spec in specs]), specs)

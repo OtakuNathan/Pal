@@ -616,5 +616,27 @@ def test_the_native_role_harness_outranks_the_python_workers_and_selects_for_eve
     # A generation holding both launches every role natively; today's built-in generation still holds one.
     both = BunshinHarnessRegistryGeneration("g", (pal_harness_spec(), spec))
     assert {both.select(role).harness_id for role in spec.supported_roles} == {NATIVE_ROLE_HARNESS_ID}
+    # The built-in generation launches the Python worker alone, until the cutover's last step turns native roles on.
     assert {item.harness_id for item in builtin_harness_generation().specs} == {pal_harness_spec().harness_id}
-    assert HarnessBinding is not None
+    assert {item.harness_id for item in builtin_harness_generation(native_roles=False).specs} == {pal_harness_spec().harness_id}
+
+
+def test_the_built_in_generation_launches_roles_natively_when_native_roles_are_on(monkeypatch):
+    from pal.bunshin.harnesses import NATIVE_ROLES_ENV, builtin_harness_generation, native_role_harness_spec, pal_harness_spec
+
+    monkeypatch.delenv(NATIVE_ROLES_ENV, raising=False)
+    python_only = builtin_harness_generation()
+    assert [spec.harness_id for spec in python_only.specs] == [pal_harness_spec().harness_id]
+    for value in ("", "0", "true", " yes "):
+        monkeypatch.setenv(NATIVE_ROLES_ENV, value)
+        assert builtin_harness_generation() == python_only, value
+    monkeypatch.setenv(NATIVE_ROLES_ENV, "1")
+    native = builtin_harness_generation()
+    # Both harnesses, in a stable order, and every role launched by the native one.
+    assert [spec.harness_id for spec in native.specs] == [pal_harness_spec().harness_id, native_role_harness_spec().harness_id]
+    assert {native.select(role).harness_id for role in pal_harness_spec().supported_roles} == {native_role_harness_spec().harness_id}
+    assert native.generation_hash != python_only.generation_hash and builtin_harness_generation() == native
+    # The argument decides over the environment, both ways.
+    assert builtin_harness_generation(native_roles=False) == python_only
+    monkeypatch.delenv(NATIVE_ROLES_ENV, raising=False)
+    assert builtin_harness_generation(native_roles=True) == native

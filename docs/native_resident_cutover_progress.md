@@ -20471,3 +20471,26 @@ worker's harness alone. The switch is one line there, and it is the last
 step's, not this one's: every pipeline fixture's runtime root would then
 have to be short enough to hold a resident (29 bytes; today's are not), and
 a role's tools would be the facet's alone.
+
+### The switch itself, off
+
+`builtin_harness_generation(native_roles=None)`: with the Python worker's
+harness alone, or with the native role's beside it, outranking it. The
+argument decides; without one, `PAL_BUNSHIN_NATIVE_ROLES=1` does
+(`native_roles_enabled()`), read each time a generation is made, so the
+three places that make one (the Manager's health, `replace_harness_registry`,
+workspace preparation) cannot disagree. It is off, and stays off until the
+last step.
+
+Verified (`tests/test_native_bunshin_native_role.py`, 11 tests): off by
+default and for every value but `1`; on, both harnesses in a stable order,
+every role launched by the native one, a different generation hash, the same
+generation made again; the argument deciding over the environment both ways.
+With `tests/test_bunshin_harnesses.py`, `test_bunshin_package_migration.py`
+and the architecture boundaries: 40 passed. mypy strict on the module: clean.
+
+What turning it on still needs, seen and not done: the harness names the
+executable installed with the CLI (`sysconfig` scripts), which a development
+checkout does not have, so a pipeline fixture needs a way to name the built
+one; every pipeline fixture's runtime root must be 29 bytes or fewer to hold
+a resident, and today's are not; and a role's tools are the facet's alone.
