@@ -19475,3 +19475,19 @@ The first is also what `NativeCoreHost` needs if it is to survive its own
 cut, and it adds no second implementation of the turn; it widens the typed
 surface a worker process may call. That boundary is not mine to widen, so
 the choice is left to Nathan. Nothing in step 3 was implemented.
+
+### Decision: a Bunshin role is a pal-native child process
+
+Nathan's decision, 12-11: the third way. A role is launched as a
+`pal-native` child process that reuses the same C++ Turn and Tool Owner as
+the resident. It keeps the Bubblewrap sandbox, routes model calls through
+the Manager proxy and stays behind the Web Broker boundary. What differs
+from the resident is the data source, the tool surface and the peer it talks
+to. One turn implementation serves resident and roles, so a resident change
+reaches the roles without a second sync.
+
+- Not the first way: `_pal_native_resident.so` keeps its Portal surface.
+- `NativeCoreHost` is not converted to a native turn. It is retired whole,
+  last, together with `compose_runtime` and `_run_resident`.
+- Order on this branch: the remaining builtin plugin tools on the native
+  tool facet, then the `pal-native` role mode, then `run`.
