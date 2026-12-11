@@ -19871,13 +19871,14 @@ What was read before writing it:
   the response with their own event parsers (`model/shapes/`), so the SSE
   wire, event lines included, is each shape's.
 - The Manager has two proxy surfaces today, both reached by the worker over
-  the role gateway RPC and both returning decoded frames, never wire:
-  `ManagerProxyTransport` to `LLMProxy` to `DirectEndpointTransport`
-  (`portable_wire_v2`, encoded provider wire supplied by the worker), and the
+  the role gateway RPC, and neither carrying wire back: `ManagerProxyTransport`
+  to `LLMProxy` to `DirectEndpointTransport` (`portable_wire_v2`, encoded
+  provider wire supplied by the worker, decoded frames returned), and the
   native semantic broker (`native_semantic_v3`: the worker supplies a semantic
-  request; "encoded provider wire is not admitted by the semantic LLM
-  broker"). A front for either would decode the role's wire, shape by shape,
-  or re-encode decoded frames with event lines the shapes expect.
+  request and reads semantic updates; "encoded provider wire is not admitted
+  by the semantic LLM broker"). A front for either would decode the role's
+  wire, shape by shape, or re-encode decoded frames with event lines the
+  shapes expect.
 - The Bunshin sandbox is `--unshare-net` (`src/pal/bunshin/sandbox.py`): the
   role has no loopback in common with its host.
 
