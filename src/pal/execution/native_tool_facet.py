@@ -7,9 +7,11 @@ boundary checks, and delivery settlement tokens per opened runtime root.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+import asyncio
 import importlib
+import inspect
 import json
 from pathlib import Path
 import threading
@@ -125,6 +127,12 @@ class _RootToolSession:
     approval_policy: FacetApprovalPolicy | None = None
     lifecycle_events: list[tuple[int, str]] = field(default_factory=list)
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
+    # The turns this facet has begun and not ended, and the scope it files a turn's data under.
+    active_turns: set[str] = field(default_factory=set)
+    scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
+    # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
+    loop: asyncio.AbstractEventLoop | None = None
+    loop_thread: threading.Thread | None = None
     close_callbacks: list[Callable[[], None]] = field(default_factory=list)
     search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -260,6 +268,8 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
 
     context = {
         "runtime_root": str(session.root),
+        # Where a coroutine handler runs: the session's own loop, never the lane that calls the handler.
+        "run_async": lambda awaitable: run_on_facet_loop(str(session.root), awaitable),
         "turn_id": turn_id,
         "call_id": call_id,
         "alias": alias,
@@ -327,7 +337,64 @@ def lifecycle_tool_facet(root: str, kind: int, turn_id: str) -> int:
         if session is None:
             return 1
         session.lifecycle_events.append((kind, turn_id))
+        # begin_turn opens a turn; an interrupt or its end closes it.
+        if kind == 1:
+            session.active_turns.add(turn_id)
+        elif kind in (3, 4):
+            session.active_turns.discard(turn_id)
     return 0
+
+
+def turn_scope(root: str, turn_id: str | None) -> str | None:
+    """The scope a tool files a turn's data under, for a turn this facet is running.
+
+    The session's own scope, as the legacy resident answers its execution
+    lifetime for a turn it has, and None for a turn it does not have.
+    """
+    normalized = str(turn_id or "").strip()
+    if not normalized:
+        return None
+    with _LOCK:
+        session = _SESSIONS.get(_canonical_root(root))
+        if session is None or normalized not in session.active_turns:
+            return None
+        return session.scope
+
+
+def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
+    """Start the session's loop on its thread if it has none, and return it."""
+    if session.loop is None:
+        ready = threading.Event()
+        started: dict[str, asyncio.AbstractEventLoop] = {}
+
+        def run() -> None:
+            loop = asyncio.new_event_loop()
+            started["loop"] = loop
+            ready.set()
+            try:
+                loop.run_forever()
+            finally:
+                loop.close()
+
+        thread = threading.Thread(target=run, name=f"facet-loop-{session.scope}", daemon=True)
+        with _LOCK:
+            thread.start()
+            ready.wait()
+            session.loop = started["loop"]
+            session.loop_thread = thread
+    return session.loop
+
+
+def run_on_facet_loop(root: str, awaitable: Awaitable[Any]) -> Any:
+    """Run a coroutine handler on the session's loop and wait for its answer.
+
+    The caller is the facet's worker lane, which must not block the resident's
+    loop; the handler's own awaits run on the session's loop, on its thread.
+    """
+    if not inspect.iscoroutine(awaitable):
+        raise TypeError("the facet runs coroutine handlers only")
+    session = _SESSIONS[_canonical_root(root)]
+    return asyncio.run_coroutine_threadsafe(awaitable, _facet_loop(session)).result()
 
 
 def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
@@ -376,6 +443,13 @@ def close_tool_facet(root: str) -> int:
             closer()
         except Exception:
             ok = False
+    # The loop goes last: a provider's close may still have work on it.
+    loop, thread, session.loop, session.loop_thread = session.loop, session.loop_thread, None, None
+    if loop is not None:
+        loop.call_soon_threadsafe(loop.stop)
+        if thread is not None:
+            thread.join(timeout=30)
+            ok = ok and not thread.is_alive()
     return 0 if ok else 1
 
 

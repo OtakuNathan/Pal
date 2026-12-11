@@ -148,6 +148,24 @@ class ArtifactManager:
                 pending += int(not cleanup_complete)
             return {"retired": retired, "cleaned": cleaned, "pending": pending}
 
+    def retire(self, artifact_id: str, *, reason: str, scope_key: str | None = None) -> bool:
+        """Retire one artifact now, as a tool delivery that did not land is: its record and manager-owned files.
+
+        True when nothing of it is left to clean, False when its cleanup stays
+        pending. ``KeyError`` for an artifact the scope does not have.
+        """
+
+        if not self.writable:
+            return False
+        with self._lifecycle_lock:
+            record = self.repository.get_record(artifact_id)
+            if record is None:
+                return True
+            if scope_key is not None and record.scope_key != scope_key:
+                raise KeyError("artifact_not_found")
+            _first_retirement, cleanup_complete = self._retire_artifact_locked(artifact_id, reason=reason)
+            return cleanup_complete
+
     def recover_lifecycle(self) -> dict[str, int]:
         """Recover legacy state, orphaned trees, and expired handlers at startup."""
 

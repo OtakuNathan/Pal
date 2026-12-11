@@ -2042,7 +2042,10 @@ public:
     bool unavailable = false;
     for(auto const& part : message.parts) {
       if(std::holds_alternative<ir::ArtifactRef>(part)) {
-        if(artifacts != HistoricalArtifactProjection::unavailable || active_generation || message.role != ir::Role::user)
+        // A tool's declared reference is reference material. Where the table has no exposure for
+        // artifacts, the request goes on without its content, as the legacy runtime does for a model
+        // without vision; the record keeps the reference. A person's attachment is still refused.
+        if(artifacts != HistoricalArtifactProjection::unavailable || message.role != ir::Role::user || (active_generation && !tool_declared_context(message)))
           return TableOutcome{TableCode::unsupported, "projection requires artifact exposure"};
         unavailable = true;
       }
@@ -2416,7 +2419,7 @@ public:
                             ? ir::Region::active_input
                             : ir::Region::active_history;
           if(dynamic_offset == i) region = ir::Region::active_dynamic;
-          auto value = wire_projection(message, region, local, true);
+          auto value = wire_projection(message, region, local, true, artifact_projection_);
           if(auto* error = std::get_if<TableOutcome>(&value)) return {{*error}};
           projected.push_back(std::get<ir::Message>(std::move(value)));
         }

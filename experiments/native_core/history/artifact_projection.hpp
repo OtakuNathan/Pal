@@ -12,6 +12,15 @@ enum class HistoricalArtifactProjection { refuse, unavailable };
   return false;
 }
 
+// A user-side message the tool-context path published: its source is a call of the accepted
+// response, and its reference parts are reference material a tool declared, not a person's
+// attachment.
+[[nodiscard]] inline bool tool_declared_context(ir::Message const& value) noexcept {
+  if(value.role != ir::Role::user || !value.message_id.starts_with("tool-context:")) return false;
+  auto call = value.owner.context.text(ir::ContextField::source_call);
+  return call && !call->empty();
+}
+
 // The same unavailable-content representation as the legacy model view.
 // This is derived solely from the sealed reference descriptors: no path,
 // resolver, attachment bytes or actions are accessed. The owning L1 record

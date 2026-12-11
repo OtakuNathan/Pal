@@ -1,0 +1,94 @@
+"""Native tool facet provider for the artifact module.
+
+The module owns its data. The provider opens the runtime root's database,
+makes the artifact tables there when they are missing, and runs the plugin's
+own service: an import registers a file as the legacy runtime does, a search
+or a lookup reads what the scope has. The scope is the facet's for a turn it
+is running, as the legacy resident's is its execution lifetime.
+
+``import_artifact`` writes without idempotency, so it mounts with delivery
+custody: the kernel commits the delivery once the result is in the
+conversation, and the provider takes the artifact back when it is not. Its
+handler is a coroutine, as the two reads are, and runs on the facet's loop.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from pal.artifact.capabilities import ArtifactIntrospectionProvider
+from pal.artifact.models import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
+from pal.artifact.repository import ArtifactRepository
+from pal.artifact.service import ArtifactManager
+from pal.core.module_registry import MODULE_TIER_DETACHABLE
+from pal.execution import native_tool_facet
+from pal.execution.contracts import CapabilityResult
+from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeliveryHandle, FacetToolDescriptor, FacetToolHandler, FacetToolSession
+from pal.execution.tool_facade import EffectOutcome
+from pal.foundation import PalV2Database
+from pal.plugins_builtin.native_tool_support import FacetCustodyFactory, NativeToolMountError, mount_native_tool_provider
+
+
+NATIVE_ARTIFACT_ALIASES = ("import_artifact", "inspect_artifact_info", "inspect_artifact_state", "search_artifacts")
+
+
+class _TurnHost:
+    """What the artifact tools ask of a turn's host: the scope its artifacts live under."""
+
+    def __init__(self, root: str) -> None:
+        self.turn_io = self
+        self._root = root
+
+    def artifact_scope_for_turn(self, turn_id: str | None) -> str | None:
+        return native_tool_facet.turn_scope(self._root, turn_id)
+
+
+def _import_custody(service: ArtifactManager) -> FacetCustodyFactory:
+    def custody(result: CapabilityResult) -> FacetDeliveryHandle | None:
+        receipt = result.effect_receipt
+        # A result that says it never started has nothing to settle; any other import is held until the kernel says which way.
+        if receipt is not None and receipt.outcome is EffectOutcome.NOT_STARTED:
+            return None
+        artifact_id = str((result.structured or {}).get("artifact_id") or "")
+        if not artifact_id:
+            return None
+        def abort() -> None:
+            # The result never entered the conversation: the artifact leaves with it.
+            service.retire(artifact_id, reason="tool_delivery_aborted")
+
+        return FacetDeliveryHandle(commit=lambda: True, abort=abort, acknowledge=lambda: None)
+
+    return custody
+
+
+def register_native_tools(
+    register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+    runtime_root: Path,
+    set_approval_policy: Callable[[FacetApprovalPolicy], None],
+) -> FacetToolSession:
+    """Mount the artifact module's import, lookup and search for one runtime root."""
+    root = Path(runtime_root)
+    database = PalV2Database(root / "pal.sqlite3")
+    try:
+        database.initialize((ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel))
+        service = ArtifactManager(runtime_root=root, repository=ArtifactRepository())
+        service.recover_lifecycle()
+    except BaseException as error:
+        database.close()
+        raise NativeToolMountError(f"artifact: its tables are not usable under {runtime_root}: {error}") from error
+    provider = ArtifactIntrospectionProvider(service=service, execution_runtime=_TurnHost(str(root)))
+    try:
+        session = mount_native_tool_provider(
+            register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+            actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": _import_custody(service)},
+        )
+    except BaseException:
+        database.close()
+        raise
+
+    def close() -> None:
+        if session.close is not None:
+            session.close()
+        database.close()
+
+    return FacetToolSession(close=close, search_records=session.search_records)

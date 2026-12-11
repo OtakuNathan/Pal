@@ -619,3 +619,82 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pal_native_imports_an_artifact_through_the_facet(tmp_path):
+    """`import_artifact` through the Portal tool facet: a coroutine handler, on the facet's own loop, under delivery custody.
+
+    The tool is the artifact module's own service running inside the native
+    process. Its result enters the conversation first and the kernel commits
+    the delivery then; the reference it declared follows as user-side
+    context, and the artifact stays in the root's own tables.
+    """
+    root = tmp_path / "runtime"
+    state = {"round": 0}
+    requests: list[dict] = []
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        requests.append(req)
+        if state["round"] == 1:
+            tools = [tool["function"]["name"] for tool in req.get("tools", [])]
+            assert tools == ["call_tool", "man_tool", "read_result_snapshot", "search_tools"], tools
+            return _tool_calls_reply("a1", [("a-import", "call_tool", {"alias": "import_artifact", "arguments": {"path": str(root / "notes.txt")}})])
+        return _text_reply("a2", "The notes are attached.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        (root / "notes.txt").write_text("deployment notes for the native facet\n", encoding="utf-8")
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["pal.plugins_builtin.artifact.native_tools"]}), encoding="utf-8"
+        )
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "attach my notes to this conversation")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "The notes are attached." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert state["round"] == 2
+
+        # The model's second request: the tool's answer, then the reference it declared, on the user's side.
+        messages = requests[1]["messages"]
+
+        def shown(message: dict) -> str:
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict)) if isinstance(content, list) else ""
+
+        tool_at = next(i for i, message in enumerate(messages) if message["role"] == "tool")
+        assert "Local file imported" in shown(messages[tool_at])
+        declared_at = next(i for i, message in enumerate(messages) if "<runtime_context_update>Local file imported" in shown(message))
+        assert declared_at == tool_at + 1 and messages[declared_at]["role"] == "user"
+        # The delivery was committed by the kernel, not aborted: the record is the plugin's own, in the root, and not a tombstone.
+        with sqlite3.connect(db) as conn:
+            rows = conn.execute("SELECT artifact_id, status, metadata_blob FROM artifact_records").fetchall()
+        assert len(rows) == 1 and rows[0][1] == "ready" and "tool_delivery_aborted" not in rows[0][2], rows
+        artifact_id = rows[0][0]
+        assert artifact_id in shown(messages[tool_at])
+        # The kernel has no exposure for artifact content yet: the reference reaches the model by its id, in the
+        # legacy model view's own words for unavailable content, and the record keeps the reference itself. The
+        # descriptors beside the id are not carried by the tool-context path yet and read as unknown.
+        declared = shown(messages[declared_at])
+        assert "Attached artifact content is currently unavailable; stable references follow" in declared
+        assert f"- artifact_id: {artifact_id}; " in declared
+    finally:
+        server.shutdown()
+        server.server_close()

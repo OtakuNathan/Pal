@@ -20558,3 +20558,83 @@ Not done on the facet: `import_artifact` (an event loop, and delivery
 custody for a non-idempotent write), `web_fetch` (external settlement), and
 the skill candidate writes (an LLM owner and custody). The native role's
 harness already mounts the skill provider, so a role can inject a skill now.
+
+### The artifact module on the native facet: a loop, a scope, custody for a write
+
+Three things the table said `artifact` waited for, each a facet action the
+next plugin can use too:
+
+1. **An event loop.** The facet session owns a loop on a thread of its own,
+   started when a tool first needs one and stopped when the session closes,
+   after its providers. `invoke_tool_facet` puts `run_async` in a handler's
+   context; a coroutine handler runs on that loop and the lane waits for its
+   answer. `mount_native_tool_provider(run_coroutines=True)` is how a
+   provider module says its coroutine actions may mount. Called with no loop
+   to run on, a coroutine action is refused by name and both coroutines are
+   closed: the compiler's wrapper and, inside its frame, the handler's own
+   (closing the wrapper alone leaves that one unawaited).
+2. **A scope.** The facet keeps the turns it has begun and not ended
+   (lifecycle begin, interrupt, end) and files a running turn's data under
+   the session's own scope (`turn_scope`), as the legacy resident answers
+   its execution lifetime for a turn it has and nothing for one it does not.
+   Outside a turn the artifact tools answer `artifact_scope_unavailable`,
+   the same as from the legacy host.
+3. **Custody for a write without idempotency.**
+   `mount_native_tool_provider(custody={alias: factory})`: the factory sees
+   what the handler returned and gives the delivery (commit, abort,
+   acknowledge), or nothing when the result says it never started. A
+   delivery without both commit and abort is a handler error, before
+   anything is held. `import_artifact`'s keeps the import on commit and
+   retires the artifact on abort, through the module's own retirement
+   (`ArtifactManager.retire`): the tombstone stays, with the reason.
+
+The provider is `pal/plugins_builtin/artifact/native_tools.py`: the
+plugin's own service over the root's database, its tables made when
+missing, the legacy provider given a turn host that answers the facet's
+scope, and the four actions mounted (import, info, state, search).
+
+Found on the way: the kernel refuses an artifact reference in the active
+generation (`projection requires artifact exposure`), since it has no
+exposure owner yet. The import's declared reference met it and failed the
+turn. A tool-declared context's reference now goes on as unavailable
+content with its stable descriptors, in the legacy model view's own words,
+where the table has no exposure; a person's attachment is still refused
+where it was. Not carried: the descriptors beside the id (`file_name`,
+`kind`, `status` read as unknown), because the tool-context path takes ids
+only.
+
+Verified, `tests/test_native_artifact_tools.py` (3 tests): through the
+facet session with the real module: the four aliases published with their
+search records; no scope outside a turn; an import on the session's loop
+and thread, its reference declared as context, its write held under a
+delivery token; search, info and state seeing it; commit then acknowledge
+settling once; a second import aborted, leaving a tombstone for
+`tool_delivery_aborted` and gone from search and info; a missing source
+holding nothing; the scope gone with the turn; the loop stopped and the
+connection closed at session close. A delivery without an abort is refused
+before anything is held, and a coroutine action with no loop is refused by
+name. At mount: a coroutine action or a write without custody is refused by
+name, custody for an action not published is refused, the reads mount with
+the loop alone. End to end, `test_pal_native_imports_an_artifact_through_
+the_facet`: in `pal-native` with the real module, `call_tool import_artifact`
+of a file in the root: the model's next request holds the tool's answer,
+then the reference it declared on the user's side with the unavailable
+content and its id; the turn completes; the record in the root's own tables
+is `ready`, not a tombstone, so the kernel committed the delivery. The
+skill, builtin provider and active tool files with it: 29 passed, three
+consecutive runs. Memcheck on both drivers: 0 errors, 0 loss, the same
+still reachable baselines. Direct CTest: 131/131. The Portal extension
+takes `turn_table.hpp`, so it was relinked; Portal regression pass 8 is
+recorded below. Evidence: `build/native-resident-cutover-direct/
+artifact-facet-evidence/`.
+
+Not done on the facet: external settlement for an external read, write or
+control (what `search_web` and the browser family need), and the skill
+candidate writes (an LLM owner and custody). A native role's harness does
+not mount the artifact provider yet.
+
+Portal regression pass 8, on the relinked extension: 189 files, every one
+rc=0, 3998 passed and 9 skipped (the same nine opt-in skips as pass 7: the
+builds the absent artifacts name). Evidence:
+`build/native-resident-cutover-direct/portal-fixture-regression-evidence/
+pass8/`. 1230 seconds.
