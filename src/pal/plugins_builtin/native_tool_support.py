@@ -22,6 +22,7 @@ from pal.execution.native_tool_facet import (
     FacetToolDescriptor,
     FacetToolHandler,
     FacetToolOutcome,
+    FacetToolSession,
     mount_callable_tools,
 )
 from pal.execution.tool_facade import (
@@ -116,8 +117,13 @@ def mount_native_tool_provider(
     module_id: str,
     lifecycle_scope: str,
     detachable: bool,
-) -> Callable[[], None]:
-    """Mount every admitted action of ``provider`` and return its unmount callback."""
+) -> FacetToolSession:
+    """Mount every admitted action of ``provider`` and return its facet session.
+
+    The session carries the teardown callback and the legacy search records
+    of the mounted tools, so the resident can rank them with the same facts
+    the legacy runtime compiles.
+    """
     asynchronous = declared_asynchronous_actions(provider)
     if asynchronous:
         raise NativeToolMountError(
@@ -161,4 +167,4 @@ def mount_native_tool_provider(
         subtree.admission.live = False
         subtree.mounted = False
 
-    return unmount
+    return FacetToolSession(close=unmount, search_records=dict(generation.search_records))

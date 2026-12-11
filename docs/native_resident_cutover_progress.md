@@ -19133,3 +19133,34 @@ directly.
   CJK run is one opaque token, a declared difference from legacy jieba
   segmentation. `search_tools` should state the English-query contract in
   its description and answer a zero-hit query with that guidance.
+
+### The facet now publishes the legacy rank manifest
+
+Wiring, first half. `build_rank_manifest(generation, records)` in
+`execution/native_search_rank.py` is now the single constructor of the
+`(generation, policy, records)` tuple the native rank consumes;
+`NativeSearchRank` uses it too. A provider may return a `FacetToolSession`
+with its teardown callback and the legacy search records of the tools it
+registered; a plain close callable is still accepted. The facet merges those
+records, refuses a record for an unregistered or duplicate alias at open,
+and `describe_tool_facet` publishes `search_rank` as JSON arrays. The real
+checklist provider returns the session, so its four records are on the wire.
+
+Verification (evidence in build/native-resident-cutover-direct/facet-search-rank-evidence/):
+
+- `tests/test_native_builtin_tool_provider.py`: 9/9 passed, including wire
+  equality with the tuple the legacy runtime builds and the refusal of a
+  ghost record.
+- pal-native active-tool pytest: 5/5 passed; the C++ facet parser ignores
+  the new key, so nothing changes in the resident yet.
+- `mypy --config-file mypy-contracts.ini` on the four touched modules: 0
+  issues. Import-boundary, dynamic-access and port-contract tests: 16 passed.
+- Not established: `tests/test_native_execution_rank.py` skips its three
+  cases here ("opt-in Portal native extension not built"), so the rank's
+  Python-to-native conformance has not been re-run in this environment.
+
+Remaining second half, all C++: decode `search_rank` in
+`parse_tool_facet_manifest`, add the English query tokenizer that mirrors
+`tool_search_terms` (whitespace and identifier rules, a CJK run as one
+opaque token), and make `handle_search_tools` rank through
+`execution::search::Index` when a manifest is present.

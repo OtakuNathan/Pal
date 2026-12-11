@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
 from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.checklist.service import ChecklistService
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
+from pal.execution import native_search_rank
 from pal.execution import native_tool_facet as facet
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.contracts import CapabilityResult
@@ -54,12 +56,13 @@ def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
     legacy = _legacy_generation()
     registered: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
     policies: list = []
-    unmount = checklist_native_tools.register_native_tools(
+    session = checklist_native_tools.register_native_tools(
         lambda descriptor, handler: registered.__setitem__(descriptor.alias, (descriptor, handler)), tmp_path, policies.append,
     )
 
     expected = {**legacy.direct_aliases, **legacy.indirect_aliases}
     assert sorted(registered) == sorted(expected) == CHECKLIST_ALIASES
+    assert sorted(session.search_records) == CHECKLIST_ALIASES
     for alias, (descriptor, _handler) in registered.items():
         record = expected[alias]
         assert descriptor.canonical == record.canonical_path == f"op_checklist_{ {'close_checklist': 'clear', 'complete_checklist_step': 'check', 'read_checklist': 'show', 'upsert_checklist': 'upsert'}[alias] }"
@@ -75,8 +78,50 @@ def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
     }
     # The admitted provider installs a fail-closed approval policy.
     assert len(policies) == 1 and policies[0](registered["upsert_checklist"][0], {}, {}) is False
-    unmount()
-    unmount()
+    session.close()
+    session.close()
+
+
+def test_facet_publishes_the_legacy_rank_manifest(tmp_path):
+    legacy = _legacy_generation()
+    _open_facet_root(tmp_path)
+    described = json.loads(facet.describe_tool_facet(str(tmp_path)))
+
+    generation, policy, records = described["search_rank"]
+    assert generation == described["generation"] == 1
+    assert [row[0] for row in records] == CHECKLIST_ALIASES
+    # The wire form is exactly what the native rank binding is constructed
+    # with in the legacy runtime.
+    expected = (
+        legacy.generation_id, native_search_rank._POLICY,
+        tuple(native_search_rank._record(alias, legacy.search_records[alias]) for alias in sorted(legacy.search_records)),
+    )
+    assert described["search_rank"] == json.loads(json.dumps(expected))
+    assert policy == json.loads(json.dumps(native_search_rank._POLICY))
+
+    read_row = next(row for row in records if row[0] == "read_checklist")
+    assert read_row[1] == "read_checklist" and read_row[2] == "checklist"
+    assert "progress" in read_row[6] and "checklist" in read_row[6]
+    upsert_row = next(row for row in records if row[0] == "upsert_checklist")
+    assert "create" in upsert_row[6] and "upsert" in upsert_row[4]
+    assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+def test_search_records_for_unregistered_tools_refuse_the_facet(tmp_path, monkeypatch):
+    (tmp_path / "ghost_tool_provider.py").write_text(
+        "from pal.execution.native_tool_facet import FacetToolSession\n"
+        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "    return FacetToolSession(search_records={'ghost': {'domain': 'x', 'purpose': 'p'}})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "ghost_tool_provider", raising=False)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "native_tool_providers.json").write_text(
+        json.dumps({"modules": ["ghost_tool_provider"]}), encoding="utf-8",
+    )
+    assert facet.open_tool_facet(str(tmp_path)) == 1
+    assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False
 
 
 def test_real_checklist_service_runs_through_the_facet_session(tmp_path):

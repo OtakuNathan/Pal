@@ -7,7 +7,7 @@ boundary checks, and delivery settlement tokens per opened runtime root.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import importlib
 import json
@@ -15,6 +15,8 @@ from pathlib import Path
 import threading
 import uuid
 from typing import Any
+
+from pal.execution.native_search_rank import build_rank_manifest
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
@@ -72,6 +74,19 @@ class _RegisteredTool:
     handler: FacetToolHandler
 
 
+@dataclass(frozen=True)
+class FacetToolSession:
+    """Optional provider return value: teardown plus compiled discovery facts.
+
+    A provider may keep returning a plain close callable. ``search_records``
+    are the legacy search records of the tools it registered, published so
+    the resident can rank them with the same facts the legacy runtime uses.
+    """
+
+    close: Callable[[], None] | None = None
+    search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+
+
 @dataclass
 class _RootToolSession:
     root: Path
@@ -82,6 +97,7 @@ class _RootToolSession:
     lifecycle_events: list[tuple[int, str]] = field(default_factory=list)
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
     close_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 _LOCK = threading.Lock()
@@ -126,9 +142,17 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         fn = getattr(mod, "register_native_tools", None)
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} missing register_native_tools")
-        closer = fn(register, session.root, set_approval_policy)
+        result = fn(register, session.root, set_approval_policy)
+        closer = result.close if isinstance(result, FacetToolSession) else result
         if callable(closer):
             session.close_callbacks.append(closer)
+        if isinstance(result, FacetToolSession):
+            for alias, record in result.search_records.items():
+                if alias not in session.tools:
+                    raise ValueError(f"search record for an unregistered tool: {alias}")
+                if alias in session.search_records:
+                    raise ValueError(f"duplicate search record: {alias}")
+                session.search_records[alias] = dict(record)
 
 
 def open_tool_facet(root: str) -> int:
@@ -169,14 +193,19 @@ def describe_tool_facet(root: str) -> str:
             "tags": list(desc.tags),
             "input_schema": desc.input_schema,
         })
-    return json.dumps({
+    described: dict[str, Any] = {
         "ok": True,
         "generation": session.generation,
         "expose_discovery_builtins": session.expose_discovery_builtins or any(
             t["mode"] == "indirect" for t in tools_list
         ),
         "tools": tools_list,
-    })
+    }
+    if session.search_records:
+        # Same (generation, policy, records) tuple the native rank binding
+        # receives from the legacy runtime, as JSON arrays.
+        described["search_rank"] = build_rank_manifest(session.generation, session.search_records)
+    return json.dumps(described)
 
 
 def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
