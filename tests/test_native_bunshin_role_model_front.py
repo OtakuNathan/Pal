@@ -16,9 +16,14 @@ import pytest
 
 from pal.bunshin.native_role import NativeRoleCommand, NativeRoleProcess, role_command, role_events
 from pal.bunshin.role_model_front import ModelFront, Upstream, upstream_for
+from pal.bunshin.role_root import issue_role_model
 from pal.bunshin.sandbox import _python_runtime_paths, _python_sandbox
+from pal.foundation import PalV2Database
 from pal.foundation.bwrap_permissions import append_bind_path
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
 from tests.isolated_demo.developer.test_native_active_tools import _text_reply, _tool_calls_reply
 from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION, _build
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment
@@ -475,6 +480,40 @@ def test_the_roles_endpoint_is_one_of_the_managers_readdressed_to_the_entry(tmp_
     assert seen["headers"][CARRIERS[wire_shape]] == expected
     assert front.token not in json.dumps({**seen, "body": seen["body"].decode("utf-8")})
     assert f"say it for {wire_shape}" in seen["body"].decode("utf-8")
+
+
+def test_a_role_gets_its_model_as_the_manager_issues_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    # The Manager's own tables and secret store, on a private runtime root.
+    database = PalV2Database(tmp_path / "manager.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+    upstream, url = _provider()
+    try:
+        upstream.replies.append((200, JSON_HEADERS, [json.dumps(ANSWERS["openai_response"]).encode()], 0.0))
+        # One of the Manager's endpoints, as its repository validates it; the fixture provider is where it lives.
+        LLMEndpointRepository().upsert(
+            provider="openai", model_id="coder", wire_shape="openai_response", base_url=url, auth_kind="api_key_ref", credential_ref="FIXTURE_KEY",
+            thinking_levels_blob=["off"], default_thinking_level="off", capabilities_blob=DECLARATION,
+        )
+        RuntimeSettingRepository().set_active_llm_endpoint_id("openai-coder")
+        EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+        issued = issue_role_model(tmp_path, {})
+        front = ModelFront(issued.upstream)
+        front.start()
+        try:
+            role = _role_on(front, tmp_path, credential=front.token, endpoint=issued.endpoint)
+            frames = role.submit("issued by the Manager", request_id="role-1")
+            assert role.close() == (0, "")
+        finally:
+            front.close()
+            upstream.shutdown()
+            upstream.server_close()
+    finally:
+        database.close()
+    assert issued.endpoint.endpoint_id == "openai-coder"
+    assert role_events(frames, IDENTITY)[-1]["payload"]["user_feedback"] == "ok"
+    assert upstream.seen[0]["headers"]["authorization"] == "Bearer the managers key"
+    assert front.token not in json.dumps({**upstream.seen[0], "body": upstream.seen[0]["body"].decode("utf-8")})
 
 
 def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(tmp_path):

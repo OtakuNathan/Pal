@@ -8,10 +8,17 @@ import subprocess
 import pytest
 
 from pal.bunshin.role_model_front import CREDENTIAL_CARRIERS, Upstream, upstream_for
-from pal.bunshin.role_root import ACTIVE_ENDPOINT_SETTING, ENDPOINT_COLUMNS, JSON_COLUMNS, role_endpoint_row, write_role_endpoint
+from pal.bunshin.role_root import (
+    ACTIVE_ENDPOINT_SETTING, ENDPOINT_COLUMNS, JSON_COLUMNS, RoleModelRefused, issue_role_model, role_endpoint_row, write_role_endpoint,
+)
+from pal.foundation import PalV2Database
 from pal.llm import native_model_invocation
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
 from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION, _build
+from tests.test_native_endpoint_catalog import fixture_endpoint
 
 WIRE_SHAPES = ("openai_completion", "openai_response", "anthropic_messages", "gemini_interactions")
 
@@ -101,3 +108,61 @@ def test_the_native_schema_takes_the_row_and_makes_it_active(tmp_path):
         setting = connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?", (ACTIVE_ENDPOINT_SETTING,)).fetchone()
     assert stored == row and setting == ("fixture-openai_response",)
     assert isinstance(stored["supports_tools"], int) and isinstance(stored["capabilities_blob"], str)
+
+
+@pytest.fixture
+def manager(tmp_path):
+    """The Manager's own tables, on a private runtime root."""
+    database = PalV2Database(tmp_path / "manager.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+    try:
+        yield tmp_path
+    finally:
+        database.close()
+
+
+def _manager_endpoints() -> None:
+    repository = LLMEndpointRepository()
+    fixture_endpoint(repository, "preferred", priority=1, capabilities_blob=DECLARATION)
+    active = fixture_endpoint(repository, "active", priority=0, capabilities_blob=DECLARATION)
+    fixture_endpoint(repository, "retired", priority=2, enabled=False)
+    RuntimeSettingRepository().set_active_llm_endpoint_id(active.endpoint_id)
+
+
+def test_the_run_takes_the_assignments_endpoint_with_its_key(manager, monkeypatch):
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    _manager_endpoints()
+    EncryptedFileSecretStore(manager / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+    issued = issue_role_model(manager, {"preferred_endpoint_id": "openai-preferred", "max_output_tokens": 32})
+    # The Manager's rule: the assignment's endpoint, with the role's output budget in place of the endpoint's.
+    assert issued.endpoint.endpoint_id == "openai-preferred" and issued.endpoint.max_output_tokens == 32
+    assert issued.upstream == Upstream("https://example.invalid/v1", {"Authorization": "Bearer the managers key"}, 3900.0)
+
+
+def test_without_a_preference_the_active_endpoint_is_issued_with_the_key_its_reference_names(manager, monkeypatch):
+    _manager_endpoints()
+    # A credential_ref names a variable first, as the resident's own access reads it; the store is behind it.
+    monkeypatch.setenv("FIXTURE_KEY", "from the variable")
+    issued = issue_role_model(manager, {})
+    assert issued.endpoint.endpoint_id == "openai-active" and issued.upstream.headers == {"Authorization": "Bearer from the variable"}
+
+
+def test_a_run_with_no_model_is_refused_on_the_manager_side(manager, monkeypatch):
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    _manager_endpoints()
+    with pytest.raises(RoleModelRefused, match="unavailable: openai-nobody"):
+        issue_role_model(manager, {"preferred_endpoint_id": "openai-nobody"})
+    with pytest.raises(RoleModelRefused, match="unavailable: openai-retired"):
+        issue_role_model(manager, {"preferred_endpoint_id": "openai-retired"})
+    with pytest.raises(RoleModelRefused, match="no credential for endpoint 'openai-active'"):
+        issue_role_model(manager, {})
+
+
+def test_an_issued_model_readdresses_into_a_role_root_without_the_providers_address_or_key(manager, monkeypatch):
+    monkeypatch.setenv("FIXTURE_KEY", "the managers key")
+    _manager_endpoints()
+    issued = issue_role_model(manager, {"preferred_endpoint_id": "openai-preferred"})
+    row = role_endpoint_row(issued.endpoint, base_url="http://pal-model-entry", credential_ref="PAL_ROLE_MODEL_TOKEN")
+    assert (row["base_url"], row["credential_ref"], row["model_id"]) == ("http://pal-model-entry", "PAL_ROLE_MODEL_TOKEN", "preferred")
+    stored = json.dumps(row)
+    assert "example.invalid" not in stored and "FIXTURE_KEY" not in stored and "the managers key" not in stored

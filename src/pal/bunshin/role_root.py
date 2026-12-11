@@ -11,12 +11,21 @@ holds, and from where, is open (the cutover progress notes).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import json
+from pathlib import Path
 import sqlite3
 from typing import Any
 
+from pal.bunshin.llm_output_budget import with_role_output_budget
+from pal.bunshin.role_model_front import Upstream, upstream_for
 from pal.foundation.persistence import utc_now
+from pal.llm.credentials import LLMCredentialResolver
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.replay_compatibility import historical_endpoint_id
+from pal.llm.secret_store import EncryptedFileSecretStore
 
 # The columns of the native ``llm_endpoints`` table, in its DDL's order
 # (experiments/native_core/bootstrap/storage_initialize.cpp).
@@ -64,3 +73,54 @@ def write_role_endpoint(connection: sqlite3.Connection, endpoint: LLMEndpointSpe
     connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key=?", (ACTIVE_ENDPOINT_SETTING,))
     connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", (ACTIVE_ENDPOINT_SETTING, row["endpoint_id"], utc_now()))
     return row
+
+
+class RoleModelRefused(RuntimeError):
+    """The Manager has no model to issue a role with: no endpoint for the run, or no key for it."""
+
+
+def role_endpoint(pack_metadata: Mapping[str, Any]) -> LLMEndpointSpec:
+    """The endpoint a role's run uses, by the Manager's own rule (`llm_admission`).
+
+    The assignment's preferred endpoint, else the active one; enabled; with the
+    role's output budget in place of the endpoint's.
+    """
+    preferred = str(pack_metadata.get("preferred_endpoint_id") or "").strip()
+    repository = LLMEndpointRepository()
+    if preferred:
+        preferred = historical_endpoint_id(preferred, repository.list_all())
+        configured = repository.get(preferred)
+    else:
+        active = str(RuntimeSettingRepository().get_active_llm_endpoint_id() or "").strip()
+        configured = repository.get(active) if active else None
+    if configured is None or not configured.enabled:
+        raise RoleModelRefused(f"LLM endpoint is unavailable: {preferred or 'the active one'}")
+    return LLMEndpointSpec.from_value(with_role_output_budget(configured, pack_metadata.get("max_output_tokens")))
+
+
+@dataclass(frozen=True)
+class RoleModel:
+    """A role's model for one run: the endpoint the Manager chose, and where the entry sends its traffic."""
+
+    endpoint: LLMEndpointSpec
+    upstream: Upstream
+
+
+def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> RoleModel:
+    """Choose the run's endpoint and resolve its key on the Manager side, as the portable proxy does.
+
+    The key comes from the variable a `credential_ref` names, or from the
+    runtime root's secret store. An endpoint with no key is refused here, not
+    at the provider.
+    """
+    endpoint = role_endpoint(pack_metadata)
+    key: str | None = None
+    if endpoint.auth_kind == "api_key_ref":
+        resolver = LLMCredentialResolver(secret_store=EncryptedFileSecretStore(Path(runtime_root) / "secrets.json"))
+        key = resolver.resolve_api_key(endpoint)
+        if not key:
+            raise RoleModelRefused(f"no credential for endpoint {endpoint.endpoint_id!r}")
+    try:
+        return RoleModel(endpoint, upstream_for(endpoint, key))
+    except ValueError as error:
+        raise RoleModelRefused(str(error)) from error

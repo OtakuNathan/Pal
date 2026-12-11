@@ -20141,3 +20141,34 @@ the address of a provider that does not exist, so the entry answered 502
 
 Not done: who chooses the endpoint for a run and resolves its key on the
 Manager side (the brief above), and the rest of a role root.
+
+### The Manager issues a role's model
+
+`issue_role_model(runtime_root, pack_metadata)` is the piece that gives the
+entry its upstream. It is written on the recommended side of the brief's
+third point, the portable proxy's own resolver; the choice stays Nathan's,
+and the native-key alternative is still open.
+
+- `role_endpoint(pack_metadata)`: the endpoint a role's run uses, by the
+  Manager's own rule as `llm_admission` applies it to a worker's request: the
+  assignment's `preferred_endpoint_id` (through `historical_endpoint_id`),
+  else the active endpoint; enabled; with the role's output budget in place
+  of the endpoint's (`with_role_output_budget`).
+- The key: `LLMCredentialResolver` over `EncryptedFileSecretStore(<runtime
+  root>/secrets.json)`, the variable a `credential_ref` names first and the
+  store behind it. An endpoint without its key is refused here
+  (`RoleModelRefused`), not at the provider.
+- The result, `RoleModel(endpoint, upstream)`; `role_endpoint_row` then
+  re-addresses it into the role's root.
+
+Verified (`tests/test_native_bunshin_role_root.py`, 14 tests;
+`tests/test_native_bunshin_role_model_front.py`, 19): on the Manager's own
+tables in a private root, the assignment's endpoint is issued with the output
+budget and its key from the store; without a preference the active one is
+issued, its key from the variable the reference names; an unknown, a retired,
+or a keyless endpoint is refused by name; an issued model re-addresses into a
+role root with no trace of the provider's address or key. End to end: a role
+root built from an issued model, the resident's turn answered, the provider
+seeing the Manager's key and never the role's token. Three consecutive runs
+of the three files: 38 passed. Architecture boundaries: 23 passed. mypy strict
+on the three modules, and the CI contracts config: clean.
