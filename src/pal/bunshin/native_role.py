@@ -5,8 +5,10 @@ owners as the Pal resident, started on a private runtime root and reached over
 its configured channel socket. This module is the Manager side of that
 channel. It submits the invocation as the first user message, hands the
 resident's frames back, and turns them into the worker events the Manager
-already consumes, so no second role event protocol exists. It holds no turn,
-tool or model logic and imports no native extension.
+already consumes, so no second role event protocol exists. A cancel is the
+interrupt a person types on that channel: the resident stops its turn at its
+own safe boundary and stays up. This module holds no turn, tool or model
+logic and imports no native extension.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import select
 import signal
 import socket
 import subprocess
+import threading
 import time
 from typing import Any, cast
 
@@ -30,6 +33,12 @@ from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sy
 TERMINAL_FRAMES = frozenset({"llm_done", "done", "error"})
 # The control messages today's worker answers; only cancel has a path here.
 CANCEL_MESSAGES = frozenset({"cancel", "cancel_requested"})
+# What a person types to stop the turn, and the resident's two answers to it.
+INTERRUPT_TEXT = "/interrupt"
+INTERRUPT_ADMITTED = "Interrupt requested"
+INTERRUPT_IDLE = "No active turn"
+# How the resident closes a turn stopped that way: the abort, then the end.
+INTERRUPTED = "interrupted"
 
 
 @dataclass(frozen=True)
@@ -51,17 +60,44 @@ def _event(identity: RoleIdentity, event_kind: str, payload: dict[str, Any]) -> 
     }
 
 
-def role_events(frames: list[dict[str, Any]], identity: RoleIdentity) -> list[dict[str, Any]]:
+def _interrupted_payload(cancel: Mapping[str, object] | None) -> dict[str, Any]:
+    """The terminal of a stopped turn, in the worker's own cancel shape."""
+    payload: dict[str, Any] = {
+        "status": "killed", "summary": "the role resident's turn was interrupted", "reason": INTERRUPTED,
+        "task_lessons": [], "system_lessons": [],
+    }
+    if cancel is None:
+        return payload
+    payload["summary"] = str(cancel.get("summary") or cancel.get("reason") or "bunshin cancellation requested")
+    payload["reason"] = str(cancel.get("reason") or "cooperative_cancel_requested")
+    payload["cooperative_cancel"] = True
+    for key in ("workflow_id", "invocation_id", "unit_id", "repair_bill_ref"):
+        value = str(cancel.get(key) or "").strip()
+        if value:
+            payload[key] = value
+    return payload
+
+
+def role_events(
+    frames: list[dict[str, Any]], identity: RoleIdentity, *, cancel: Mapping[str, object] | None = None,
+) -> list[dict[str, Any]]:
     """The worker events for the frames of one finished turn.
 
     A channel carries what a person would see: reply text and how the turn
     ended. Tool rounds are the resident's own and are not on the channel, so a
-    native role reports no per-round telemetry. A frame after the terminal one,
-    or of a kind nothing knows, is refused rather than dropped.
+    native role reports no per-round telemetry. A stopped turn ends with the
+    resident's interrupted closure and is reported as the worker's cooperative
+    cancel; ``cancel`` is the payload of the control message the bridge
+    delivered, when it delivered one. A frame after the terminal one, or of a
+    kind or ending nothing knows, is refused rather than dropped.
     """
     events: list[dict[str, Any]] = []
     reply: list[str] = []
-    for frame in frames:
+    closure = False
+    for position, frame in enumerate(frames):
+        if closure:
+            closure = False
+            continue
         kind = str(frame.get("type") or "")
         if events and events[-1]["event_kind"] == "terminal":
             raise ValueError(f"frame after the terminal one: {kind}")
@@ -69,7 +105,12 @@ def role_events(frames: list[dict[str, Any]], identity: RoleIdentity) -> list[di
             text = str(frame.get("text") or "")
             reply.append(text)
             events.append(_event(identity, "progress", {"phase": "reply_text", "text": text}))
+        elif kind == "llm_error" and position + 1 < len(frames) and _is_interrupted_closure(frames[position : position + 2]):
+            events.append(_event(identity, "terminal", _interrupted_payload(cancel)))
+            closure = True
         elif kind in {"llm_done", "done"}:
+            if frame.get("finish_reason", "stop") != "stop":
+                raise ValueError(f"unknown role channel ending: {frame.get('finish_reason')!r}")
             text = "".join(reply)
             events.append(_event(identity, "terminal", {
                 "status": "completed", "summary": text, "user_feedback": text, "task_lessons": [], "system_lessons": [],
@@ -82,6 +123,14 @@ def role_events(frames: list[dict[str, Any]], identity: RoleIdentity) -> list[di
         else:
             raise ValueError(f"unknown role channel frame: {kind}")
     return events
+
+
+def _is_interrupted_closure(pair: list[dict[str, Any]]) -> bool:
+    abort, end = pair
+    return (
+        str(abort.get("error_text") or "") == INTERRUPTED and str(end.get("type") or "") == "llm_done"
+        and end.get("finish_reason") == INTERRUPTED
+    )
 
 
 @dataclass(frozen=True)
@@ -113,6 +162,10 @@ class NativeRoleProcess:
         self._command = command
         self._environment = environment
         self._process: subprocess.Popen[str] | None = None
+        # The turns this bridge is still reading, and the ordinal of a control's own route.
+        self._lock = threading.Lock()
+        self._inflight: set[str] = set()
+        self._controls = 0
 
     def start(self, *, timeout_seconds: float = 30.0) -> dict[str, Any]:
         """Start the resident and return its ready event."""
@@ -138,7 +191,23 @@ class NativeRoleProcess:
                 self._abort(f"the role resident refused to start: {event}")
 
     def submit(self, text: str, *, request_id: str, timeout_seconds: float = 120.0) -> list[dict[str, Any]]:
-        """Submit one invocation and return every frame up to the terminal one."""
+        """Submit one invocation and return every frame up to the terminal one.
+
+        One turn at a time: a cancel stops the turn in flight, so a second
+        turn queued behind it would be a turn that cancel was not for.
+        """
+        with self._lock:
+            if self._inflight:
+                raise RuntimeError(f"the role resident already has a turn in flight: {sorted(self._inflight)[0]}")
+            self._inflight.add(request_id)
+        try:
+            return self._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
+        finally:
+            with self._lock:
+                self._inflight.discard(request_id)
+
+    def _turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict[str, Any]]:
+        """Send one message on a connection of its own and read it to the terminal frame."""
         frames: list[dict[str, Any]] = []
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout_seconds)
@@ -153,19 +222,43 @@ class NativeRoleProcess:
                     if frame.get("type") in TERMINAL_FRAMES:
                         return frames
 
-    def control(self, message: Mapping[str, object]) -> bool:
+    def control(self, message: Mapping[str, object], *, timeout_seconds: float = 30.0) -> bool:
         """Deliver one control message the way the worker owner does.
 
-        Cancel stops the resident through its own stop path, the one an
-        operator's SIGINT takes. Nothing else has a path yet and is refused.
+        Cancel is the interrupt a person types on the same channel, from a
+        connection of its own: the resident admits it, stops the turn at its
+        safe boundary once the provider's terminal has joined, and stays up
+        for the next turn. True when it was admitted, False when there was no
+        turn to stop or no resident to ask. Nothing else has a path yet and
+        is refused by name.
         """
-        if str(message.get("type") or "") not in CANCEL_MESSAGES:
-            raise RuntimeError(f"the role resident has no path for control {message.get('type')!r}")
-        process = self._process
-        if process is None or process.poll() is not None:
-            return False
-        process.send_signal(signal.SIGINT)
-        return True
+        kind = str(message.get("type") or "")
+        if kind not in CANCEL_MESSAGES:
+            raise RuntimeError(f"the role resident has no path for control {kind!r}")
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            process = self._process
+            if process is None or process.poll() is not None:
+                return False
+            with self._lock:
+                self._controls += 1
+                request_id = f"cancel-{self._controls}"
+            frames = self._turn(INTERRUPT_TEXT, request_id=request_id, timeout_seconds=timeout_seconds)
+            refused = [str(frame.get("error_text") or "") for frame in frames if frame.get("type") == "error"]
+            if refused:
+                raise RuntimeError(f"the role resident refused the interrupt: {refused[0]}")
+            reply = "".join(str(frame.get("text") or "") for frame in frames if frame.get("type") == "text_delta")
+            if INTERRUPT_ADMITTED in reply:
+                return True
+            if INTERRUPT_IDLE not in reply:
+                raise RuntimeError(f"the role resident answered the interrupt with {reply.strip()!r}")
+            # A turn this bridge is still reading can be a step from the
+            # resident's lane. An idle answer is final only once it has landed.
+            with self._lock:
+                inflight = bool(self._inflight)
+            if not inflight or time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
 
     def close(self, *, timeout_seconds: float = 30.0) -> tuple[int, str]:
         """Stop the resident the way an operator does and return its exit status with stderr."""

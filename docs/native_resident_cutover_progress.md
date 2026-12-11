@@ -19802,3 +19802,55 @@ found. The test records the observed status and names the gap.
 What remains before the harness can launch `pal-native` for a role: that clean
 cancel path, the HTTP front on the proxy (decided, not started), and the
 shared data source for a role's providers (unchanged, open).
+
+### The clean cancel path: the channel's own `/interrupt`
+
+Found. The request that reaches `FinishReason::interrupted` is the
+resident's interrupt control, the one a person types: `/interrupt` on the
+human socket. `dispatch_control` sends it to `interrupt()`
+(`local_resident_text.cpp:330`), which queues `ingress_->interrupt` for the
+turn in flight; the turn settles `ExitKind::interrupted` and `settled()`
+delivers `interrupted_reply()`: `llm_error` with `interrupted`, then
+`llm_done` with `finish_reason: interrupted`. Two conditions come with it,
+both shown by the resident's own fixture (`test_native_dialogue.py`,
+`cli-socket-interrupt`): the interrupt is taken as an immediate only from a
+peer other than the one whose turn is running, and the provider's physical
+terminal must still join before the interrupted turn publishes its durable
+closure. Nothing was added to C++.
+
+The bridge now uses it. `control()` takes the cancel messages, opens a
+connection of its own and sends `/interrupt`. `True` when the resident
+answered "Interrupt requested"; `False` when it answered "No active turn"
+and no turn of this bridge is still being read; a refusal otherwise. An idle
+answer is not final while a turn of the bridge is in flight: the bridge can
+hold the turn a step before the resident has read its message, so it asks
+again, every 100 ms, until the turn is admitted or has ended. `submit()`
+holds one turn at a time, since a cancel means the turn in flight.
+
+`role_events()` maps the two closure frames to the worker's own cancel
+terminal: `status: killed`, the cancel payload's reason as `summary` and
+`reason`, `cooperative_cancel: true`, and the identity fields a cancel
+payload carries. Interrupted with no cancel through the bridge, the event
+says so (`reason: interrupted`, not cooperative). Any other `llm_error`, and
+an ending other than `stop`, is refused like an unknown frame.
+
+Verified, `tests/test_native_bunshin_native_role.py`, 5 passed, three
+consecutive runs: the mapping (the stopped pair with and without a cancel,
+the refusals), the first-slice turn, the startup refusal, a cancel with a
+model request in flight (admitted while the request is held; the closure
+frames arrive only after the provider is released; the resident is still
+serving: an idle cancel is `False`, the next turn completes, `close()` is
+`0` with empty stderr), and a cancel that outruns its turn (asked again
+until the resident has it; observed stopped at its first safe boundary, the
+model never called). Architecture boundaries: 23 passed. mypy strict on the
+module, and the CI contracts config: clean.
+
+Not changed: `close()` remains the operator's SIGINT, and with a turn in
+flight it still ends the resident with -2. A cancel whose provider never
+answers waits for the resident's own request timeout, after which the turn
+fails with its evidence. `restart` and the other controls still have no
+path.
+
+What remains before the harness can launch `pal-native` for a role: the
+HTTP front on the proxy (decided, not started), and the shared data source
+for a role's providers (unchanged, open).

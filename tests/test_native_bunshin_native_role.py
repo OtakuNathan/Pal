@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
-import signal
 import subprocess
 import sys
 import threading
@@ -130,12 +129,30 @@ def test_channel_frames_become_the_worker_events_the_manager_already_reads():
         role_events([{"type": "tool_call"}], IDENTITY)
     with pytest.raises(ValueError, match="frame after the terminal one"):
         role_events([{"type": "done"}, {"type": "text_delta", "text": "late"}], IDENTITY)
+    # A turn a cancel stopped closes with the resident's own two frames and is the worker's cooperative cancel.
+    stopped = [{"type": "llm_error", "error_text": "interrupted"}, {"type": "llm_done", "finish_reason": "interrupted"}]
+    killed = role_events(stopped, IDENTITY, cancel={"reason": "operator", "unit_id": "u1", "invocation_id": ""})[-1]["payload"]
+    assert killed == {
+        "status": "killed", "summary": "operator", "reason": "operator", "cooperative_cancel": True, "unit_id": "u1", "task_lessons": [], "system_lessons": [],
+    }
+    # Interrupted at the socket with no cancel through the bridge: said so, and not called cooperative.
+    assert role_events(stopped, IDENTITY)[-1]["payload"] == {
+        "status": "killed", "summary": "the role resident's turn was interrupted", "reason": "interrupted", "task_lessons": [], "system_lessons": [],
+    }
+    # Any other abort or ending is refused like an unknown frame.
+    with pytest.raises(ValueError, match="unknown role channel frame: llm_error"):
+        role_events([{"type": "llm_error", "error_text": "provider down"}, {"type": "error", "error_text": "provider down"}], IDENTITY)
+    with pytest.raises(ValueError, match="unknown role channel ending: 'length'"):
+        role_events([{"type": "llm_done", "finish_reason": "length"}], IDENTITY)
+    with pytest.raises(ValueError, match="frame after the terminal one"):
+        role_events(stopped + [{"type": "done"}], IDENTITY)
 
 
-def test_cancel_stops_the_role_resident_and_other_controls_are_refused(tmp_path):
-    release = threading.Event()
+def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_path):
+    entered, release = threading.Event(), threading.Event()
 
     def handle_model(req: dict):
+        entered.set()
         release.wait(15)
         return _text_reply("late", "too late")
 
@@ -147,20 +164,74 @@ def test_cancel_stops_the_role_resident_and_other_controls_are_refused(tmp_path)
         role.start()
         with ThreadPoolExecutor(max_workers=1) as pool:
             submitting = pool.submit(role.submit, "take your time", request_id="role-1")
-            time.sleep(1.0)
+            assert entered.wait(30)
             with pytest.raises(RuntimeError, match="no path for control 'restart'"):
                 role.control({"type": "restart"})
+            with pytest.raises(RuntimeError, match="already has a turn in flight: role-1"):
+                role.submit("a second turn", request_id="role-2")
             assert role.control({"type": "cancel_requested", "payload": {"reason": "operator"}}) is True
-            try:
-                submitting.result(timeout=30)
-            except Exception as error:  # noqa: BLE001 - the stopped resident may close the socket mid-frame
-                assert not isinstance(error, AssertionError), error
+            # The provider's terminal must still join before the interrupted turn can publish its durable closure.
+            assert not submitting.done()
+            release.set()
+            frames = submitting.result(timeout=30)
+        assert frames == [
+            {"type": "llm_error", "request_id": "role-1", "error_text": "interrupted"},
+            {"type": "llm_done", "request_id": "role-1", "finish_reason": "interrupted"},
+        ], frames
+        events = role_events(frames, IDENTITY, cancel={"reason": "operator"})
+        assert [event["event_kind"] for event in events] == ["terminal"]
+        assert events[0]["payload"] == {
+            "status": "killed", "summary": "operator", "reason": "operator", "cooperative_cancel": True, "task_lessons": [], "system_lessons": [],
+        }
+        # A stopped turn is not a stopped resident: with nothing in flight a cancel has nothing to stop,
+        # the next turn is served, and the close is the clean one.
+        assert role.control({"type": "cancel"}) is False
+        served = role_events(role.submit("after the cancel", request_id="role-3"), IDENTITY)
+        assert served[-1]["payload"]["status"] == "completed" and served[-1]["payload"]["user_feedback"] == "too late"
         status, stderr = role.close()
-        # Observed: interrupted while a model request is in flight, the resident ends
-        # with the signal's own status, not the clean close an idle SIGINT gives.
-        # The channel's interrupted completion is the path still to be wired.
-        assert status == -signal.SIGINT, (status, stderr)
-        assert stderr == ""
+        assert (status, stderr) == (0, "")
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_cancel_that_outruns_its_turn_is_asked_again_until_the_resident_has_it(tmp_path):
+    release = threading.Event()
+
+    def handle_model(req: dict):
+        release.wait(15)
+        return _text_reply("late", "too late")
+
+    class Outrun(NativeRoleProcess):
+        """The bridge holds the turn a second before the resident is told of it, as a descheduled send would."""
+
+        def _turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict]:
+            if not text.startswith("/"):
+                time.sleep(1.0)
+            return super()._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
+
+    server, url = _start_model_server(handle_model)
+    try:
+        root, socket_path = _role_root(tmp_path, url)
+        command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
+        role = Outrun(command, environment=_edge_environment())
+        role.start()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submitting = pool.submit(role.submit, "take your time", request_id="role-1")
+            # The first answer is "No active turn": not final while the bridge still holds the turn.
+            asking = pool.submit(role.control, {"type": "cancel_requested", "payload": {"reason": "operator"}})
+            assert asking.result(timeout=30) is True
+            # Stopped at its first safe boundary, the turn may never reach the model.
+            release.set()
+            frames = submitting.result(timeout=30)
+        assert frames[-2:] == [
+            {"type": "llm_error", "request_id": "role-1", "error_text": "interrupted"},
+            {"type": "llm_done", "request_id": "role-1", "finish_reason": "interrupted"},
+        ], frames
+        assert role_events(frames, IDENTITY, cancel={"reason": "operator"})[-1]["payload"]["status"] == "killed"
+        status, stderr = role.close()
+        assert (status, stderr) == (0, "")
     finally:
         release.set()
         server.shutdown()
