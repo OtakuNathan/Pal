@@ -698,3 +698,88 @@ def test_pal_native_imports_an_artifact_through_the_facet(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pal_native_searches_the_web_through_the_facet(tmp_path):
+    """`search_web` through the Portal tool facet: an external read, settled by its record, on a loopback search runtime.
+
+    The tool is the web search module's own service inside the native
+    process, with its provider row in the root's database and a fixture
+    runtime that answers the module's DuckDuckGo-shaped request.
+    """
+    from http.server import HTTPServer
+    import threading
+
+    from pal.foundation import PalV2Database
+    from pal.llm.models import PalRuntimeSettingModel
+    from pal.web_search.models import WebSearchProviderModel
+    from pal.web_search.repository import WebSearchProviderRepository
+    from tests.test_native_web_search_tools import _Loopback
+
+    loopback = HTTPServer(("127.0.0.1", 0), _Loopback)
+    threading.Thread(target=loopback.serve_forever, name="web-search-loopback", daemon=True).start()
+    root = tmp_path / "runtime"
+    state = {"round": 0}
+    requests: list[dict] = []
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        requests.append(req)
+        if state["round"] == 1:
+            # A direct action stands in the model's tool list by its own name.
+            tools = [tool["function"]["name"] for tool in req.get("tools", [])]
+            assert tools == ["call_tool", "man_tool", "read_result_snapshot", "search_tools", "search_web"], tools
+            return _tool_calls_reply("w1", [("w-search", "search_web", {"query": "deploy checks"})])
+        return _text_reply("w2", "The checks run before a release.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        writer = PalV2Database(db)
+        writer.initialize((WebSearchProviderModel, PalRuntimeSettingModel))
+        try:
+            WebSearchProviderRepository().upsert(provider_id="fixture", provider_kind="duckduckgo_search", display_name="Fixture", enabled=True, priority=0)
+        finally:
+            writer.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["tests.isolated_demo.developer.web_search_facet_fixture"]}), encoding="utf-8"
+        )
+        environment = {**_edge_environment(), "PAL_WEB_SEARCH_FIXTURE_URL": f"http://127.0.0.1:{loopback.server_address[1]}/"}
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "what should run before a release?")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "The checks run before a release." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert state["round"] == 2
+
+        # The model's second request holds the module's own answer: the loopback's results, found through the fixture row.
+        messages = requests[1]["messages"]
+
+        def shown(message: dict) -> str:
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict)) if isinstance(content, list) else ""
+
+        answer = shown(next(message for message in messages if message["role"] == "tool"))
+        assert "Web search results" in answer and "Deploy checks run before a release." in answer
+        assert "https://example.invalid/one" in answer and '"effective_provider_id":"fixture"' in answer.replace(" ", "")
+    finally:
+        server.shutdown()
+        server.server_close()
+        loopback.shutdown()
+        loopback.server_close()

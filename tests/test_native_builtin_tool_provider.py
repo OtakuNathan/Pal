@@ -230,7 +230,7 @@ class _EmptyProvider:
     "provider, refusal",
     [
         (_AsyncProvider(), "asynchronous actions are not mountable: slow_tool"),
-        (_ExternalProvider(), "effect external_write has no native facet settlement owner"),
+        (_ExternalProvider(), "send_tool: a non-idempotent external_write needs delivery custody"),
         (_TargetedProvider(), "targeted capabilities are not mountable"),
         (_EmptyProvider(), "declares no mountable tool actions"),
     ],
@@ -293,7 +293,7 @@ def test_named_actions_publish_the_declared_subset_and_nothing_else():
     [
         (("look_tool", "missing_tool"), "declares no tool actions missing_tool"),
         (("slow_tool",), "asynchronous actions are not mountable: slow_tool"),
-        (("send_tool",), "effect external_write has no native facet settlement owner"),
+        (("send_tool",), "send_tool: a non-idempotent external_write needs delivery custody"),
         ((), "declares no mountable tool actions"),
     ],
 )

@@ -7,10 +7,15 @@ language-neutral facet contract in ``pal.execution.native_tool_facet``.
 
 It never constructs MainContext or LLMRuntime. A provider that needs them is
 refused when it is mounted and nothing is registered: a non-singleton
-target, an MCP contract, or an effect the facet cannot settle (external
-I/O or control). Two more mount only as the provider module says so: a
-coroutine handler, which runs on the facet's own loop, and a write without
-idempotency, which needs a custody factory for its alias.
+target, an MCP contract, or an effect the facet cannot settle. Two mount
+only as the provider module says so: a coroutine handler, which runs on the
+facet's own loop, and an effect without idempotency, local or external,
+which needs a custody factory for its alias.
+
+What a handler returned is settled as the legacy runtime settles it, by the
+record's own rules and output contract: the rules choose the route, the
+effect and the retry from what came back, and the contract whether the
+output may stand.
 
 A provider module may name the actions it publishes (``actions``). Each
 named action must exist and be mountable; the others are not mounted. The
@@ -20,6 +25,7 @@ never a silent drop of whatever the facet happened to refuse.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 import inspect
 from types import CoroutineType
 from typing import Any
@@ -35,11 +41,16 @@ from pal.execution.native_tool_facet import (
     FacetToolSession,
     mount_callable_tools,
 )
+from pal.execution.result_guidance import resolve_failure_guidance
+from pal.execution.result_rules import ResultFacts, ResultRoute, ResultSource
 from pal.execution.tool_facade import (
     EffectKind,
+    EffectReceipt,
     Idempotency,
     dump_input,
+    dump_output,
     render_invalid_arguments,
+    validate_output,
 )
 from pal.execution.tool_registry import (
     CompiledToolRecord,
@@ -48,6 +59,9 @@ from pal.execution.tool_registry import (
 )
 from pal.shared import RuntimeStatus
 from pal.shared.capability_forest import SINGLETON_TARGET
+from pal.shared.diagnostics import exception_report
+from pal.shared.result_rendering import render_structured_for_llm
+from pal.shared.tool_protocol import RetryDirective
 from pydantic import ValidationError
 
 
@@ -69,9 +83,72 @@ def _strand(coroutine: CoroutineType[Any, Any, CapabilityResult]) -> None:
 # What a tool's delivery is, once its result exists: None when there is nothing to settle.
 FacetCustodyFactory = Callable[[CapabilityResult], FacetDeliveryHandle | None]
 
-# Effects the native facet settles itself: no approval owner and no delivery
-# custody is needed beyond the resident's own result commit.
-_SETTLEABLE_EFFECTS = frozenset({EffectKind.NONE, EffectKind.LOCAL_READ, EffectKind.LOCAL_WRITE})
+
+@dataclass(frozen=True)
+class _Settled:
+    ok: bool
+    status: str
+    content: str
+    structured: dict[str, Any] | None
+
+
+def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, result: CapabilityResult) -> _Settled:
+    """What the legacy runtime makes of a handler's result.
+
+    The record's result rules choose the route, the effect and the retry from
+    what came back; its output contract chooses whether the output may stand.
+    A failure keeps the handler's own text and structured result, with the
+    guidance its declaration gives when the handler offered none.
+    """
+    structured = result.structured if isinstance(result.structured, dict) else None
+    unvalidated = {"output": structured if structured is not None else {"text": result.text}, "llm_text": str(result.llm_text or "")}
+    receipt = result.effect_receipt.outcome if isinstance(result.effect_receipt, EffectReceipt) else None
+    text = generation.project_llm_text(str(result.llm_text or ""))
+    rules = generation.result_rules
+    if result.status != RuntimeStatus.OK:
+        hint, _affordances = resolve_failure_guidance(
+            handler_recovery_hint=str(result.recovery_hint or ""), handler_affordances=tuple(result.affordances or ()),
+            declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
+        )
+        declared = (structured or {}).get("retry")
+        plan = rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
+            ResultSource.OWNER_FAILURE, receipt, (structured or {}).get("kind") == "rejected",
+            RetryDirective(declared) if isinstance(declared, str) and declared in {item.value for item in RetryDirective} else None,
+        ))
+        if plan.route not in {ResultRoute.REJECTED, ResultRoute.FAILED}:
+            raise RuntimeError("invalid owner failure result plan")
+        if not text.strip():
+            text = str(result.text or "")
+        if hint and hint not in text:
+            text = f"{text}\n{hint}"
+        return _Settled(False, "rejected" if plan.route is ResultRoute.REJECTED else "error", text, structured)
+    plan = rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(ResultSource.RETURNED, receipt))
+    failure = {"error": {"retry": plan.failure_retry.value, "effect": plan.effect.value}}
+    if plan.route is ResultRoute.MISSING_RECEIPT:
+        return _Settled(False, "error", (
+            f"Effect outcome is unknown for {record.alias}; the handler returned no effect receipt. Reconcile before retrying.\n"
+            "Unvalidated tool result:\n" + render_structured_for_llm(unvalidated)
+        ), {**failure, "error": {**failure["error"], "code": "missing_effect_receipt"}})
+    if plan.route is not ResultRoute.VALIDATE:
+        raise RuntimeError("invalid handler return result plan")
+    try:
+        if record.output_model is None:
+            raise TypeError("internal tool has no OutputModel")
+        output = dump_output(validate_output(record.output_model, unvalidated["output"]))
+    except (ValidationError, TypeError) as exc:
+        outcome = plan.validation_failure_effect
+        return _Settled(False, "error", (
+            f"Tool output contract error for {record.alias}; effect={outcome.value}.\nValidation error:\n{exception_report(exc)}\n"
+            "This is a tool/provider output error, not a task argument error. Inspect the captured result and repair the tool/provider "
+            "contract; do not repeat side effects to retrieve this output.\nUnvalidated tool result:\n" + render_structured_for_llm(unvalidated)
+        ), {"error": {"code": "output_validation_failed", "retry": plan.failure_retry.value, "effect": outcome.value}})
+    return _Settled(True, str(result.status), text, output)
+
+# Effects the facet settles itself, by the record's result rules. A read, local or external, holds nothing.
+# An effect without idempotency holds a delivery, whatever it touched: what to commit once its result is
+# in the conversation, and what to undo when it is not. What cannot be undone says so: its custody is the
+# retry the rules give it, reconcile before repeating, not a rollback.
+_SETTLEABLE_EFFECTS = frozenset({EffectKind.NONE, EffectKind.LOCAL_READ, EffectKind.LOCAL_WRITE, EffectKind.EXTERNAL_READ, EffectKind.EXTERNAL_WRITE, EffectKind.CONTROL})
 # Discovery facts the legacy search records publish for every alias.
 _SEARCH_TAG_KEYS = ("tags", "family", "module_id", "search_objects", "search_terms", "search_auxiliary_terms", "search_intents")
 
@@ -84,8 +161,8 @@ def _refuse_unsettled(record: CompiledToolRecord, *, custody: bool = False) -> N
     execution = record.execution
     if execution.effect_kind not in _SETTLEABLE_EFFECTS:
         raise NativeToolMountError(f"{record.alias}: effect {execution.effect_kind.value} has no native facet settlement owner")
-    if execution.effect_kind is EffectKind.LOCAL_WRITE and execution.idempotency is not Idempotency.IDEMPOTENT and not custody:
-        raise NativeToolMountError(f"{record.alias}: a non-idempotent local write needs delivery custody")
+    if execution.idempotency is not Idempotency.IDEMPOTENT and not custody:
+        raise NativeToolMountError(f"{record.alias}: a non-idempotent {execution.effect_kind.value} needs delivery custody")
     if record.is_mcp or record.input_model is None:
         raise NativeToolMountError(f"{record.alias}: only internal typed tool contracts are mountable")
 
@@ -136,13 +213,10 @@ def _facet_handler(
                 ok=False, status="error", content=f"tool declared a delivery without commit and abort: {record.alias}",
                 structured={"error": {"code": "handler_error", "retry": "reconcile_first"}},
             )
-        ok = result.status == RuntimeStatus.OK
-        text = generation.project_llm_text(result.llm_text)
-        if not ok and result.recovery_hint and result.recovery_hint not in text:
-            text = f"{text}\n{result.recovery_hint}"
+        settled = _settle(record, generation, result)
         return FacetToolOutcome(
-            ok=ok, status=str(result.status), content=text,
-            structured=result.structured, provider_id=record.source,
+            ok=settled.ok, status=settled.status, content=settled.content,
+            structured=settled.structured, provider_id=record.source,
             # Reference material the tool declared for the user's side: the kernel delivers it after the batch.
             contexts=tuple(FacetToolContext(
                 content=message.content, semantic_kind=message.semantic_kind, metadata=dict(message.metadata), artifact_ids=tuple(message.artifact_ids),
@@ -172,7 +246,8 @@ def mount_native_tool_provider(
 
     Without ``actions`` every action of the provider must be mountable. With
     ``actions`` the provider module names the aliases it publishes; each must
-    exist and be mountable, and nothing else is mounted. A coroutine action
+    exist and be mountable, and nothing else is mounted: not the actions bound
+    to a target the provider lists, which a module keeps for its own CLI. A coroutine action
     mounts only with ``run_coroutines``: its handler then runs on the facet's
     own loop. An action that writes without idempotency mounts only with a
     custody factory for its alias: what to commit once its result is in the
@@ -190,7 +265,7 @@ def mount_native_tool_provider(
     subtree = compile_provider_subtree(
         provider, module_id=module_id, lifecycle_scope=lifecycle_scope, detachable=detachable,
     )
-    if any(node.target_id != SINGLETON_TARGET for node in subtree.nodes):
+    if actions is None and any(node.target_id != SINGLETON_TARGET for node in subtree.nodes):
         raise NativeToolMountError(f"{module_id}: targeted capabilities are not mountable")
     generation = compile_registry_generation(generation_id=1, mounted_subtrees={module_id: subtree})
     records = {**generation.direct_aliases, **generation.indirect_aliases}
@@ -206,6 +281,8 @@ def mount_native_tool_provider(
         record = records[alias]
         if alias in declared and not run_coroutines:
             raise NativeToolMountError(f"{module_id}: asynchronous actions are not mountable: {alias}")
+        if record.binding.target_id != SINGLETON_TARGET:
+            raise NativeToolMountError(f"{module_id}: targeted capabilities are not mountable: {alias}")
         _refuse_unsettled(record, custody=alias in custody)
         search = generation.search_records[alias]
         tags: list[str] = []

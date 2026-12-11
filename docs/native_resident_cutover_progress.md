@@ -20638,3 +20638,71 @@ rc=0, 3998 passed and 9 skipped (the same nine opt-in skips as pass 7: the
 builds the absent artifacts name). Evidence:
 `build/native-resident-cutover-direct/portal-fixture-regression-evidence/
 pass8/`. 1230 seconds.
+
+### What the facet makes of a result, and `search_web` on it
+
+Two facet actions, and the first external tool:
+
+- **Settlement.** A handler's result is settled as the legacy runtime
+  settles it, by the record's own rules and output contract (`_settle`).
+  The rules choose the route, the effect and the retry from what came back:
+  a failure is `rejected` when the handler says it never started, else
+  `error`; it keeps the handler's own text and structured result, and takes
+  guidance from its declaration only when the handler gave none (the legacy
+  §6.1 choice). A success stands only if its output meets the contract;
+  otherwise it is a tool error in the legacy words (`Tool output contract
+  error for ...; effect=applied.`), with `output_validation_failed`, the
+  retry and the effect in its structured result. An effect the record says
+  needs a receipt and the handler gave none is `missing_effect_receipt`.
+  Before this the facet took `status` as it came and showed the output
+  unvalidated.
+- **Every effect kind settles.** A read, local or external, holds nothing.
+  An effect without idempotency holds a delivery whatever it touched: an
+  external write or control mounts only with a custody factory for its
+  alias, like a local write. What cannot be undone says so through its
+  retry (reconcile before repeating), not through a rollback.
+- **Named actions decide the targeted check.** A provider that lists
+  targets (web search: one node per provider row) mounts its singleton
+  actions by name; the targeted ones stay off the surface, where the module
+  keeps them for its CLI.
+
+The web search provider is `pal/plugins_builtin/web_search/native_tools.py`:
+its provider rows and active selection read from the root's database over a
+read-only connection, the module's own runtimes and fallback order, and the
+two actions mounted (`inspect_web_search`, `search_web`). `provider_ports`
+is where a root's provider module names other runtimes; the fixture
+(`tests/isolated_demo/developer/web_search_facet_fixture.py`) names a
+loopback one that answers the module's DuckDuckGo-shaped request.
+
+Found on the way: `DuckDuckGoSearchProvider.base_url` is a dataclass field,
+and a subclass attribute is shadowed by the generated `__init__`'s default.
+The fixture's first form went to the real `api.duckduckgo.com` from the test
+process, one read-only query, and came back empty; the fixture passes the
+field now and the tests see the loopback's answer.
+
+Verified: `tests/test_native_facet_settlement.py` (2 tests): a good read,
+one that broke its output contract, a failure taking its declaration's
+guidance, a rejection with its own, a tool with no effect, and an external
+write, a control step and an idempotent write with and without custody (a
+failed control step of unknown extent is `error` with the declared guidance,
+and what it may have touched is held); `tests/test_native_web_search_tools.py`
+(3 tests): through the facet session on the loopback, the two aliases with
+their modes and search records, the state showing the fixture row, a query
+answered from the loopback with the module's own fallback facts, the empty
+query refused by the module with its declaration's next steps, a dead
+runtime reported as a settled failure holding nothing, and a root without
+the tables refusing the provider before anything is registered. End to
+end, `test_pal_native_searches_the_web_through_the_facet`: in `pal-native`
+with the fixture module, `search_web` by its own name in the model's tool
+list, and the model's next request holds the module's answer with the
+loopback's results. Nine facet, role and active-tool files, three
+consecutive runs: 90 passed. mypy strict on the four modules and the CI
+contracts config: clean. Architecture boundaries: 23 passed. No C++ changed.
+
+Not mounted: `web_fetch`. Its runtime is the browser sidecar the plugin
+launches (`BrowserServiceManager`, `pal browser-service`, a real Chromium),
+which has no loopback fixture and no route from a sandboxed role; its read
+actions would mount now, and its writes and control with a custody factory,
+but nothing here can run them truly. The facet side of what it needs is
+done: the loop, settlement and custody. The skill candidate writes still
+wait for an LLM owner.

@@ -178,7 +178,7 @@ def test_a_coroutine_action_mounts_only_when_the_provider_says_so_and_a_write_ne
             lambda *_args: None, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
             actions=("import_artifact",), custody={"import_artifact": lambda result: None},
         )
-    with pytest.raises(NativeToolMountError, match="import_artifact: a non-idempotent local write needs delivery custody"):
+    with pytest.raises(NativeToolMountError, match="import_artifact: a non-idempotent local_write needs delivery custody"):
         mount_native_tool_provider(
             lambda *_args: None, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
             actions=("import_artifact",), run_coroutines=True,
