@@ -19212,3 +19212,68 @@ Not established: the rank's own Python-to-native conformance cases stay
 skipped here (opt-in Portal native extension not built), no CJK query was
 exercised end to end, and malformed `search_rank` JSON is type-checked by
 the decoder without a dedicated test.
+
+### Portal regression over the legacy fixtures
+
+The legacy fixtures stay as the oracle: through the opt-in Portal extension
+they run against the new kernel. The extension in
+build/native-resident-cutover-full was rebuilt from cb210fd6 (LIVE=ON,
+MODEL_NOEXCEPT=ON, LEASE_CHECKING=ON); it does not link the bootstrap
+library changed today. `scripts/run_portal_fixture_regression.py` runs every
+`tests/**/test_*.py` that references the extension, one pytest process per
+file with the same environment, and writes a per-file summary;
+`tests/test_portal_fixture_regression_script.py` pins its selection and
+environment.
+
+Two passes over 187 files:
+
+| Pass | Environment | Files rc=0 | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| 1 | live directory known only to the fixture | 182 | 3642 | 4 | 298 |
+| 2 | live directory on PYTHONPATH, model build, drivers, legacy root | 183 | 3926 | 3 | 15 |
+
+Pass 1 overstated the skips and one failure: 17 fixtures import the
+extension directly rather than through the fixture, the largest skip reasons
+waited for `PAL_NATIVE_MODEL_BUILD`, and `test_native_strict_model.py`
+failed only because its Bunshin manager had no model build. With the full
+environment the plan's named fixtures pass through Portal:
+test_native_operator_dogfood 2, test_native_strict_model 29,
+test_native_turn_table 152, test_native_history_visibility 2,
+test_native_frozen_span 35, test_native_compact_install 10, and the rank's
+Python-to-native conformance test_native_execution_rank 4.
+
+One file aborts in both passes. `test_native_model_auxiliary.py` runs 23
+passed, 8 skipped and 2 failed, then the process aborts in
+`test_runtime_native_provider_count_uses_ff_program`, which passes alone.
+The abort depends on the state left by the failures before it:
+`test_pinned_compact_preambles_match_python_after_shutdown` fails alone with
+"Compact admission could not settle the failed attempt". A single-session
+run cannot get past it, which is why the script isolates every file.
+
+Re-pointed, not deleted. `test_native_file_io` observed the retired
+`file_registry_io` modes 0/1/2. The registry now transacts each operation
+through begin/sync/mutation/finish, so the fixture records the capabilities
+the binding receives and asserts three native transactions, one read view,
+two mutations and no IO-mode request. The Python-open guard and the byte
+checks are unchanged; 3/3 passed.
+
+Still failing with the full environment:
+
+- `test_native_file_text::test_seeded_edit_authority_and_failures`: seeded
+  case 69, content `\n\r\n`, a windowed read then replacing `\r`; the portable
+  and native registries disagree on edit authority.
+- `test_native_resident_manifest::test_native_recovery_owns_exact_and_upgrade_envelopes`:
+  admitting the snapshot that the preceding upgrade returned is refused with
+  "native resident manifest hash_mismatch", so the digest differs between
+  two admissions of the same registry.
+- The two `test_native_model_auxiliary` failures and the abort above.
+
+The remaining 15 skips need other opt-in drivers or roots (archive calendar
+and redaction drivers, an opposite-mode model image). 3926 passed is not the
+four CI batches, and whole-process CPython Memcheck was not run. Observed
+separately: `pal.bunshin.manager_main --native-model-service` exits on an
+empty runtime root with "native model settings storage (sqlite=14,
+extent=not_applied)" while the same manager without the flag listens; the
+staged-manager fixture seeds its root first and passes. No new orphaned
+manager process was left behind. Evidence:
+build/native-resident-cutover-direct/portal-fixture-regression-evidence/.

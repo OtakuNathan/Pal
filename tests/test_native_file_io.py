@@ -14,13 +14,17 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 def test_real_file_round_uses_native_read_stat_and_mkdir(native_module, tmp_path, monkeypatch):
     gate = native_lifecycle_gate(native_module, registry=True, workers=True)
-    modes = []
+    # The native registry transacts each operation through begin/finish; a
+    # read is a native read view (read and stat) and an edit or create is a
+    # native mutation. The retired IO-mode request is no longer on this path.
+    calls = []
     class Observed:
         def __getattr__(self, name):
-            return getattr(gate.native_transport, name)
-        def file_registry_io(self, request):
-            modes.append(request[1])
-            return gate.native_transport.file_registry_io(request)
+            target = getattr(gate.native_transport, name)
+            def observed(*args, **kwargs):
+                calls.append(name)
+                return target(*args, **kwargs)
+            return observed
     registry = FileRegistry(native_registry=NativeFileRegistry(Observed(), capacity=64))
     source = tmp_path / 'source'
     source.write_bytes('\ufeffold\r\n'.encode())
@@ -40,7 +44,9 @@ def test_real_file_round_uses_native_read_stat_and_mkdir(native_module, tmp_path
             assert created['status'] == 'ok'
         assert source.read_bytes() == '\ufeffnew\r\n'.encode()
         assert (tmp_path / 'nested' / 'new').read_bytes() == b'created\r\n'
-        assert set(modes) == {0, 1, 2}
+        assert calls.count('file_registry_begin') == 3 and calls.count('file_registry_finish') == 3
+        assert calls.count('file_registry_read_view') == 1 and calls.count('file_registry_mutation') == 2
+        assert 'file_registry_io' not in calls
         assert native_file_observation_port.get() is None
     finally:
         registry.close()
